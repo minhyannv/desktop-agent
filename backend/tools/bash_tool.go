@@ -1,0 +1,148 @@
+package tools
+
+// bash 命令执行工具
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/shared"
+)
+
+// maxCombinedOutput 是单次命令输出的内存上限（字节）：
+// 产出型命令（yes、cat 大文件、失控循环 echo）在超时窗口内可产出数 GB
+// 输出，全量缓冲会触发 OOM。超限只保留末尾（错误信息通常在末尾）。
+const maxCombinedOutput = 2 << 20 // 2MB
+
+// BashTool 实现 bash 命令执行工具。
+// 将工具定义与命令执行内聚在同一个类型中；命令词级安全由 PermissionHook
+// 统一承担（deny/确认机制口径一致、可审计），工具本身不做黑名单拦截。
+type BashTool struct {
+	timeout time.Duration // 单次命令超时
+}
+
+// bashParams 定义 bash 工具接收的参数。
+type bashParams struct {
+	Command string `json:"command"` // 待执行的 shell 命令
+}
+
+// NewBashTool 创建默认配置的 BashTool。
+func NewBashTool() *BashTool {
+	return &BashTool{
+		timeout: 120 * time.Second,
+	}
+}
+
+// bashToolDescription 是 bash 工具的人类可读描述，Definition 与 Description 共用。
+const bashToolDescription = "Run a shell command."
+
+// Name 返回工具名称。
+func (b *BashTool) Name() string {
+	return "bash"
+}
+
+// Description 返回工具的人类可读描述。
+func (b *BashTool) Description() string {
+	return bashToolDescription
+}
+
+// Definition 返回 OpenAI function tool 定义。
+func (b *BashTool) Definition() openai.ChatCompletionToolUnionParam {
+	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+		Name:        "bash",
+		Description: openai.String(bashToolDescription),
+		Parameters: shared.FunctionParameters{
+			"type": "object",
+			"properties": map[string]any{
+				"command": map[string]any{
+					"type":        "string",
+					"description": "Shell command to execute in the current working directory.",
+				},
+			},
+			"required": []string{"command"},
+		},
+	})
+}
+
+// Execute 解析参数并执行 bash 命令，返回结果字符串与执行状态。
+func (b *BashTool) Execute(args string) (string, ToolStatus) {
+	// 参数解析为局部变量：工具是注册表中的单例，实例字段会被
+	// 主回合/cron 子代理并发读写造成数据竞争
+	params, errMsg, errSt := parseToolArgs[bashParams](args)
+	if errSt == ToolStatusError {
+		return errMsg, errSt
+	}
+	return b.run(params.Command)
+}
+
+// run 执行实际的 bash 命令，包含超时、进程树终止和输出截断。
+func (b *BashTool) run(command string) (string, ToolStatus) {
+	ctx, cancel := context.WithTimeout(context.Background(), b.timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+
+	out := newBoundedOutput(maxCombinedOutput)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cleanup, startErr := startTree(cmd) // 超时终止整棵子进程树，杜绝孤儿孙进程
+	if startErr != nil {
+		return fmt.Sprintf("Error: %v", startErr), ToolStatusError
+	}
+	defer cleanup()
+	runErr := cmd.Wait()
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Sprintf("Error: Timeout (%vs)", int(b.timeout.Seconds())), ToolStatusError
+	}
+	if runErr != nil && out.Len() == 0 {
+		return fmt.Sprintf("Error: %v", runErr), ToolStatusError
+	}
+
+	result := strings.TrimSpace(out.String())
+	if out.Truncated() {
+		// 前置标记保留在头部，LLM 一眼可见输出不完整
+		result = "(earlier output truncated)\n" + result
+	}
+	if result == "" {
+		return "(no output)", ToolStatusSuccess
+	}
+	// 全文交给调用方：超长输出由 agent 层落盘（persistLargeOutput 同款），
+	// 内存上限仍由 boundedOutput（2MB）兜底。
+	return result, ToolStatusSuccess
+}
+
+// boundedOutput 是有内存上限的输出缓冲：只保留末尾 max 字节。
+type boundedOutput struct {
+	buf       []byte
+	max       int
+	truncated bool
+}
+
+func newBoundedOutput(max int) *boundedOutput {
+	return &boundedOutput{max: max}
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > b.max {
+		tail := b.buf[len(b.buf)-b.max:]
+		// 切点可能落在多字节 UTF-8 字符中间：丢弃开头残缺字节，
+		// 回退到首个完整字符的边界再保留，String() 不产出半个字符
+		// （最多丢 3 字节，保留末尾诊断信息的前提不变）
+		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+			tail = tail[1:]
+		}
+		b.buf = append(b.buf[:0], tail...)
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *boundedOutput) Len() int        { return len(b.buf) }
+func (b *boundedOutput) String() string  { return string(b.buf) }
+func (b *boundedOutput) Truncated() bool { return b.truncated }

@@ -1,0 +1,574 @@
+package config
+
+// 配置中心（Config）
+// 文件为主（~/.desktop-agent/config.json），不读环境变量。
+// 持久化：模型列表 / MCP 服务器 / 工具开关 / 技能开关 / 权限永久允许清单 / SMTP 配置。
+// 含 API Key，统一走 fileutil 的 0600 + 原子写；所有 Set* 方法
+// 更新内存状态后立即落盘并返回写盘错误。
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/mailer"
+)
+
+// MCP 传输类型常量。
+const (
+	TransportStdio = "stdio" // 本地子进程标准输入输出（默认）
+	TransportSSE   = "sse"   // HTTP Server-Sent Events（远程传输）
+	TransportHTTP  = "http"  // Streamable HTTP（远程传输）
+)
+
+// MCPServerConfig 描述一个 MCP 服务器的启动配置（可持久化）。
+// stdio 传输使用 Command/Args/Env；sse/http 传输使用 URL 与 Headers。
+type MCPServerConfig struct {
+	Transport     string            `json:"transport,omitempty"`     // 传输类型：stdio（默认）/ sse / http
+	URL           string            `json:"url,omitempty"`           // 远程服务器端点（sse/http 必填）
+	Headers       map[string]string `json:"headers,omitempty"`       // 附加 HTTP 请求头（sse/http，如 Authorization）
+	Command       string            `json:"command"`                 // 可执行文件路径或命令名（stdio）
+	Args          []string          `json:"args,omitempty"`          // 命令参数（stdio）
+	Env           []string          `json:"env,omitempty"`           // 环境变量（KEY=VALUE，stdio）
+	Enabled       bool              `json:"enabled"`                 // 是否启用（禁用后不可连接、不参与工具池）
+	DisabledTools []string          `json:"disabledTools,omitempty"` // 该服务器中被禁用的工具名（原始名）
+}
+
+// NormalizedTransport 返回规范化后的传输类型（空值视为 stdio）。
+func (c MCPServerConfig) NormalizedTransport() string {
+	switch c.Transport {
+	case TransportSSE:
+		return TransportSSE
+	case TransportHTTP:
+		return TransportHTTP
+	default:
+		return TransportStdio
+	}
+}
+
+// ModelConfig 描述列表里的一个可切换模型。Name 既是显示名，也是发给 API 的
+// model 参数。BaseURL / APIKey 必填：每个模型独占自己的连接参数，
+// 同一个列表可以混用不同供应商的模型，互不共享。
+type ModelConfig struct {
+	Name    string `json:"name"`
+	BaseURL string `json:"baseUrl"`
+	APIKey  string `json:"apiKey"`
+}
+
+// modelFileConfig 是 config.json 中 model 段落的磁盘结构。
+type modelFileConfig struct {
+	Active string        `json:"active"`
+	Models []ModelConfig `json:"models"`
+}
+
+// fileConfig 是 config.json 的磁盘结构。
+type fileConfig struct {
+	Model          modelFileConfig            `json:"model"`
+	MCPServers     map[string]MCPServerConfig `json:"mcpServers"`
+	DisabledTools  []string                   `json:"disabledTools"`
+	DisabledSkills []string                   `json:"disabledSkills"`
+	AlwaysAllow    []string                   `json:"alwaysAllow,omitempty"` // 权限永久允许清单（Scope 键，如 bash:rm）
+	SMTP           mailer.Config              `json:"smtp"`                  // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
+}
+
+// Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
+// LLM 连接字段（模型列表/选中项）为非导出字段：
+// 写入一律通过 Set* 方法（写锁 + 落盘），读取一律通过 LLMInfo() 快照（读锁），
+// 杜绝「写侧持锁、读侧裸读」的数据竞争。
+type Config struct {
+	mu   sync.RWMutex
+	path string // 配置文件路径
+
+	models []ModelConfig // 可切换的模型列表（Name 唯一；BaseURL/APIKey 必填）
+	active string        // 当前选中模型的 Name
+
+	mcpServers     map[string]*MCPServerConfig // MCP 服务器配置（按名称索引）
+	disabledTools  map[string]bool             // 被禁用的内置工具
+	disabledSkills map[string]bool             // 被禁用的技能
+	alwaysAllow    map[string]bool             // 权限永久允许清单（Scope 键）
+	smtp           mailer.Config               // SMTP 邮件通知配置（含明文密码，读写走锁）
+}
+
+// LLMInfo 是当前选中模型的一致性快照。
+// BaseURL / APIKey 是当前选中模型自己的连接参数（每模型必填，无继承）。
+// Models 是全部可切换模型的副本，Model 即当前选中模型名。
+type LLMInfo struct {
+	Model   string
+	BaseURL string // 当前选中模型的 API 地址
+	APIKey  string // 当前选中模型的 API Key
+	Models  []ModelConfig
+}
+
+// LLMInfo 返回当前 LLM 连接配置快照（读锁下读取，与 Set* 写入互斥）。
+func (c *Config) LLMInfo() LLMInfo {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.llmInfoLocked()
+}
+
+// llmInfoLocked 在已持有读/写锁时构造快照。
+func (c *Config) llmInfoLocked() LLMInfo {
+	info := LLMInfo{
+		Model:  c.active,
+		Models: append([]ModelConfig(nil), c.models...),
+	}
+	for _, m := range c.models {
+		if m.Name == c.active {
+			info.BaseURL = m.BaseURL
+			info.APIKey = m.APIKey
+			break
+		}
+	}
+	return info
+}
+
+// configPath 返回用户级配置文件路径（~/.desktop-agent/config.json）。
+func configPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "."
+	}
+	return filepath.Join(home, ".desktop-agent", "config.json")
+}
+
+// defaultFileConfig 返回首次运行时写入的默认配置（单个 gpt-4o 模型）。
+// 不预置任何 MCP 服务器：用户需要什么自己在面板里添加。
+func defaultFileConfig() fileConfig {
+	var f fileConfig
+	f.Model.Active = "gpt-4o"
+	f.Model.Models = []ModelConfig{{Name: "gpt-4o"}}
+	return f
+}
+
+// LoadConfig 加载配置：以 ~/.desktop-agent/config.json 文件为准（用户全部通过界面配置）。
+// 配置文件不存在时写入默认配置；文件损坏时将原文件备份为 config.json.corrupt
+// 并以默认配置继续（避免下次落盘用默认值静默覆盖用户配置）；为空的字段回退内置默认值。
+func LoadConfig() *Config { return loadConfigFrom(configPath()) }
+
+// loadConfigFrom 从指定路径加载（拆出路径参数便于测试）。
+func loadConfigFrom(path string) *Config {
+	f := defaultFileConfig()
+	fixedActive := false
+
+	if data, err := os.ReadFile(path); err == nil {
+		var disk fileConfig
+		if uerr := json.Unmarshal(data, &disk); uerr != nil {
+			// 损坏的配置文件：保留现场供用户手动恢复，当前进程用默认值
+			// 备份含原文（可能有 Key），同样按 0600 原子写
+			_ = fileutil.WriteFile(path+".corrupt", data)
+			f = defaultFileConfig()
+		} else {
+			// model 段：列表非空才采用（空列表 = 配置被手工改坏，用默认占位）；
+			// 其余字段仅在磁盘上出现时覆盖默认值。
+			if len(disk.Model.Models) > 0 {
+				f.Model = disk.Model
+			}
+			if disk.MCPServers != nil {
+				f.MCPServers = disk.MCPServers
+			}
+			f.DisabledTools = disk.DisabledTools
+			f.DisabledSkills = disk.DisabledSkills
+			f.AlwaysAllow = disk.AlwaysAllow
+			// SMTP 段：磁盘上存在即采用；未设置端口时给 465 默认值。
+			f.SMTP = disk.SMTP
+			if f.SMTP.Port == 0 {
+				f.SMTP.Port = 465
+			}
+		}
+	} else if errors.Is(err, fs.ErrNotExist) {
+		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
+		if buf, merr := json.MarshalIndent(f, "", "  "); merr == nil {
+			_ = fileutil.WriteFile(path, buf)
+		}
+	} else {
+		// 文件存在但读取失败（权限/占用/磁盘错误）：保留现场绝不写盘，
+		// 否则默认值会覆盖用户配置；当前进程以默认值继续运行
+		slog.Error("config: read failed, keep file untouched", "path", path, "error", err)
+	}
+
+	// 防御：选中项必须存在于列表（配置文件被手工改坏时给一个确定结果）
+	if !hasModel(f.Model.Models, f.Model.Active) {
+		f.Model.Active = f.Model.Models[0].Name
+		fixedActive = true
+	}
+
+	cfg := &Config{
+		path:           path,
+		models:         append([]ModelConfig(nil), f.Model.Models...),
+		active:         f.Model.Active,
+		mcpServers:     make(map[string]*MCPServerConfig, len(f.MCPServers)),
+		disabledTools:  make(map[string]bool, len(f.DisabledTools)),
+		disabledSkills: make(map[string]bool, len(f.DisabledSkills)),
+		alwaysAllow:    make(map[string]bool, len(f.AlwaysAllow)),
+	}
+	for name, sc := range f.MCPServers {
+		copyCfg := sc
+		cfg.mcpServers[name] = &copyCfg
+	}
+	for _, n := range f.DisabledTools {
+		cfg.disabledTools[n] = true
+	}
+	for _, n := range f.DisabledSkills {
+		cfg.disabledSkills[n] = true
+	}
+	for _, s := range f.AlwaysAllow {
+		if s = strings.TrimSpace(s); s != "" {
+			cfg.alwaysAllow[s] = true
+		}
+	}
+	cfg.smtp = f.SMTP
+	if cfg.smtp.Port == 0 {
+		cfg.smtp.Port = 465 // 默认隐式 TLS 端口
+	}
+	if fixedActive {
+		if err := cfg.save(); err != nil {
+			slog.Warn("config: fixed active model persist failed", "error", err)
+		}
+	}
+	return cfg
+}
+
+// Path 返回配置文件路径。
+func (c *Config) Path() string { return c.path }
+
+// save 把当前状态落盘（调用方必须已持有写锁）。
+// 走 fileutil 的 0600 + 原子写：含明文 API Key，不能让同机其他用户读到，
+// 进程中途崩溃也不会留下截断的半份配置。
+// 返回写盘错误，供上层给用户真实的「保存成功/失败」回执
+// （落盘失败时内存值已更新，与磁盘短暂不一致）。
+func (c *Config) save() error {
+	var f fileConfig
+	f.Model.Active = c.active
+	f.Model.Models = append([]ModelConfig(nil), c.models...)
+	f.MCPServers = make(map[string]MCPServerConfig, len(c.mcpServers))
+	for name, sc := range c.mcpServers {
+		f.MCPServers[name] = *sc
+	}
+	for n := range c.disabledTools {
+		f.DisabledTools = append(f.DisabledTools, n)
+	}
+	sort.Strings(f.DisabledTools)
+	for n := range c.disabledSkills {
+		f.DisabledSkills = append(f.DisabledSkills, n)
+	}
+	sort.Strings(f.DisabledSkills)
+	for s := range c.alwaysAllow {
+		f.AlwaysAllow = append(f.AlwaysAllow, s)
+	}
+	sort.Strings(f.AlwaysAllow)
+	f.SMTP = c.smtp
+
+	buf, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fileutil.WriteFile(c.path, buf)
+}
+
+// ---------------------------------------------------------------------------
+// 模型列表
+// ---------------------------------------------------------------------------
+
+// hasModel 判断 name 是否存在于模型列表。
+func hasModel(models []ModelConfig, name string) bool {
+	for _, m := range models {
+		if m.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeModels 校验并规范化整份列表：去首尾空白、禁空名、禁重名，
+// BaseURL / APIKey 必填（每个模型独占连接参数，没有全局默认可继承）；
+// active 为空时取第一个，active 不在列表里直接报错（避免选中一个无法调用的模型）。
+// 返回新切片，不修改入参。
+func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string, error) {
+	out := make([]ModelConfig, 0, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		m.Name = strings.TrimSpace(m.Name)
+		if m.Name == "" {
+			return nil, "", fmt.Errorf("模型名称不能为空")
+		}
+		if seen[m.Name] {
+			return nil, "", fmt.Errorf("模型名称重复：%s", m.Name)
+		}
+		seen[m.Name] = true
+		m.BaseURL = strings.TrimSpace(m.BaseURL)
+		m.APIKey = strings.TrimSpace(m.APIKey)
+		if m.BaseURL == "" {
+			return nil, "", fmt.Errorf("模型 %s 缺少 API 地址", m.Name)
+		}
+		if m.APIKey == "" {
+			return nil, "", fmt.Errorf("模型 %s 缺少 API Key", m.Name)
+		}
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return nil, "", fmt.Errorf("至少保留一个模型")
+	}
+	if active == "" {
+		active = out[0].Name
+	}
+	if !seen[active] {
+		return nil, "", fmt.Errorf("当前模型 %q 不在列表中", active)
+	}
+	return out, active, nil
+}
+
+// SetActiveModel 切换当前模型；name 必须在列表中。
+// 只改选中项，不动列表与密钥，供输入框左下角的模型选择器即时调用。
+func (c *Config) SetActiveModel(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !hasModel(c.models, name) {
+		return fmt.Errorf("模型 %q 不在配置列表中", name)
+	}
+	c.active = name
+	return c.save()
+}
+
+// SetModels 整体替换模型列表并指定当前模型，落盘持久化。
+// 「所见即所得」语义：前端草稿带完整值提交，BaseURL / APIKey 必填，
+// 空值直接报错而不是静默继承（没有全局默认）。
+func (c *Config) SetModels(models []ModelConfig, active string) error {
+	clean, wantActive, err := normalizeModels(models, active)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.models = clean
+	c.active = wantActive
+	return c.save()
+}
+
+// ---------------------------------------------------------------------------
+// SMTP 邮件通知配置
+// ---------------------------------------------------------------------------
+
+// SMTPInfo 返回 SMTP 配置的线程安全副本。
+func (c *Config) SMTPInfo() mailer.Config {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.smtp
+}
+
+// SetSMTP 更新 SMTP 配置并落盘。对地址/账号/密码等做 strip，端口非法时回退 465。
+func (c *Config) SetSMTP(cfg mailer.Config) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cfg.Host = strings.TrimSpace(cfg.Host)
+	cfg.User = strings.TrimSpace(cfg.User)
+	cfg.Password = strings.TrimSpace(cfg.Password)
+	cfg.From = strings.TrimSpace(cfg.From)
+	if cfg.Port <= 0 || cfg.Port > 65535 {
+		cfg.Port = 465
+	}
+	c.smtp = cfg
+	return c.save()
+}
+
+// ---------------------------------------------------------------------------
+// 内置工具开关
+// ---------------------------------------------------------------------------
+
+// IsToolEnabled 返回内置工具是否启用（默认启用）。
+func (c *Config) IsToolEnabled(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.disabledTools[name]
+}
+
+// SetToolEnabled 设置内置工具开关并落盘。
+func (c *Config) SetToolEnabled(name string, enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if enabled {
+		delete(c.disabledTools, name)
+	} else {
+		c.disabledTools[name] = true
+	}
+	return c.save()
+}
+
+// ---------------------------------------------------------------------------
+// 技能开关
+// ---------------------------------------------------------------------------
+
+// IsSkillEnabled 返回技能是否启用（默认启用）。
+func (c *Config) IsSkillEnabled(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.disabledSkills[name]
+}
+
+// SetSkillEnabled 设置技能开关并落盘。
+func (c *Config) SetSkillEnabled(name string, enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if enabled {
+		delete(c.disabledSkills, name)
+	} else {
+		c.disabledSkills[name] = true
+	}
+	return c.save()
+}
+
+// ---------------------------------------------------------------------------
+// 权限永久允许清单
+// ---------------------------------------------------------------------------
+
+// IsAlwaysAllowed 查询某权限 Scope 是否已永久允许（用户在权限弹窗选过「永久允许」）。
+func (c *Config) IsAlwaysAllowed(scope string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.alwaysAllow[scope]
+}
+
+// AllowAlways 记录一条永久允许并落盘；重复记录不重复写盘。
+func (c *Config) AllowAlways(scope string) error {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return fmt.Errorf("权限 Scope 不能为空")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.alwaysAllow[scope] {
+		return nil
+	}
+	c.alwaysAllow[scope] = true
+	return c.save()
+}
+
+// ---------------------------------------------------------------------------
+// MCP 服务器
+// ---------------------------------------------------------------------------
+
+// MCPServerConfigs 返回全部 MCP 服务器配置的副本（按名称索引）。
+// 切片字段（Args/Env/DisabledTools）一并深拷贝：浅拷贝共享底层数组，
+// 写侧 SetMCPToolEnabled 重建列表时会污染读侧副本。
+func (c *Config) MCPServerConfigs() map[string]*MCPServerConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]*MCPServerConfig, len(c.mcpServers))
+	for name, sc := range c.mcpServers {
+		copyCfg := *sc
+		copyCfg.Args = append([]string(nil), sc.Args...)
+		copyCfg.Env = append([]string(nil), sc.Env...)
+		copyCfg.DisabledTools = append([]string(nil), sc.DisabledTools...)
+		out[name] = &copyCfg
+	}
+	return out
+}
+
+// MCPServerEnabled 返回 MCP 服务器是否启用（未配置视为禁用）。
+func (c *Config) MCPServerEnabled(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	sc, ok := c.mcpServers[name]
+	return ok && sc.Enabled
+}
+
+// MCPServerDisabledTools 返回指定 MCP 服务器中被禁用的工具名集合。
+func (c *Config) MCPServerDisabledTools(server string) map[string]bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]bool)
+	if sc, ok := c.mcpServers[server]; ok {
+		for _, t := range sc.DisabledTools {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// SetMCPServerEnabled 设置 MCP 服务器启用状态并落盘；服务器不存在返回错误。
+func (c *Config) SetMCPServerEnabled(name string, enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sc, ok := c.mcpServers[name]
+	if !ok {
+		return fmt.Errorf("MCP 服务器不存在：%s", name)
+	}
+	sc.Enabled = enabled
+	return c.save()
+}
+
+// SetMCPToolEnabled 设置服务器内单个 MCP 工具的启用状态并落盘。
+// 服务器不存在或工具名为空时返回错误。
+func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sc, ok := c.mcpServers[server]
+	if !ok {
+		return fmt.Errorf("MCP 服务器不存在：%s", server)
+	}
+	if tool == "" {
+		return fmt.Errorf("工具名不能为空")
+	}
+	disabled := make(map[string]bool, len(sc.DisabledTools))
+	for _, t := range sc.DisabledTools {
+		disabled[t] = true
+	}
+	if enabled {
+		delete(disabled, tool)
+	} else {
+		disabled[tool] = true
+	}
+	// 新建切片而非复用旧底层数组：MCPServerConfigs 的副本可能仍引用
+	// 旧数组，原位重建会从副本下方改动数据
+	tools := make([]string, 0, len(disabled))
+	for t := range disabled {
+		tools = append(tools, t)
+	}
+	sort.Strings(tools)
+	sc.DisabledTools = tools
+	return c.save()
+}
+
+// SetMCPServer 新增或更新一个 MCP 服务器配置并落盘。
+// transport 为空时视为 stdio；sse/http 必须提供 url，stdio 必须提供 command。
+// 更新时保留现有 Enabled 状态（编辑 URL/命令等不应悄悄重新启用已禁用的服务器），
+// 新建时默认启用。
+func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
+	if name == "" {
+		return fmt.Errorf("服务器名称不能为空")
+	}
+	if sc.NormalizedTransport() == TransportStdio {
+		if sc.Command == "" {
+			return fmt.Errorf("stdio 模式需要填写命令")
+		}
+	} else if sc.URL == "" {
+		return fmt.Errorf("远程模式需要填写服务器 URL")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.mcpServers[name]; ok {
+		sc.Enabled = existing.Enabled // 编辑：保留现有开关状态
+	} else {
+		sc.Enabled = true // 新建：默认启用
+	}
+	c.mcpServers[name] = &sc
+	return c.save()
+}
+
+// RemoveMCPServer 删除一个 MCP 服务器配置并落盘；服务器不存在返回错误。
+func (c *Config) RemoveMCPServer(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.mcpServers[name]; !ok {
+		return fmt.Errorf("MCP 服务器不存在：%s", name)
+	}
+	delete(c.mcpServers, name)
+	return c.save()
+}

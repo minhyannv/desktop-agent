@@ -1,0 +1,52 @@
+package textutil
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRedactSecrets(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"Bearer", `curl -H "Authorization: Bearer sk-abcdefgh12345"`, "REDACTED"},
+		{"inline key", `api_key=verysecret123`, "REDACTED"},
+		{"password", `password: hunter2`, "REDACTED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactSecrets(tc.in)
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("RedactSecrets(%q) = %q, 应含 %q", tc.in, got, tc.want)
+			}
+			if strings.Contains(got, "verysecret123") || strings.Contains(got, "hunter2") ||
+				strings.Contains(got, "sk-abcdefgh12345") {
+				t.Errorf("明文密钥未被遮蔽: %q", got)
+			}
+		})
+	}
+}
+
+func TestRedactToolArgs(t *testing.T) {
+	in := map[string]any{
+		"apiKey":  "sk-should-not-appear",
+		"path":    "/tmp/notes.md",
+		"content": "connect with password=abc123 now",
+	}
+	out, ok := RedactToolArgs(in).(map[string]any)
+	if !ok {
+		t.Fatal("map 输入应返回 map")
+	}
+	if out["apiKey"] != "[REDACTED]" {
+		t.Errorf("敏感键应整值遮蔽，got %v", out["apiKey"])
+	}
+	if out["path"] != "/tmp/notes.md" {
+		t.Errorf("普通字段不应改动，got %v", out["path"])
+	}
+	content, _ := out["content"].(string)
+	if strings.Contains(content, "abc123") || !strings.Contains(content, "REDACTED") {
+		t.Errorf("字符串内密钥应脱敏，got %q", content)
+	}
+}

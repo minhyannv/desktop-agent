@@ -1,0 +1,316 @@
+package skill
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// validSkillMD 返回一份合规的完整 SKILL.md 内容。
+func validSkillMD(name, desc, body string) string {
+	return fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s", name, desc, body)
+}
+
+// 新建技能：目录名取 frontmatter.name，SKILL.md 原样落盘，注册表可查。
+func TestWriteSkillCreatesFileAndRegistry(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+
+	content := validSkillMD("pdf-summary", "总结 PDF 文档", "正文内容")
+	if err := c.WriteSkill("", content); err != nil {
+		t.Fatalf("WriteSkill 失败: %v", err)
+	}
+	skPath := filepath.Join(dir, "pdf-summary", "SKILL.md")
+	if _, err := os.Stat(skPath); err != nil {
+		t.Fatalf("SKILL.md 未写出到 %s: %v", skPath, err)
+	}
+
+	s, ok := c.Get("pdf-summary")
+	if !ok {
+		t.Fatal("写入后 Get 找不到技能")
+	}
+	if s.Name != "pdf-summary" || s.Description != "总结 PDF 文档" || s.Instructions != "正文内容" {
+		t.Errorf("读回字段不符: %+v", s)
+	}
+	// 写盘时规范化尾换行，注册表内容为磁盘实际内容
+	if s.Content != content+"\n" {
+		t.Errorf("Content 应为写盘后的完整内容: %q", s.Content)
+	}
+}
+
+// 内容不含合规 frontmatter 时拒绝写入（用户手填完整内容，后端校验兜底）。
+func TestWriteSkillRejectsInvalidContent(t *testing.T) {
+	c := NewSkillCatalog(t.TempDir())
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{"无 frontmatter", "只有正文"},
+		{"name 缺失", "---\ndescription: d\n---\n\nb"},
+		{"name 含大写", "---\nname: BadName\ndescription: d\n---\n\nb"},
+		{"name 含中文", "---\nname: 技能\ndescription: d\n---\n\nb"},
+		{"name 连字符开头", "---\nname: -bad\ndescription: d\n---\n\nb"},
+		{"name 连续连字符", "---\nname: a--b\ndescription: d\n---\n\nb"},
+		{"description 缺失", "---\nname: ok\ndescription:\n---\n\nb"},
+		{"未知字段", "---\nname: ok\ndescription: d\nunknown: x\n---\n\nb"},
+		{"缺少闭合分隔", "---\nname: ok\ndescription: d\n\nb"},
+	}
+	for _, tc := range cases {
+		if err := c.WriteSkill("", tc.content); err == nil {
+			t.Errorf("%s: 应校验失败但写入成功", tc.name)
+		}
+	}
+	if got := len(c.Entries()); got != 0 {
+		t.Errorf("校验失败后注册表应为空，实际 %d 项", got)
+	}
+}
+
+// 编辑改名：新名落盘、旧目录删除；撞上既有技能报错且不覆盖。
+func TestWriteSkillRenameAndConflict(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+	if err := c.WriteSkill("", validSkillMD("old", "d", "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteSkill("", validSkillMD("taken", "d", "b")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 改名：old → renamed
+	if err := c.WriteSkill("old", validSkillMD("renamed", "d", "b2")); err != nil {
+		t.Fatalf("改名失败: %v", err)
+	}
+	if _, ok := c.Get("renamed"); !ok {
+		t.Error("新名应可查")
+	}
+	if _, ok := c.Get("old"); ok {
+		t.Error("旧名应消失")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old")); err == nil {
+		t.Error("旧目录应被删除")
+	}
+
+	// 改名撞上 taken：报错，taken 内容不被覆盖
+	err := c.WriteSkill("renamed", validSkillMD("taken", "d", "evil"))
+	if err == nil || !strings.Contains(err.Error(), "taken") {
+		t.Fatalf("撞名应报错, got %v", err)
+	}
+	s, _ := c.Get("taken")
+	if s.Instructions == "evil" {
+		t.Error("撞名时既有技能被覆盖")
+	}
+
+	// 编辑不改名：覆盖自身
+	if err := c.WriteSkill("renamed", validSkillMD("renamed", "d", "b3")); err != nil {
+		t.Fatalf("同名覆盖失败: %v", err)
+	}
+	if s, _ := c.Get("renamed"); s.Instructions != "b3" {
+		t.Errorf("覆盖后正文应为 b3, got %q", s.Instructions)
+	}
+}
+
+// 改名入口只接受注册表中存在的 srcName，杜绝经由该参数删除任意目录。
+func TestWriteSkillRejectsUnregisteredSourceName(t *testing.T) {
+	root := t.TempDir()
+	skillsDir := filepath.Join(root, "skills")
+	c := NewSkillCatalog(skillsDir)
+	if err := c.WriteSkill("", validSkillMD("keep", "d", "b")); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(root, "victim")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "data.txt"), []byte("do not delete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未注册的 srcName（哪怕是相对路径逃逸）必须被拒绝
+	err := c.WriteSkill("../victim", validSkillMD("renamed", "d", "b2"))
+	if err == nil {
+		t.Fatal("未注册技能名应报错")
+	}
+	if _, err := os.Stat(filepath.Join(victim, "data.txt")); err != nil {
+		t.Fatalf("victim 目录不应被删除: %v", err)
+	}
+	if _, ok := c.Get("keep"); !ok {
+		t.Error("合法技能不应受影响")
+	}
+}
+
+// 扫描严格模式：name 与目录名不一致、frontmatter 不合规的目录跳过。
+func TestScanSkipsInvalidSkills(t *testing.T) {
+	dir := t.TempDir()
+	write := func(sub, content string) {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("good", validSkillMD("good", "d", "b"))
+	write("mismatch", validSkillMD("other-name", "d", "b"))                 // name ≠ 目录名 → 跳过
+	write("nofront", "只有正文")                                                // 无 frontmatter → 跳过
+	write("badname", validSkillMD("BadName", "d", "b"))                     // name 不合规 → 跳过
+	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o755); err != nil { // 无 SKILL.md → 跳过
+		t.Fatal(err)
+	}
+
+	c := NewSkillCatalog(dir)
+	if got := len(c.Entries()); got != 1 {
+		t.Fatalf("应只收录 1 个合规技能，实际 %d", got)
+	}
+	if _, ok := c.Get("good"); !ok {
+		t.Error("合规技能应可查")
+	}
+}
+
+// 删除后注册表与磁盘目录同步消失；删除不存在的技能返回错误。
+func TestDeleteSkill(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+	_ = c.WriteSkill("", validSkillMD("temp-skill", "d", "b"))
+	if err := c.DeleteSkill("temp-skill"); err != nil {
+		t.Fatalf("DeleteSkill 失败: %v", err)
+	}
+	if _, ok := c.Get("temp-skill"); ok {
+		t.Error("删除后 Get 仍能找到技能")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "temp-skill")); err == nil {
+		t.Error("删除后目录仍存在")
+	}
+	if err := c.DeleteSkill("不存在"); err == nil {
+		t.Error("删除不存在技能应返回错误")
+	}
+}
+
+// LoadSkill 返回 frontmatter 与指令正文；不存在与禁用都返回错误。
+func TestLoadSkill(t *testing.T) {
+	c := NewSkillCatalog(t.TempDir())
+	_ = c.WriteSkill("", validSkillMD("demo", "演示技能", "指令正文"))
+
+	fm, instructions, err := c.LoadSkill("demo")
+	if err != nil {
+		t.Fatalf("LoadSkill 失败: %v", err)
+	}
+	if fm.Name != "demo" || fm.Description != "演示技能" {
+		t.Errorf("frontmatter 不符: %+v", fm)
+	}
+	if instructions != "指令正文" {
+		t.Errorf("Instructions=%q", instructions)
+	}
+	if _, _, err := c.LoadSkill("ghost"); err == nil {
+		t.Error("加载不存在的技能应报错")
+	}
+
+	c.SetEnabledFn(func(name string) bool { return name != "demo" })
+	if _, _, err := c.LoadSkill("demo"); err == nil {
+		t.Error("加载禁用技能应报错")
+	}
+}
+
+// LoadResource 只放行 references/、assets/、scripts/ 三个子目录，防穿越。
+func TestLoadResource(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+	_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
+	// 直接在技能目录下放资源与一个「敏感」文件
+	skillDir := filepath.Join(dir, "demo")
+	_ = os.MkdirAll(filepath.Join(skillDir, "references"), 0o755)
+	_ = os.WriteFile(filepath.Join(skillDir, "references", "guide.md"), []byte("指南"), 0o644)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md.bak"), []byte("备份"), 0o644)
+
+	data, err := c.LoadResource("demo", "references/guide.md")
+	if err != nil || string(data) != "指南" {
+		t.Fatalf("读取合法资源失败: %v %q", err, data)
+	}
+	for _, p := range []string{"SKILL.md", "../demo/SKILL.md", "SKILL.md.bak", "references/../../demo/SKILL.md"} {
+		if _, err := c.LoadResource("demo", p); err == nil {
+			t.Errorf("路径 %q 应被拒绝", p)
+		}
+	}
+	if _, err := c.LoadResource("ghost", "references/guide.md"); err == nil {
+		t.Error("不存在技能应报错")
+	}
+}
+
+// ListResources 列出三个白名单目录下的全部文件（相对技能目录）。
+func TestListResources(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+	_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
+	skillDir := filepath.Join(dir, "demo")
+	for _, p := range []string{"references/a.md", "assets/tpl.txt", "scripts/run.sh"} {
+		full := filepath.Join(skillDir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := c.ListResources("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"assets/tpl.txt", "references/a.md", "scripts/run.sh"}
+	if len(res) != len(want) {
+		t.Fatalf("资源数=%d, want %d: %v", len(res), len(want), res)
+	}
+	for i := range want {
+		if res[i] != want[i] {
+			t.Errorf("res[%d]=%q, want %q", i, res[i], want[i])
+		}
+	}
+}
+
+// ListXML 输出 available_skills XML；禁用技能不出现；无技能返回空。
+func TestListXML(t *testing.T) {
+	c := NewSkillCatalog(t.TempDir())
+	if c.ListXML() != "" {
+		t.Error("无技能时应返回空串")
+	}
+	_ = c.WriteSkill("", validSkillMD("a", "描述<A>", "b"))
+	xml := c.ListXML()
+	if !strings.Contains(xml, "<available_skills>") || !strings.Contains(xml, "描述&lt;A&gt;") {
+		t.Errorf("XML 不符: %q", xml)
+	}
+	c.SetEnabledFn(func(string) bool { return false })
+	if c.ListXML() != "" {
+		t.Error("全部禁用时应返回空串")
+	}
+}
+
+// 并发读写注册表（-race 下验证 RWMutex 保护，不触发 map 并发读写 fatal）。
+func TestSkillCatalogConcurrentAccess(t *testing.T) {
+	c := NewSkillCatalog(t.TempDir())
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := c.WriteSkill("", validSkillMD(fmt.Sprintf("s%d", i), "d", "b")); err != nil {
+				t.Errorf("并发 WriteSkill 失败: %v", err)
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.ListXML()
+			_, _ = c.Get("s0")
+			_, _, _ = c.LoadSkill("s0")
+			_ = c.Entries()
+			_, _ = c.ListResources("s0")
+		}()
+	}
+	wg.Wait()
+	if got := len(c.Entries()); got != 4 {
+		t.Errorf("并发写后技能数=%d, want 4", got)
+	}
+}

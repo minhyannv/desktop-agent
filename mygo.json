@@ -1,0 +1,6 @@
+{
+  "name": "desktop-agent",
+  "identifier": "com.example.desktopagent",
+  "version": "0.1.0",
+  "out": "build"
+}

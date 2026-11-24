@@ -1,0 +1,152 @@
+package frontend
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/components/chat"
+
+	"desktop-agent/backend/agent"
+)
+
+// 子代理事件序列：progress 挂到触发它的 task 卡下，sub_end 收敛起始行。
+func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+		id: "turn-1", prompt: "并行处理", status: chat.Running,
+	}})
+	app.currentTurn = app.entries[0].turn
+
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: `{"description":"做个事"}`})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-1", Text: "做个事"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubTurn, Tool: "task", RunID: "sub-1", Detail: "第 1/30 轮", Text: "先看看"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "read_file a.go"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubToolEnd, Tool: "task", RunID: "sub-1", Text: "文件内容"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubEnd, Tool: "task", RunID: "sub-1", Status: "completed", Text: "已完成"})
+
+	tr := app.entries[0].turn
+	if len(tr.tools) != 1 || tr.tools[0].runID != "sub-1" {
+		t.Fatalf("task 卡未绑定 runID: tools=%+v", tr.tools)
+	}
+	subs := tr.tools[0].subs
+	if len(subs) != 3 {
+		t.Fatalf("子步骤数 = %d, want 3（start/turn/tool；end 收敛到 start 行）", len(subs))
+	}
+	if subs[0].status != chat.Completed || subs[0].output != "已完成" {
+		t.Errorf("子代理汇总行未收敛: %+v", subs[0])
+	}
+	if subs[2].status != chat.Completed || subs[2].output != "文件内容" {
+		t.Errorf("工具行未收敛: %+v", subs[2])
+	}
+}
+
+// 同回合两次 task：各自的 sub_* 事件不能串到另一张卡。
+func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+		id: "turn-1", prompt: "两件事", status: chat.Running,
+	}})
+	app.currentTurn = app.entries[0].turn
+
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: "A"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-A", Text: "任务A"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubEnd, Tool: "task", RunID: "sub-A", Status: "completed", Text: "A 完成"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolEnd, Tool: "task", Text: "A"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: "B"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-B", Text: "任务B"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubTurn, Tool: "task", RunID: "sub-B", Detail: "第 2/30 轮", Text: "B 进度"})
+
+	tr := app.entries[0].turn
+	if len(tr.tools) != 2 {
+		t.Fatalf("工具卡 = %d, want 2", len(tr.tools))
+	}
+	if tr.tools[0].runID != "sub-A" || tr.tools[1].runID != "sub-B" {
+		t.Fatalf("runID 串号: A=%q B=%q", tr.tools[0].runID, tr.tools[1].runID)
+	}
+	if len(tr.tools[0].subs) != 1 || tr.tools[0].subs[0].output != "A 完成" {
+		t.Errorf("A 子步骤被污染: %+v", tr.tools[0].subs)
+	}
+	if len(tr.tools[1].subs) != 2 {
+		t.Errorf("B 子步骤 = %d, want 2: %+v", len(tr.tools[1].subs), tr.tools[1].subs)
+	}
+}
+
+// 回合中断时子步骤不得永久停在 Running。
+func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+		id: "turn-1", prompt: "长任务", status: chat.Running,
+	}})
+	app.currentTurn = app.entries[0].turn
+
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: "长任务"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-1", Text: "长任务"})
+	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "bash sleep"})
+
+	app.finishTurn()
+	subs := app.entries[0].turn.tools[0].subs
+	for i, ss := range subs {
+		if ss.status == chat.Running {
+			t.Errorf("子步骤 %d 仍在 Running: %+v", i, ss)
+		}
+	}
+}
+
+// 渲染冒烟：含子步骤的 task 卡能渲染，不 panic。
+func TestSubagentProgressRenders(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+		id: "turn-1", prompt: "任务", status: chat.Completed, final: "完成",
+	}})
+	tr := app.entries[0].turn
+	tr.tools = []toolCall{{
+		id: "tool-1", action: "task", detail: "做事", status: chat.Completed,
+		runID: "sub-1", output: "摘要",
+		subs: []subStep{
+			{id: "sub-1-start", action: "子代理", detail: "做事", status: chat.Completed, output: "已完成"},
+			{id: "sub-1-tool-0", action: "工具", detail: "read_file a.go", status: chat.Completed, output: "ok"},
+		},
+	}}
+	tt := ui.NewTester(app.view, 800, 600)
+	tt.Frame() // 冒烟：含子步骤的回合渲染不 panic
+}
+
+// 回归：完成后「子代理进度」必须能点开。
+// chat.Step 的 Group 为 nil 时，完成态默认折叠且 set() 对 nil 接收者是空操作，
+// 导致这一行永远点不开——必须由 turnRecord.subGroup 提供非 nil Group。
+func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+		id: "turn-1", prompt: "任务", status: chat.Completed, final: "完成",
+	}})
+	tr := app.entries[0].turn
+	tr.tools = []toolCall{{
+		id: "tool-1", action: "task", detail: "做事", status: chat.Completed,
+		runID: "sub-1", output: "摘要",
+		subs: []subStep{
+			{id: "sub-1-start", action: "子代理", detail: "做事", status: chat.Completed, output: "已完成"},
+			{id: "sub-1-tool-0", action: "工具", detail: "read_file a.go", status: chat.Completed, output: "ok"},
+		},
+	}}
+
+	tt := ui.NewTester(app.view, 800, 600)
+	tt.Frame()
+	// 完成态步骤区整体折叠，先点顶部摘要展开
+	if err := tt.Click("执行了 1 个工具"); err != nil {
+		t.Fatalf("展开步骤区失败: %v", err)
+	}
+	if !tt.HasText("子代理进度") {
+		t.Fatal("展开步骤区后看不到子代理进度标题")
+	}
+	if tt.HasText("read_file a.go") {
+		t.Fatal("子步骤应在子代理进度折叠时隐藏")
+	}
+	// 关键回归点：nil Group 时这一步点击无效，子步骤永远出不来
+	if err := tt.Click("子代理进度"); err != nil {
+		t.Fatalf("点击子代理进度失败: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("read_file a.go") {
+		t.Fatal("点击子代理进度后子步骤未展开（Group 为 nil 或指向错误状态）")
+	}
+}

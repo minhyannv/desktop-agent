@@ -1,0 +1,215 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"desktop-agent/backend/mailer"
+)
+
+// testConfig 构造一份内存里的合法配置（两个模型、m1 选中；
+// 每个模型自带必填的连接参数）。
+func testConfig(t *testing.T) *Config {
+	t.Helper()
+	return &Config{
+		path: filepath.Join(t.TempDir(), "config.json"),
+		models: []ModelConfig{
+			{Name: "m1", BaseURL: "https://m1/v1", APIKey: "sk-1"},
+			{Name: "m2", BaseURL: "https://m2/v1", APIKey: "sk-2"},
+		},
+		active:         "m1",
+		mcpServers:     map[string]*MCPServerConfig{},
+		disabledTools:  map[string]bool{},
+		disabledSkills: map[string]bool{},
+	}
+}
+
+// 写盘失败必须由 setter 返回 error（内存值仍会更新，但不能谎报已保存）。
+// 把配置文件路径指向一个已存在的目录，让原子 rename 必定失败。
+func TestSetActiveModelReturnsPersistError(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config-is-a-dir")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := testConfig(t)
+	c.path = target
+	if err := c.SetActiveModel("m2"); err == nil {
+		t.Fatal("写盘失败应返回 error")
+	}
+	if got := c.LLMInfo().Model; got != "m2" {
+		t.Errorf("内存值仍应热切换，Model = %q", got)
+	}
+}
+
+// 切换到不存在的模型必须被拒绝，且不能改动当前选中项或写盘。
+func TestSetActiveModelRejectsUnknown(t *testing.T) {
+	c := testConfig(t)
+	if err := c.SetActiveModel("nope"); err == nil {
+		t.Fatal("未知模型应返回错误")
+	}
+	if got := c.LLMInfo().Model; got != "m1" {
+		t.Errorf("非法切换不应改动选中项，Model = %q", got)
+	}
+	if _, err := os.Stat(c.path); !os.IsNotExist(err) {
+		t.Error("校验失败不应产生写盘")
+	}
+}
+
+// 整体替换列表时的非法输入都必须返回错误且不破坏现有配置：
+// BaseURL / APIKey 必填（没有全局默认可继承）。
+func TestSetModelsValidation(t *testing.T) {
+	c := testConfig(t)
+	cases := []struct {
+		name   string
+		models []ModelConfig
+		active string
+	}{
+		{"空列表", nil, ""},
+		{"空名称", []ModelConfig{{Name: "  "}}, ""},
+		{"重名", []ModelConfig{{Name: "x", BaseURL: "u", APIKey: "k"}, {Name: "x", BaseURL: "u", APIKey: "k"}}, "x"},
+		{"选中项不在列表", []ModelConfig{{Name: "x", BaseURL: "u", APIKey: "k"}}, "m1"},
+		{"缺 API 地址", []ModelConfig{{Name: "x", APIKey: "k"}}, "x"},
+		{"缺 API Key", []ModelConfig{{Name: "x", BaseURL: "u"}}, "x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := c.SetModels(tc.models, tc.active); err == nil {
+				t.Fatal("非法列表应返回错误")
+			}
+			info := c.LLMInfo()
+			if info.Model != "m1" || len(info.Models) != 2 {
+				t.Errorf("校验失败不应改动内存配置：%+v", info)
+			}
+		})
+	}
+}
+
+// LLMInfo 返回当前选中模型自己的连接参数；切换即换连接，无继承。
+func TestLLMInfoResolvesActiveModel(t *testing.T) {
+	c := testConfig(t)
+	info := c.LLMInfo()
+	if info.Model != "m1" || info.BaseURL != "https://m1/v1" || info.APIKey != "sk-1" {
+		t.Errorf("快照应取当前模型自己的连接参数：%+v", info)
+	}
+	if err := c.SetActiveModel("m2"); err != nil {
+		t.Fatal(err)
+	}
+	info = c.LLMInfo()
+	if info.Model != "m2" || info.BaseURL != "https://m2/v1" || info.APIKey != "sk-2" {
+		t.Errorf("切换后应取新模型的连接参数：%+v", info)
+	}
+}
+
+// SetModels 落盘持久化：「所见即所得」，保存后重载应完全一致。
+func TestSetModelsPersists(t *testing.T) {
+	c := testConfig(t)
+	if err := c.SetModels([]ModelConfig{
+		{Name: "a", BaseURL: "https://a/v1", APIKey: "sk-a"},
+		{Name: "b", BaseURL: "https://b/v1", APIKey: "sk-b"},
+	}, "b"); err != nil {
+		t.Fatalf("写盘应成功: %v", err)
+	}
+	data, err := os.ReadFile(c.path)
+	if err != nil {
+		t.Fatalf("配置文件应存在: %v", err)
+	}
+	if !strings.Contains(string(data), "https://a/v1") || !strings.Contains(string(data), "sk-a") {
+		t.Errorf("落盘内容不含新配置: %s", data)
+	}
+	got := loadConfigFrom(c.path).LLMInfo()
+	if got.Model != "b" || got.BaseURL != "https://b/v1" || got.APIKey != "sk-b" || len(got.Models) != 2 {
+		t.Errorf("重载后配置丢失: %+v", got)
+	}
+}
+
+// SMTP 配置写盘 + 重载保留：端口非法回退 465，字段 strip，敏感字段落盘可见。
+func TestSetSMTPPersists(t *testing.T) {
+	c := testConfig(t)
+	cfg := mailer.Config{
+		Enabled: true, Host: " smtp.qq.com ", Port: 0,
+		User: " me@example.com ", Password: " secret ", From: " bot@example.com ",
+	}
+	if err := c.SetSMTP(cfg); err != nil {
+		t.Fatalf("SetSMTP 写盘应成功: %v", err)
+	}
+	data, _ := os.ReadFile(c.path)
+	if !strings.Contains(string(data), `"smtp"`) || !strings.Contains(string(data), "smtp.qq.com") {
+		t.Errorf("落盘内容不含 smtp 段: %s", data)
+	}
+	got := c.SMTPInfo()
+	if got.Host != "smtp.qq.com" || got.User != "me@example.com" || got.Password != "secret" ||
+		got.From != "bot@example.com" {
+		t.Errorf("内存值未 strip: %+v", got)
+	}
+	if got.Port != 465 {
+		t.Errorf("非法端口应回退 465，= %d", got.Port)
+	}
+	// 重新从磁盘加载应保留 SMTP 段
+	reloaded := loadConfigFrom(c.path)
+	if r := reloaded.SMTPInfo(); r.Host != "smtp.qq.com" || r.Port != 465 || !r.Enabled {
+		t.Errorf("重载后 SMTP 丢失: %+v", r)
+	}
+}
+
+// 损坏文件保留 .corrupt 现场，当前进程用默认模型列表继续。
+func TestLoadConfigCorruptFallsBackToDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info := loadConfigFrom(path).LLMInfo()
+	if info.Model != "gpt-4o" || len(info.Models) != 1 {
+		t.Errorf("损坏文件应回退默认模型：%+v", info)
+	}
+	if _, err := os.Stat(path + ".corrupt"); err != nil {
+		t.Errorf("应保留损坏现场: %v", err)
+	}
+}
+
+// SetMCPServer 的校验失败必须返回错误，而不是静默 return（UI 才能给反馈）。
+func TestSetMCPServerValidation(t *testing.T) {
+	c := testConfig(t)
+	if err := c.SetMCPServer("", MCPServerConfig{Command: "npx"}); err == nil {
+		t.Error("空名称应返回错误")
+	}
+	if err := c.SetMCPServer("x", MCPServerConfig{Transport: TransportStdio}); err == nil {
+		t.Error("stdio 缺 command 应返回错误")
+	}
+	if err := c.SetMCPServer("x", MCPServerConfig{Transport: TransportHTTP}); err == nil {
+		t.Error("http 缺 url 应返回错误")
+	}
+	if err := c.SetMCPServer("x", MCPServerConfig{Transport: TransportStdio, Command: "npx"}); err != nil {
+		t.Errorf("合法配置应成功: %v", err)
+	}
+}
+
+// 永久允许清单必须随配置加载，并在后续保存后仍然保留。
+func TestAlwaysAllowPersistsAcrossLoadAndSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{
+  "model": {
+    "active": "m1",
+    "models": [{"name":"m1","baseUrl":"https://m1/v1","apiKey":"sk-1"}]
+  },
+  "alwaysAllow": ["bash:rm", "bash:git clean"]
+}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := loadConfigFrom(path)
+	if !c.IsAlwaysAllowed("bash:rm") || !c.IsAlwaysAllowed("bash:git clean") {
+		t.Fatalf("加载后永久允许丢失: rm=%v clean=%v",
+			c.IsAlwaysAllowed("bash:rm"), c.IsAlwaysAllowed("bash:git clean"))
+	}
+	// 任意一次保存都不应把 alwaysAllow 清空
+	if err := c.SetActiveModel("m1"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := loadConfigFrom(path)
+	if !reloaded.IsAlwaysAllowed("bash:rm") || !reloaded.IsAlwaysAllowed("bash:git clean") {
+		t.Errorf("保存后重载永久允许丢失")
+	}
+}

@@ -1,0 +1,9 @@
+.idea
+.workbuddy
+.DS_Store
+
+# 构建产物
+desktop-agent.exe
+*.exe
+
+COMMIT_MSG*
