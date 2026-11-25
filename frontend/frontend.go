@@ -9,8 +9,8 @@
 //   - Backend 接口是前端对后端的全部依赖（端口）；
 //   - backend.System + TurnEngine 是该接口的唯一适配器；
 //   - 请求-响应用 Backend 方法；过程性数据统一走 SetOnEvent 的
-//     agent.AgentEvent 单一事件通道（turn/tool/text/error/cancel/wake/
-//     bg/cron/compact 全阶段可见）；
+//     agent.AgentEvent 单一事件通道（turn/tool/text/cron/compact/memory/sub
+//     全阶段可见）；
 //   - 事件一经 win.Update 回到 UI 主线程；状态只在主线程读写，无并发改状态。
 //
 // 包内文件：

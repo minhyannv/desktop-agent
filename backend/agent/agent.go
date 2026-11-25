@@ -82,7 +82,7 @@ type Agent struct {
 	messages        []openai.ChatCompletionMessageParamUnion // 对话历史（不含 system 消息；mu 保护）
 	sessionTurns    []session.TurnSummary                    // 已持久化的回合摘要（时间正序；mu 保护）
 	sessions        *session.Store                           // 会话存储（快照/索引 IO + 跨 Agent 互斥）
-	roundsSinceTodo atomic.Int32                             // 距上次 todo 更新的轮数（nag 计数器；后台 todo_write 在后台 goroutine 清零，用原子操作防竞争）
+	roundsSinceTodo atomic.Int32                             // 距上次 todo 更新的轮数（nag 计数器；并发防御用原子操作）
 	transcriptDir   string                                   // transcript 保存目录
 	toolResultsDir  string                                   // 大工具结果持久化目录
 	sessionID       string                                   // 当前会话 ID（仅回合/会话切换路径写）
@@ -108,7 +108,7 @@ type Agent struct {
 // auxCtx 返回辅助 LLM 调用（子代理/压缩摘要）应使用的 ctx：
 // 回合内为回合 ctx（响应 Stop），回合外回退 Background。
 // 当前读者（compact/subagent）均在回合 goroutine 内同步执行，与写侧天然
-// 串行；加锁是防御性设计——读者一旦移出回合 goroutine（如后台压缩）即免于竞争。
+// 串行；加锁是防御性设计——读者一旦移出回合 goroutine 也免于竞争。
 func (a *Agent) auxCtx() context.Context {
 	a.turnCtxMu.RLock()
 	ctx := a.turnCtx
@@ -154,7 +154,7 @@ func NewAgent(p Params) *Agent {
 		todos:           p.Todos,
 		sessions:        p.Sessions,
 		transcriptDir:   fmt.Sprintf("%s/.transcripts", p.DataDir),
-		toolResultsDir:  fmt.Sprintf("%s/.task_outputs/tool-results", p.DataDir),
+		toolResultsDir:  fmt.Sprintf("%s/.tool-results", p.DataDir),
 		recoveryState:   &recovery.State{},
 		mcpManager:      p.MCP,
 		cfg:             p.Cfg,
@@ -246,11 +246,11 @@ func (a *Agent) Messages() []openai.ChatCompletionMessageParamUnion {
 // 都通过这一条通道流向 UI（对话流内就地展示：回合卡片 / 系统提示行）。
 type AgentEvent struct {
 	Kind   AgentEventKind // 事件类型
-	Tool   string         // 相关工具/对象名（工具事件为工具名；bg/cron 事件为名称或任务 ID）
+	Tool   string         // 相关工具/对象名（工具事件为工具名；cron 事件为任务 ID）
 	Text   string         // 人类可读描述（输入内容/结果预览/错误信息等；cron_end 为最终回复或错误原因）
 	Detail string         // 补充细节（参数预览/统计信息等，可为空；cron_end 为运行时长）
 	Status string         // 状态标记：tool_end 的 completed | denied | error | cancelled；
-	//                cron_end/cron_notice 的 completed | failed | timeout | cancelled | skipped；
+	//                cron_end 的 completed | failed | timeout | cancelled | skipped；
 	//                其余事件为空
 	StreamID string // 流式输出标识：一次 LLM 输出尝试一个 ID（重试必换），前端据此丢弃失败轮的半截文本
 	// RunID 是子代理运行标识：spawnSubagent 每次启动分配一个，sub_* 事件携带，
@@ -266,9 +266,9 @@ var streamSeq atomic.Uint64
 type AgentEventKind string
 
 const (
-	EventTurnStart    AgentEventKind = "turn_start"     // 回合开始（用户输入或唤醒注入）
+	EventTurnStart    AgentEventKind = "turn_start"     // 回合开始（用户输入）
 	EventToolStart    AgentEventKind = "tool_start"     // 工具调用开始
-	EventToolEnd      AgentEventKind = "tool_end"       // 工具调用结束（含后台转派）
+	EventToolEnd      AgentEventKind = "tool_end"       // 工具调用结束
 	EventError        AgentEventKind = "error"          // LLM/回合错误
 	EventTurnEnd      AgentEventKind = "turn_end"       // 回合结束（含错误终止）
 	EventCronFire     AgentEventKind = "cron_fire"      // 定时任务触发（独立会话执行开始；Tool=任务 ID，Text=prompt 预览）
@@ -313,7 +313,7 @@ func (a *Agent) Emit(ev AgentEvent) {
 const maxTodoFinishNags = 3
 
 // turnState 是单回合内 Run 与其拆分方法共享的可变状态。
-// 除 roundsSinceTodo（后台 todo_write 在后台 goroutine 清零）外，
+// 除 roundsSinceTodo（原子操作，并发防御）外，
 // 全部字段仅回合 goroutine 读写，无需加锁。
 type turnState struct {
 	status          string // 回合结束状态（done/error/cancelled/max_tokens）
@@ -684,9 +684,10 @@ func (a *Agent) failTurn(st *turnState, errText string) {
 }
 
 // dispatchToolCalls 执行一轮 assistant 响应中的全部工具调用，收集配对的
-// tool result 消息。逐个分发四条路径：compact 特殊处理（只压缩在飞
+// tool result 消息。逐个分发：compact 特殊处理（只压缩在飞
 // assistant(tool_calls) 之前的前缀并回接在飞消息，见 compactPrefix）、
-// 后台转派（慢操作异步执行）、前台执行（todo_write / builtin / MCP）。
+// 参数解析失败回填、PreToolUse 钩子拒绝、工具同步执行（todo_write /
+// builtin / MCP，见 runForegroundTool）。
 // interrupted=true 表示用户在工具间隙中断：已收集的部分结果有意不入史，
 // 调用方立即终止回合，悬挂 tool_use 由收尾 trimDanglingToolUse 清理。
 func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,

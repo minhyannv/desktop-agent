@@ -52,7 +52,7 @@ type TurnSummary struct {
 	Result  string       `json:"result,omitempty"`  // 回合结束状态：done / error / cancelled / max_tokens
 	Error   string       `json:"error,omitempty"`   // 错误信息（成功为空）
 	Steps   []TurnStep   `json:"steps,omitempty"`   // 工具调用步骤（按发生顺序）
-	Notices []string     `json:"notices,omitempty"` // 回合内产生的系统提示行（压缩/唤醒/后台注入说明）
+	Notices []string     `json:"notices,omitempty"` // 回合内产生的系统提示行（如压缩说明）
 	Todos   []tools.Todo `json:"todos"`             // 回合结束时的计划快照（nil = 旧数据未记录）
 }
 

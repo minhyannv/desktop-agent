@@ -51,7 +51,8 @@ func (a *chatApp) liveTurn() *turnRecord {
 func (a *chatApp) runningNow() bool { return a.currentTurn != nil }
 
 // appendTurn 追加一个回合并设为当前活跃回合。
-// send() 与唤醒回合补建共用，避免两处各自维护 ID 分配与引用。
+// 三处共用：send() 预建（用户输入）、EventTurnStart 无前置卡片时补建、
+// restoreHistory 恢复历史，避免各自维护 ID 分配与引用。
 func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 	a.nextTurn++
 	tr := &turnRecord{

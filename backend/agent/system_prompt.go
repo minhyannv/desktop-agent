@@ -45,8 +45,8 @@ const memorySection = "Relevant memories are injected below. Respect user prefer
 
 // assembleSystemPrompt 按 context 里提供的真实状态，选择并拼接提示词片段。
 //
-// 无缓存设计：调用点为每回合起点与 connect_mcp 重算（每回合至多 2 次），
-// 组装成本仅 map 序列化 + 字符串拼接（微秒级），缓存收益为零；曾经的包级
+// 无缓存设计：调用点为每回合起点，组装成本仅 map 序列化 + 字符串拼接
+// （微秒级），缓存收益为零；曾经的包级
 // 缓存（lastContextKey/lastPrompt）在主 Agent 与并发 cron Agent 之间存在
 // 数据竞争，且写入非原子会让 A 拿到 B 的 prompt，故直接移除。
 func assembleSystemPrompt(ctx map[string]any) string {

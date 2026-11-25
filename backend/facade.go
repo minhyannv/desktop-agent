@@ -239,7 +239,7 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 	return err
 }
 
-// SetSMTP 更新 SMTP 邮件通知配置并落盘。CronRunner 每次发信实时读配置，无需额外热切换。
+// SetSMTP 更新 SMTP 邮件通知配置并落盘。Runner 每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg config.SMTPConfig) error {
 	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
 	return s.Cfg.SetSMTP(cfg)

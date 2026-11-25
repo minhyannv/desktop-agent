@@ -31,7 +31,7 @@ type CronJob struct {
 	Recurring bool   `json:"recurring"` // 一次性 vs 周期性：false = 触发一次后停止调度（定义保留供查看）
 	//（cron 表达式不含年份，「明天 9 点提醒我」类一次性需求若持续调度会在次年同日再次触发）
 
-	// —— 运行状态（由 CronRunner 维护；随任务定义一起持久化）——
+	// —— 运行状态（由 Runner 维护；随任务定义一起持久化）——
 	LastRun     time.Time `json:"lastRun,omitempty"`     // 最近一次触发时间；一次性任务非零 = 已触发，不再调度
 	RunCount    int       `json:"runCount"`              // 累计执行次数
 	ConsecFail  int       `json:"consecFail"`            // 连续失败计数（达到阈值自动熔断）
@@ -79,7 +79,7 @@ type CronScheduler struct {
 	scheds   map[string]cronlib.Schedule // robfig 解析缓存（NextRun 计算共用）
 	idSeq    uint64                      // 任务 ID 递增序号（lock 内读写，消除随机碰撞）
 	jobsPath string                      // 任务定义持久化文件路径（全部任务一律持久化）
-	onFire   func(CronJob)               // 到点回调（由 CronRunner 接管；nil 时任务仅记录日志）
+	onFire   func(CronJob)               // 到点回调（由 Runner 接管；nil 时任务仅记录日志）
 	onCancel func(jobID string)          // 任务删除回调（Cancel 删除后在锁外调用；执行器用它终止该任务的运行）
 
 	lock sync.Mutex // 保护 jobs、gjobs、scheds、idSeq、onFire 与 onCancel
@@ -396,7 +396,7 @@ func (cs *CronScheduler) Start() {
 }
 
 // Stop 停止调度器（优雅退出；幂等，重复调用安全）。
-// 已在执行中的任务由 CronRunner 的 ctx 生命周期管理，此处只停调度。
+// 已在执行中的任务由 Runner 的 ctx 生命周期管理，此处只停调度。
 func (cs *CronScheduler) Stop() {
 	if err := cs.sched.Shutdown(); err != nil {
 		slog.Warn("cron: scheduler shutdown", "error", err)

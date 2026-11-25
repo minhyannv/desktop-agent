@@ -17,7 +17,7 @@ import (
 	"desktop-agent/backend/config"
 )
 
-// Sender 是发信接口：CronRunner 依赖此接口而非具体实现，便于测试注入桩。
+// Sender 是发信接口：cron Runner 依赖此接口而非具体实现，便于测试注入桩。
 type Sender interface {
 	Send(to, subject, body string) error
 }
