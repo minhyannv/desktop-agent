@@ -11,7 +11,7 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 
 	"desktop-agent/backend"
-	"desktop-agent/backend/mailer"
+	"desktop-agent/backend/config"
 )
 
 // maskKey 将 API Key 脱敏为 "前4位 •••• 后4位"。
@@ -328,7 +328,7 @@ func (a *chatApp) saveConfig() {
 // smtpDraftConfig 把设置页草稿转成后端配置：端口空 = 465（隐式 TLS 默认）。
 // 非法端口（非数字 / 越界）就地报错，不再静默回退 465 ——
 // 把 587 敲成 5877 这类笔误应当被指出，而不是悄悄发往错误端口。
-func (a *chatApp) smtpDraftConfig() (mailer.Config, error) {
+func (a *chatApp) smtpDraftConfig() (config.SMTPConfig, error) {
 	cfg := a.settings.smtpDraft
 	s := strings.TrimSpace(a.settings.smtpPortDraft)
 	if s == "" {
@@ -337,7 +337,7 @@ func (a *chatApp) smtpDraftConfig() (mailer.Config, error) {
 	}
 	port, err := strconv.Atoi(s)
 	if err != nil || port < 1 || port > 65535 {
-		return mailer.Config{}, fmt.Errorf("端口必须是 1-65535 的数字，当前为 %q", a.settings.smtpPortDraft)
+		return config.SMTPConfig{}, fmt.Errorf("端口必须是 1-65535 的数字，当前为 %q", a.settings.smtpPortDraft)
 	}
 	cfg.Port = port
 	return cfg, nil
@@ -361,7 +361,7 @@ func (a *chatApp) saveSMTP() {
 		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false
 		return
 	}
-	// Config 全部字段可比较：整结构比对，mailer.Config 新增字段不会漏比较
+	// Config 全部字段可比较：整结构比对，config.SMTPConfig 新增字段不会漏比较
 	if after := a.backend.Config().SMTP; after != cfg {
 		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存未生效：请检查配置文件是否可写", false
 		return

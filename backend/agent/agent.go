@@ -1,22 +1,38 @@
-package agent
-
+// Package agent 实现桌面端 AI 编程代理的核心循环。
+//
+// 包内文件（读代码顺序）：
+//   - agent.go         本文件：Agent 结构与核心循环、工具分派、事件发射、
+//                      记忆提取门控（AgentEvent 单通道协议的发射侧）
+//   - system_prompt.go 系统提示组装（技能/工具/MCP/工作区上下文）
+//   - context_usage.go 上下文占用快照（token 估算，设置页展示）
+//   - subagent.go      子代理 spawn：RunID 隔离、事件桥接（task 工具的后端）
+//   - session.go       会话持久化：.sessions/<id>/session.json 唯一权威快照
+//
+// 相邻领域（各自独立包，语言统一）：
+//   - backend/compact   压缩流水线 L1-L4（纯函数）
+//   - backend/recovery  LLM 错误恢复：请求重试与降级链
+//   - backend/cron      定时任务领域：调度域 + 执行域（Runner 端口注入）
+//
 // Agent 核心循环
-// 字段：cronScheduler（cron 调度）、mcpManager（MCP）。
+// 字段：mcpManager（MCP）。
 // 工具在回合内同步执行，一切围绕单回合完成任务目标。
 //
 // 并发模型：
 //   - mu 保护 messages/sessionTurns：回合 goroutine 写、UI 线程读（LastAssistantText 等）
 //   - cfgMu 保护模型/客户端/sysCtx 等配置态（ApplyConfig 热切换 vs 回合内读取）
-//   - recovery 自带互斥锁，跨 goroutine 读写安全
+//   - recoveryState 自带互斥锁，跨 goroutine 读写安全
 //   - turnActive 标记回合进行中：会话切换在回合进行中拒绝，避免历史串会话
+package agent
 
 import (
 	"context"
+	"desktop-agent/backend/compact"
 	"desktop-agent/backend/config"
-	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/recovery"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
@@ -34,16 +50,16 @@ import (
 // Params 是创建 Agent 的全部依赖（组装根 backend.Setup 构造）。
 // 显式列出依赖而不是无限增长的参数列表，接线关系一目了然。
 type Params struct {
-	Cfg     *config.Config            // 配置中心（模型热切换、工具/技能开关来源）
-	Tools   *tools.ToolRegistry       // 主代理工具注册表
-	Hooks   *hooks.HookSystem         // Hook 系统（权限、日志等）
-	Catalog *skill.SkillCatalog       // 技能目录
-	Memory  *memory.MemorySystem      // 记忆系统
-	WorkDir string                    // 当前工作区（文件工具根）
-	DataDir string                    // 用户级数据根（transcripts/sessions 等）
-	Cron    *cron.CronScheduler       // cron 调度器
-	MCP     *mcp.MCPManager           // MCP 管理器
-	Todos   *tools.TodoStore          // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
+	Cfg      *config.Config       // 配置中心（模型热切换、工具/技能开关来源）
+	Tools    *tools.ToolRegistry  // 主代理工具注册表
+	Hooks    *hooks.HookSystem    // Hook 系统（权限、日志等）
+	Catalog  *skill.SkillCatalog  // 技能目录
+	Memory   *memory.MemorySystem // 记忆系统
+	WorkDir  string               // 当前工作区（文件工具根）
+	DataDir  string               // 用户级数据根（transcripts/sessions 等）
+	MCP      *mcp.MCPManager      // MCP 管理器
+	Todos    *tools.TodoStore     // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
+	Sessions *session.Store       // 会话存储（跨 Agent 共享：index.json 互斥）
 
 	// 固定会话绑定（cron 等场景）：非空时代理启动即切换/创建该 ID 的会话，
 	// 而不是恢复最近会话；SessionTitle 为会话索引中的标题（空则用 ID）。
@@ -64,15 +80,15 @@ type Agent struct {
 	catalog         *skill.SkillCatalog                      // 技能目录
 	memory          *memory.MemorySystem                     // 记忆系统
 	messages        []openai.ChatCompletionMessageParamUnion // 对话历史（不含 system 消息；mu 保护）
-	sessionTurns    []TurnSummary                            // 已持久化的回合摘要（时间正序；mu 保护）
+	sessionTurns    []session.TurnSummary                    // 已持久化的回合摘要（时间正序；mu 保护）
+	sessions        *session.Store                           // 会话存储（快照/索引 IO + 跨 Agent 互斥）
 	roundsSinceTodo atomic.Int32                             // 距上次 todo 更新的轮数（nag 计数器；后台 todo_write 在后台 goroutine 清零，用原子操作防竞争）
 	transcriptDir   string                                   // transcript 保存目录
 	toolResultsDir  string                                   // 大工具结果持久化目录
-	sessionsDir     string                                   // 会话根目录（.sessions/，多会话持久化）
 	sessionID       string                                   // 当前会话 ID（仅回合/会话切换路径写）
+	turnSteps       []session.TurnStep                       // 当前回合的工具步骤（仅回合 goroutine 读写；saveSession 落档）
 	sysCtx          map[string]any                           // 系统提示上下文（cfgMu 保护）
-	recovery        *RecoveryState                           // 错误恢复状态（自带互斥锁）
-	cronScheduler   *cron.CronScheduler                      // cron 调度器
+	recoveryState   *recovery.State                          // 错误恢复状态（自带互斥锁）
 	mcpManager      *mcp.MCPManager                          // MCP 管理器
 	cfg             *config.Config                           // 配置中心
 	onEvent         func(AgentEvent)                         // 事件回调（UI 实时展示用；nil 不通知）
@@ -86,7 +102,6 @@ type Agent struct {
 	turnCtxMu       sync.RWMutex                             // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
 	turnCtx         context.Context                          // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop（Run 开始时设置、结束时复位 nil）
 	todos           *tools.TodoStore                         // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
-	turnSteps       []TurnStep                               // 当前回合的工具步骤（仅回合 goroutine 读写；saveSession 落档）
 	turnNotices     []string                                 // 当前回合产生的系统提示行（仅回合 goroutine 读写）
 }
 
@@ -137,17 +152,19 @@ func NewAgent(p Params) *Agent {
 		catalog:         p.Catalog,
 		memory:          p.Memory,
 		todos:           p.Todos,
+		sessions:        p.Sessions,
 		transcriptDir:   fmt.Sprintf("%s/.transcripts", p.DataDir),
 		toolResultsDir:  fmt.Sprintf("%s/.task_outputs/tool-results", p.DataDir),
-		sessionsDir:     fmt.Sprintf("%s/.sessions", p.DataDir),
-		recovery:        &RecoveryState{},
-		cronScheduler:   p.Cron,
+		recoveryState:   &recovery.State{},
 		mcpManager:      p.MCP,
 		cfg:             p.Cfg,
 		memExtractTurns: 1, // 首个回合结束即提取一次记忆
 	}
 	if a.todos == nil {
 		a.todos = tools.NewTodoStore() // cron 子代理等未显式注入时独立持有
+	}
+	if a.sessions == nil {
+		a.sessions = session.NewStore(fmt.Sprintf("%s/.sessions", p.DataDir))
 	}
 
 	// 构建子代理工具注册表
@@ -205,17 +222,17 @@ func (a *Agent) msgsSnapshot() []openai.ChatCompletionMessageParamUnion {
 }
 
 // turnsAppend 追加一条回合摘要（mu 写锁内）。
-func (a *Agent) turnsAppend(t TurnSummary) {
+func (a *Agent) turnsAppend(t session.TurnSummary) {
 	a.mu.Lock()
 	a.sessionTurns = append(a.sessionTurns, t)
 	a.mu.Unlock()
 }
 
 // turnsSnapshot 返回回合摘要副本（mu 读锁内）。
-func (a *Agent) turnsSnapshot() []TurnSummary {
+func (a *Agent) turnsSnapshot() []session.TurnSummary {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	out := make([]TurnSummary, len(a.sessionTurns))
+	out := make([]session.TurnSummary, len(a.sessionTurns))
 	copy(out, a.sessionTurns)
 	return out
 }
@@ -349,7 +366,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 		a.turnModel, a.turnClient = "", empty
 	}()
 	// 复位回合级恢复标志：升级/续写/应急裁剪均为回合内手段，不跨回合泄漏。
-	a.recovery.ResetTurnScopes()
+ 	a.recoveryState.ResetTurnScopes()
 	a.setTurnCtx(ctx)
 	defer a.resetTurnCtx()
 
@@ -438,19 +455,12 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 
 		a.roundsSinceTodo.Add(1)
 
-		results, connectMCPCalled, interrupted := a.dispatchToolCalls(ctx, st, msg, mcpHandlers)
+		results, interrupted := a.dispatchToolCalls(ctx, st, msg, mcpHandlers)
 		if interrupted {
 			return
 		}
 
 		a.msgsAppend(results...)
-
-		// connect_mcp 后重新组装工具池 + 更新 system prompt
-		if connectMCPCalled {
-			toolDefs, mcpHandlers = a.assembleToolPool()
-			a.setSysCtx()
-			system = a.systemPrompt()
-		}
 	}
 }
 
@@ -459,7 +469,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 // 崩溃，用户输入都可恢复；崩溃窗口从「整个回合」收敛到 append 与本次
 // 落盘之间的毫秒级。
 func (a *Agent) persistTurnInput() {
-	if err := a.persistSession(a.msgsSnapshot(), a.turnsSnapshot(), a.historyDir(a.currentSessionID())); err != nil {
+	if err := a.sessions.Save(a.currentSessionID(), a.msgsSnapshot(), a.turnsSnapshot()); err != nil {
 		slog.Warn("session: persist failed", "err", err)
 	}
 }
@@ -523,7 +533,7 @@ func (a *Agent) endTool(st *turnState, status, text string) {
 	name, detail := st.pendingTool, st.pendingDetail
 	st.pendingTool, st.pendingDetail = "", ""
 	a.Emit(AgentEvent{Kind: EventToolEnd, Tool: name, Status: status, Text: text})
-	a.turnSteps = append(a.turnSteps, TurnStep{
+	a.turnSteps = append(a.turnSteps, session.TurnStep{
 		Action: name, Detail: detail, Output: text, Status: status,
 	})
 }
@@ -546,13 +556,14 @@ func (a *Agent) cancelled(st *turnState, ctx context.Context) bool {
 // （经 emitCompactEvents 维护压缩事件对与回合摘要提示行）。
 // 返回压缩后可直接用于本轮请求的历史快照。
 func (a *Agent) compressPipeline(msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
-	msgs = a.toolResultBudget(msgs, budgetMaxBytes)
-	msgs = snipCompact(msgs, maxMessages)
-	msgs = microCompact(msgs)
-	if estimateSize(msgs) > contextLimit {
+	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes)
+	msgs = compact.Snip(msgs, compact.MaxMessages)
+	msgs = compact.Micro(msgs)
+	if compact.EstimateSize(msgs) > compact.ContextLimit {
 		slog.Info("compact: auto compact triggered")
 		a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-			return a.compactHistory(msgs)
+			client, model := a.llmSnapshot()
+			return compact.CompactHistory(a.auxCtx(), client, model, a.transcriptDir, msgs, reasoningSuppressOpts()...)
 		})
 		return a.msgsSnapshot()
 	}
@@ -590,26 +601,27 @@ const (
 )
 
 // recoverFromPromptTooLong 处理 LLM 调用报 prompt 超长时的恢复阶梯：
-// 第一级 reactiveCompact（LLM 摘要式应急压缩，限 maxReactiveRetries 次），
+// 第一级 reactiveCompact（LLM 摘要式应急压缩，限 compact.MaxReactiveRetries 次），
 // 第二级 reactiveTailTrim（尾部裁剪，每回合至多一次），两级都经
 // emitCompactEvents 维护压缩事件对与回合摘要提示行。
 // 恢复成功后调用方以原请求重试。
 func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLongOutcome {
-	if !isPromptTooLongErr(err) {
+	if !recovery.IsPromptTooLongErr(err) {
 		return outcomeNotTooLong
 	}
-	if st.reactiveRetries < maxReactiveRetries {
+	if st.reactiveRetries < compact.MaxReactiveRetries {
 		slog.Warn("compact: reactive compact triggered")
 		a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-			return a.reactiveCompact(a.msgsSnapshot())
+			client, model := a.llmSnapshot()
+			return compact.ReactiveCompact(a.auxCtx(), client, model, a.transcriptDir, a.msgsSnapshot(), reasoningSuppressOpts()...)
 		})
 		st.reactiveRetries++
 		return outcomeRecovered
 	}
 	// reactiveTailTrim 作为最后手段
-	if !a.recovery.HasAttemptedTailTrim() {
-		a.msgsReplace(reactiveTailTrim(a.msgsSnapshot()))
-		a.recovery.MarkTailTrimAttempted()
+	if !a.recoveryState.HasAttemptedTailTrim() {
+		a.msgsReplace(compact.ReactiveTailTrim(a.msgsSnapshot()))
+		a.recoveryState.MarkTailTrimAttempted()
 		return outcomeRecovered
 	}
 	return outcomeExhausted
@@ -622,9 +634,9 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 // 返回 true 表示回合已终止（调用方立即返回），false 表示已安排重试。
 func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMessage) bool {
 	// 首次升级：不 append 截断输出，同请求重试
-	if !a.recovery.HasEscalated() {
-		a.recovery.SetEscalated()
-		slog.Warn("max_tokens: escalating", "from", defaultMaxTokens, "to", escalatedMaxTokens)
+	if !a.recoveryState.HasEscalated() {
+		a.recoveryState.SetEscalated()
+		slog.Warn("max_tokens: escalating", "from", recovery.DefaultMaxTokens, "to", recovery.EscalatedMaxTokens)
 		return false
 	}
 	// 64K 仍截断：截断输出含 tool_calls 时不能 append 原消息——
@@ -635,10 +647,10 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 	if msg.Content != "" {
 		a.msgsAppend(openai.AssistantMessage(msg.Content))
 	}
-	if a.recovery.RecoveryCount() < maxRecoveryRetries {
-		a.msgsAppend(openai.UserMessage(continuationPrompt))
-		a.recovery.IncrRecoveryCount()
-		slog.Warn("max_tokens: continuation", "attempt", a.recovery.RecoveryCount(), "limit", maxRecoveryRetries)
+	if a.recoveryState.RecoveryCount() < recovery.MaxRecoveryRetries {
+		a.msgsAppend(openai.UserMessage(recovery.ContinuationPrompt))
+		a.recoveryState.IncrRecoveryCount()
+		slog.Warn("max_tokens: continuation", "attempt", a.recoveryState.RecoveryCount(), "limit", recovery.MaxRecoveryRetries)
 		return false
 	}
 	slog.Warn("max_tokens: recovery limit reached")
@@ -677,11 +689,10 @@ func (a *Agent) failTurn(st *turnState, errText string) {
 // 后台转派（慢操作异步执行）、前台执行（todo_write / builtin / MCP）。
 // interrupted=true 表示用户在工具间隙中断：已收集的部分结果有意不入史，
 // 调用方立即终止回合，悬挂 tool_use 由收尾 trimDanglingToolUse 清理。
-// connectMCPCalled=true 表示本批调用了 connect_mcp，调用方须重组工具池。
 func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 	msg openai.ChatCompletionMessage,
 	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
-) (results []openai.ChatCompletionMessageParamUnion, connectMCPCalled, interrupted bool) {
+) (results []openai.ChatCompletionMessageParamUnion, interrupted bool) {
 	for _, tc := range msg.ToolCalls {
 		if tc.Type != "function" {
 			// 非 function 类型无法执行：回填错误 result 保证协议配对，
@@ -691,7 +702,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			continue
 		}
 		if a.cancelled(st, ctx) {
-			return results, connectMCPCalled, true
+			return results, true
 		}
 		name := tc.Function.Name
 		slog.Info("tool: call", "tool", name)
@@ -704,7 +715,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		// continue 而非 break：同批其余 tool_calls 继续执行并回填结果。
 		if name == "compact" {
 			a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-				return a.compactPrefix(a.msgsSnapshot())
+				client, model := a.llmSnapshot()
+				return compact.CompactPrefix(a.auxCtx(), client, model, a.transcriptDir, a.msgsSnapshot(), reasoningSuppressOpts()...)
 			})
 			results = append(results, openai.ToolMessage(
 				"[Compacted. Conversation history has been summarized.]", tc.ID))
@@ -732,7 +744,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		a.hooks.TriggerPostToolUse(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
-		output = a.persistLargeOutput(tc.ID, output)
+		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output)
 		// 工具状态直达 tool_end 事件：失败不再伪装成 completed
 		a.endTool(st, toolEventStatus(status), textutil.TruncateStr(output, 80))
 
@@ -742,14 +754,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		}
 		slog.Info("tool: output", "tool", tcc.Name, "preview", preview)
 
-		// connect_mcp 调用后标记需要重新组装工具池
-		if tcc.Name == "connect_mcp" {
-			connectMCPCalled = true
-		}
-
 		results = append(results, openai.ToolMessage(output, tc.ID))
 	}
-	return results, connectMCPCalled, false
+	return results, false
 }
 
 // runForegroundTool 同步执行单个工具调用，按优先级分发：
@@ -865,16 +872,16 @@ func (a *Agent) llmSnapshot() (openai.Client, string) {
 // 部分 OpenAI 兼容端点不支持 stream：首次遇到非瞬态失败即永久降级为非流式 New，
 // 且当次请求仍立即用非流式拿到结果，不丢这一轮。
 func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
-	maxTokens := defaultMaxTokens
-	if a.recovery.HasEscalated() {
-		maxTokens = escalatedMaxTokens
+	maxTokens := recovery.DefaultMaxTokens
+	if a.recoveryState.HasEscalated() {
+		maxTokens = recovery.EscalatedMaxTokens
 	}
 
 	model, client := a.turnModel, a.turnClient
 	if model == "" { // 防御：正常调用都在 Run 内，绑定已就绪
 		client, model = a.llmSnapshot()
 	}
-	return withRetry(ctx, func() (*openai.ChatCompletion, error) {
+	return recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
 		params := openai.ChatCompletionNewParams{
 			Model: openai.ChatModel(model),
 			Messages: append(
@@ -895,7 +902,7 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 			}
 			// 取消与瞬态错误交给 withRetry；下一次尝试换新 StreamID，
 			// 前端据此丢弃本轮只发了一半的预览文本。
-			if ctx.Err() != nil || isTransient(err) {
+			if ctx.Err() != nil || recovery.IsTransient(err) {
 				return nil, err
 			}
 			a.streamDisabled.Store(true)
@@ -1046,6 +1053,13 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 	return a.mcpManager.AssembleToolPool(builtinDefs, builtinHandlers)
 }
 
+// DisableMemoryExtraction 关闭本代理的回合末记忆提取。
+// 供定时任务等重复执行场景使用：相同 prompt 反复跑，提取只会灌爆记忆库。
+// 必须在首次 Run 之前调用；进行中回合不受影响，下一回合起生效。
+func (a *Agent) DisableMemoryExtraction() {
+	a.memExtractTurns = memExtractDisabled
+}
+
 // ApplyConfig 从配置中心刷新当前选中模型与 API 客户端（热切换）。
 // 进行中的回合使用 Run 开头绑定的 turnModel/turnClient，不受影响；
 // 新模型从下一回合开始生效（与设置页提示一致）。子代理/压缩等辅助调用
@@ -1058,7 +1072,7 @@ func (a *Agent) ApplyConfig() {
 	a.model = info.Model
 	a.sysCtx = a.updateContext()
 	if !a.turnActive.Load() {
-		a.recovery.Reset()
+		a.recoveryState.Reset()
 	}
 }
 

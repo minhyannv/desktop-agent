@@ -12,6 +12,7 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 	"log/slog"
@@ -37,7 +38,7 @@ type System struct {
 	Skills *skill.SkillCatalog
 	Memory *memory.MemorySystem
 	Engine *TurnEngine
-	CronR  *agent.CronRunner // cron 独立执行器（面板运行史/手动触发经此访问）
+	CronR  *cron.Runner      // cron 执行器（面板运行史/手动触发经此访问）
 
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
 	// 调用 Shutdown，后到者在首个清理完成后立即返回
@@ -96,46 +97,63 @@ func Setup(rootCtx context.Context) *System {
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := setupMCP(cfg)
 	hookSys := setupHooks(cfg)
+	// 会话存储跨 Agent 共享一个实例：index.json 的读-改-写互斥在 Store 内
+	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
 
 	// 创建 Agent（sysCtx 在 NewAgent 中初始化；依赖经 Params 显式注入）
 	mainAgent := agent.NewAgent(agent.Params{
-		Cfg:     cfg,
-		Tools:   toolReg,
-		Hooks:   hookSys,
-		Catalog: catalog,
-		Memory:  memSys,
-		WorkDir: workDir,
-		DataDir: dataDir,
-		Cron:    cronScheduler,
-		MCP:     mcpManager,
-		Todos:   todoStore,
+		Cfg:      cfg,
+		Tools:    toolReg,
+		Hooks:    hookSys,
+		Catalog:  catalog,
+		Memory:   memSys,
+		WorkDir:  workDir,
+		DataDir:  dataDir,
+		MCP:      mcpManager,
+		Todos:    todoStore,
+		Sessions: sessions,
 	})
 
 	// task 工具需要 agent 引用，在 agent 创建后注册
-	toolReg.Register(agent.NewTaskTool(mainAgent))
+	toolReg.Register(tools.NewTaskTool(mainAgent))
 
-	// cron 独立执行器（P2/P3）：到点任务在专属会话由专属 Agent 执行，
-	// 与主对话完全隔离；调度线程经 SetOnFire 直连，不再经过待消费队列
-	cronRunner := agent.NewCronRunner(agent.Params{
-		Cfg:     cfg,
-		Tools:   toolReg,
-		Catalog: catalog,
-		Memory:  memSys,
-		WorkDir: workDir,
-		DataDir: dataDir,
-		Cron:    cronScheduler,
-		MCP:     mcpManager,
-	}, ctx, dataDir, mainAgent)
+	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属 Agent 在
+	// 专属会话执行），事件/邮件端口经 Options 注入；调度器与执行器在
+	// 组装根会合，两个领域包互不依赖。
+	cronRunner := cron.NewRunner(cronScheduler,
+		newAgentCronExecutor(agent.Params{
+			Cfg:      cfg,
+			Tools:    toolReg,
+			Catalog:  catalog,
+			Memory:   memSys,
+			WorkDir:  workDir,
+			DataDir:  dataDir,
+			MCP:      mcpManager,
+			Sessions: sessions,
+		}),
+		ctx, filepath.Join(dataDir, "cron-runs"),
+		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
+		cron.WithNotifier(smtpNotifier{cfg: cfg}),
+	)
 	cronScheduler.SetOnFire(cronRunner.Execute)
 	// 任务删除通知执行器：终止运行中的执行，并退役执行槽唤醒所有排队触发。
 	// 仅靠 CancelRun 碰不到还在等锁的 goroutine，已删任务可能「复活」。
 	cronScheduler.SetOnCancel(cronRunner.RemoveJob)
 
-	// 注册 connect_mcp 工具
-	toolReg.Register(mcp.NewConnectMCPTool(mcpManager))
-
 	// 启动 cron 调度器
-	cronScheduler.StartLoop()
+	cronScheduler.Start()
+
+	// MCP 启动自动重连：启用状态持久化在配置里，重启后按配置恢复连接
+	// （stdio 子进程随进程退出关闭；逐个串行连接，失败记录在状态快照 LastError）
+	go func() {
+		for _, st := range mcpManager.ServerStatuses() {
+			if st.Enabled && !st.Connected {
+				if msg := mcpManager.Connect(st.Name); msg != "" {
+					slog.Warn("mcp: auto-reconnect failed", "server", st.Name, "msg", msg)
+				}
+			}
+		}
+	}()
 
 	sys := &System{
 		Cfg:     cfg,
@@ -183,19 +201,19 @@ func setupTools(workDir string, todoStore *tools.TodoStore, catalog *skill.Skill
 	toolReg.Register(tools.NewEditFileTool(workDir))
 	toolReg.Register(tools.NewGlobTool(workDir))
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore))
-	toolReg.Register(skill.NewLoadSkillTool(catalog))
-	toolReg.Register(skill.NewListSkillsTool(catalog))
-	toolReg.Register(skill.NewLoadSkillResourceTool(catalog))
-	toolReg.Register(agent.NewCompactTool())
+	toolReg.Register(tools.NewLoadSkillTool(catalog))
+	toolReg.Register(tools.NewListSkillsTool(catalog))
+	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
+	toolReg.Register(tools.NewCompactTool())
 	return toolReg
 }
 
 // setupCron 初始化 cron 调度器，并注册 cron 工具。
 func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler {
 	cronScheduler := cron.NewCronScheduler(dataDir)
-	toolReg.Register(cron.NewScheduleCronTool(cronScheduler))
-	toolReg.Register(cron.NewListCronsTool(cronScheduler))
-	toolReg.Register(cron.NewCancelCronTool(cronScheduler))
+	toolReg.Register(tools.NewScheduleCronTool(cronScheduler))
+	toolReg.Register(tools.NewListCronsTool(cronScheduler))
+	toolReg.Register(tools.NewCancelCronTool(cronScheduler))
 	return cronScheduler
 }
 

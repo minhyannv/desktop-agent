@@ -12,11 +12,12 @@ import (
 
 	"desktop-agent/backend"
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 )
@@ -26,7 +27,7 @@ type fakeBackend struct {
 	submitted     []string
 	pausedJobs    map[string]bool // PauseCronJob 调用记录（jobID → paused）
 	sessionID     string          // 后端当前会话 ID（会话同步测试用）
-	history       []agent.TurnSummary
+	history       []session.TurnSummary
 	lastAssistant string
 	cfg           backend.ConfigInfo
 	cfgReadOnly   bool // 模拟写盘失败
@@ -37,7 +38,7 @@ type fakeBackend struct {
 	updatedOpts   map[string]cron.JobOptions
 	updatedJob    cron.CronJob    // UpdateCronJob 最近一次调用快照
 	submitBusy    bool            // true = 模拟引擎忙（Submit 返回 false）
-	smtpSet       []mailer.Config // SetSMTP 调用记录
+	smtpSet       []config.SMTPConfig // SetSMTP 调用记录
 	smtpTestErr   error           // TestSMTP 返回值（模拟发送失败）
 	smtpTestCalls int             // TestSMTP 调用次数
 
@@ -57,12 +58,12 @@ func (f *fakeBackend) Submit(input string) bool {
 }
 func (f *fakeBackend) LastAssistantText() string         { return f.lastAssistant }
 func (f *fakeBackend) ContextUsage() agent.ContextUsage  { return agent.ContextUsage{} }
-func (f *fakeBackend) ListSessions() []agent.SessionMeta { return nil }
+func (f *fakeBackend) ListSessions() []session.SessionMeta { return nil }
 func (f *fakeBackend) SessionID() string                 { return f.sessionID }
 func (f *fakeBackend) NewSession() string                { return "" }
 func (fake *fakeBackend) SwitchSession(id string) bool   { return true }
 func (fake *fakeBackend) DeleteSession(id string) bool   { return true }
-func (f *fakeBackend) HistoryTurns() []agent.TurnSummary { return f.history }
+func (f *fakeBackend) HistoryTurns() []session.TurnSummary { return f.history }
 func (f *fakeBackend) ListTodos() []tools.Todo           { return f.todos }
 func (f *fakeBackend) ListTools() []tools.ToolInfo       { return f.tools }
 func (f *fakeBackend) ListCronJobs() []cron.CronJob      { return f.jobs }
@@ -79,7 +80,7 @@ func (f *fakeBackend) UpdateCronJob(id, expr, prompt string, opts cron.JobOption
 	return nil
 }
 func (f *fakeBackend) DeleteCronJob(id string) bool { return true }
-func (f *fakeBackend) CronRuns(jobID string) []agent.CronRunRecord {
+func (f *fakeBackend) CronRuns(jobID string) []cron.CronRunRecord {
 	f.cronRunsCalls++
 	return nil
 }
@@ -151,7 +152,7 @@ func (f *fakeBackend) SaveModels(models []backend.ModelEntry, active string) err
 	f.cfg.ActiveModel = active
 	return nil
 }
-func (f *fakeBackend) SetSMTP(cfg mailer.Config) error {
+func (f *fakeBackend) SetSMTP(cfg config.SMTPConfig) error {
 	if f.cfgReadOnly {
 		return errors.New("写盘失败：配置文件只读")
 	}
@@ -159,7 +160,7 @@ func (f *fakeBackend) SetSMTP(cfg mailer.Config) error {
 	f.cfg.SMTP = cfg
 	return nil
 }
-func (f *fakeBackend) TestSMTP(cfg mailer.Config, to string) error {
+func (f *fakeBackend) TestSMTP(cfg config.SMTPConfig, to string) error {
 	f.smtpTestCalls++
 	return f.smtpTestErr
 }
@@ -435,7 +436,7 @@ func TestTurnEndAfterErrorFinalizes(t *testing.T) {
 // 历史恢复保留 Result/Error：失败与取消不再被美化成「成功完成」。
 func TestRestoreHistoryPreservesResult(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.history = []agent.TurnSummary{
+	fake.history = []session.TurnSummary{
 		{Prompt: "成功", Final: "ok", Result: "done"},
 		{Prompt: "失败", Result: "error", Error: "超时"},
 		{Prompt: "停止", Result: "cancelled"},
@@ -671,7 +672,7 @@ func TestCronSkippedEndKeepsRunning(t *testing.T) {
 	app.cron.running["j1"] = true
 	app.cron.pending["j1"] = true
 	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronEnd, Tool: "j1",
-		Status: agent.CronStatusSkipped, Text: "上一次运行尚未结束，本次已跳过"})
+		Status: cron.CronStatusSkipped, Text: "上一次运行尚未结束，本次已跳过"})
 	if !app.cron.running["j1"] {
 		t.Error("skipped 结束事件不应清除仍在运行的任务状态")
 	}
@@ -686,7 +687,7 @@ func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronFire, Tool: "j1", Text: "开始"})
 	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronEnd, Tool: "j1",
-		Status: agent.CronStatusCompleted, Text: "完成"})
+		Status: cron.CronStatusCompleted, Text: "完成"})
 	seqAtEnd := app.snapshotSeq.Load()
 
 	// 在途旧快照（序号不晚于结束事件）携带 stale 的 running=true
@@ -767,7 +768,7 @@ func TestSnapshotsSyncModels(t *testing.T) {
 // 快照合并分支：未携带的项（nil）沿用缓存，activeModel 空串不覆盖当前选中。
 func TestApplyStateSnapshotsMergeBranches(t *testing.T) {
 	app, _ := newTestApp("cron")
-	app.cron.runs = map[string][]agent.CronRunRecord{"j1": {{Status: "completed"}}}
+	app.cron.runs = map[string][]cron.CronRunRecord{"j1": {{Status: "completed"}}}
 	app.cron.running = map[string]bool{"j1": true}
 	app.model.activeModel = "m1"
 	app.applyStateSnapshots(stateSnapshots{seq: 1}) // cronRuns/cronRunning/activeModel 全零值
@@ -854,11 +855,11 @@ func TestStaleSnapshotIgnored(t *testing.T) {
 // 重启/切换会话后工具步骤、系统提示行与计划快照都要还原。
 func TestRestoreHistoryRestoresContext(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.history = []agent.TurnSummary{{
+	fake.history = []session.TurnSummary{{
 		Prompt:  "问题",
 		Final:   "答案",
 		Result:  "done",
-		Steps:   []agent.TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
+		Steps:   []session.TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
 		Notices: []string{"上下文已压缩"},
 		Todos:   []tools.Todo{{Content: "整理代码", Status: "completed"}},
 	}}
@@ -934,7 +935,7 @@ func TestSMTPSettings(t *testing.T) {
 	fake.cfg = backend.ConfigInfo{Models: []backend.ModelEntry{{Name: "m"}}, ActiveModel: "m"}
 	app.initCfgDraft(fake.cfg)
 
-	app.settings.smtpDraft = mailer.Config{Enabled: true, Host: "smtp.test", User: "u@test.com", Password: "pw"}
+	app.settings.smtpDraft = config.SMTPConfig{Enabled: true, Host: "smtp.test", User: "u@test.com", Password: "pw"}
 	app.settings.smtpPortDraft = "587"
 	app.saveSMTP()
 	if !app.settings.smtpStatusOK || app.settings.smtpStatus == "" {
@@ -990,7 +991,7 @@ func TestSMTPSettings(t *testing.T) {
 // 启用邮件通知但缺必填项时保存被本地拦截，不落到后端。
 func TestSMTPSaveValidation(t *testing.T) {
 	app, fake := newTestApp("settings")
-	app.settings.smtpDraft = mailer.Config{Enabled: true, Host: "", User: "", Password: ""}
+	app.settings.smtpDraft = config.SMTPConfig{Enabled: true, Host: "", User: "", Password: ""}
 	app.settings.smtpPortDraft = "465"
 	app.saveSMTP()
 	if app.settings.smtpStatusOK || len(fake.smtpSet) != 0 {

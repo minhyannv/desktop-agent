@@ -1,0 +1,211 @@
+package frontend
+
+// dialog.go：全局模态浮层（权限确认 / 危险操作二次确认）。
+//
+// 交接协议：
+//   - askPermission 由回合 goroutine 阻塞调用（SetPermissionAsker 注册），
+//     决策经 channel 回传；Esc / 遮罩点击按拒绝结算，回合 goroutine 绝不悬挂
+//   - askConfirm / resolveConfirm 在 UI 主线程成对使用（危险操作点按后弹层）
+//
+// 两者渲染经 frameDialog 共用一套遮罩 + 居中面板样式。
+// 技能/记忆编辑浮层在 view_capabilities.go，此处只管确认类。
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend/hooks"
+)
+
+// askPermission 处理一次权限确认请求（回合 goroutine 调用，阻塞直至用户决策）。
+// 状态置位经 win.Update 切到主线程渲染对话框，随后等待 perm.result 的决策；
+// 已有未决请求时直接拒绝（回合内工具串行执行，此处仅防御并发路径）。
+func (a *chatApp) askPermission(ctx context.Context, req hooks.PermissionRequest) hooks.PermissionDecision {
+	ch := make(chan hooks.PermissionDecision, 1)
+	a.win.Update(func() {
+		if a.perm.pending != nil {
+			ch <- hooks.PermissionDeny
+			return
+		}
+		a.perm.pending = &req
+		a.perm.result = ch
+		a.perm.open = true
+	})
+	select {
+	case dec := <-ch:
+		return dec
+	case <-ctx.Done():
+		// Stop/Shutdown：撤回弹窗并唤醒回合 goroutine，绝不让它悬挂在 channel 上。
+		// 清 state 前比对通道身份，避免误撤后来新回合的弹窗。
+		if a.win != nil {
+			a.win.Update(func() {
+				if a.perm.result == ch {
+					a.perm.pending = nil
+					a.perm.result = nil
+					a.perm.open = false
+				}
+			})
+		}
+		return hooks.PermissionDeny
+	}
+}
+
+// resolvePermission 结算当前权限确认（主线程）：
+// 清理待决状态并唤醒阻塞的回合 goroutine（决策经 perm.result 通道回传）。
+func (a *chatApp) resolvePermission(dec hooks.PermissionDecision) {
+	req := a.perm.pending
+	ch := a.perm.result
+	if req == nil || ch == nil {
+		return
+	}
+	a.perm.pending = nil
+	a.perm.result = nil
+	a.perm.open = false
+
+	ch <- dec
+}
+
+// confirmRequest 是一次危险操作的二次确认请求。
+type confirmRequest struct {
+	title     string
+	body      string
+	action    string
+	onConfirm func()
+}
+
+// askConfirm 弹出二次确认（主线程调用）。取消 / Esc / 遮罩点击均不执行操作。
+func (a *chatApp) askConfirm(title, body, action string, onConfirm func()) {
+	a.confirm.pending = &confirmRequest{title: title, body: body, action: action, onConfirm: onConfirm}
+	a.confirm.open = true
+}
+
+// resolveConfirm 结算一次确认（主线程）：清状态，approve 时才执行回调。
+func (a *chatApp) resolveConfirm(approve bool) {
+	req := a.confirm.pending
+	if req == nil {
+		return
+	}
+	a.confirm.pending = nil
+	a.confirm.open = false
+	if approve && req.onConfirm != nil {
+		req.onConfirm()
+	}
+}
+
+// frameDialog 渲染标准模态浮层：半透明遮罩 + 居中面板（宽度参数化），
+// 正文经 body 回调注入；Esc / 遮罩点击由 DialogBase 置 open=false。
+// confirmDialog / permissionDialog / formDialog 共用，样式收敛到一处。
+func frameDialog(c *ui.Context, open *bool, width float32, body func()) {
+	t := c.Theme()
+	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Background(t.Background).Radius(12).Border(1, t.Border).
+			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(18, 22).Width(width)
+		panel.Children(body)
+	})
+}
+
+// dangerButton 渲染破坏性操作的主按钮（红色填充，区别于常规主操作）。
+func dangerButton(c *ui.Context, label string) ui.Element {
+	return components.Button(c, label, components.ButtonPrimary).
+		Background(c.Theme().Danger)
+}
+
+// confirmDialog 渲染危险操作确认对话框（全局浮层，位于所有导航页之上）。
+func (a *chatApp) confirmDialog(c *ui.Context) {
+	req := a.confirm.pending
+	if req == nil {
+		return
+	}
+	frameDialog(c, &a.confirm.open, 420, func() {
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				components.Icon(c, lucide.CircleAlert).Size(16, 16).TextColor(c.Theme().Warning)
+				components.Text(c, req.title).FontSize(15).Bold()
+			})
+			components.Text(c, req.body).FontSize(13).TextColor(c.Theme().Text).Selectable()
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
+					a.resolveConfirm(false)
+				}
+				if dangerButton(c, req.action).Clicked() {
+					a.resolveConfirm(true)
+				}
+			})
+		})
+	})
+	// Esc / 背景点击：DialogBase 置 open=false，按取消处理
+	if !a.confirm.open && a.confirm.pending != nil {
+		a.resolveConfirm(false)
+	}
+}
+
+// permissionDialog 渲染权限确认对话框（全局浮层）。
+// Esc / 点击背景关闭（perm.open 被置 false）视为拒绝，避免回合 goroutine 悬挂。
+// 决策三档：允许一次 / 本回合总是（同 Scope 不再询问）/ 永久允许（落盘 config）。
+func (a *chatApp) permissionDialog(c *ui.Context) {
+	req := a.perm.pending
+	if req == nil {
+		return
+	}
+	t := c.Theme()
+	frameDialog(c, &a.perm.open, 440, func() {
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				components.Icon(c, lucide.CircleAlert).Size(16, 16).TextColor(t.Warning)
+				components.Text(c, "权限确认").FontSize(15).Bold()
+			})
+			components.Text(c, "工具 "+req.Tool+"："+req.Reason).
+				FontSize(13).TextColor(t.Text).Selectable()
+			if detail := permInputDetail(req); detail != "" {
+				ui.Box(c).FillWidth().Padding(10, 12).Radius(8).
+					Background(t.Background.Mix(t.Text, .06)).Children(func() {
+					components.Text(c, detail).FontSize(12).Selectable()
+				})
+			}
+			if components.Button(c, "拒绝", components.ButtonOutline).Clicked() {
+				a.resolvePermission(hooks.PermissionDeny)
+			}
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if components.Button(c, "允许一次", components.ButtonSecondary).Clicked() {
+					a.resolvePermission(hooks.PermissionAllowOnce)
+				}
+				if components.Button(c, "本回合总是", components.ButtonSecondary).Clicked() {
+					a.resolvePermission(hooks.PermissionAllowSession)
+				}
+				if components.Button(c, "永久允许", components.ButtonPrimary).Clicked() {
+					a.resolvePermission(hooks.PermissionAllowAlways)
+				}
+			})
+			components.Text(c, "「本回合总是」仅当前回合内同类别不再询问；「永久允许」写入配置，重启后仍生效。").
+				FontSize(12).TextColor(t.TextMuted)
+		})
+	})
+	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）
+	if !a.perm.open && a.perm.pending != nil {
+		a.resolvePermission(hooks.PermissionDeny)
+	}
+}
+
+// permInputDetail 提取权限请求的关键参数用于展示：
+// 优先 command/path/url 字段，否则压缩 JSON 全量（截断 500 字符）。
+func permInputDetail(req *hooks.PermissionRequest) string {
+	for _, k := range []string{"command", "path", "url"} {
+		if s, ok := req.Input[k].(string); ok && s != "" {
+			return s
+		}
+	}
+	if len(req.Input) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(req.Input)
+	if err != nil {
+		return ""
+	}
+	return clipText(string(data), 500)
+}

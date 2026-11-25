@@ -1,0 +1,348 @@
+package frontend
+
+// events.go：后端事件处理（UI 主线程）。
+//
+// 事件从 SetOnEvent 单通道进入 handleEvent，按类型分派到三个处理器：
+//   - handleTurnEvent：主对话回合（回合状态/工具步骤/流式文本/收尾）
+//   - handleSubEvent：子代理进度（归到父 task 工具卡下）
+//   - handleCronEvent / handleNoticeEvent：跨回合活动与系统提示行
+//
+// 回合数据模型（turnRecord/toolCall/subStep）定义在 frontend.go；
+// 渲染在 view_chat.go。本文件只做状态更新，不做 IO。
+
+import (
+	"fmt"
+	"strings"
+
+	"desktop-agent/backend/agent"
+	"desktop-agent/backend/cron"
+
+	"github.com/oneo-me/onevra/source/components/chat"
+)
+
+// liveTurn 返回事件应归属的当前回合。
+// 优先使用显式引用 currentTurn：它只在 EventTurnEnd 时清空，因此回合变成
+// Failed/Cancelled 之后，收尾事件仍能正确归属。旧实现靠状态倒序查找，
+// 一旦置 Failed 就再也找不到该回合，TurnEnd 的收尾分支成为死代码。
+// 引用缺失时（测试直接构造 entries、或无前置卡片回合补建前）回退到倒序扫描，
+// 跳过系统提示行，并把找到的回合缓存为当前引用。
+func (a *chatApp) liveTurn() *turnRecord {
+	if a.currentTurn != nil {
+		return a.currentTurn
+	}
+	for i := len(a.entries) - 1; i >= 0; i-- {
+		tr := a.entries[i].turn
+		if tr == nil {
+			continue // 系统提示行不参与回合归属
+		}
+		if tr.status == chat.Running || tr.status == chat.Waiting {
+			a.currentTurn = tr
+			return tr
+		}
+		return nil // 最近的回合已结束：后续事件属于尚未创建的新回合
+	}
+	return nil
+}
+
+// runningNow 回合是否进行中：从 currentTurn 引用派生（send/EventTurnStart
+// 经 appendTurn 置引用、EventTurnEnd 清引用），不再与 bool 字段双轨同步——
+// 旧实现在五处成对维护 running/currentTurn，漏一处就出现「引用已清、
+// 按钮仍显示停止中」之类的错位。
+func (a *chatApp) runningNow() bool { return a.currentTurn != nil }
+
+// appendTurn 追加一个回合并设为当前活跃回合。
+// send() 与唤醒回合补建共用，避免两处各自维护 ID 分配与引用。
+func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
+	a.nextTurn++
+	tr := &turnRecord{
+		id:     fmt.Sprintf("turn-%d", a.nextTurn),
+		prompt: prompt,
+		status: status,
+	}
+	a.entries = append(a.entries, convEntry{turn: tr})
+	a.currentTurn = tr
+	return tr
+}
+
+// handleEvent 处理一个后端事件（主线程）：按事件类型路由到
+// 回合事件 / 定时任务事件 / 系统提示事件三个处理器，自身只做一次分派。
+func (a *chatApp) handleEvent(ev agent.AgentEvent) {
+	switch ev.Kind {
+	case agent.EventTurnStart, agent.EventToolStart, agent.EventToolEnd,
+		agent.EventTextDelta, agent.EventTextCommit, agent.EventError,
+		agent.EventTurnCancel, agent.EventTurnEnd:
+		a.handleTurnEvent(ev)
+	case agent.EventCronFire, agent.EventCronEnd:
+		a.handleCronEvent(ev)
+	case agent.EventSubStart, agent.EventSubTurn, agent.EventSubToolStart,
+		agent.EventSubToolEnd, agent.EventSubEnd:
+		a.handleSubEvent(ev)
+	default: // EventCompactStart / EventCompactEnd / EventMemoryStart / EventMemoryEnd
+		a.handleNoticeEvent(ev)
+	}
+}
+
+// handleTurnEvent 处理主对话回合事件：回合状态、工具步骤、流式文本与收尾。
+func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
+	switch ev.Kind {
+	case agent.EventTurnStart:
+		if tr := a.liveTurn(); tr != nil && (tr.status == chat.Waiting || tr.status == chat.Running) {
+			tr.status = chat.Running
+		} else {
+			// 无前置卡片的回合（测试直接注入事件等场景）按事件输入补建，
+			// 否则工具步骤与最终回复均无处归属。
+			// appendTurn 内部无条件重设 currentTurn，无需先清旧引用。
+			a.appendTurn(ev.Text, chat.Running)
+		}
+	case agent.EventToolStart:
+		if tr := a.liveTurn(); tr != nil {
+			a.nextTool++
+			tr.tools = append(tr.tools, toolCall{
+				id:     fmt.Sprintf("tool-%d", a.nextTool),
+				action: ev.Tool,
+				detail: ev.Detail, // 后端 ToolStart 把参数预览放 Detail（协议注释语义）
+				status: chat.Running,
+			})
+		}
+	case agent.EventToolEnd:
+		if tr := a.liveTurn(); tr != nil {
+			// 从后往前找同名且仍在运行的工具调用（同一工具可多次调用）
+			for i := len(tr.tools) - 1; i >= 0; i-- {
+				if tr.tools[i].action == ev.Tool && tr.tools[i].status == chat.Running {
+					tr.tools[i].status = toolEndStatus(ev.Status)
+					tr.tools[i].output = ev.Text // 后端 ToolEnd 把输出预览放 Text（协议注释语义）
+					break
+				}
+			}
+		}
+		// todo_write 一完成就刷新计划：不等 2 秒轮询，避免「工具已完成、
+		// 待办条仍显示旧状态」的错位。
+		if ev.Tool == "todo_write" {
+			a.snapshots.todos = a.backend.ListTodos()
+		}
+	case agent.EventTextDelta:
+		if tr := a.liveTurn(); tr != nil {
+			if tr.streamID != ev.StreamID {
+				// 新一次 LLM 输出尝试：丢弃上一轮（可能是失败重试）的半截文本
+				tr.stream = ""
+				tr.streamID = ev.StreamID
+			}
+			tr.stream += ev.Text
+		}
+	case agent.EventTextCommit:
+		if tr := a.liveTurn(); tr != nil {
+			if tr.final != "" {
+				tr.final += "\n\n"
+			}
+			tr.final += ev.Text
+			tr.stream = ""
+			tr.streamID = ""
+		}
+	case agent.EventError:
+		// LLM 客户端可能把用户停止包装成 "context canceled" 错误上报。
+		// 后端已让取消优先走 EventTurnCancel；这里兜底把这类文本
+		// 归一化为中性取消渲染，而不是红色失败。
+		if isCancelError(ev.Text) {
+			a.cancelLiveTurn("回合已被用户中断")
+			return
+		}
+		if tr := a.liveTurn(); tr != nil {
+			tr.status = chat.Failed
+			tr.errText = ev.Text
+		}
+	case agent.EventTurnCancel:
+		// 用户主动停止：中性「已停止」，不是红色失败；引用仍在，TurnEnd 可正常收尾
+		a.cancelLiveTurn(ev.Text)
+	case agent.EventTurnEnd:
+		a.finishTurn()
+	}
+}
+
+// handleSubEvent 把子代理进度事件归到父 task 工具卡下（主线程）。
+// sub_start 到达时父 task 卡已由 tool_start 创建：绑定最近一张尚未归属的
+// 运行中 task 卡；后续事件按 RunID 定位，避免同回合多次 task 串号。
+func (a *chatApp) handleSubEvent(ev agent.AgentEvent) {
+	tr := a.liveTurn()
+	if tr == nil {
+		return
+	}
+	card := func() *toolCall {
+		for i := range tr.tools {
+			if tr.tools[i].runID == ev.RunID {
+				return &tr.tools[i]
+			}
+		}
+		return nil
+	}
+	switch ev.Kind {
+	case agent.EventSubStart:
+		// 同一回合可顺序多次 task：取最后一张未绑定且仍在运行的 task 卡。
+		for i := len(tr.tools) - 1; i >= 0; i-- {
+			tc := &tr.tools[i]
+			if tc.action == "task" && tc.runID == "" && tc.status == chat.Running {
+				tc.runID = ev.RunID
+				tc.subs = append(tc.subs, subStep{
+					id: ev.RunID + "-start", action: "子代理",
+					detail: ev.Text, status: chat.Running,
+				})
+				return
+			}
+		}
+	case agent.EventSubTurn:
+		if tc := card(); tc != nil {
+			tc.subs = append(tc.subs, subStep{
+				id:     fmt.Sprintf("%s-turn-%d", ev.RunID, len(tc.subs)),
+				action: "轮次", detail: ev.Detail + " " + ev.Text,
+				status: chat.Completed,
+			})
+		}
+	case agent.EventSubToolStart:
+		if tc := card(); tc != nil {
+			tc.subs = append(tc.subs, subStep{
+				id:     fmt.Sprintf("%s-tool-%d", ev.RunID, len(tc.subs)),
+				action: "工具", detail: ev.Detail, status: chat.Running,
+			})
+		}
+	case agent.EventSubToolEnd:
+		if tc := card(); tc != nil {
+			// 子代理工具串行执行：从后往前找最近一条仍在运行的工具行收敛。
+			for i := len(tc.subs) - 1; i >= 0; i-- {
+				if tc.subs[i].action == "工具" && tc.subs[i].status == chat.Running {
+					tc.subs[i].status = subEndStatus(ev.Status)
+					tc.subs[i].output = ev.Text
+					break
+				}
+			}
+		}
+	case agent.EventSubEnd:
+		if tc := card(); tc != nil {
+			// 收敛起始行：子代理整体状态即 task 卡下的汇总状态。
+			for i := range tc.subs {
+				if tc.subs[i].action == "子代理" {
+					tc.subs[i].status = subEndStatus(ev.Status)
+					tc.subs[i].output = ev.Text
+					break
+				}
+			}
+		}
+	}
+}
+
+// subEndStatus 把子代理结束状态映射到 chat.Status（max_turns 视作失败）。
+func subEndStatus(s string) chat.Status {
+	switch s {
+	case "cancelled":
+		return chat.Cancelled
+	case "error", "max_turns":
+		return chat.Failed
+	default: // completed / denied 等
+		return chat.Completed
+	}
+}
+
+// isCancelError 判断错误文本是否为上下文取消（用户停止的另一种到达路径）。
+func isCancelError(text string) bool {
+	return strings.Contains(text, "context canceled")
+}
+
+// cancelLiveTurn 把当前回合渲染为用户中断：中性状态、清空未定稿流式文本。
+func (a *chatApp) cancelLiveTurn(note string) {
+	tr := a.liveTurn()
+	if tr == nil {
+		return
+	}
+	tr.status = chat.Cancelled
+	tr.stopNote = note
+	if tr.stopNote == "" {
+		tr.stopNote = "回合已被用户中断"
+	}
+	tr.stream = ""
+	tr.streamID = ""
+}
+
+// finishTurn 收尾当前回合：兜底收敛漏发 ToolEnd 的工具卡、补齐空回复、
+// 清空活跃引用。压缩标志一并复位（回合结束不可能仍在压缩）。
+func (a *chatApp) finishTurn() {
+	if tr := a.liveTurn(); tr != nil {
+		// 兜底：后端任何漏发的 ToolEnd 都不能让工具卡永久停在「运行中」
+		for i := range tr.tools {
+			if tr.tools[i].status == chat.Running {
+				tr.tools[i].status = chat.Cancelled
+				tr.tools[i].output = "回合已结束，工具未返回结果"
+			}
+			// 子步骤同样收敛：Stop/异常结束时不能让进度行永久转圈。
+			for j := range tr.tools[i].subs {
+				if tr.tools[i].subs[j].status == chat.Running {
+					tr.tools[i].subs[j].status = chat.Cancelled
+				}
+			}
+		}
+		if tr.status == chat.Running || tr.status == chat.Waiting {
+			tr.status = chat.Completed
+			// 只有成功回合才回退到 LastAssistantText；失败/取消回合不再
+			// 借用上一条助手文本，避免把上一回合的回复显示成当前回复
+			if tr.final == "" {
+				tr.final = a.backend.LastAssistantText()
+			}
+		}
+		tr.stream = ""
+		tr.streamID = ""
+		a.currentTurn = nil
+	}
+	a.compactingNow = false
+}
+
+// handleCronEvent 处理定时任务事件（主线程）：只更新纯内存运行态，
+// 运行历史、任务列表与熔断状态经统一快照通道后台刷新（pollSnapshotsAsync），
+// 不在 UI 主线程做磁盘 IO；事件更新与轮询更新收敛到同一路径。
+func (a *chatApp) handleCronEvent(ev agent.AgentEvent) {
+	switch ev.Kind {
+	case agent.EventCronFire:
+		// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间。
+		// 记入 pending，后续旧快照也不能把乐观态抹掉。
+		a.cron.pending[ev.Tool] = true
+		a.cron.running[ev.Tool] = true
+		a.cron.runningSeq = a.snapshotSeq.Load()
+		a.pollSnapshotsAsync()
+	case agent.EventCronEnd:
+		// skipped 只代表本次重叠触发被跳过，任务本体可能仍在运行，
+		// 绝不能清运行态；其余结束状态才结算本次 running。
+		if ev.Status != cron.CronStatusSkipped {
+			delete(a.cron.pending, ev.Tool)
+			delete(a.cron.running, ev.Tool)
+			a.cron.runningSeq = a.snapshotSeq.Load()
+		}
+		// 结果即时落地：运行历史、运行次数与熔断状态经快照通道刷新
+		a.pollSnapshotsAsync()
+	}
+}
+
+// handleNoticeEvent 处理对话流中的系统提示事件：上下文压缩与记忆提取。
+// 两者都是回合内静默的 LLM 调用，落系统行让用户知道「正在转圈」的原因。
+func (a *chatApp) handleNoticeEvent(ev agent.AgentEvent) {
+	switch ev.Kind {
+	case agent.EventCompactStart:
+		a.compactingNow = true
+		a.entries = append(a.entries, convEntry{system: "正在压缩上下文…"})
+	case agent.EventCompactEnd:
+		a.compactingNow = false
+		a.entries = append(a.entries, convEntry{system: "上下文已压缩"})
+	case agent.EventMemoryStart:
+		a.entries = append(a.entries, convEntry{system: "正在提取记忆…"})
+	case agent.EventMemoryEnd:
+		a.entries = append(a.entries, convEntry{system: "记忆已更新"})
+	}
+}
+
+// toolEndStatus 把后端 tool_end 的结果状态映射为活动卡状态。
+// 参数解析失败与权限拒绝不是「成功完成」；取消也不是失败。
+func toolEndStatus(s string) chat.Status {
+	switch s {
+	case "denied", "error":
+		return chat.Failed
+	case "cancelled":
+		return chat.Cancelled
+	default:
+		return chat.Completed
+	}
+}

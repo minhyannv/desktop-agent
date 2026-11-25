@@ -6,6 +6,7 @@ package agent
 
 import (
 	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
 	"encoding/json"
@@ -24,6 +25,12 @@ func extractAssistantText(m openai.ChatCompletionMessageParamUnion) string {
 		return s.Value
 	}
 	return ""
+}
+
+// SpawnSubagent 启动子代理处理子任务，返回最终摘要文本。
+// 实现 tools.SubagentSpawner 接口：task 工具经此端口调用子代理。
+func (a *Agent) SpawnSubagent(description string) string {
+	return a.spawnSubagent(description)
 }
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
@@ -85,9 +92,9 @@ func (a *Agent) spawnSubagent(description string) string {
 		}
 
 		subCtx := a.auxCtx()
-		// 与主循环同一重试防护（withRetry）：子代理是同一进程内的 LLM 消费方，
+		// 与主循环同一重试防护（recovery.WithRetry）：子代理是同一进程内的 LLM 消费方，
 		// 对 429/5xx/超时同样需要指数退避，单次瞬态错误不应直接失败整个子任务
-		resp, err := withRetry(subCtx, func() (*openai.ChatCompletion, error) {
+		resp, err := recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
 			return client.Chat.Completions.New(subCtx, params, reasoningSuppressOpts()...)
 		})
 		if err != nil {

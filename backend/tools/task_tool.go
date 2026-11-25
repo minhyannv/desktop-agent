@@ -1,25 +1,30 @@
-package agent
+package tools
 
-// task 工具：启动子代理处理复杂子任务
+// task 工具：启动子代理处理复杂子任务。
+//
+// SubagentSpawner 是子代理启动端口：Agent 实现该接口并在组装根注入，
+// tools 包不反向依赖 agent 包。
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
-
-	"desktop-agent/backend/tools"
 )
+
+// SubagentSpawner 启动子代理处理子任务，返回最终摘要文本。
+type SubagentSpawner interface {
+	SpawnSubagent(description string) string
+}
 
 // TaskTool 让主代理能启动子代理处理复杂子任务，只返回最终结论。
 type TaskTool struct {
-	agent *Agent // 持有 Agent 引用，用于调用 spawnSubagent
+	spawner SubagentSpawner
 }
 
-// NewTaskTool 创建 TaskTool，需要传入 Agent 引用。
-func NewTaskTool(agent *Agent) *TaskTool {
-	return &TaskTool{agent: agent}
+// NewTaskTool 创建 TaskTool，需要传入子代理启动器。
+func NewTaskTool(spawner SubagentSpawner) *TaskTool {
+	return &TaskTool{spawner: spawner}
 }
 
 // Name 返回工具名称。
@@ -54,17 +59,17 @@ func (t *TaskTool) Definition() openai.ChatCompletionToolUnionParam {
 }
 
 // Execute 执行 task 工具，启动子代理并返回摘要。
-func (t *TaskTool) Execute(args string) (string, tools.ToolStatus) {
-	var parsed struct {
+func (t *TaskTool) Execute(args string) (string, ToolStatus) {
+	params, errMsg, errSt := parseToolArgs[struct {
 		Description string `json:"description"`
-	}
-	if err := json.Unmarshal([]byte(args), &parsed); err != nil {
-		return "Error parsing arguments: " + err.Error(), tools.ToolStatusError
+	}](args)
+	if errSt != ToolStatusSuccess {
+		return errMsg, errSt
 	}
 	// 缺失/空描述时不启动子代理：模型在无任务描述下自行发挥，
 	// 可能调用文件工具执行无关操作，返回错误让模型带正确参数重试
-	if strings.TrimSpace(parsed.Description) == "" {
-		return "Error: 'description' must be a non-empty description of the subtask", tools.ToolStatusError
+	if strings.TrimSpace(params.Description) == "" {
+		return "Error: 'description' must be a non-empty description of the subtask", ToolStatusError
 	}
-	return t.agent.spawnSubagent(parsed.Description), tools.ToolStatusSuccess
+	return t.spawner.SpawnSubagent(params.Description), ToolStatusSuccess
 }

@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"desktop-agent/backend/mailer"
 )
 
 // testConfig 构造一份内存里的合法配置（两个模型、m1 选中；
@@ -128,7 +126,7 @@ func TestSetModelsPersists(t *testing.T) {
 // SMTP 配置写盘 + 重载保留：端口非法回退 465，字段 strip，敏感字段落盘可见。
 func TestSetSMTPPersists(t *testing.T) {
 	c := testConfig(t)
-	cfg := mailer.Config{
+	cfg := SMTPConfig{
 		Enabled: true, Host: " smtp.qq.com ", Port: 0,
 		User: " me@example.com ", Password: " secret ", From: " bot@example.com ",
 	}
@@ -166,6 +164,36 @@ func TestLoadConfigCorruptFallsBackToDefault(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".corrupt"); err != nil {
 		t.Errorf("应保留损坏现场: %v", err)
+	}
+}
+
+func TestEnabledConfigured(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  SMTPConfig
+		want bool
+	}{
+		{"空配置", SMTPConfig{}, false},
+		{"未启用", SMTPConfig{Host: "h", Port: 465, User: "u", Password: "p"}, false},
+		{"缺密码", SMTPConfig{Enabled: true, Host: "h", Port: 465, User: "u"}, false},
+		{"缺端口", SMTPConfig{Enabled: true, Host: "h", User: "u", Password: "p"}, false},
+		{"完整", SMTPConfig{Enabled: true, Host: "h", Port: 465, User: "u", Password: "p"}, true},
+	}
+	for _, c := range cases {
+		if got := c.cfg.EnabledConfigured(); got != c.want {
+			t.Errorf("%s: EnabledConfigured()=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestFromAddressFallback(t *testing.T) {
+	c := SMTPConfig{User: "user@example.com"}
+	if got := c.FromAddress(); got != "user@example.com" {
+		t.Errorf("From 为空应回退到 User，得到 %q", got)
+	}
+	c.From = "bot@example.com"
+	if got := c.FromAddress(); got != "bot@example.com" {
+		t.Errorf("From 非空应优先，得到 %q", got)
 	}
 }
 

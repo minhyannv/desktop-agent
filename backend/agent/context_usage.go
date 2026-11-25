@@ -9,7 +9,11 @@ package agent
 // 均基于快照读取：UI 线程高频轮询（2s 一次），
 // 必须与回合 goroutine 的写入无数据竞争。
 
-import "github.com/openai/openai-go/v3"
+import (
+	"desktop-agent/backend/compact"
+
+	"github.com/openai/openai-go/v3"
+)
 
 // ContextUsage 是一次上下文占用的只读快照。
 type ContextUsage struct {
@@ -21,12 +25,12 @@ type ContextUsage struct {
 
 // ContextUsage 返回当前对话历史的上下文占用快照。
 func (a *Agent) ContextUsage() ContextUsage {
-	// 与压缩触发条件同口径（estimateSize > contextLimit）：
+	// 与压缩触发条件同口径（EstimateSize > compact.ContextLimit）：
 	// 口径偏差会让 Percent 在压缩触发前后出现不可解释的跳变
-	used := estimateSize(a.msgsSnapshot())
+	used := compact.EstimateSize(a.msgsSnapshot())
 	usage := ContextUsage{
 		Tokens:     (used + 3) / 4,
-		Percent:    used * 100 / contextLimit,
+		Percent:    used * 100 / compact.ContextLimit,
 		Compacting: a.compacting.Load(),
 	}
 	usage.NearLimit = usage.Percent >= 80

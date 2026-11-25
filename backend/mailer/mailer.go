@@ -1,5 +1,7 @@
 // Package mailer 提供定时任务邮件通知所需的 SMTP 发信能力。
 // 仅用 Go 标准库（net/smtp、crypto/tls、mime），不引入第三方依赖。
+// 发信配置类型 config.SMTPConfig 定义在配置域（config 包），
+// 本包只消费配置做发信。
 package mailer
 
 import (
@@ -11,31 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"desktop-agent/backend/config"
 )
-
-// Config 是 SMTP 发信配置（持久化于 ~/.desktop-agent/config.json 的 smtp 段）。
-type Config struct {
-	Enabled  bool   `json:"enabled"`
-	Host     string `json:"host"`     // SMTP 服务器，如 smtp.qq.com
-	Port     int    `json:"port"`     // 端口：465 走隐式 TLS，其余走 STARTTLS
-	User     string `json:"user"`     // 登录账号（通常是完整邮箱）
-	Password string `json:"password"` // 登录密码 / 授权码
-	From     string `json:"from"`     // 发件人邮箱（留空时回退到 User）
-}
-
-// EnabledConfigured 报告配置是否可用于发信（显式启用 + 服务器/端口/账号/密码齐备）。
-func (c Config) EnabledConfigured() bool {
-	return c.Enabled && strings.TrimSpace(c.Host) != "" &&
-		strings.TrimSpace(c.User) != "" && c.Password != "" && c.Port > 0
-}
-
-// FromAddress 返回实际发件人地址：From 为空时回退到登录账号。
-func (c Config) FromAddress() string {
-	if f := strings.TrimSpace(c.From); f != "" {
-		return f
-	}
-	return strings.TrimSpace(c.User)
-}
 
 // Sender 是发信接口：CronRunner 依赖此接口而非具体实现，便于测试注入桩。
 type Sender interface {
@@ -44,14 +24,11 @@ type Sender interface {
 
 // SMTPMailer 是基于 SMTP 的 Sender 实现。
 type SMTPMailer struct {
-	cfg Config
+	cfg config.SMTPConfig
 }
 
 // New 构造一个 SMTP 发信器。
-func New(cfg Config) *SMTPMailer { return &SMTPMailer{cfg: cfg} }
-
-// Config 返回当前配置的副本（供调用方判断是否已配置完整）。
-func (m *SMTPMailer) Config() Config { return m.cfg }
+func New(cfg config.SMTPConfig) *SMTPMailer { return &SMTPMailer{cfg: cfg} }
 
 // sendTimeout 单次发信全链路超时：连接、TLS 握手、全部 SMTP 往返共用一个
 // 总额度。SMTP 服务器挂起时若无 deadline，cron 执行 goroutine 会被永久

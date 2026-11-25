@@ -1,115 +1,158 @@
+<div align="center">
+
+<img src="resources/icon.png" width="128" alt="desktop-agent" />
+
 # desktop-agent
 
-桌面端 AI 编程代理，原生 UI 应用（mygo native UI，无 WebView）。
+**桌面端 AI 编程代理 — 原生 UI，无 WebView**
 
-## 功能概述
-一体化代理工作台：agent loop、工具使用、权限控制、hooks、todo、subagent、skill 加载、上下文压缩、memory、system prompt、错误恢复、cron 调度和 MCP 插件等全部能力。工具一律在回合内同步执行，一切围绕单回合完成任务目标。
+[![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#构建)
 
-## 客户视角核心能力
-- **流式回复**：模型输出逐块实时显示，工具调用之间的多段文本都会保留；每次 LLM 输出尝试带独立 StreamID，失败重试不会留下半截文本。端点不支持流式时后端自动降级为普通请求。
-- **随时中断**：对话回合进行中可点 Stop 中断，工具调用后安全收尾，不留悬挂 tool_use；界面显示为中性「已停止」，不误报为错误。
-- **多模型随时切换**：设置页维护模型列表（可增删改，每个模型的 API 地址与 Key 均为必填、互不继承）；输入框左下角的模型选择器点选即切换并落盘，主代理与记忆链路同步热切换。
-- **配置即改即用**：保存校验真实写盘结果并给出成功/失败回执，所有字段「所见即所得」（清空即真的清空），Key 掩码输入；回合进行中改动下一回合完全生效并有提示。旧版「主模型 + 备用模型」与 529 熔断自动降级已下线——429/5xx/529/超时仍按指数退避重试，但绝不自动换模型；当前回合始终使用回合开头绑定的模型与客户端。
-- **工具调用闭环**：每次 `tool_start` 必有配对 `tool_end`（含 completed/denied/error/cancelled 结果状态），参数解析失败、权限拒绝、中途停止都不会让工具卡永久转圈；回合收尾还有兜底收敛。
-- **计划（todo）回合内完成、按回合清空**：动手前规划、执行中更新、回复前清空；模型给出最终文本但仍有未完成项时自动提醒继续（最多 3 次防死循环），连续 3 轮未更新待办也会提醒。每次用户主动输入的新回合从空清单开始（上一回合完成的计划不再显示）；计划随回合摘要落盘，切会话/重启按快照还原。
-- **定时任务完整可选行为 + 邮件通知**：面板可设置周期性/一次性、单次超时、重叠策略（跳过/排队）、完成后邮件通知及收件人；`cron_fire`/`cron_end` 即时更新运行态与运行历史，无需等 2 秒轮询。设置页配置 SMTP（服务器/端口/账号/授权码/发件人，支持发测试邮件），任务开启通知后将运行结果发到指定邮箱；通知不再注入对话流。
-- **MCP 行内管理**：能力页可逐个连接/重试/断开 MCP 服务器，连接错误就地展示，工具可逐个开关；新增表单与连接失败均有明确反馈。
-- **危险操作二次确认**：删除会话、定时任务、MCP 服务器等不可逆动作均需确认后执行。
-- **活动即对话流**：会话内事件就地渲染为工具卡与系统提示行，不设独立的全局活动镜像；定时任务运行态就地显示在任务卡片上。
-- **对话历史持久化**：重启自动恢复最近对话（`.sessions/<id>/session.json` 为权威整体快照），失败/取消的回合状态、工具步骤、系统提示行与计划快照一并还原；后端切换会话时前端自动跟随。
-- **回合内闭环**：工具在回合内同步执行，结果即调即用，无后台任务与唤醒回合。
-- **定时任务的取消与保护分离**：点「取消运行」只结束当次执行，不会停用任务；仅连续 3 次真实失败/超时才自动停用（面板标注原因），点「启用」即恢复并清零失败计数。
-- **运行日志**：常驻 slog 日志写入 `~/.desktop-agent/logs/agent-<日期>.log`，保留 7 天，关键路径（启动、回合、配置修改、MCP）均有埋点。
-- **日志导出**：设置页一键导出 `workDir/logs-<时间戳>.zip`（slog 落盘日志）。
-- **版本信息**：关于区显示版本号（构建时注入）与 Go 版本。
+一站式代理工作台：agent loop、工具调用、权限控制、hooks、计划（todo）、子代理、skill、上下文压缩、跨会话记忆、错误恢复、定时任务与 MCP 插件。
+
+</div>
+
+---
+
+## 特性
+
+- **原生 UI 流式对话** — 纯 Go 绘制（mygo + onevra，无 WebView、无 cgo）。模型输出逐块实时渲染，工具调用之间的多段文本全部保留；流式失败自动重试且不留半截文本，端点不支持流式时自动降级为普通请求。
+- **完整工具集** — bash、文件读/写/编辑、glob、grep、计划、子代理、上下文压缩、定时任务、skill 加载、MCP 工具。工具一律在回合内同步执行，结果即调即用。
+- **多模型随时切换** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（必填、互不继承）；输入框旁点选即切换并落盘，主代理与记忆链路同步热切换。
+- **定时任务** — 周期性 / 一次性任务，支持单次超时、重叠策略（跳过/排队）、运行历史、邮件通知。一次性任务触发后保留定义供查看；连续 3 次真实失败/超时自动停用（熔断），点「启用」即恢复。
+- **MCP 插件** — 启用即连接、启动自动重连，单次调用 120s 超时；服务器与工具均可逐个开关，连接错误就地展示。
+- **Skill 系统** — SKILL.md 严格规范（agentskills.io spec），支持 references/、assets/、scripts/ 资源目录与 zip 导入。
+- **跨会话记忆** — 每轮注入相关记忆到用户消息，回合末自动提取新记忆并合并去重。
+- **上下文自动压缩** — 逼近窗口上限时按四层流水线压缩历史，工具结果优先、对话摘要兜底。
+- **权限控制** — 危险操作（写文件、删会话、删任务等）二次确认，支持永久允许清单；MCP/文件路径做白名单校验，防目录逃逸。
+- **会话持久化** — 对话历史（含失败/取消回合、工具步骤、计划快照）整体落盘，重启自动恢复最近对话，支持多会话管理。
+- **随时中断** — 回合进行中可随时 Stop，工具调用安全收尾，不留悬挂状态。
+
+## 快速开始
+
+要求：[Go 1.27+](https://go.dev/dl/)
+
+```powershell
+git clone <repo-url>
+cd desktop-agent
+go run .
+```
+
+首次启动会在设置页要求补齐模型连接信息（API 地址与 Key），保存后即可对话。
 
 ## 构建
+
 ```powershell
-go build -buildvcs=false -ldflags "-X desktop-agent/backend.Version=1.0.0" -o desktop-agent.exe .
+go build -buildvcs=false -ldflags "-s -w -X desktop-agent/backend.Version=1.0.0" -o desktop-agent.exe .
 go test ./...
 ```
-未注入时版本号显示 `dev`。
 
-### 多平台产物构建
-UI 为纯 Go 原生栈（mygo + onevra，无 WebView、无 cgo），可直接交叉编译出全平台产物：
+版本号构建时注入（`backend.Version`），未注入时显示 `dev`。
+
+### 多平台交叉编译
+
+UI 为纯 Go 原生栈，无 WebView、无 cgo，可直接交叉编译全平台产物：
 
 ```powershell
 $version = "1.0.0"
 $ldflags = "-s -w -X desktop-agent/backend.Version=$version"
 
-# 当前平台（Windows）
+# Windows
 go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-windows-amd64.exe" .
 
 # Linux
-$env:GOOS="linux";   $env:GOARCH="amd64"; go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-linux-amd64" .; $env:GOOS=$null; $env:GOARCH=$null
+$env:GOOS="linux"; $env:GOARCH="amd64"; go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-linux-amd64" .; $env:GOOS=$null; $env:GOARCH=$null
 
-# macOS（Apple Silicon / Intel）
-$env:GOOS="darwin";  $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-darwin-arm64" .; $env:GOARCH="amd64"; go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-darwin-amd64" .; $env:GOOS=$null; $env:GOARCH=$null
+# macOS
+$env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-darwin-arm64" .; $env:GOARCH="amd64"; go build -buildvcs=false -trimpath -ldflags $ldflags -o "dist/desktop-agent-darwin-amd64" .; $env:GOOS=$null; $env:GOARCH=$null
 ```
 
 说明：
 - `-s -w` 去符号表可减小约 30% 体积；`-trimpath` 使产物路径无关、可复现。
-- macOS 产物为裸二进制，双击运行需先 `chmod +x` 并通过 Gatekeeper（`xattr -d com.apple.quarantine <binary>` 或对 dmg 签名公证）。
-- Windows 产物建议随附一个软代码签名，避免 SmartScreen 拦截。
-- 平台数据目录统一为 `~/.desktop-agent`（`%USERPROFILE%\.desktop-agent`）。
+- macOS 产物为裸二进制，双击运行需先 `chmod +x` 并通过 Gatekeeper（`xattr -d com.apple.quarantine <binary>`）。
+- 数据目录统一为 `~/.desktop-agent`（Windows 下为 `%USERPROFILE%\.desktop-agent`）。
 
 ## 配置
-全部通过设置页（界面）配置：模型列表（名称 + **必填**的独立 API 地址与 Key）、当前模型、SMTP 邮件通知（启用/服务器/端口/账号/密码或授权码/发件人，可发测试邮件验证）。保存后写入 `~/.desktop-agent/config.json` 并热切换生效；不支持环境变量配置模型。SMTP 端口 465 走隐式 TLS，其余端口走 STARTTLS；QQ/163 等邮箱通常用授权码而非登录密码。
 
-`config.json` 的 `model` 段结构：
+全部通过设置页配置，保存即写盘 `~/.desktop-agent/config.json` 并热切换生效（不支持环境变量配置模型）。
+
+**模型列表** — `models[].baseUrl` / `apiKey` 对每个模型都必填，不存在全局默认或继承；`active` 必须是列表中的名称：
 
 ```json
 {
   "model": {
     "active": "gpt-4o",
     "models": [
-      { "name": "gpt-4o", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-..." },
-      { "name": "claude-x", "baseUrl": "https://another/v1", "apiKey": "sk-..." }
+      { "name": "gpt-4o", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-..." }
     ]
   }
 }
 ```
 
-`models[].baseUrl` / `apiKey` 对每个模型都必填，不存在全局默认或继承；`active` 必须是列表中的名称。旧版「主模型 + 备用模型」配置已下线，不再自动迁移；首次运行只写入一个空的 `gpt-4o` 占位模型，需要在设置页补齐连接信息后才能发起请求。
+**SMTP 邮件通知** — 启用后定时任务可将运行结果发到指定邮箱。端口 465 走隐式 TLS，其余走 STARTTLS；QQ/163 等邮箱通常使用授权码而非登录密码。设置页可发测试邮件验证连通性。
 
-## 应用数据安全
-配置文件含明文 API Key 与 SMTP 密码/授权码，按 `0600` 落盘、目录 `0700`。全部应用数据（会话整体快照、cron 定义与运行记录、compact 的工具结果与 transcript、记忆文件与索引、运行日志）统一走 `backend/fileutil`：同目录临时文件 + `fsync` + `rename` 原子替换，进程崩溃不会留下半份数据；旧版本遗留的宽松权限在启动时收紧。用户工作区里的源码文件**不**走这条链路，仍由文件工具按常规权限写入，避免把项目文件改成 `0600`。
+## 架构
 
-- **路径校验**：文件工具（read / write / edit）经 `safePath` 双重校验 —— 先按 `filepath.Rel` 做词法越界检查，再对路径里已存在的最长祖先 `EvalSymlinks`，确认解析后的真实路径仍在工作区内，阻止「工作区内软链接指向外部」的逃逸；返回真实路径供后续 IO，避免检查与打开之间链接被替换。`..config` 这类合法文件名不会被误判。
-- **不可信文件名**：记忆文件名来自 LLM 输出，`slugify` 只保留字母/数字/下划线/连字符，`.` `/` `\` 与控制字符一律折叠，杜绝 `..\..\evil` 的任意路径写；工具结果落盘的 `toolUseID` 同样先规整。
-- **生命周期**：MCP 单次调用 60s 超时（连接 30s）；`System.Shutdown()` 由窗口关闭或 SIGINT/SIGTERM 触发，统一停回合/调度器、关闭 MCP 子进程并收日志。
+依赖方向单向无环，领域包各司其职、互不借道；可变状态全部封装在结构体内，包级只有常量与纯函数：
 
-## 活动归位
-活动不再有独立的全局弹层：`handleEvent` 单一入口把事件分发到各自的归属 —— 会话内活动就地渲染为对话流（工具卡 + 系统提示行），`cron_fire`/`cron_end` 即时更新定时任务面板的运行态与运行历史（不进对话流）。不维护 `activity` 旁路镜像、也不随会话落盘。
+```
+frontend                    原生 UI，经 Backend 端口（接口）驱动后端
+   │
+组装根 backend/             system.go · engine.go · facade.go · cron_executor.go
+   │                        依赖注入的粘合层：把实现装配进各领域包的端口
+   │
+领域包                      ┌ agent   Agent 核心循环、系统提示词、子代理
+   │                        ├ cron    调度域 + 执行域（端口：JobExecutor / EventSink / Notifier）
+   │                        ├ tools   全部内置工具（Tool 接口 + ToolRegistry）
+   │                        ├ mcp     MCP 客户端（官方 SDK）
+   │                        ├ memory  跨会话记忆
+   │                        ├ skill   SKILL.md 加载
+   │                        ├ session 会话持久化
+   │                        ├ compact 上下文压缩纯函数
+   │                        ├ recovery 错误恢复
+   │                        ├ hooks   Hook 系统
+   │                        ├ config  配置域（类型归这里，如 SMTPConfig；mailer → config）
+   │                        └ mailer  SMTP 发信（标准库 net/smtp）
+   │
+基础层                      fileutil（0700/0600 原子写）· textutil（文本工具，零业务依赖）
+```
 
-## 前后端协议
-- 请求方法：`Submit` / `LastAssistantText` / `ListCronJobs` / `CreateCronJob` / `UpdateCronJob` / `SessionID` / `Config` / `SetActiveModel` / `SaveModels` 等
-- 事件通道：`SetOnEvent` → `AgentEvent`（`Kind` / `Tool` / `Text` / `Detail` / `Status` / `StreamID`）
-  - 生命周期：`turn_start` / `turn_end` / `turn_cancel` / `error`
-  - 工具：`tool_start` / `tool_end`（`Status` = completed / denied / error / cancelled，与回合摘要的 `Steps` 同口径）
-  - 流式输出：`text_delta`（增量，带 `StreamID`）/ `text_commit`（本轮全文定稿）。每次 LLM 输出尝试换新 ID，前端据此丢弃失败重试的半截文本；端点不支持 `stream` 时后端自动降级为非流式 `New`。
-  - 协作与压缩：`cron_fire` / `cron_end` / `compact_*`（已无 `cron_notice`：完成通知改走邮件，不进对话流）
-  - 配置项修改：`SetActiveModel` / `SaveModels` / `SetSMTP` / `AddMCPServer` 返回写盘错误；其余 setter 的失败经返回值在 UI 顶部提示条反馈。模型列表与选中项随 2 秒状态快照同步，切换/保存后立即补拉一次避免旧快照闪回。
+关键设计：
 
-## 目录结构
+- **端口与适配器** — cron 执行域通过 `JobExecutor` / `EventSink` / `Notifier` 三个端口接口反转依赖，agent 细节全部留在组装根的适配器里；cron 包零 agent 依赖，可独立测试。
+- **类型归域** — SMTP 配置类型 `config.SMTPConfig` 定义在配置域，发信器 mailer 只消费配置；技能/记忆共享的文本工具在 textutil，不跨领域借道。
+- **一次性任务不删定义** — 一次性任务触发后仅从调度注销，定义保留供查看，列表中标注 `[已触发，仅保留记录]`。
+
 | 目录 | 职责 |
 |------|------|
-| `main.go` | 入口：`backend.Setup()` + `frontend.Run` |
-| `backend/` | 组装根：`system.go`（Setup）、`engine.go`（TurnEngine）、`facade.go`（System 门面） |
-| `backend/agent/` | Agent 核心循环、系统提示词、压缩、错误恢复、子代理、定时任务独立执行器 |
-| `backend/tools/` | Tool 接口 + ToolRegistry + 文件/bash/glob/todo 等基础工具 |
-| `backend/config/` | 配置加载 |
-| `backend/fileutil/` | 应用数据统一写入：0700 目录 / 0600 文件 / 原子替换 |
-| `backend/hooks/` | Hook 系统（权限、日志、上下文注入等） |
-| `backend/memory/` | 跨会话记忆持久化 |
-| `backend/skill/` | Skill 加载 |
-| `backend/cron/` | Cron 调度器 |
-| `backend/mailer/` | SMTP 邮件通知发信（标准库 net/smtp，465 隐式 TLS / 其余 STARTTLS） |
+| `main.go` | 入口：信号处理 + `backend.Setup()` + `frontend.Run` |
+| `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_executor.go（cron 端口适配器） |
+| `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
+| `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（重叠/超时/运行历史/通知） |
+| `backend/tools/` | 全部内置工具：Tool 接口 + ToolRegistry + bash/文件/glob/todo/task/compact/cron/skill 工具 |
+| `backend/config/` | 配置域：模型/MCP/SMTP/开关等类型与加载 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
-| `backend/textutil/` | 文本工具函数 |
-| `frontend/` | 原生 UI：对话流（流式输出）、定时任务、工具/技能/记忆、设置、会话管理 |
+| `backend/memory/` | 跨会话记忆持久化 |
+| `backend/skill/` | SKILL.md 加载与校验 |
+| `backend/session/` | 会话持久化：Store + 回合摘要类型 |
+| `backend/compact/` | 上下文压缩纯函数库 |
+| `backend/recovery/` | 错误恢复：重试与 PromptTooLong 长文降级状态机 |
+| `backend/hooks/` | Hook 系统（权限、日志、上下文注入） |
+| `backend/mailer/` | SMTP 发信（465 隐式 TLS / 其余 STARTTLS） |
+| `backend/fileutil/` | 应用数据统一写入：0700 目录 / 0600 文件 / 原子替换 |
+| `backend/textutil/` | 共享文本工具（slug/截断/脱敏/frontmatter），零业务依赖 |
+| `frontend/` | 原生 UI：对话流、定时任务、工具/技能/记忆、设置、会话管理 |
 
-## 依赖
-- `github.com/openai/openai-go/v3`
-- `gopkg.in/yaml.v3`
-- `github.com/modelcontextprotocol/go-sdk` v1.6.1
+## 数据与安全
+
+- 配置文件含明文 API Key 与 SMTP 密码，按 `0600` 落盘、目录 `0700`；全部应用数据（会话快照、cron 定义与运行记录、记忆、日志）走 `backend/fileutil` 原子替换（临时文件 + `fsync` + `rename`），崩溃不留半份数据。用户工作区源码文件不走此链路，仍按常规权限写入。
+- 文件工具经 `safePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks`，确认真实路径仍在工作区内，阻止软链接逃逸。
+- 来自 LLM 输出的文件名（记忆、工具结果落盘）一律白名单规整（仅字母/数字/下划线/连字符），杜绝 `..\..\evil` 任意路径写。
+- 工具参数与日志做敏感信息脱敏（API Key、Bearer、token 等形态遮蔽）。
+- `System.Shutdown()` 由窗口关闭或 SIGINT/SIGTERM 触发：停回合与调度器、关闭 MCP 子进程、收日志。
+
+## License
+
+[MIT](LICENSE)

@@ -7,7 +7,7 @@ package memory
 import (
 	"context"
 	"desktop-agent/backend/fileutil"
-	"desktop-agent/backend/skill"
+	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -106,10 +106,10 @@ func (ms *MemorySystem) llm() (openai.Client, string) {
 	return ms.client, ms.model
 }
 
-// slugify 把记忆名称转成安全的文件名：委托共享的 skill.Slugify
+// slugify 把记忆名称转成安全的文件名：委托共享的 textutil.Slugify
 // （空名回退 "memory"，超长名截到 80 个 rune），安全语义与技能目录一致。
 func slugify(name string) string {
-	return skill.Slugify(name, "memory", 80)
+	return textutil.Slugify(name, "memory", 80)
 }
 
 // WriteMemoryFile 写入一个记忆文件，返回文件路径；写失败返回空串。
@@ -131,7 +131,7 @@ func (ms *MemorySystem) WriteMemoryFile(name, description, body string) string {
 // 两值消毒防结构破坏）+ 空行 + 正文。
 func memoryFileContent(name, description, body string) string {
 	return fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n",
-		skill.SanitizeFrontmatterValue(name), skill.SanitizeFrontmatterValue(description), body)
+		textutil.SanitizeFrontmatterValue(name), textutil.SanitizeFrontmatterValue(description), body)
 }
 
 // rebuildIndex 重建 MEMORY.md 索引文件，并同步元数据缓存
@@ -223,7 +223,7 @@ func parseMemoryFile(path, filename string) (MemoryFile, bool) {
 		return MemoryFile{}, false
 	}
 	raw := string(data)
-	meta, body := skill.ParseFrontmatter(raw)
+	meta, body := textutil.ParseFrontmatter(raw)
 	stem := strings.TrimSuffix(filename, ".md")
 	return MemoryFile{
 		Filename:    filename,

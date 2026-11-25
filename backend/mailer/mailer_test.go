@@ -3,6 +3,8 @@ package mailer
 import (
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/config"
 )
 
 func TestBuildMessageHeaders(t *testing.T) {
@@ -31,43 +33,13 @@ func TestBuildMessageHeaders(t *testing.T) {
 	}
 }
 
-func TestEnabledConfigured(t *testing.T) {
-	cases := []struct {
-		name string
-		cfg  Config
-		want bool
-	}{
-		{"空配置", Config{}, false},
-		{"未启用", Config{Host: "h", Port: 465, User: "u", Password: "p"}, false},
-		{"缺密码", Config{Enabled: true, Host: "h", Port: 465, User: "u"}, false},
-		{"缺端口", Config{Enabled: true, Host: "h", User: "u", Password: "p"}, false},
-		{"完整", Config{Enabled: true, Host: "h", Port: 465, User: "u", Password: "p"}, true},
-	}
-	for _, c := range cases {
-		if got := c.cfg.EnabledConfigured(); got != c.want {
-			t.Errorf("%s: EnabledConfigured()=%v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 func TestSendWithoutConfigReturnsError(t *testing.T) {
-	m := New(Config{})
+	m := New(config.SMTPConfig{})
 	if err := m.Send("to@example.com", "s", "b"); err == nil {
 		t.Errorf("未配置时 Send 应返回错误")
 	}
-	if err := New(Config{Enabled: true, Host: "h", Port: 465, User: "u", Password: "p"}).
+	if err := New(config.SMTPConfig{Enabled: true, Host: "h", Port: 465, User: "u", Password: "p"}).
 		Send("", "s", "b"); err == nil {
 		t.Errorf("空收件人应返回错误")
-	}
-}
-
-func TestFromAddressFallback(t *testing.T) {
-	c := Config{User: "user@example.com"}
-	if got := c.FromAddress(); got != "user@example.com" {
-		t.Errorf("From 为空应回退到 User，得到 %q", got)
-	}
-	c.From = "bot@example.com"
-	if got := c.FromAddress(); got != "bot@example.com" {
-		t.Errorf("From 非空应优先，得到 %q", got)
 	}
 }

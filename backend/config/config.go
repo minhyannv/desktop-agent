@@ -19,8 +19,32 @@ import (
 	"sync"
 
 	"desktop-agent/backend/fileutil"
-	"desktop-agent/backend/mailer"
 )
+
+// SMTPConfig 是 SMTP 发信配置（持久化于 config.json 的 smtp 段）。
+// 配置类型归配置域：发信器（mailer）消费此类型，而非配置持有发信包的类型。
+type SMTPConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Host     string `json:"host"`     // SMTP 服务器，如 smtp.qq.com
+	Port     int    `json:"port"`     // 端口：465 走隐式 TLS，其余走 STARTTLS
+	User     string `json:"user"`     // 登录账号（通常是完整邮箱）
+	Password string `json:"password"` // 登录密码 / 授权码
+	From     string `json:"from"`     // 发件人邮箱（留空时回退到 User）
+}
+
+// EnabledConfigured 报告配置是否可用于发信（显式启用 + 服务器/端口/账号/密码齐备）。
+func (c SMTPConfig) EnabledConfigured() bool {
+	return c.Enabled && strings.TrimSpace(c.Host) != "" &&
+		strings.TrimSpace(c.User) != "" && c.Password != "" && c.Port > 0
+}
+
+// FromAddress 返回实际发件人地址：From 为空时回退到登录账号。
+func (c SMTPConfig) FromAddress() string {
+	if f := strings.TrimSpace(c.From); f != "" {
+		return f
+	}
+	return strings.TrimSpace(c.User)
+}
 
 // MCP 传输类型常量。
 const (
@@ -76,7 +100,7 @@ type fileConfig struct {
 	DisabledTools  []string                   `json:"disabledTools"`
 	DisabledSkills []string                   `json:"disabledSkills"`
 	AlwaysAllow    []string                   `json:"alwaysAllow,omitempty"` // 权限永久允许清单（Scope 键，如 bash:rm）
-	SMTP           mailer.Config              `json:"smtp"`                  // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
+	SMTP           SMTPConfig                 `json:"smtp"`                  // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -94,7 +118,7 @@ type Config struct {
 	disabledTools  map[string]bool             // 被禁用的内置工具
 	disabledSkills map[string]bool             // 被禁用的技能
 	alwaysAllow    map[string]bool             // 权限永久允许清单（Scope 键）
-	smtp           mailer.Config               // SMTP 邮件通知配置（含明文密码，读写走锁）
+	smtp           SMTPConfig                 // SMTP 邮件通知配置（含明文密码，读写走锁）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -357,14 +381,14 @@ func (c *Config) SetModels(models []ModelConfig, active string) error {
 // ---------------------------------------------------------------------------
 
 // SMTPInfo 返回 SMTP 配置的线程安全副本。
-func (c *Config) SMTPInfo() mailer.Config {
+func (c *Config) SMTPInfo() SMTPConfig {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.smtp
 }
 
 // SetSMTP 更新 SMTP 配置并落盘。对地址/账号/密码等做 strip，端口非法时回退 465。
-func (c *Config) SetSMTP(cfg mailer.Config) error {
+func (c *Config) SetSMTP(cfg SMTPConfig) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cfg.Host = strings.TrimSpace(cfg.Host)

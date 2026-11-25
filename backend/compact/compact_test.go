@@ -1,6 +1,7 @@
-package agent
+package compact
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -67,16 +68,16 @@ func assertNoOrphans(t *testing.T, msgs []openai.ChatCompletionMessageParamUnion
 	}
 }
 
-// snipCompact 切点落在多 tool_calls 批次中间时，批次必须整体保留或整体移出。
-func TestSnipCompactBatchBoundary(t *testing.T) {
+// Snip 切点落在多 tool_calls 批次中间时，批次必须整体保留或整体移出。
+func TestSnipBatchBoundary(t *testing.T) {
 	// 批次 a(3 calls)+r1+r2+r3 骑在头部切点上（headEnd=3 落在 r1）
 	msgs := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("hello"), openai.UserMessage("task"),
 		batchAssistant(3), openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("next"), openai.UserMessage("more"), openai.UserMessage("last"), openai.UserMessage("end"),
 	}
-	out := snipCompact(msgs, 6)
-	assertNoOrphans(t, out, "snipCompact-head")
+	out := Snip(msgs, 6)
+	assertNoOrphans(t, out, "snip-head")
 
 	// 批次骑在尾部切点上（tailStart 落在 r2）
 	msgs2 := []openai.ChatCompletionMessageParamUnion{
@@ -84,11 +85,11 @@ func TestSnipCompactBatchBoundary(t *testing.T) {
 		batchAssistant(3), openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("tail"), openai.UserMessage("end"),
 	}
-	out2 := snipCompact(msgs2, 6)
-	assertNoOrphans(t, out2, "snipCompact-tail")
+	out2 := Snip(msgs2, 6)
+	assertNoOrphans(t, out2, "snip-tail")
 }
 
-// reactiveTailTrim 起点落在批次中间 result 上时，必须回退到批次 assistant。
+// ReactiveTailTrim 起点落在批次中间 result 上时，必须回退到批次 assistant。
 func TestReactiveTailTrimBatchBoundary(t *testing.T) {
 	// 13 条消息：start = 13-5 = 8，正好落在批次中间 result（r_b）上
 	msgs := []openai.ChatCompletionMessageParamUnion{
@@ -98,7 +99,7 @@ func TestReactiveTailTrimBatchBoundary(t *testing.T) {
 		openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("m7"), openai.UserMessage("m8"), openai.UserMessage("m9"),
 	}
-	out := reactiveTailTrim(msgs)
+	out := ReactiveTailTrim(msgs)
 	assertNoOrphans(t, out, "reactiveTailTrim")
 	if len(out) < 2 {
 		t.Fatalf("tail = %d 条, want 说明行 + 至少 1 条消息", len(out))
@@ -109,27 +110,23 @@ func TestReactiveTailTrimBatchBoundary(t *testing.T) {
 	}
 }
 
-// newSummaryStubAgent 构造摘要调用必然成功的 Agent：
-// transcript 落到临时目录，LLM 客户端指向本地桩服务器。
-func newSummaryStubAgent(t *testing.T) *Agent {
+// summaryStubClient 构造摘要调用必然成功的 LLM 客户端：
+// 指向返回固定摘要的本地桩服务器。
+func summaryStubClient(t *testing.T) openai.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"earlier conversation summary"}}]}`)
 	}))
 	t.Cleanup(srv.Close)
-	return &Agent{
-		client:        openai.NewClient(option.WithBaseURL(srv.URL)),
-		model:         "stub-model",
-		transcriptDir: t.TempDir(),
-	}
+	return openai.NewClient(option.WithBaseURL(srv.URL))
 }
 
-// reactiveCompact 批次边界：tailStart 落在批次中间 result 时，
+// ReactiveCompact 批次边界：tailStart 落在批次中间 result 时，
 // 整个批次（assistant + 全部 result）必须移入 tail，不得产生孤儿；
 // 批次整体已在 tail 内时保持不动。
 func TestReactiveCompactBatchBoundary(t *testing.T) {
-	a := newSummaryStubAgent(t)
+	client := summaryStubClient(t)
 
 	// 15 条消息：tailStart = 15-5 = 10，落在批次中间 result（r_b）上
 	midBatch := []openai.ChatCompletionMessageParamUnion{
@@ -140,7 +137,7 @@ func TestReactiveCompactBatchBoundary(t *testing.T) {
 		openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("m12"), openai.UserMessage("m13"), openai.UserMessage("m14"),
 	}
-	out := a.reactiveCompact(midBatch)
+	out := ReactiveCompact(context.Background(), client, "stub-model", t.TempDir(), midBatch)
 	assertNoOrphans(t, out, "reactiveCompact-mid-batch")
 	// 批次整体回退进 tail：说明行 + assistant + 3 result + 3 条尾随消息
 	if len(out) != 8 {
@@ -160,7 +157,7 @@ func TestReactiveCompactBatchBoundary(t *testing.T) {
 		openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("m14"),
 	}
-	out2 := a.reactiveCompact(wholeBatch)
+	out2 := ReactiveCompact(context.Background(), client, "stub-model", t.TempDir(), wholeBatch)
 	assertNoOrphans(t, out2, "reactiveCompact-whole-batch")
 	if len(out2) != 6 { // 说明行 + assistant + 3 result + m14
 		t.Errorf("whole-batch: len=%d, want 6（批次原样保留在 tail）", len(out2))

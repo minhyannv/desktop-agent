@@ -8,6 +8,7 @@ import (
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 	"log/slog"
@@ -32,10 +33,10 @@ func (s *System) LastAssistantText() string { return s.Agent.LastAssistantText()
 func (s *System) ContextUsage() agent.ContextUsage { return s.Agent.ContextUsage() }
 
 // HistoryTurns 返回跨重启持久化的回合摘要（时间正序，最新在后）。
-func (s *System) HistoryTurns() []agent.TurnSummary { return s.Agent.HistoryTurns() }
+func (s *System) HistoryTurns() []session.TurnSummary { return s.Agent.HistoryTurns() }
 
 // ListSessions 返回全部会话元数据（按更新时间倒序，最新在前）。
-func (s *System) ListSessions() []agent.SessionMeta { return s.Agent.ListSessions() }
+func (s *System) ListSessions() []session.SessionMeta { return s.Agent.ListSessions() }
 
 // SessionID 返回后端当前会话 ID（删除当前会话后自动切换等场景的权威来源）。
 func (s *System) SessionID() string { return s.Agent.SessionID() }
@@ -92,7 +93,7 @@ func (s *System) DeleteCronJob(id string) bool {
 }
 
 // CronRuns 返回指定定时任务的运行历史（新的在前；独立会话执行的记录落盘于此）。
-func (s *System) CronRuns(jobID string) []agent.CronRunRecord { return s.CronR.Runs(jobID) }
+func (s *System) CronRuns(jobID string) []cron.CronRunRecord { return s.CronR.Runs(jobID) }
 
 // RunCronNow 手动触发一次定时任务（与到点触发同一执行路径）；任务不存在返回 false。
 func (s *System) RunCronNow(jobID string) bool { return s.CronR.RunNow(jobID) }
@@ -181,7 +182,7 @@ type ConfigInfo struct {
 	GoVersion   string       // Go 运行时版本
 	WorkDir     string
 	ConfigPath  string        // 配置文件路径
-	SMTP        mailer.Config // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	SMTP        config.SMTPConfig // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
 }
 
 // Config 返回 UI 展示用的配置快照。
@@ -239,13 +240,13 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 }
 
 // SetSMTP 更新 SMTP 邮件通知配置并落盘。CronRunner 每次发信实时读配置，无需额外热切换。
-func (s *System) SetSMTP(cfg mailer.Config) error {
+func (s *System) SetSMTP(cfg config.SMTPConfig) error {
 	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
 	return s.Cfg.SetSMTP(cfg)
 }
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页「发送测试邮件」验证连通性。
-func (s *System) TestSMTP(cfg mailer.Config, to string) error {
+func (s *System) TestSMTP(cfg config.SMTPConfig, to string) error {
 	// 测试发信强制启用，避免草稿里 Enabled 未勾就测不了；其余必填项仍由 Send 校验。
 	cfg.Enabled = true
 	return mailer.New(cfg).Send(to, "desktop-agent 邮件通知测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置正确。")
@@ -312,12 +313,19 @@ func (s *System) DeleteSkill(name string) error {
 }
 
 // SetMCPServerEnabled 设置 MCP 服务器启用状态；服务器不存在返回错误。
-// 禁用已连接的服务器会断开连接。
+// 启用状态持久化到配置：启用即异步自动连接，禁用即断开连接。
 func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 	if err := s.Cfg.SetMCPServerEnabled(name, enabled); err != nil {
 		return err
 	}
-	if !enabled {
+	if enabled {
+		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果
+		go func() {
+			if msg := s.MCP.Connect(name); msg != "" {
+				slog.Warn("mcp: connect on enable failed", "server", name, "msg", msg)
+			}
+		}()
+	} else {
 		s.MCP.Disconnect(name)
 	}
 	return nil

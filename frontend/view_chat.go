@@ -13,7 +13,7 @@ import (
 	"github.com/oneo-me/onevra/source/components/chat"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
-	"desktop-agent/backend/agent"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/tools"
 )
 
@@ -192,7 +192,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 }
 
 // applySessions 应用会话列表快照（只更新列表，不触碰当前会话）。
-func (a *chatApp) applySessions(sessions []agent.SessionMeta) {
+func (a *chatApp) applySessions(sessions []session.SessionMeta) {
 	a.session.sessions = sessions
 }
 

@@ -2,8 +2,7 @@ package skill
 
 // Skill 系统：SKILL.md 严格 frontmatter（agentskills.io 规范，对齐
 // adk-go skilltoolset），目录结构支持 references/、assets/、scripts/ 资源。
-// 手写的宽松 frontmatter 解析（ParseFrontmatter/SanitizeFrontmatterValue/
-// Slugify）保留给 memory 包复用，技能链路一律走严格解析。
+// 技能链路一律走严格解析；宽松解析/文本工具在 textutil 包。
 
 import (
 	"desktop-agent/backend/fileutil"
@@ -16,7 +15,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
 )
 
 // Skill 对应 skills/ 目录下一个技能的元数据和内容。
@@ -62,31 +60,6 @@ func (c *SkillCatalog) SetEnabledFn(fn func(string) bool) {
 // isDisabled 判断技能是否被禁用（调用方需持有 mu）。
 func (c *SkillCatalog) isDisabled(name string) bool {
 	return c.enabledFn != nil && !c.enabledFn(name)
-}
-
-// ParseFrontmatter 宽松解析 SKILL.md 头部 frontmatter，返回元数据和正文。
-// 仅 memory 包使用（记忆文件是宽松的 name/description 两值结构）；
-// 技能链路使用 frontmatter.go 的严格解析。
-func ParseFrontmatter(text string) (map[string]string, string) {
-	if !strings.HasPrefix(text, "---") {
-		return nil, text
-	}
-	parts := strings.SplitN(text, "---", 3)
-	if len(parts) < 3 {
-		return nil, text
-	}
-	meta := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(parts[1]), "\n") {
-		idx := strings.Index(line, ":")
-		if idx < 0 {
-			continue
-		}
-		k := strings.TrimSpace(line[:idx])
-		v := strings.TrimSpace(line[idx+1:])
-		v = strings.Trim(v, `"'`)
-		meta[k] = v
-	}
-	return meta, strings.TrimSpace(parts[2])
 }
 
 // scan 遍历 skills/ 目录，重建注册表（调用方需持有写锁）。
@@ -325,53 +298,6 @@ func (c *SkillCatalog) DeleteSkill(name string) error {
 	}
 	c.scan()
 	return nil
-}
-
-// Slugify 把名称转成安全的 slug（目录/文件名用）：小写化后仅保留
-// 字母/数字/下划线/连字符，其余字符（含空格、路径分隔符、"." 与控制
-// 字符）一律折叠成连字符；去除尾部连字符；空名回退 fallback，
-// 超长按 rune 截到 maxLen（按 rune 截，不切坏 UTF-8）。
-// 名称来自 LLM 输出或用户输入，必须按不可信输入做白名单处理，
-// 防止经 filepath.Join 逃出目标目录造成任意路径写。
-// 技能目录名已由 frontmatter 校验规则保证安全，此函数仅供 memory 复用。
-func Slugify(name, fallback string, maxLen int) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
-			b.WriteRune(r)
-			dash = false
-			continue
-		}
-		if b.Len() > 0 && !dash {
-			b.WriteByte('-')
-			dash = true
-		}
-	}
-	runes := []rune(b.String())
-	for len(runes) > 0 && runes[len(runes)-1] == '-' {
-		runes = runes[:len(runes)-1]
-	}
-	if len(runes) == 0 {
-		return fallback
-	}
-	if len(runes) > maxLen {
-		runes = runes[:maxLen]
-	}
-	return string(runes)
-}
-
-// SanitizeFrontmatterValue 消毒写入 frontmatter 的单行值：
-// 换行（\r\n/\r/\n）会破坏「key: value」行结构，"---" 会提前终止
-// frontmatter 块，一律替换为空格/破折号；首尾空白去除。
-// 仅供 memory 包复用（技能走严格 YAML 解析，不存在此问题）。
-func SanitizeFrontmatterValue(s string) string {
-	return strings.TrimSpace(strings.NewReplacer(
-		"\r\n", " ",
-		"\r", " ",
-		"\n", " ",
-		"---", "—",
-	).Replace(s))
 }
 
 // SkillEntry 是技能的只读快照（UI 展示用，不含完整内容）。
