@@ -167,6 +167,7 @@ func (f *fakeBackend) TestSMTP(cfg config.SMTPConfig, to string) error {
 func (f *fakeBackend) Cancel()                                             {}
 func (f *fakeBackend) SetToolEnabled(name string, enabled bool) error      { return nil }
 func (f *fakeBackend) SetSkillEnabled(name string, enabled bool) error     { return nil }
+func (f *fakeBackend) SetSensitiveWordEnabled(enabled bool) error          { return nil }
 func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error { return nil }
 func (f *fakeBackend) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	return nil

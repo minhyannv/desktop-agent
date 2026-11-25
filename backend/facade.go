@@ -181,8 +181,9 @@ type ConfigInfo struct {
 	Version     string       // 应用版本（构建时注入，缺省 dev）
 	GoVersion   string       // Go 运行时版本
 	WorkDir     string
-	ConfigPath  string        // 配置文件路径
-	SMTP        config.SMTPConfig // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	ConfigPath  string             // 配置文件路径
+	SMTP        config.SMTPConfig  // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	SensitiveWordEnabled bool      // 敏感词检测开关（用户输入命中即拦截）
 }
 
 // Config 返回 UI 展示用的配置快照。
@@ -200,6 +201,7 @@ func (s *System) Config() ConfigInfo {
 		WorkDir:     s.WorkDir,
 		ConfigPath:  s.Cfg.Path(),
 		SMTP:        s.Cfg.SMTPInfo(),
+		SensitiveWordEnabled: s.Cfg.SensitiveWordEnabled(),
 	}
 }
 
@@ -272,6 +274,17 @@ func (s *System) SetSkillEnabled(name string, enabled bool) error {
 	}
 	s.Agent.RefreshContext()
 	return nil
+}
+
+// SetSensitiveWordEnabled 更新敏感词检测开关并落盘。
+// 先切内存（主代理与 cron 子代理共用同一 Service，即时生效）再落盘：
+// 写盘失败时本进程内已生效，与 SetToolEnabled 同口径。
+func (s *System) SetSensitiveWordEnabled(enabled bool) error {
+	slog.Info("config updated", "op", "setSensitiveWordEnabled", "enabled", enabled)
+	if s.SW != nil {
+		s.SW.SetEnabled(enabled)
+	}
+	return s.Cfg.SetSensitiveWordEnabled(enabled)
 }
 
 // GetSkill 返回单个技能的完整内容（编辑用）。

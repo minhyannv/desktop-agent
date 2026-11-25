@@ -2,7 +2,7 @@
 //
 // 包内文件（读代码顺序）：
 //   - agent.go         本文件：Agent 结构与核心循环、工具分派、事件发射、
-//                      记忆提取门控（AgentEvent 单通道协议的发射侧）
+//     记忆提取门控（AgentEvent 单通道协议的发射侧）
 //   - system_prompt.go 系统提示组装（技能/工具/MCP/工作区上下文）
 //   - context_usage.go 上下文占用快照（token 估算，设置页展示）
 //   - subagent.go      子代理 spawn：RunID 隔离、事件桥接（task 工具的后端）
@@ -349,9 +349,19 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 			st.status = "cancelled"
 		}
 		a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
-		a.saveSession(userInput, st.status, st.errText)
+		// 提交时被拦截的输入不入历史、不落盘：回合当作不存在
+		if st.status != "blocked" {
+			a.saveSession(userInput, st.status, st.errText)
+		}
 	}()
-	a.hooks.TriggerUserPromptSubmit(userInput)
+	if reason := a.hooks.TriggerUserPromptSubmit(userInput); reason != "" {
+		// 敏感词等提交时拦截：输入不发给模型，拦截原因以错误事件展示
+		slog.Warn("turn: prompt blocked", "reason", reason)
+		st.status = "blocked"
+		st.errText = reason
+		a.Emit(AgentEvent{Kind: EventError, Text: reason})
+		return
+	}
 	a.msgsAppend(openai.UserMessage(userInput))
 	a.persistTurnInput()
 
@@ -359,6 +369,13 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	// 用户在回合进行中切换模型（可能同时换供应商地址/密钥）只影响下一回合，
 	// 不会出现「新客户端 + 旧模型名」的错配请求。
 	llm := a.cfg.LLMInfo()
+	// 未配置模型：直接失败返回。空地址会让客户端静默打到
+	// api.openai.com 默认端点，白等连接超时才报英文网络错误。
+	if llm.Model == "" {
+		slog.Warn("turn: no model configured")
+		a.failTurn(st, "尚未配置模型，请在设置页添加")
+		return
+	}
 	a.turnModel = llm.Model
 	a.turnClient = NewLLMClient(llm.BaseURL, llm.APIKey)
 	defer func() {
@@ -366,7 +383,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 		a.turnModel, a.turnClient = "", empty
 	}()
 	// 复位回合级恢复标志：升级/续写/应急裁剪均为回合内手段，不跨回合泄漏。
- 	a.recoveryState.ResetTurnScopes()
+	a.recoveryState.ResetTurnScopes()
 	a.setTurnCtx(ctx)
 	defer a.resetTurnCtx()
 
@@ -434,10 +451,6 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 		}
 
 		if len(msg.ToolCalls) == 0 {
-			if force := a.hooks.TriggerStop(a.msgsSnapshot()); force != "" {
-				a.msgsAppend(openai.UserMessage(force))
-				continue
-			}
 			// todo 按回合内完成约束：模型给出最终文本但仍有未完成项时，
 			// 注入提醒要求继续收尾；上限到达则放行，避免无视提醒时死循环。
 			if reminder := unfinishedTodoReminder(a, st); reminder != "" {
@@ -450,6 +463,14 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 			a.maybeExtractMemories(ctx, preCompress)
 			// 更新 sysCtx
 			a.setSysCtx()
+			// 回合正常结束的审计锚点（工具调用数）
+			toolCount := 0
+			for _, m := range a.msgsSnapshot() {
+				if m.OfTool != nil {
+					toolCount++
+				}
+			}
+			slog.Info("turn: end", "toolCalls", toolCount)
 			return
 		}
 
@@ -742,6 +763,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 
 		// 工具在回合内同步执行：一切围绕单回合完成任务目标
 		output, status := a.runForegroundTool(ctx, tcc, tc.Function.Arguments, args, mcpHandlers)
+		// PostToolUse 观察者通知（日志/统计等，不改写输出）
 		a.hooks.TriggerPostToolUse(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃

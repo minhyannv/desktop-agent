@@ -98,6 +98,7 @@ func (a *chatApp) settingsView(c *ui.Context) {
 
 		a.modelsPanel(c)
 		a.smtpPanel(c)
+		a.sensitiveWordPanel(c)
 		a.envPanel(c, cfg)
 		a.shortcutsPanel(c)
 	})
@@ -112,6 +113,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 
 	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, fmt.Sprintf("可切换模型（%d）", len(a.settings.draft.models))).FontSize(14).Bold()
+		components.Text(c, "API 地址与密钥须为 OpenAI API 兼容格式").FontSize(12).TextColor(t.TextMuted)
 
 		for i := range a.settings.draft.models {
 			i := i
@@ -120,10 +122,10 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 					components.Text(c, "名称").FontSize(12).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.name, components.TextBoxOptions{}).
-						Placeholder("模型 ID，如 gpt-4o").Width(190)
-					components.Text(c, "地址").FontSize(12).TextColor(t.TextMuted).Width(30)
-					components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
-						Placeholder("https://api.example.com/v1").Grow(1)
+						Placeholder("模型 ID").Width(190)
+				components.Text(c, "地址").FontSize(12).TextColor(t.TextMuted).Width(30)
+				components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
+					Placeholder("不填默认 OpenAI 官方地址").Grow(1)
 					components.Text(c, "密钥").FontSize(12).TextColor(t.TextMuted).Width(30)
 					components.TextBox(c, &r.apiKey, components.TextBoxOptions{}).
 						Placeholder("该模型的 API Key").Password().Grow(1)
@@ -210,6 +212,39 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 	})
 }
 
+// sensitiveWordPanel 渲染敏感词检测面板：开关（用户输入命中即拦截）
+// + 词库说明 + 保存回执。开关即时生效，无需重启。
+func (a *chatApp) sensitiveWordPanel(c *ui.Context) {
+	t := c.Theme()
+	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+		components.Text(c, "敏感词检测").FontSize(14).Bold()
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.Switch(c, &a.settings.swDraft, "启用敏感词检测",
+				components.SwitchOptions{HideLabel: true, Compact: true})
+		})
+		settingsRow(c, "内置词库", "约 1.6 万条分类敏感词（go-swd，含色情低俗/涉政/暴恐/违禁等）")
+		settingsRow(c, "自定义词库", "~/.desktop-agent/sensitive-words.txt")
+		components.Text(c, "自定义词库一行一词（# 开头为注释），修改保存后自动热加载；"+
+			"开启后用户输入命中敏感词即拦截返回，不会发送给模型。").
+			FontSize(12).TextColor(t.TextMuted)
+		if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+			a.saveSensitiveWord()
+		}
+		statusLine(c, a.settings.swStatus, a.settings.swStatusOK, false)
+	})
+}
+
+// saveSensitiveWord 保存敏感词检测开关：先切内存（即时生效）再落盘，
+// 返回写盘错误作为回执。
+func (a *chatApp) saveSensitiveWord() {
+	if err := a.backend.SetSensitiveWordEnabled(a.settings.swDraft); err != nil {
+		a.settings.swStatus, a.settings.swStatusOK = "保存失败："+err.Error(), false
+		return
+	}
+	a.settings.swStatus, a.settings.swStatusOK = "已保存（即时生效）", true
+}
+
 // envPanel 渲染环境信息与日志导出面板。
 func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
@@ -265,9 +300,7 @@ func (a *chatApp) validateModelDraft() string {
 			return "模型名称重复：" + name
 		}
 		seen[name] = true
-		if strings.TrimSpace(r.baseURL) == "" {
-			return "模型 " + name + " 缺少 API 地址"
-		}
+		// API 地址可选：不填默认 OpenAI 官方地址
 		if strings.TrimSpace(r.apiKey) == "" {
 			return "模型 " + name + " 缺少 API Key"
 		}

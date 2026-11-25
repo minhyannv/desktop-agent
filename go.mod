@@ -4,6 +4,8 @@ go 1.27.4
 
 require (
 	github.com/egoist/mygo v0.9.0
+	github.com/go-co-op/gocron/v2 v2.23.2
+	github.com/kirklin/go-swd v0.3.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/oneo-me/onevra/source v0.2026.18
 	github.com/openai/openai-go/v3 v3.99.0
@@ -16,7 +18,6 @@ require (
 require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/ebitengine/purego v0.11.2 // indirect
-	github.com/go-co-op/gocron/v2 v2.23.2 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect

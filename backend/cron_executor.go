@@ -14,6 +14,7 @@ import (
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mailer"
+	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
 )
@@ -24,14 +25,16 @@ import (
 type agentCronExecutor struct {
 	params agent.Params // 组装模板（SessionID/SessionTitle/Hooks/Todos 按任务覆盖后构造子 Agent）
 
+	sw     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，不注册）
 	mu     sync.Mutex
 	agents map[string]*agent.Agent // per-job Agent（惰性构造，跨触发复用以延续会话）
 }
 
 // newAgentCronExecutor 创建执行器适配器。
-func newAgentCronExecutor(p agent.Params) *agentCronExecutor {
+func newAgentCronExecutor(p agent.Params, sw *sensitiveword.Service) *agentCronExecutor {
 	return &agentCronExecutor{
 		params: p,
+		sw:     sw,
 		agents: make(map[string]*agent.Agent),
 	}
 }
@@ -85,6 +88,9 @@ func (e *agentCronExecutor) agentFor(job cron.CronJob) *agent.Agent {
 	cronHooks.RegisterPreToolUse(hooks.NewPermissionHook(cronHooks))
 	cronHooks.RegisterPreToolUse(hooks.NewLogHook())
 	cronHooks.RegisterPostToolUse(hooks.NewLargeOutputHook())
+	if e.sw != nil {
+		cronHooks.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(e.sw))
+	}
 	p.Hooks = cronHooks
 
 	ag := agent.NewAgent(p)

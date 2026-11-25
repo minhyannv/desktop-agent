@@ -15,7 +15,7 @@
 //
 // 包内文件：
 //   - frontend.go   本文件：文档、Backend 接口、chatApp 状态结构体、
-//                   util、newChatApp、Run、setNav/syncConfigNow/currentNav；
+//     util、newChatApp、Run、setNav/syncConfigNow/currentNav；
 //   - events.go     事件处理（回合/子代理/cron/系统提示）；
 //   - snapshots.go  状态快照轮询（唯一的后台拉取通道）；
 //   - dialog.go     权限确认与危险操作确认对话框；
@@ -38,9 +38,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui/markdown"
 
-	shell "github.com/oneo-me/onevra/source/shells/sidebar"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/components/chat"
+	shell "github.com/oneo-me/onevra/source/shells/sidebar"
 	"github.com/oneo-me/onevra/source/theme"
 
 	"desktop-agent/backend"
@@ -75,7 +75,7 @@ type Backend interface {
 	CreateCronJob(expr, prompt string, opts cron.JobOptions) (cron.CronJob, error) // 创建定时任务（含可选行为）
 	UpdateCronJob(id, expr, prompt string, opts cron.JobOptions) error             // 修改定时任务（保 ID；表达式/内容/可选行为）
 	DeleteCronJob(id string) bool                                                  // 删除定时任务（不存在返回 false）
-	CronRuns(jobID string) []cron.CronRunRecord                                  // 定时任务运行历史（新的在前；独立会话执行的落盘记录）
+	CronRuns(jobID string) []cron.CronRunRecord                                    // 定时任务运行历史（新的在前；独立会话执行的落盘记录）
 	CronRunning() map[string]bool                                                  // 正在执行的定时任务 ID 集合（运行态权威来源）
 	RunCronNow(jobID string) bool                                                  // 手动触发一次定时任务（与到点触发同路径）
 	PauseCronJob(id string, paused bool) bool                                      // 停用/启用定时任务（落盘持久化）
@@ -95,10 +95,11 @@ type Backend interface {
 	// 运行时配置修改（全部持久化到 config.json，进行中的回合不受影响）
 	SetActiveModel(name string) error                                                                       // 切换当前模型（模型选择器）；返回写盘错误
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表（BaseURL/APIKey 必填）；返回校验或写盘错误
-	SetSMTP(cfg config.SMTPConfig) error                                                                        // 更新 SMTP 邮件通知配置；返回写盘错误
-	TestSMTP(cfg config.SMTPConfig, to string) error                                                            // 用给定配置发一封测试邮件（不落盘）
+	SetSMTP(cfg config.SMTPConfig) error                                                                    // 更新 SMTP 邮件通知配置；返回写盘错误
+	TestSMTP(cfg config.SMTPConfig, to string) error                                                        // 用给定配置发一封测试邮件（不落盘）
 	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关；返回写盘错误
 	SetSkillEnabled(name string, enabled bool) error                                                        // 技能开关；返回写盘错误
+	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关（用户输入命中即拦截）；返回写盘错误
 	GetSkill(name string) (skill.Skill, bool)                                                               // 读取单个技能完整内容（编辑用）
 	WriteSkill(srcName, content string) error                                                               // 写入完整 SKILL.md（校验错误返回给 UI；srcName 非空表示编辑/改名）
 	ImportSkillZip(zipPath string) (string, error)                                                          // 从 zip 导入技能（返回技能名）
@@ -160,18 +161,18 @@ type turnRecord struct {
 type cronPanelState struct {
 	jobs        []cron.CronJob
 	runs        map[string][]cron.CronRunRecord // 运行历史缓存（jobID → 最新在前）
-	running     map[string]bool                   // 运行中任务（后端快照 ∪ 事件/点击乐观态）
-	pending     map[string]bool                   // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
-	runningSeq  uint64                            // 最近一次运行态事件的快照序号；更早快照不覆盖运行态
-	expanded    map[string]bool                   // 运行历史展开态（jobID → 展开）
-	editing     map[string]bool                   // 编辑展开态（jobID → 展开）
-	editDraft   map[string]*cronEditDraft         // 编辑草稿（jobID → 表达式/内容/选项）
-	editErr     map[string]string                 // 编辑就地错误（jobID → 原因；校验失败不落盘）
-	createOpen  bool                              // 新建面板是否展开（默认折叠）
-	draftExpr   string                            // 新建：cron 表达式
-	draftPrompt string                            // 新建：触发内容
-	draftOpts   cronOptionsDraft                  // 新建：可选行为草稿
-	err         string                            // 创建失败原因（成功后清空）
+	running     map[string]bool                 // 运行中任务（后端快照 ∪ 事件/点击乐观态）
+	pending     map[string]bool                 // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
+	runningSeq  uint64                          // 最近一次运行态事件的快照序号；更早快照不覆盖运行态
+	expanded    map[string]bool                 // 运行历史展开态（jobID → 展开）
+	editing     map[string]bool                 // 编辑展开态（jobID → 展开）
+	editDraft   map[string]*cronEditDraft       // 编辑草稿（jobID → 表达式/内容/选项）
+	editErr     map[string]string               // 编辑就地错误（jobID → 原因；校验失败不落盘）
+	createOpen  bool                            // 新建面板是否展开（默认折叠）
+	draftExpr   string                          // 新建：cron 表达式
+	draftPrompt string                          // 新建：触发内容
+	draftOpts   cronOptionsDraft                // 新建：可选行为草稿
+	err         string                          // 创建失败原因（成功后清空）
 }
 
 // cronEditDraft 是编辑已有任务的完整草稿：表达式、内容与可选行为。
@@ -210,6 +211,9 @@ type settingsState struct {
 	smtpTesting   bool   // 测试发信进行中（按钮禁用）
 	smtpStatus    string
 	smtpStatusOK  bool
+	swDraft       bool   // 敏感词检测开关草稿（用户输入命中即拦截）
+	swStatus      string // 敏感词开关保存回执
+	swStatusOK    bool
 	cfg           *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
 }
 
@@ -344,12 +348,12 @@ type chatApp struct {
 
 	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
 
-	session   sessionState   // 会话列表、当前会话与历史抽屉
-	notice    noticeState    // 全局提示条
-	model     modelState     // 模型选择器
-	snapshots snapshotsState // 后台数据快照（applyStateSnapshots 落地）
-	confirm   confirmState   // 危险操作二次确认
-	lists     listStates     // 各面板列表滚动与搜索过滤
+	session   sessionState    // 会话列表、当前会话与历史抽屉
+	notice    noticeState     // 全局提示条
+	model     modelState      // 模型选择器
+	snapshots snapshotsState  // 后台数据快照（applyStateSnapshots 落地）
+	confirm   confirmState    // 危险操作二次确认
+	lists     listStates      // 各面板列表滚动与搜索过滤
 	perm      permDialogState // 权限确认对话框状态
 	cron      cronPanelState
 	toolPanel toolsPanelState
@@ -393,6 +397,7 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo) {
 	a.settings.draft = cfgDraft{models: rows}
 	a.settings.smtpDraft = cfg.SMTP
 	a.settings.smtpPortDraft = fmt.Sprint(cfg.SMTP.Port)
+	a.settings.swDraft = cfg.SensitiveWordEnabled
 	a.settings.loaded = true
 }
 
@@ -681,6 +686,11 @@ func Run(bk Backend) error {
 	app.model.models, app.model.activeModel = cfg.Models, cfg.ActiveModel
 	app.restoreHistory()
 	app.navForPoll.Store("chat")
+	if len(cfg.Models) == 0 {
+		// 未配置模型：启动直达设置页补齐连接信息（OpenAI API 兼容格式）
+		app.nav = "settings"
+		app.navForPoll.Store("settings")
+	}
 
 	mygo.App.WhenReady(func() {
 		app.sh = shell.NewShell(shell.ShellOptions{

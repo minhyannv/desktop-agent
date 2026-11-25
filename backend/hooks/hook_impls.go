@@ -14,6 +14,7 @@ package hooks
 
 import (
 	"context"
+	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
 	"fmt"
@@ -24,8 +25,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-
-	"github.com/openai/openai-go/v3"
 )
 
 // NewPermissionHook 返回权限 PreToolUse hook：
@@ -459,7 +458,7 @@ func NewLogHook() PreToolUseHook {
 	}
 }
 
-// NewLargeOutputHook 返回 PostToolUse 大输出告警 hook。
+// NewLargeOutputHook 返回 PostToolUse 大输出告警 hook（仅观察）。
 func NewLargeOutputHook() PostToolUseHook {
 	return func(tc *ToolCallCtx, output string) {
 		if len(output) > 100000 {
@@ -476,16 +475,24 @@ func NewContextInjectHook() UserPromptSubmitHook {
 	}
 }
 
-// NewSummaryHook 返回 Stop 会话摘要 hook：统计会话中的工具调用次数。
-func NewSummaryHook() StopHook {
-	return func(messages []openai.ChatCompletionMessageParamUnion) string {
-		toolCount := 0
-		for _, m := range messages {
-			if m.OfTool != nil {
-				toolCount++
+// NewSensitiveWordPromptHook 返回 UserPromptSubmit 敏感词拦截 hook：
+// 输入命中即拦截（不发给模型），返回拦截原因展示给用户。
+// 服务未启用时 Check 恒不命中，hook 保持静默注册、开关即时生效。
+func NewSensitiveWordPromptHook(svc *sensitiveword.Service) UserPromptSubmitHook {
+	return func(prompt string) string {
+		r := svc.Check(prompt)
+		if !r.Hit() {
+			return ""
+		}
+		seen := make(map[string]bool, len(r.Matches))
+		words := make([]string, 0, len(r.Matches))
+		for _, m := range r.Matches {
+			if !seen[m.Word] {
+				seen[m.Word] = true
+				words = append(words, m.Word)
 			}
 		}
-		slog.Info("hook: session stop", "toolCalls", toolCount)
-		return ""
+		slog.Warn("sensitiveword: prompt blocked", "words", words)
+		return "输入包含敏感词（" + strings.Join(words, "、") + "），已拦截"
 	}
 }

@@ -176,7 +176,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 					a.resolvePermission(hooks.PermissionAllowOnce)
 				}
 				if components.Button(c, "本回合总是", components.ButtonSecondary).Clicked() {
-					a.resolvePermission(hooks.PermissionAllowSession)
+					a.resolvePermission(hooks.PermissionAllowTurn)
 				}
 				if components.Button(c, "永久允许", components.ButtonPrimary).Clicked() {
 					a.resolvePermission(hooks.PermissionAllowAlways)

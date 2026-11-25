@@ -137,6 +137,6 @@ func (e *TurnEngine) runLocked(ctx context.Context, cancel context.CancelFunc, i
 	defer cancel()
 	defer slog.Info("turn finished")
 	// 「本回合总是允许」的权限决策不跨回合：每个回合开始时清空会话级记忆
-	e.sys.Hooks.ClearSessionPermissions()
+	e.sys.Hooks.ClearTurnPermissions()
 	e.runTurn(ctx, input)
 }

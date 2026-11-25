@@ -160,6 +160,7 @@ func (a *Agent) spawnSubagent(description string) string {
 				output = fmt.Sprintf("Unknown: %s", tcc.Name)
 			}
 
+			// PostToolUse 观察者通知（日志/统计等，不改写输出）
 			a.hooks.TriggerPostToolUse(tcc, output)
 
 			// 输出预览：日志与事件共用同一份截断，避免 UI 与日志口径不一致。

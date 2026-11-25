@@ -27,6 +27,7 @@
 - **跨会话记忆** — 每轮注入相关记忆到用户消息，回合末自动提取新记忆并合并去重。
 - **上下文自动压缩** — 逼近窗口上限时按四层流水线压缩历史，工具结果优先、对话摘要兜底。
 - **权限控制** — 危险操作（写文件、删会话、删任务等）二次确认，支持永久允许清单；MCP/文件路径做白名单校验，防目录逃逸。
+- **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
 - **会话持久化** — 对话历史（含失败/取消回合、工具步骤、计划快照）整体落盘，重启自动恢复最近对话，支持多会话管理。
 - **随时中断** — 回合进行中可随时 Stop，工具调用安全收尾，不留悬挂状态。
 
@@ -40,7 +41,7 @@ cd desktop-agent
 go run .
 ```
 
-首次启动会在设置页要求补齐模型连接信息（API 地址与 Key），保存后即可对话。
+首次启动不预置任何模型，自动打开设置页；补齐模型连接信息（OpenAI API 兼容格式的 API 地址与 Key）保存后即可对话。
 
 ## 构建
 
@@ -78,7 +79,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 
 全部通过设置页配置，保存即写盘 `~/.desktop-agent/config.json` 并热切换生效（不支持环境变量配置模型）。
 
-**模型列表** — `models[].baseUrl` / `apiKey` 对每个模型都必填，不存在全局默认或继承；`active` 必须是列表中的名称：
+**模型列表** — `models[].baseUrl` 可选（不填默认 OpenAI 官方地址），`apiKey` 每模型必填；`active` 必须是列表中的名称：
 
 ```json
 {
@@ -92,6 +93,11 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 ```
 
 **SMTP 邮件通知** — 启用后定时任务可将运行结果发到指定邮箱。端口 465 走隐式 TLS，其余走 STARTTLS；QQ/163 等邮箱通常使用授权码而非登录密码。设置页可发测试邮件验证连通性。
+
+**敏感词检测** — 设置页开关（`config.json` 的 `sensitiveWord.enabled`），即时生效：
+- 用户输入命中 → 直接拦截返回：不发给模型、不写入历史与落盘，拦截原因（含命中词列表）直接展示给用户；
+- 内置词库来自 [go-swd](https://github.com/kirklin/go-swd)（约 1.6 万条，含色情低俗/涉政/暴恐/违禁/广告法等分类）；
+- 自定义词库：`~/.desktop-agent/sensitive-words.txt`，一行一词（`#` 开头为注释），修改保存后自动热加载。
 
 ## 架构
 
@@ -139,7 +145,8 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/session/` | 会话持久化：Store + 回合摘要类型 |
 | `backend/compact/` | 上下文压缩纯函数库 |
 | `backend/recovery/` | 错误恢复：重试与 PromptTooLong 长文降级状态机 |
-| `backend/hooks/` | Hook 系统（权限、日志、上下文注入） |
+| `backend/hooks/` | Hook 系统（权限、日志、敏感词拦截与打码） |
+| `backend/sensitiveword/` | 敏感词检测服务（go-swd 封装：开关 + 自定义词库热加载 + Check/Mask） |
 | `backend/mailer/` | SMTP 发信（465 隐式 TLS / 其余 STARTTLS） |
 | `backend/fileutil/` | 应用数据统一写入：0700 目录 / 0600 文件 / 原子替换 |
 | `backend/textutil/` | 共享文本工具（slug/截断/脱敏/frontmatter），零业务依赖 |
@@ -155,6 +162,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `.sessions/` | 会话整体快照与索引（重启恢复的权威数据源） |
 | `.memory/` | 跨会话记忆文件与 `MEMORY.md` 索引 |
 | `skills/` | 技能目录（SKILL.md + references/ 等资源） |
+| `sensitive-words.txt` | 自定义敏感词词库（一行一词，# 注释，热加载） |
 | `jobs.json` | 定时任务定义（含一次性任务已触发的保留记录） |
 | `cron-runs/` | 定时任务运行历史（每任务环形 20 条） |
 | `.transcripts/` | 上下文压缩前的对话 transcript 快照 |

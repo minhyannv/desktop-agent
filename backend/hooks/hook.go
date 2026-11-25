@@ -11,7 +11,6 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/openai/openai-go/v3"
 	"sync"
 )
 
@@ -25,19 +24,15 @@ type ToolCallCtx struct {
 }
 
 // UserPromptSubmitHook 用户输入提交后的回调。
-// 返回值语义："" = 放行；非空 = 注入给模型的内容。
+// 返回值语义："" = 放行；非空 = 拦截原因（输入不发给模型，直接展示给用户）。
 type UserPromptSubmitHook func(prompt string) string
 
 // PreToolUseHook 工具执行前回调。
 // 返回值语义："" = 放行；非空 = 短路（作为 tool result 直接返回给模型）。
 type PreToolUseHook func(tc *ToolCallCtx) string
 
-// PostToolUseHook 工具执行后回调（不可短路，仅观察/记录）。
+// PostToolUseHook 工具执行后回调（观察者：只读输出，不改写）。
 type PostToolUseHook func(tc *ToolCallCtx, output string)
-
-// StopHook 回合正常结束前的回调。
-// 返回值语义："" = 结束回合；非空 = 作为 user 消息注入并强制继续。
-type StopHook func(messages []openai.ChatCompletionMessageParamUnion) string
 
 // PermissionRequest 是一次需要用户决策的权限确认请求。
 type PermissionRequest struct {
@@ -53,10 +48,10 @@ type PermissionRequest struct {
 type PermissionDecision uint8
 
 const (
-	PermissionDeny         PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
-	PermissionAllowOnce                              // 仅允许本次调用
-	PermissionAllowSession                           // 本回合内同 Scope 不再询问
-	PermissionAllowAlways                            // 永久允许（经配置中心落盘）
+	PermissionDeny        PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
+	PermissionAllowOnce                             // 仅允许本次调用
+	PermissionAllowTurn                             // 本回合内同 Scope 不再询问
+	PermissionAllowAlways                           // 永久允许（经配置中心落盘）
 )
 
 // Allowed 报告决策是否放行本次调用。
@@ -79,19 +74,18 @@ type HookSystem struct {
 		userPromptSubmit []UserPromptSubmitHook // 用户输入提交 hook 列表
 		preToolUse       []PreToolUseHook       // 工具执行前 hook 列表
 		postToolUse      []PostToolUseHook      // 工具执行后 hook 列表
-		stop             []StopHook             // 回合结束 hook 列表
 	}
 	asker PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
 
-	// 权限决策记忆（按 Scope 键）：session 级为内存态，回合开始时由引擎
-	// 清空（见 ClearSessionPermissions）；always 级经注入的存储落盘，重启仍生效。
-	allowedSession map[string]bool
-	alwaysStore    PermissionAlwaysStore
+	// 权限决策记忆（按 Scope 键）：turn 级为内存态，回合开始时由引擎
+	// 清空（见 ClearTurnPermissions）；always 级经注入的存储落盘，重启仍生效。
+	allowedTurn map[string]bool
+	alwaysStore PermissionAlwaysStore
 }
 
 // NewHookSystem 创建一个空的 HookSystem。
 func NewHookSystem() *HookSystem {
-	return &HookSystem{allowedSession: make(map[string]bool)}
+	return &HookSystem{allowedTurn: make(map[string]bool)}
 }
 
 // appendHook 在锁内把回调追加到列表（Register* 共用样板）。
@@ -124,11 +118,6 @@ func (h *HookSystem) RegisterPostToolUse(cb PostToolUseHook) {
 	appendHook(h, &h.hooks.postToolUse, cb)
 }
 
-// RegisterStop 注册回合结束 hook。
-func (h *HookSystem) RegisterStop(cb StopHook) {
-	appendHook(h, &h.hooks.stop, cb)
-}
-
 // SetAsker 注册权限询问通道（UI 启动时注入；传 nil 清除）。
 func (h *HookSystem) SetAsker(fn PermissionAsker) {
 	h.mu.Lock()
@@ -143,32 +132,32 @@ func (h *HookSystem) SetAlwaysStore(store PermissionAlwaysStore) {
 	h.alwaysStore = store
 }
 
-// ClearSessionPermissions 清空本回合的会话级允许决策。
-// 由引擎在回合开始时调用：上一回合的「本回合总是允许」不跨回合生效。
-func (h *HookSystem) ClearSessionPermissions() {
+// ClearTurnPermissions 清空本回合的回合级允许决策。
+// 由引擎在回合开始时调用：上一回合的「本回合内允许」不跨回合生效。
+func (h *HookSystem) ClearTurnPermissions() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.allowedSession = make(map[string]bool)
+	h.allowedTurn = make(map[string]bool)
 }
 
-// IsSessionAllowed 查询会话级允许决策。
-func (h *HookSystem) IsSessionAllowed(scope string) bool {
+// IsTurnAllowed 查询回合级允许决策。
+func (h *HookSystem) IsTurnAllowed(scope string) bool {
 	if scope == "" {
 		return false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.allowedSession[scope]
+	return h.allowedTurn[scope]
 }
 
-// AllowSession 记录一条会话级允许决策。
-func (h *HookSystem) AllowSession(scope string) {
+// AllowTurn 记录一条回合级允许决策。
+func (h *HookSystem) AllowTurn(scope string) {
 	if scope == "" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.allowedSession[scope] = true
+	h.allowedTurn[scope] = true
 }
 
 // IsAlwaysAllowed 查询永久允许决策（未注入存储时恒为 false）。
@@ -209,12 +198,12 @@ func (h *HookSystem) askPermission(req PermissionRequest) PermissionDecision {
 	}
 	h.mu.Lock()
 	fn := h.asker
-	sessionOK := h.allowedSession[req.Scope]
+	turnOK := h.allowedTurn[req.Scope]
 	store := h.alwaysStore
 	h.mu.Unlock()
 
-	if sessionOK {
-		return PermissionAllowSession
+	if turnOK {
+		return PermissionAllowTurn
 	}
 	if store != nil && store.IsAllowed(req.Scope) {
 		return PermissionAllowAlways
@@ -228,14 +217,14 @@ func (h *HookSystem) askPermission(req PermissionRequest) PermissionDecision {
 		return PermissionDeny
 	}
 	switch dec {
-	case PermissionAllowSession:
-		h.AllowSession(req.Scope)
+	case PermissionAllowTurn:
+		h.AllowTurn(req.Scope)
 	case PermissionAllowAlways:
-		// 永久允许落盘失败时降级为会话级：本回合内仍生效，并让用户看到原因
+		// 永久允许落盘失败时降级为回合级：本回合内仍生效，并让用户看到原因
 		if err := h.AllowAlways(req.Scope); err != nil {
-			slog.Warn("always-allow persist failed; downgrade to session", "scope", req.Scope, "error", err)
-			h.AllowSession(req.Scope)
-			return PermissionAllowSession
+			slog.Warn("always-allow persist failed; downgrade to turn", "scope", req.Scope, "error", err)
+			h.AllowTurn(req.Scope)
+			return PermissionAllowTurn
 		}
 	}
 	return dec
@@ -261,19 +250,9 @@ func (h *HookSystem) TriggerPreToolUse(tc *ToolCallCtx) string {
 	return ""
 }
 
-// TriggerPostToolUse 触发工具执行后事件（仅观察，全部执行）。
+// TriggerPostToolUse 触发工具执行后事件（观察者通知，无返回值）。
 func (h *HookSystem) TriggerPostToolUse(tc *ToolCallCtx, output string) {
 	for _, cb := range snapshotHooks(h, &h.hooks.postToolUse) {
 		cb(tc, output)
 	}
-}
-
-// TriggerStop 触发回合结束事件，返回第一个非空结果（强制继续）。
-func (h *HookSystem) TriggerStop(messages []openai.ChatCompletionMessageParamUnion) string {
-	for _, cb := range snapshotHooks(h, &h.hooks.stop) {
-		if result := cb(messages); result != "" {
-			return result
-		}
-	}
-	return ""
 }

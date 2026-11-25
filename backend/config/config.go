@@ -46,6 +46,11 @@ func (c SMTPConfig) FromAddress() string {
 	return strings.TrimSpace(c.User)
 }
 
+// SensitiveWordConfig 敏感词检测配置。
+type SensitiveWordConfig struct {
+	Enabled bool `json:"enabled"` // 开启后：用户输入命中敏感词即拦截返回
+}
+
 // MCP 传输类型常量。
 const (
 	TransportStdio = "stdio" // 本地子进程标准输入输出（默认）
@@ -99,8 +104,9 @@ type fileConfig struct {
 	MCPServers     map[string]MCPServerConfig `json:"mcpServers"`
 	DisabledTools  []string                   `json:"disabledTools"`
 	DisabledSkills []string                   `json:"disabledSkills"`
-	AlwaysAllow    []string                   `json:"alwaysAllow,omitempty"` // 权限永久允许清单（Scope 键，如 bash:rm）
-	SMTP           SMTPConfig                 `json:"smtp"`                  // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
+	AlwaysAllow    []string                   `json:"alwaysAllow,omitempty"`   // 权限永久允许清单（Scope 键，如 bash:rm）
+	SMTP           SMTPConfig                 `json:"smtp"`                    // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
+	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -118,7 +124,8 @@ type Config struct {
 	disabledTools  map[string]bool             // 被禁用的内置工具
 	disabledSkills map[string]bool             // 被禁用的技能
 	alwaysAllow    map[string]bool             // 权限永久允许清单（Scope 键）
-	smtp           SMTPConfig                 // SMTP 邮件通知配置（含明文密码，读写走锁）
+	smtp           SMTPConfig                  // SMTP 邮件通知配置（含明文密码，读写走锁）
+	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -163,13 +170,11 @@ func configPath() string {
 	return filepath.Join(home, ".desktop-agent", "config.json")
 }
 
-// defaultFileConfig 返回首次运行时写入的默认配置（单个 gpt-4o 模型）。
+// defaultFileConfig 返回首次运行时写入的默认配置：不预置任何模型，
+// 用户首次启动经设置页补齐连接信息（OpenAI API 兼容格式）。
 // 不预置任何 MCP 服务器：用户需要什么自己在面板里添加。
 func defaultFileConfig() fileConfig {
-	var f fileConfig
-	f.Model.Active = "gpt-4o"
-	f.Model.Models = []ModelConfig{{Name: "gpt-4o"}}
-	return f
+	return fileConfig{}
 }
 
 // LoadConfig 加载配置：以 ~/.desktop-agent/config.json 文件为准（用户全部通过界面配置）。
@@ -190,8 +195,8 @@ func loadConfigFrom(path string) *Config {
 			_ = fileutil.WriteFile(path+".corrupt", data)
 			f = defaultFileConfig()
 		} else {
-			// model 段：列表非空才采用（空列表 = 配置被手工改坏，用默认占位）；
-			// 其余字段仅在磁盘上出现时覆盖默认值。
+			// model 段：列表非空才采用（空列表 = 尚未配置模型，保持空、
+			// 前端引导补齐）；其余字段仅在磁盘上出现时覆盖默认值。
 			if len(disk.Model.Models) > 0 {
 				f.Model = disk.Model
 			}
@@ -206,6 +211,7 @@ func loadConfigFrom(path string) *Config {
 			if f.SMTP.Port == 0 {
 				f.SMTP.Port = 465
 			}
+			f.SensitiveWord = disk.SensitiveWord
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -218,8 +224,9 @@ func loadConfigFrom(path string) *Config {
 		slog.Error("config: read failed, keep file untouched", "path", path, "error", err)
 	}
 
-	// 防御：选中项必须存在于列表（配置文件被手工改坏时给一个确定结果）
-	if !hasModel(f.Model.Models, f.Model.Active) {
+	// 防御：选中项必须存在于列表（配置文件被手工改坏时给一个确定结果）。
+	// 列表为空（首次运行尚未配置模型）时 active 留空，前端引导补齐。
+	if len(f.Model.Models) > 0 && !hasModel(f.Model.Models, f.Model.Active) {
 		f.Model.Active = f.Model.Models[0].Name
 		fixedActive = true
 	}
@@ -252,6 +259,7 @@ func loadConfigFrom(path string) *Config {
 	if cfg.smtp.Port == 0 {
 		cfg.smtp.Port = 465 // 默认隐式 TLS 端口
 	}
+	cfg.sensitiveWord = f.SensitiveWord
 	if fixedActive {
 		if err := cfg.save(); err != nil {
 			slog.Warn("config: fixed active model persist failed", "error", err)
@@ -289,6 +297,7 @@ func (c *Config) save() error {
 	}
 	sort.Strings(f.AlwaysAllow)
 	f.SMTP = c.smtp
+	f.SensitiveWord = c.sensitiveWord
 
 	buf, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -312,7 +321,7 @@ func hasModel(models []ModelConfig, name string) bool {
 }
 
 // normalizeModels 校验并规范化整份列表：去首尾空白、禁空名、禁重名，
-// BaseURL / APIKey 必填（每个模型独占连接参数，没有全局默认可继承）；
+// BaseURL 可选（不填默认 OpenAI 官方地址），APIKey 必填；
 // active 为空时取第一个，active 不在列表里直接报错（避免选中一个无法调用的模型）。
 // 返回新切片，不修改入参。
 func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string, error) {
@@ -329,9 +338,6 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 		seen[m.Name] = true
 		m.BaseURL = strings.TrimSpace(m.BaseURL)
 		m.APIKey = strings.TrimSpace(m.APIKey)
-		if m.BaseURL == "" {
-			return nil, "", fmt.Errorf("模型 %s 缺少 API 地址", m.Name)
-		}
 		if m.APIKey == "" {
 			return nil, "", fmt.Errorf("模型 %s 缺少 API Key", m.Name)
 		}
@@ -362,8 +368,8 @@ func (c *Config) SetActiveModel(name string) error {
 }
 
 // SetModels 整体替换模型列表并指定当前模型，落盘持久化。
-// 「所见即所得」语义：前端草稿带完整值提交，BaseURL / APIKey 必填，
-// 空值直接报错而不是静默继承（没有全局默认）。
+// 「所见即所得」语义：前端草稿带完整值提交，APIKey 必填，
+// BaseURL 可选（不填默认 OpenAI 官方地址）。
 func (c *Config) SetModels(models []ModelConfig, active string) error {
 	clean, wantActive, err := normalizeModels(models, active)
 	if err != nil {
@@ -399,6 +405,21 @@ func (c *Config) SetSMTP(cfg SMTPConfig) error {
 		cfg.Port = 465
 	}
 	c.smtp = cfg
+	return c.save()
+}
+
+// SensitiveWordEnabled 返回敏感词检测是否启用。
+func (c *Config) SensitiveWordEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sensitiveWord.Enabled
+}
+
+// SetSensitiveWordEnabled 更新敏感词检测开关并落盘。
+func (c *Config) SetSensitiveWordEnabled(enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sensitiveWord.Enabled = enabled
 	return c.save()
 }
 

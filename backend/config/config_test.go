@@ -57,7 +57,7 @@ func TestSetActiveModelRejectsUnknown(t *testing.T) {
 }
 
 // 整体替换列表时的非法输入都必须返回错误且不破坏现有配置：
-// BaseURL / APIKey 必填（没有全局默认可继承）。
+// APIKey 必填；BaseURL 可选（不填默认 OpenAI 官方地址）。
 func TestSetModelsValidation(t *testing.T) {
 	c := testConfig(t)
 	cases := []struct {
@@ -69,7 +69,6 @@ func TestSetModelsValidation(t *testing.T) {
 		{"空名称", []ModelConfig{{Name: "  "}}, ""},
 		{"重名", []ModelConfig{{Name: "x", BaseURL: "u", APIKey: "k"}, {Name: "x", BaseURL: "u", APIKey: "k"}}, "x"},
 		{"选中项不在列表", []ModelConfig{{Name: "x", BaseURL: "u", APIKey: "k"}}, "m1"},
-		{"缺 API 地址", []ModelConfig{{Name: "x", APIKey: "k"}}, "x"},
 		{"缺 API Key", []ModelConfig{{Name: "x", BaseURL: "u"}}, "x"},
 	}
 	for _, tc := range cases {
@@ -152,15 +151,32 @@ func TestSetSMTPPersists(t *testing.T) {
 	}
 }
 
-// 损坏文件保留 .corrupt 现场，当前进程用默认模型列表继续。
+// 首次运行：不预置任何模型，用户经设置页补齐（空列表 + 空 active 合法）。
+func TestLoadConfigNoPresetModels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := loadConfigFrom(path)
+	info := c.LLMInfo()
+	if info.Model != "" || len(info.Models) != 0 {
+		t.Fatalf("首次运行不应预置模型: %+v", info)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("首次运行应写入配置文件: %v", err)
+	}
+	if strings.Contains(string(data), "gpt-4o") {
+		t.Fatalf("默认配置不应包含预置模型: %s", data)
+	}
+}
+
+// 损坏文件保留 .corrupt 现场，当前进程以空模型继续（引导补齐）。
 func TestLoadConfigCorruptFallsBackToDefault(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	info := loadConfigFrom(path).LLMInfo()
-	if info.Model != "gpt-4o" || len(info.Models) != 1 {
-		t.Errorf("损坏文件应回退默认模型：%+v", info)
+	if info.Model != "" || len(info.Models) != 0 {
+		t.Errorf("损坏文件应回退空模型引导补齐：%+v", info)
 	}
 	if _, err := os.Stat(path + ".corrupt"); err != nil {
 		t.Errorf("应保留损坏现场: %v", err)

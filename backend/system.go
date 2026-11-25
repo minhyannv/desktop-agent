@@ -12,6 +12,7 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
@@ -38,7 +39,8 @@ type System struct {
 	Skills *skill.SkillCatalog
 	Memory *memory.MemorySystem
 	Engine *TurnEngine
-	CronR  *cron.Runner      // cron 执行器（面板运行史/手动触发经此访问）
+	CronR  *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
+	SW     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，检测禁用）
 
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
 	// 调用 Shutdown，后到者在首个清理完成后立即返回
@@ -96,7 +98,8 @@ func Setup(rootCtx context.Context) *System {
 	toolReg := setupTools(workDir, todoStore, catalog)
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := setupMCP(cfg)
-	hookSys := setupHooks(cfg)
+	swSvc := setupSensitiveWord(dataDir, cfg)
+	hookSys := setupHooks(cfg, swSvc)
 	// 会话存储跨 Agent 共享一个实例：index.json 的读-改-写互斥在 Store 内
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
 
@@ -130,7 +133,7 @@ func Setup(rootCtx context.Context) *System {
 			DataDir:  dataDir,
 			MCP:      mcpManager,
 			Sessions: sessions,
-		}),
+		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
 		cron.WithNotifier(smtpNotifier{cfg: cfg}),
@@ -169,6 +172,7 @@ func Setup(rootCtx context.Context) *System {
 		Skills:  catalog,
 		Memory:  memSys,
 		CronR:   cronRunner,
+		SW:      swSvc,
 	}
 	sys.Engine = NewTurnEngine(sys)
 	return sys
@@ -224,15 +228,30 @@ func setupMCP(cfg *config.Config) *mcp.MCPManager {
 
 // setupHooks 创建 Hook 系统并注册全部 hook
 // （类型化事件 + UI 权限询问通道）。
-func setupHooks(cfg *config.Config) *hooks.HookSystem {
+// sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
+func setupHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSystem {
 	hookSys := hooks.NewHookSystem()
 	hookSys.SetAlwaysStore(alwaysAllowStore{cfg: cfg})
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook())
 	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys))
 	hookSys.RegisterPreToolUse(hooks.NewLogHook())
 	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook())
-	hookSys.RegisterStop(hooks.NewSummaryHook())
+	if sw != nil {
+		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw))
+	}
 	return hookSys
+}
+
+// setupSensitiveWord 初始化敏感词检测服务：内置词库 + 自定义词库热加载。
+// 初始化失败返回 nil：hook 注册处跳过，敏感词功能整体禁用但不影响启动。
+func setupSensitiveWord(dataDir string, cfg *config.Config) *sensitiveword.Service {
+	svc, err := sensitiveword.New(filepath.Join(dataDir, "sensitive-words.txt"))
+	if err != nil {
+		slog.Warn("sensitiveword: init failed, detection disabled", "err", err)
+		return nil
+	}
+	svc.SetEnabled(cfg.SensitiveWordEnabled())
+	return svc
 }
 
 // userDataDir 返回用户级数据根目录 ~/.desktop-agent。
