@@ -123,9 +123,9 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 					components.Text(c, "名称").FontSize(12).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.name, components.TextBoxOptions{}).
 						Placeholder("模型 ID").Width(190)
-				components.Text(c, "地址").FontSize(12).TextColor(t.TextMuted).Width(30)
-				components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
-					Placeholder("不填默认 OpenAI 官方地址").Grow(1)
+					components.Text(c, "地址").FontSize(12).TextColor(t.TextMuted).Width(30)
+					components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
+						Placeholder("不填默认 OpenAI 官方地址").Grow(1)
 					components.Text(c, "密钥").FontSize(12).TextColor(t.TextMuted).Width(30)
 					components.TextBox(c, &r.apiKey, components.TextBoxOptions{}).
 						Placeholder("该模型的 API Key").Password().Grow(1)

@@ -4,6 +4,7 @@
 //   - messages：完整对话历史，恢复 agent 上下文；
 //   - turns：回合摘要（用户输入 + 最终回复 + 结束状态 + 工具步骤 +
 //     系统提示行 + 计划快照），恢复 UI 对话展示与待办条。
+//
 // .sessions/index.json 是会话索引（id/标题/更新时间），标题取首回合
 // prompt 截断 ~40 字符。
 //
@@ -74,6 +75,10 @@ type snapshot struct {
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	// index 是 index.json 的内存快照。UI 每 2 秒轮询会话列表，
+	// 每次读文件既慢又会与写侧争用；写入成功后同步更新缓存。
+	index       []SessionMeta
+	indexLoaded bool
 }
 
 // NewStore 创建会话存储。
@@ -96,7 +101,18 @@ func Title(prompt string) string {
 }
 
 // LoadIndex 读取会话索引（按更新时间倒序；文件缺失/损坏时返回空）。
+// 首次读取后走内存缓存，返回副本，调用方修改不会污染缓存。
 func (s *Store) LoadIndex() []SessionMeta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]SessionMeta(nil), s.loadIndexLocked()...)
+}
+
+func (s *Store) loadIndexLocked() []SessionMeta {
+	if s.indexLoaded {
+		return s.index
+	}
+	s.indexLoaded = true
 	data, err := os.ReadFile(filepath.Join(s.dir, "index.json"))
 	if err != nil {
 		return nil
@@ -106,18 +122,23 @@ func (s *Store) LoadIndex() []SessionMeta {
 		return nil
 	}
 	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
-	return metas
+	s.index = metas
+	return s.index
 }
 
-// writeIndex 落盘会话索引（0600 + 原子写）。
-func (s *Store) writeIndex(metas []SessionMeta) {
+// writeIndexLocked 落盘会话索引（0600 + 原子写），成功后同步内存缓存。
+// 写失败时保留旧缓存，下次读取仍反映磁盘上的真实内容。
+func (s *Store) writeIndexLocked(metas []SessionMeta) {
 	data, err := json.MarshalIndent(metas, "", "  ")
 	if err != nil {
 		return
 	}
 	if err := fileutil.WriteFile(filepath.Join(s.dir, "index.json"), data); err != nil {
 		slog.Warn("session: index persist failed", "error", err)
+		return
 	}
+	s.index = append([]SessionMeta(nil), metas...)
+	s.indexLoaded = true
 }
 
 // UpdateIndex 更新一个会话的标题/更新时间并落盘；索引缺失时补一条。
@@ -125,7 +146,7 @@ func (s *Store) writeIndex(metas []SessionMeta) {
 func (s *Store) UpdateIndex(id, title string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	metas := s.LoadIndex()
+	metas := append([]SessionMeta(nil), s.loadIndexLocked()...)
 	for i := range metas {
 		if metas[i].ID != id {
 			continue
@@ -134,25 +155,29 @@ func (s *Store) UpdateIndex(id, title string) {
 			metas[i].Title = title
 		}
 		metas[i].UpdatedAt = time.Now().Unix()
-		s.writeIndex(metas)
+		s.writeIndexLocked(metas)
 		return
 	}
-	s.writeIndex(append(metas, SessionMeta{ID: id, Title: title, UpdatedAt: time.Now().Unix()}))
+	s.writeIndexLocked(append(metas, SessionMeta{ID: id, Title: title, UpdatedAt: time.Now().Unix()}))
 }
 
-// DeleteIndex 从索引移除一个会话条目，返回剩余索引与是否找到。
-func (s *Store) DeleteIndex(id string) ([]SessionMeta, bool) {
+// DeleteIndex 从索引移除一个会话条目并落盘，返回是否找到该 id。
+func (s *Store) DeleteIndex(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	found := false
 	var rest []SessionMeta
-	for _, m := range s.LoadIndex() {
+	for _, m := range s.loadIndexLocked() {
 		if m.ID == id {
+			found = true
 			continue
 		}
 		rest = append(rest, m)
 	}
-	s.writeIndex(rest)
-	return rest, len(rest) > 0
+	if found {
+		s.writeIndexLocked(rest)
+	}
+	return found
 }
 
 // Load 从目录读取会话历史（消息 + 回合摘要）。

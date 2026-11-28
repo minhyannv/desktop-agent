@@ -66,8 +66,7 @@ func TestCronNumList(t *testing.T) {
 	}
 }
 
-// TestCronJobStatusDerivation 覆盖单一状态推导：运行中优先、
-// 熔断识别（带原因）、手动停用与正常调度。
+// TestCronJobStatusDerivation 覆盖单一状态推导：运行中优先、手动停用与正常调度。
 func TestCronJobStatusDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -76,11 +75,8 @@ func TestCronJobStatusDerivation(t *testing.T) {
 		want    cronJobStatusKind
 	}{
 		{"未停用正常调度", cron.CronJob{}, false, cronStatusActive},
-		{"停用且失败未达阈值", cron.CronJob{Paused: true, ConsecFail: 1}, false, cronStatusPaused},
-		{"手动停用", cron.CronJob{Paused: true, PauseReason: "manual"}, false, cronStatusPaused},
-		{"熔断停用（带原因）", cron.CronJob{Paused: true, PauseReason: "fuse", ConsecFail: cron.FuseThreshold}, false, cronStatusFused},
-		{"无原因的停用按手动停用展示", cron.CronJob{Paused: true, ConsecFail: cron.FuseThreshold}, false, cronStatusPaused},
-		{"运行中优先于一切", cron.CronJob{Paused: true, PauseReason: "fuse", ConsecFail: cron.FuseThreshold}, true, cronStatusRunning},
+		{"手动停用", cron.CronJob{Paused: true}, false, cronStatusPaused},
+		{"运行中优先于一切", cron.CronJob{Paused: true}, true, cronStatusRunning},
 	}
 	for _, tc := range cases {
 		if got := cronJobStatus(tc.job, tc.running); got != tc.want {
@@ -142,12 +138,12 @@ func TestCronOptionsDraftTimeout(t *testing.T) {
 	}
 	// 合法草稿完整转换：notify 指针与各选项映射。
 	notify := true
-	d := cronOptionsDraft{recurring: "recurring", overlap: "wait", timeout: "30", notify: &notify, notifyEmail: " ops@example.com "}
+	d := cronOptionsDraft{recurring: "recurring", timeout: "30", notify: &notify, notifyEmail: " ops@example.com "}
 	opts, err := d.toJobOptions()
 	if err != nil {
 		t.Fatalf("toJobOptions 意外出错: %v", err)
 	}
-	want := cron.JobOptions{Recurring: true, TimeoutSec: 30, WaitRunning: true, Notify: true, NotifyEmail: "ops@example.com"}
+	want := cron.JobOptions{Recurring: true, TimeoutSec: 30, Notify: true, NotifyEmail: "ops@example.com"}
 	if opts != want {
 		t.Errorf("toJobOptions = %+v, want %+v", opts, want)
 	}
@@ -274,7 +270,7 @@ func TestSaveCronEdit(t *testing.T) {
 	app.cron.editDraft["j1"] = &cronEditDraft{
 		expr:   "2026-11-25 22:00",
 		prompt: "新内容",
-		opts:   cronOptionsDraft{recurring: "once", overlap: "skip", timeout: "0", notify: &notify},
+		opts:   cronOptionsDraft{recurring: "once", timeout: "0", notify: &notify},
 	}
 	app.cron.editing["j1"] = true
 

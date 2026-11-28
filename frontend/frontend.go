@@ -22,15 +22,15 @@
 //   - view_shell.go Shell 骨架：view / noticeBar / leftNav / navSection；
 //   - view_chat.go  对话页（对话流/输入区/历史抽屉）；
 //   - view_cron.go  定时任务面板；
-//   - view_tools.go 工具与 MCP 面板；
+//   - view_tools.go 工具面板（内置工具 / MCP 服务器）；
 //   - view_skills.go 技能面板；
 //   - view_memory.go 记忆面板；
+//   - view_capability_shared.go 能力面板共享组件（卡片/搜索/表单浮层）；
 //   - view_settings.go 设置页（模型/SMTP/工具开关）。
 package frontend
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,22 +55,27 @@ import (
 	"desktop-agent/backend/tools"
 )
 
-// Backend 是前端依赖后端的全部入口（端口）。
-// backend.System 实现该接口；测试时可替换为任意实现。
-// 交互协议：请求-响应用下方方法；过程性数据统一走 SetOnEvent 的
-// agent.AgentEvent 单一事件通道（全阶段、全步骤、全细节）。
+// Backend 是 chatApp 依赖的全部后端端口，按领域分四组：对话/会话、
+// 定时任务、能力（工具/MCP/技能/记忆）、运行时配置。backend.System
+// 实现该接口；测试时可替换为任意实现。
+// 接口定义在消费方；不拆成无独立消费者的子接口（分组用注释表达）。
 type Backend interface {
-	Submit(input string) bool                                                      // 提交用户输入开始回合；忙时返回 false
-	Cancel()                                                                       // 请求中断当前进行中的回合（幂等）
-	LastAssistantText() string                                                     // 最近一条助手文本回复
-	ContextUsage() agent.ContextUsage                                              // 上下文占用快照（token 估算 + 压缩状态）
-	HistoryTurns() []session.TurnSummary                                           // 跨重启持久化的回合摘要（恢复对话展示）
-	ListSessions() []session.SessionMeta                                           // 会话列表（按更新时间倒序）
-	SessionID() string                                                             // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                                                            // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool                                                  // 切换会话（重置并加载目标会话历史）
-	DeleteSession(id string) bool                                                  // 删除会话
-	ListTodos() []tools.Todo                                                       // agent 计划快照（todo_write 写入，按会话隔离）
+	// ---- 对话与会话 ----
+	Submit(input string) bool                    // 提交用户输入开始回合；忙时返回 false
+	Cancel()                                     // 请求中断当前进行中的回合（幂等）
+	LastAssistantText() string                   // 最近一条助手文本回复
+	ContextUsage() agent.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
+	HistoryTurns() []session.TurnSummary         // 跨重启持久化的回合摘要（恢复对话展示）
+	ListSessions() []session.SessionMeta         // 会话列表（按更新时间倒序）
+	SessionID() string                           // 后端当前会话 ID（会话同步的权威来源）
+	NewSession() string                          // 新建会话并切换（返回新会话 ID）
+	SwitchSession(id string) bool                // 切换会话（重置并加载目标会话历史）
+	DeleteSession(id string) bool                // 删除会话
+	ListTodos() []tools.Todo                     // agent 计划快照（todo_write 写入，按会话隔离）
+	SetOnEvent(fn func(agent.AgentEvent))        // 注册事件回调（唯一事件通道）
+	SetPermissionAsker(fn hooks.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
+
+	// ---- 定时任务 ----
 	ListCronJobs() []cron.CronJob                                                  // cron 任务快照
 	CreateCronJob(expr, prompt string, opts cron.JobOptions) (cron.CronJob, error) // 创建定时任务（含可选行为）
 	UpdateCronJob(id, expr, prompt string, opts cron.JobOptions) error             // 修改定时任务（保 ID；表达式/内容/可选行为）
@@ -80,36 +85,36 @@ type Backend interface {
 	RunCronNow(jobID string) bool                                                  // 手动触发一次定时任务（与到点触发同路径）
 	PauseCronJob(id string, paused bool) bool                                      // 停用/启用定时任务（落盘持久化）
 	CancelCronRun(jobID string) bool                                               // 取消任务正在执行中的运行
-	ListTools() []tools.ToolInfo                                                   // 内置工具快照
-	ListMCPServers() []mcp.MCPServerStatus                                         // MCP 服务器状态快照
-	ListSkills() []skill.SkillEntry                                                // 技能快照
-	ListMemories() []memory.MemoryFile                                             // 记忆快照
-	GetMemory(filename string) (memory.MemoryFile, bool)                           // 读取单个记忆文件（编辑用）
-	WriteMemory(filename, name, description, body string) (string, error)          // 新建/覆盖记忆文件（返回文件名）
-	DeleteMemory(filename string) error                                            // 删除记忆文件
-	SetOnEvent(fn func(agent.AgentEvent))                                          // 注册事件回调（唯一事件通道）
-	SetPermissionAsker(fn hooks.PermissionAsker)                                   // 注册权限确认通道（UI 弹窗决策；未注册时后端安全拒绝）
-	Config() backend.ConfigInfo                                                    // 配置快照
-	ExportLogs() string                                                            // 导出日志文件夹为 zip（仅 slog 落盘日志，返回文件路径）
 
-	// 运行时配置修改（全部持久化到 config.json，进行中的回合不受影响）
-	SetActiveModel(name string) error                                                                       // 切换当前模型（模型选择器）；返回写盘错误
-	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表（BaseURL/APIKey 必填）；返回校验或写盘错误
-	SetSMTP(cfg config.SMTPConfig) error                                                                    // 更新 SMTP 邮件通知配置；返回写盘错误
-	TestSMTP(cfg config.SMTPConfig, to string) error                                                        // 用给定配置发一封测试邮件（不落盘）
-	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关；返回写盘错误
-	SetSkillEnabled(name string, enabled bool) error                                                        // 技能开关；返回写盘错误
-	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关（用户输入命中即拦截）；返回写盘错误
-	GetSkill(name string) (skill.Skill, bool)                                                               // 读取单个技能完整内容（编辑用）
-	WriteSkill(srcName, content string) error                                                               // 写入完整 SKILL.md（校验错误返回给 UI；srcName 非空表示编辑/改名）
-	ImportSkillZip(zipPath string) (string, error)                                                          // 从 zip 导入技能（返回技能名）
-	DeleteSkill(name string) error                                                                          // 删除技能
-	SetMCPServerEnabled(name string, enabled bool) error                                                    // MCP 服务器开关（禁用时断开连接）；返回写盘错误
-	ConnectMCPServer(name string) string                                                                    // 连接一个 MCP 服务器（同步；返回连接结果/失败原因）
-	DisconnectMCPServer(name string)                                                                        // 断开一个 MCP 服务器连接（幂等）
-	SetMCPToolEnabled(server, tool string, enabled bool) error                                              // 服务器内单个 MCP 工具开关；返回写盘错误
-	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器；返回校验或写盘错误
-	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器；返回错误
+	// ---- 能力：工具 / MCP / 技能 / 记忆 ----
+	ListTools() []tools.ToolInfo                                          // 内置工具快照
+	ListMCPServers() []mcp.MCPServerStatus                                // MCP 服务器状态快照
+	ListSkills() []skill.SkillEntry                                       // 技能快照
+	ListMemories() []memory.MemoryFile                                    // 记忆快照
+	GetMemory(filename string) (memory.MemoryFile, bool)                  // 读取单个记忆文件（编辑用）
+	WriteMemory(filename, name, description, body string) (string, error) // 新建/覆盖记忆文件（返回文件名）
+	DeleteMemory(filename string) error                                   // 删除记忆文件
+	GetSkill(name string) (skill.Skill, bool)                             // 读取单个技能完整内容（编辑用）
+	WriteSkill(srcName, content string) error                             // 写入完整 SKILL.md（校验错误返回给 UI）
+	ImportSkillZip(zipPath string) (string, error)                        // 从 zip 导入技能（返回技能名）
+	DeleteSkill(name string) error                                        // 删除技能
+	ConnectMCPServer(name string) string                                  // 连接一个 MCP 服务器（同步；返回结果/失败原因）
+	DisconnectMCPServer(name string)                                      // 断开一个 MCP 服务器连接（幂等）
+
+	// ---- 运行时配置（全部持久化到 config.json）----
+	Config() backend.ConfigInfo                                                                             // 配置快照
+	ExportLogs() string                                                                                     // 导出日志文件夹为 zip
+	SetActiveModel(name string) error                                                                       // 切换当前模型
+	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
+	SetSMTP(cfg config.SMTPConfig) error                                                                    // 更新 SMTP 邮件通知配置
+	TestSMTP(cfg config.SMTPConfig, to string) error                                                        // 用给定配置发测试邮件（不落盘）
+	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
+	SetSkillEnabled(name string, enabled bool) error                                                        // 技能开关
+	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关
+	SetMCPServerEnabled(name string, enabled bool) error                                                    // MCP 服务器开关
+	SetMCPToolEnabled(server, tool string, enabled bool) error                                              // 服务器内单个 MCP 工具开关
+	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器
+	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
 }
 
 // convEntry 是对话流中的一项：一个回合或一条系统提示。
@@ -221,22 +226,24 @@ type settingsState struct {
 // 用户直接编辑完整 SKILL.md（frontmatter + 正文），不分字段填写；
 // 校验由后端做（严格 agentskills.io 规范），错误文案就地展示。
 type skillEditState struct {
-	open  bool
-	isNew bool   // true = 新建，false = 编辑既有
-	name  string // 编辑既有时的原技能名（改名时后端删旧目录）
-	body  string // 完整 SKILL.md 内容（含 frontmatter）
-	err   string // 后端校验/保存失败原因
+	open   bool
+	isNew  bool   // true = 新建；false = 编辑已有
+	name   string // 编辑已有时的原技能名（重命名时用它删旧目录）
+	body   string // 完整 SKILL.md 内容（含 frontmatter）
+	err    string // 校验错误/保存失败原因
+	saving bool   // 后台保存进行中（防重复提交）
 }
 
 // memEditState：记忆新建/编辑对话框状态。
 type memEditState struct {
-	open  bool
-	isNew bool
-	file  string // 编辑既有时的原文件名
-	name  string
-	desc  string
-	body  string
-	err   string
+	open   bool
+	isNew  bool
+	file   string // 编辑已有时的原文件名
+	name   string
+	desc   string
+	body   string
+	err    string
+	saving bool // 后台保存进行中（防重复提交）
 }
 
 // permDialogState：权限确认对话框状态（回合 goroutine 与主线程的交接点）。
@@ -247,16 +254,49 @@ type permDialogState struct {
 }
 
 // toggleState：工具/技能/MCP 开关图（applyStateSnapshots 统一重建；
-// 帧内变化经 commitToggle 即时提交后端）。
+// 帧内变化经 toggleSet.commit 即时提交后端）。
 type toggleState struct {
-	toolOn        map[string]*bool // 内置工具开关
-	toolOnSent    map[string]bool  // 已提交值（帧间变化检测）
-	skillOn       map[string]*bool // 技能开关
-	skillOnSent   map[string]bool
-	mcpOn         map[string]*bool // MCP 服务器开关
-	mcpOnSent     map[string]bool
-	mcpToolOn     map[string]*bool // MCP 服务器内逐工具开关（key: 服务器|工具名）
-	mcpToolOnSent map[string]bool
+	toolOn    toggleSet // 内置工具开关
+	skillOn   toggleSet // 技能开关
+	mcpOn     toggleSet // MCP 服务器开关
+	mcpToolOn toggleSet // MCP 服务器内逐工具开关（key: 服务器|工具名）
+}
+
+// toggleSet 是一组「名字 → 开关指针」的即时绑定状态。
+// on 是渲染用的稳定指针（跨帧复用，避免每帧新建指针破坏 Switch 绑定），
+// sent 是已提交值，两者差异即一次用户操作。
+type toggleSet struct {
+	on   map[string]*bool
+	sent map[string]bool
+}
+
+// newToggleSet 用初始开关图构造，sent 与 on 一致（首帧不算变化）。
+func newToggleSet(on map[string]*bool) toggleSet {
+	return toggleSet{on: on, sent: ptrBoolMap(on)}
+}
+
+// ptr 返回名字对应的稳定开关指针（缺失时按默认值创建）。
+func (t *toggleSet) ptr(key string, def bool) *bool {
+	if p, ok := t.on[key]; ok && p != nil {
+		return p
+	}
+	v := def
+	t.on[key] = &v
+	return &v
+}
+
+// commit 检测开关相对已提交值的变化并提交，成功后更新 sent。
+func (t *toggleSet) commit(key string, set func(bool)) {
+	if p, ok := t.on[key]; ok && p != nil && *p != t.sent[key] {
+		t.sent[key] = *p
+		set(*p)
+	}
+}
+
+// replace 用新快照整体替换开关图（on 重建、sent 同步）。
+func (t *toggleSet) replace(on map[string]*bool) {
+	t.on = on
+	t.sent = ptrBoolMap(on)
 }
 
 // sessionState：会话状态 —— 会话列表、当前会话与历史抽屉（全部主线程
@@ -331,8 +371,9 @@ type chatApp struct {
 	// 快照序号：切页补拉、配置同步、定时轮询与 cron 事件即时刷新是并发
 	// goroutine，各自经 win.Update 回主线程；旧快照可能后到并覆盖新值。
 	// 只应用序号更大的快照。
-	snapshotSeq atomic.Uint64
-	appliedSeq  uint64 // 已应用的最大序号（仅主线程读写）
+	snapshotSeq      atomic.Uint64 // 快照发起计数（事件/快照定序用）
+	snapshotFetching atomic.Bool   // 单飞：上一轮后台拉取未结束时跳过本轮
+	appliedSeq       uint64        // 已应用的最大序号（仅主线程读写）
 
 	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
 	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
@@ -508,142 +549,6 @@ func fmtRelative(t time.Time) string {
 	}
 }
 
-// sameDay 判断两个时刻是否同一天（自然日，非 24 小时窗口）。
-func sameDay(a, b time.Time) bool {
-	return a.Year() == b.Year() && a.Month() == b.Month() && a.Day() == b.Day()
-}
-
-// fmtNextRun 格式化下次触发时刻（定时任务卡片次行）：
-// 今天/明天用相对说法，7 天内带星期，更远回退绝对时间。
-// 零值（停用/熔断）返回空串，由调用方决定占位文案。
-func fmtNextRun(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	now := time.Now()
-	switch {
-	case sameDay(t, now):
-		return "今天 " + t.Format("15:04")
-	case sameDay(t, now.AddDate(0, 0, 1)):
-		return "明天 " + t.Format("15:04")
-	case t.Sub(now) < 7*24*time.Hour:
-		weekdays := []rune("日一二三四五六")
-		return "周" + string(weekdays[int(t.Weekday())]) + " " + t.Format("15:04")
-	default:
-		return fmtTime(t)
-	}
-}
-
-// parseOnceTime 解析一次性任务的时刻输入：
-// 完整格式「2026-11-25 22:00」直接解析；短格式「11-25 22:00」补当前年份。
-func parseOnceTime(s string) (time.Time, bool) {
-	e := strings.TrimSpace(s)
-	if t, err := time.ParseInLocation("2006-01-02 15:04", e, time.Local); err == nil {
-		return t, true
-	}
-	if t, err := time.ParseInLocation("01-02 15:04", e, time.Local); err == nil {
-		return t.AddDate(time.Now().Year(), 0, 0), true
-	}
-	return time.Time{}, false
-}
-
-// parseOnceExpr 把一次性任务的时刻输入规范化为 cron 表达式：
-// 「2026-11-25 22:00」直接转 5 字段（秒位留空即不重复触发），
-// 「11-25 22:00」补当前年份；其余原样返回（已是 cron 表达式或 @descriptor）。
-// 只在一次性任务保存时调用：周期性任务误敲时刻不应被静默转换。
-func parseOnceExpr(s string) string {
-	if t, ok := parseOnceTime(s); ok {
-		return fmt.Sprintf("%d %d %d %d *", t.Minute(), t.Hour(), t.Day(), int(t.Month()))
-	}
-	return strings.TrimSpace(s)
-}
-
-// newCronEditDraft 按当前任务构造编辑草稿。
-func newCronEditDraft(j cron.CronJob) *cronEditDraft {
-	return &cronEditDraft{
-		expr:   j.Cron,
-		prompt: j.Prompt,
-		opts:   *newCronOptionsDraft(j),
-	}
-}
-
-// updateJobLocal 乐观更新本地任务快照行（启停/编辑即时生效，
-// 轮询以后端快照为准覆盖）。任务已不在列表时静默跳过。
-func (a *chatApp) updateJobLocal(id string, fn func(*cron.CronJob)) {
-	for i := range a.cron.jobs {
-		if a.cron.jobs[i].ID == id {
-			fn(&a.cron.jobs[i])
-			return
-		}
-	}
-}
-
-// cronOptionsDraft 是定时任务可选行为的 UI 草稿（新建与编辑共用）。
-// 下拉用字符串，超时用文本（提交时校验），开关绑定 *bool。
-type cronOptionsDraft struct {
-	recurring   string // "recurring" | "once"
-	overlap     string // "skip" | "wait"
-	timeout     string // 单次超时秒数（"0" 或空 = 默认 600 秒）
-	notify      *bool  // 完成后是否发送邮件通知
-	notifyEmail string // 邮件通知收件人
-}
-
-// newCronOptionsDraft 按当前任务配置构造编辑草稿。
-func newCronOptionsDraft(j cron.CronJob) *cronOptionsDraft {
-	recurring, overlap := "recurring", "skip"
-	if !j.Recurring {
-		recurring = "once"
-	}
-	if j.WaitRunning {
-		overlap = "wait"
-	}
-	v := j.Notify
-	return &cronOptionsDraft{
-		recurring:   recurring,
-		overlap:     overlap,
-		timeout:     fmt.Sprint(j.TimeoutSec),
-		notify:      &v,
-		notifyEmail: j.NotifyEmail,
-	}
-}
-
-// timeoutSeconds 解析超时草稿：空或 "0" = 默认（后端按 600 秒处理）。
-// 非法值（非数字 / 负数）返回错误就地反馈并阻止提交，不再静默回退默认值；
-// strconv.Atoi 对「12abc」这类前缀数字串同样报错，比 Sscanf 的宽松截断更严格。
-func (d cronOptionsDraft) timeoutSeconds() (int, error) {
-	s := strings.TrimSpace(d.timeout)
-	if s == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("超时必须是 0 或正整数秒数，当前为 %q", d.timeout)
-	}
-	return n, nil
-}
-
-// toJobOptions 把草稿转换为后端选项；超时非法时返回错误（由调用方就地反馈）。
-func (d cronOptionsDraft) toJobOptions() (cron.JobOptions, error) {
-	seconds, err := d.timeoutSeconds()
-	if err != nil {
-		return cron.JobOptions{}, err
-	}
-	notify := d.notify != nil && *d.notify
-	return cron.JobOptions{
-		Recurring:   d.recurring != "once",
-		TimeoutSec:  seconds,
-		WaitRunning: d.overlap == "wait",
-		Notify:      notify,
-		NotifyEmail: strings.TrimSpace(d.notifyEmail),
-	}, nil
-}
-
-// defaultCronOptionsDraft 是新建表单的默认选项。
-func defaultCronOptionsDraft() cronOptionsDraft {
-	notify := false
-	return cronOptionsDraft{recurring: "recurring", overlap: "skip", timeout: "0", notify: &notify, notifyEmail: ""}
-}
-
 // newChatApp 构造带完整初始状态的 chatApp：全部 map 在此统一初始化，
 // 渲染与事件路径不再散落 nil 检查；生产 Run 与测试共用同一构造路径，
 // 保证初始化防御只此一处。
@@ -666,14 +571,10 @@ func newChatApp(bk Backend) *chatApp {
 			connecting: map[string]bool{},
 		},
 		toggles: toggleState{
-			toolOn:        map[string]*bool{},
-			toolOnSent:    map[string]bool{},
-			skillOn:       map[string]*bool{},
-			skillOnSent:   map[string]bool{},
-			mcpOn:         map[string]*bool{},
-			mcpOnSent:     map[string]bool{},
-			mcpToolOn:     map[string]*bool{},
-			mcpToolOnSent: map[string]bool{},
+			toolOn:    newToggleSet(map[string]*bool{}),
+			skillOn:   newToggleSet(map[string]*bool{}),
+			mcpOn:     newToggleSet(map[string]*bool{}),
+			mcpToolOn: newToggleSet(map[string]*bool{}),
 		},
 	}
 }

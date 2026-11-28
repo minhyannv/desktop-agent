@@ -53,21 +53,16 @@ func (a *Agent) restoreTodos(turns []session.TurnSummary) {
 // 加载索引、选定最近会话并恢复历史。
 // 空索引时直接新建未登记的空会话（首个回合保存时才写入索引）。
 func (a *Agent) initSessions() {
-	metas := a.sessions.LoadIndex()
+	metas := a.ListSessions()
 	if len(metas) == 0 {
 		a.sessionID = session.NewSessionID()
 		slog.Info("session: new", "id", a.sessionID)
 		return
 	}
-	a.sessionID = metas[0].ID
-	msgs, turns := a.sessions.Load(a.sessionID)
+	msgs, turns := a.sessions.Load(metas[0].ID)
 	msgs = trimDanglingToolUse(msgs)
-	a.mu.Lock()
-	a.messages = msgs
-	a.sessionTurns = turns
-	a.mu.Unlock()
-	a.restoreTodos(turns)
-	slog.Info("session: restored", "id", a.sessionID, "messages", len(msgs))
+	a.bindSession(metas[0].ID, msgs, turns)
+	slog.Info("session: restored", "id", metas[0].ID, "messages", len(msgs))
 }
 
 // ensureSession 确保代理绑定到指定 ID 的会话：索引中存在则切换载入历史，
@@ -120,7 +115,7 @@ func (a *Agent) HistoryTurns() []session.TurnSummary {
 	return a.turnsSnapshot()
 }
 
-// ListSessions 返回全部会话元数据（按更新时间倒序，最新在前）。
+// ListSessions 返回会话元数据（按更新时间倒序，最新在前）。
 func (a *Agent) ListSessions() []session.SessionMeta {
 	return a.sessions.LoadIndex()
 }
@@ -144,9 +139,9 @@ func (a *Agent) SwitchSession(id string) bool {
 	if a.turnActive.Load() {
 		return false
 	}
-	// 只允许切换到索引中登记过的会话
+	// 只允许切换到当前 Agent 可见的、索引中登记过的会话
 	found := false
-	for _, m := range a.sessions.LoadIndex() {
+	for _, m := range a.ListSessions() {
 		if m.ID == id {
 			found = true
 			break
@@ -167,17 +162,16 @@ func (a *Agent) DeleteSession(id string) bool {
 	if a.turnActive.Load() {
 		return false
 	}
-	rest, found := a.sessions.DeleteIndex(id)
-	if !found {
+	if !a.sessions.DeleteIndex(id) {
 		return false
 	}
 	a.sessions.Remove(id)
 	if a.currentSessionID() == id {
-		if len(rest) == 0 {
+		if metas := a.ListSessions(); len(metas) > 0 {
+			a.SwitchSession(metas[0].ID)
+		} else {
 			a.NewSession()
-			return true
 		}
-		a.SwitchSession(rest[0].ID)
 	}
 	return true
 }

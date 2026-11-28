@@ -36,7 +36,14 @@ func (a *chatApp) pollSnapshotsAsync() {
 	if win == nil {
 		return
 	}
+	// 单飞：快照包含多个文件读取（运行历史等），慢盘/大量任务时
+	// 2 秒 tick 会不断叠加 goroutine 与重复 IO。上一轮未完成就跳过，
+	// 下一 tick 会再次尝试；序号机制继续处理已发起请求的乱序回包。
+	if !a.snapshotFetching.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
+		defer a.snapshotFetching.Store(false)
 		seq := a.snapshotSeq.Add(1)
 		sn := a.fetchStateSnapshots(a.currentNav())
 		sn.seq = seq
@@ -105,7 +112,8 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 
 // applyStateSnapshots 把快照写入 UI 状态（含开关图重建），
 // 只能在 UI 主线程调用；开关提交是即时的，此处覆盖不会丢用户操作。
-// 序号小于已应用快照的直接丢弃，防止旧一轮轮询覆盖切页补拉的新结果。
+// 快照带序号：单飞通常保证回包有序，此处仍按序号丢弃旧快照——
+// 直接调用本函数的路径（测试、未来并行拉取）不得回退状态。
 // 与当前状态逐项对比（reflect.DeepEqual）：未变化的部分跳过重赋值与
 // 开关图重建——开关图每 2 秒重建会制造全新 *bool 指针，破坏 Switch
 // 跨帧绑定的指针稳定性，也让帧间变化检测多出伪差异。
@@ -168,15 +176,14 @@ func (a *chatApp) rebuildToolToggles(list []tools.ToolInfo) {
 		v := t.Enabled
 		on[t.Name] = &v
 	}
-	a.toggles.toolOn = on
-	a.toggles.toolOnSent = ptrBoolMap(on)
+	a.toggles.toolOn.replace(on)
 }
 
 // rebuildMCPToggles 重建 MCP 服务器级与逐工具开关图（mcps 快照变化时）。
 func (a *chatApp) rebuildMCPToggles(servers []mcp.MCPServerStatus) {
 	on, toolOn := buildMCPToggles(servers)
-	a.toggles.mcpOn, a.toggles.mcpOnSent = on, ptrBoolMap(on)
-	a.toggles.mcpToolOn, a.toggles.mcpToolOnSent = toolOn, ptrBoolMap(toolOn)
+	a.toggles.mcpOn.replace(on)
+	a.toggles.mcpToolOn.replace(toolOn)
 }
 
 // rebuildSkillToggles 重建技能开关图（skills 快照变化时）。
@@ -186,6 +193,5 @@ func (a *chatApp) rebuildSkillToggles(list []skill.SkillEntry) {
 		v := s.Enabled
 		on[s.Name] = &v
 	}
-	a.toggles.skillOn = on
-	a.toggles.skillOnSent = ptrBoolMap(on)
+	a.toggles.skillOn.replace(on)
 }

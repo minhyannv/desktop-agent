@@ -1,8 +1,7 @@
-﻿package cron
+package cron
 
 import (
 	"context"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,8 +13,11 @@ import (
 func TestRunnerRunningJobs(t *testing.T) {
 	r := &Runner{running: make(map[string]*cronRun)}
 
-	r.markRunning("job-1", func(error) {})
-	r.markRunning("job-2", func(error) {})
+	inner, cancel := context.WithCancel(context.Background())
+	_, cancelCause := context.WithCancelCause(inner)
+	r.running["job-1"] = &cronRun{cancel: cancelCause}
+	r.running["job-2"] = &cronRun{cancel: cancelCause}
+	cancel()
 	got := r.RunningJobs()
 	if len(got) != 2 || !got["job-1"] || !got["job-2"] {
 		t.Fatalf("RunningJobs() = %v, want job-1 与 job-2 均在运行中", got)
@@ -27,11 +29,12 @@ func TestRunnerRunningJobs(t *testing.T) {
 		t.Error("RunningJobs() 应返回快照副本，外部写入泄漏到内部状态")
 	}
 
-	r.clearRunning("job-1")
-	r.clearRunning("job-2")
+	delete(r.running, "job-1")
+	delete(r.running, "job-2")
 	if got := r.RunningJobs(); len(got) != 0 {
 		t.Errorf("清除后 RunningJobs() = %v, want 空", got)
 	}
+	cancel() // 与 Execute 的 defer cancelTimeout 配对，释放资源
 }
 
 // CancelRun：运行中 → 取消传播（cause 标记）+ 返回 true；未运行 → false。
@@ -44,7 +47,7 @@ func TestRunnerCancelRun(t *testing.T) {
 
 	inner, cancel := context.WithCancel(context.Background())
 	ctx, cancelCause := context.WithCancelCause(inner)
-	r.markRunning("job-1", cancelCause)
+	r.running["job-1"] = &cronRun{cancel: cancelCause}
 
 	if !r.CancelRun("job-1") {
 		t.Error("运行中的任务 CancelRun 应返回 true")
@@ -58,73 +61,11 @@ func TestRunnerCancelRun(t *testing.T) {
 		t.Errorf("cause = %v, want errCronCancelled（区分超时与手动取消）", context.Cause(ctx))
 	}
 
-	// 取消后 clearRunning（Execute defer 路径）：再次 CancelRun 返回 false
-	r.clearRunning("job-1")
+	// 取消后清除运行态（Execute defer 路径）：再次 CancelRun 返回 false
+	delete(r.running, "job-1")
 	if r.CancelRun("job-1") {
 		t.Error("清除运行态后 CancelRun 应返回 false")
 	}
-}
-
-// 删除任务必须唤醒排队中的触发：排队者拿不到已退役的槽，已删任务不会复活。
-func TestRunnerRemoveJobWakesQueuedTrigger(t *testing.T) {
-	slot := &jobSlot{gate: make(chan struct{}, 1), done: make(chan struct{})}
-	r := &Runner{
-		slots:   map[string]*jobSlot{"job-1": slot},
-		running: map[string]*cronRun{},
-	}
-	job := CronJob{ID: "job-1", WaitRunning: true}
-
-	// 第一触发持有槽
-	if _, ok := r.acquireJobSlot(job); !ok {
-		t.Fatal("首次获取执行槽应成功")
-	}
-	// 以「排队日志」为确定性同步点：acquireJobSlot 排队分支的 slog.Info
-	// 一到即证明排队者即将阻塞在 select{gate, done}。固定 sleep 在并行包
-	// 测试的高负载下不可靠——排队 goroutine 可能远晚于窗口才被调度。
-	// close(done) 是持久状态：即使 RemoveJob 抢在排队者进入 select 前执行，
-	// 排队者进入 select 时也立即被唤醒，无竞态窗口。
-	queued := make(chan struct{}, 1)
-	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&signalWriter{ch: queued}, nil)))
-	defer slog.SetDefault(prevLogger)
-
-	result := make(chan bool, 1)
-	go func() {
-		_, ok := r.acquireJobSlot(job)
-		result <- ok
-	}()
-	select {
-	case <-queued: // 排队者已进入排队等待
-	case <-time.After(5 * time.Second):
-		t.Fatal("排队触发未进入等待")
-	}
-	r.RemoveJob("job-1")
-
-	select {
-	case ok := <-result:
-		if ok {
-			t.Error("已删除任务的排队触发不应获得执行槽")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("RemoveJob 未唤醒排队触发")
-	}
-	r.mu.Lock()
-	_, stillRegistered := r.slots["job-1"]
-	r.mu.Unlock()
-	if stillRegistered {
-		t.Error("已删除任务的槽应从 map 移除")
-	}
-}
-
-// signalWriter 把任意一条日志写入转发为一次性信号（测试同步用）。
-type signalWriter struct{ ch chan struct{} }
-
-func (w *signalWriter) Write(p []byte) (int, error) {
-	select {
-	case w.ch <- struct{}{}:
-	default:
-	}
-	return len(p), nil
 }
 
 // 已删除的周期性任务不再发结果邮件/幽灵事件；一次性任务仍须播报。
@@ -134,11 +75,11 @@ func TestShouldReportSkipsDeletedRecurringJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runner{sched: cs}
+	r := &Runner{jobAlive: func(id string) bool { _, ok := cs.GetJob(id); return ok }}
 	if !r.shouldReport(job) {
 		t.Error("仍在的周期性任务应播报结果")
 	}
-	cs.Cancel(job.ID)
+	cs.Delete(job.ID)
 	if r.shouldReport(job) {
 		t.Error("已删除的周期性任务不应再播报结果")
 	}
@@ -271,9 +212,7 @@ func (f *fakeExecutor) RunJob(_ context.Context, job CronJob) RunResult {
 	return f.res
 }
 
-func (f *fakeExecutor) ApplyConfig() {}
-
-// Execute 全流程（fake executor）：completed 结果落运行记录并计熔断成功。
+// Execute 全流程（fake executor）：completed 结果落运行记录并计触发。
 func TestRunnerExecuteCompletes(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
@@ -282,7 +221,7 @@ func TestRunnerExecuteCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex := &fakeExecutor{res: RunResult{TurnStatus: "done", FinalText: "一切正常"}}
-	r := NewRunner(cs, ex, context.Background(), filepath.Join(dir, "cron-runs"))
+	r := NewRunner(ex, context.Background(), filepath.Join(dir, "cron-runs"))
 
 	r.Execute(job) // 同步执行（生产由 onFire 的 task goroutine 承载）
 
@@ -295,18 +234,13 @@ func TestRunnerExecuteCompletes(t *testing.T) {
 	if len(runs) != 1 || runs[0].Status != CronStatusCompleted || runs[0].Output != "一切正常" {
 		t.Fatalf("运行记录 = %+v", runs)
 	}
-	// 熔断计数：成功清零 + 运行次数 +1
-	got, _ := cs.GetJob(job.ID)
-	if got.RunCount != 1 || got.ConsecFail != 0 {
-		t.Errorf("熔断口径 = %+v, want RunCount=1 ConsecFail=0", got)
-	}
 	// 运行态已清：前端不会再看到「运行中」
 	if len(r.RunningJobs()) != 0 {
 		t.Error("执行完成后运行态应为空")
 	}
 }
 
-// Execute 全流程：失败结果计入熔断并落 failed 记录。
+// Execute 全流程：失败结果落 failed 记录。
 func TestRunnerExecuteFails(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
@@ -315,16 +249,12 @@ func TestRunnerExecuteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex := &fakeExecutor{res: RunResult{TurnStatus: "error", TurnErr: "boom"}}
-	r := NewRunner(cs, ex, context.Background(), filepath.Join(dir, "cron-runs"))
+	r := NewRunner(ex, context.Background(), filepath.Join(dir, "cron-runs"))
 
 	r.Execute(job)
 
 	runs := r.Runs(job.ID)
 	if len(runs) != 1 || runs[0].Status != CronStatusFailed || runs[0].Error != "boom" {
 		t.Fatalf("运行记录 = %+v", runs)
-	}
-	got, _ := cs.GetJob(job.ID)
-	if got.ConsecFail != 1 {
-		t.Errorf("失败应计入熔断, ConsecFail = %d", got.ConsecFail)
 	}
 }

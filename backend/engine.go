@@ -9,11 +9,12 @@ package backend
 
 import (
 	"context"
-	"desktop-agent/backend/textutil"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"desktop-agent/backend/textutil"
 )
 
 // TurnEngine 是 agent 回合的统一调度器。
@@ -21,17 +22,18 @@ type TurnEngine struct {
 	sys *System
 	mu  sync.Mutex // 回合串行锁
 
-	cancelMu sync.Mutex
-	cancel   context.CancelFunc // 当前回合的取消函数（无回合进行时为 nil）
+	cancel atomic.Pointer[context.CancelFunc] // 当前回合的取消函数（无回合进行时为 nil）
 
 	// inflight 进行中回合计数：Submit 派发前置位、runLocked 返回时
 	// 归零。Shutdown 先取消再 Wait 计数归零（带超时兜底），保证回合完成
 	// 落盘与事件收尾后才停 cron、关 MCP，不硬杀正在执行的工具。
 	inflight sync.WaitGroup
 
-	// shuttingDown 在 Cancel/Wait 之前置位，与 tryLockOpen 的检查配合，
-	// 消除「检查通过 → Add(1)」与 Shutdown 之间的派发窗口。
-	shuttingDown atomic.Bool
+	// gate 保护 shuttingDown 与 inflight.Add 的同一临界区：
+	// BeginShutdown 关门后 dispatchLocked 不再 Add，Wait 不会漏掉
+	// 「已通过检查但尚未 Add」的回合。
+	gate         sync.Mutex
+	shuttingDown bool
 
 	// runTurn 执行一个回合，默认调 Agent.Run；测试可替换为桩，
 	// 以便在不启动 LLM 的情况下验证 Submit 的前置行为。
@@ -43,28 +45,27 @@ func NewTurnEngine(sys *System) *TurnEngine {
 	return &TurnEngine{
 		sys: sys,
 		runTurn: func(ctx context.Context, input string) {
-			sys.Agent.Run(ctx, input)
+			sys.agent.Run(ctx, input)
 		},
 	}
 }
 
 // setCancel 记录/清除当前回合的取消函数。
 func (e *TurnEngine) setCancel(c context.CancelFunc) {
-	e.cancelMu.Lock()
-	e.cancel = c
-	e.cancelMu.Unlock()
+	if c == nil {
+		e.cancel.Store(nil)
+		return
+	}
+	e.cancel.Store(&c)
 }
 
 // Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
 // 取消在当前 LLM 调用或退避等待处生效；工具执行本身不可中断，
 // 会等当前工具返回后在下一检查点结束回合。
 func (e *TurnEngine) Cancel() {
-	e.cancelMu.Lock()
-	c := e.cancel
-	e.cancelMu.Unlock()
-	if c != nil {
+	if c := e.cancel.Load(); c != nil {
 		slog.Info("cancel requested")
-		c()
+		(*c)()
 	}
 }
 
@@ -75,9 +76,12 @@ func (e *TurnEngine) Submit(input string) bool {
 	}
 	// todo 按回合：用户主动发起的新回合从空清单开始，上一回合完成的
 	// 计划不再留在侧栏。cron 子代理持有独立 store，也不受影响。
-	e.sys.Todos.Set(nil)
+	e.sys.todos.Set(nil)
 	slog.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
-	e.dispatchLocked(input)
+	if !e.dispatchLocked(input) {
+		e.mu.Unlock()
+		return false
+	}
 	return true
 }
 
@@ -88,9 +92,11 @@ func (e *TurnEngine) tryLockOpen() bool {
 		return false
 	}
 	// Shutdown 后拒绝新回合：否则 Wait 已返回、清理已完成，
-	// 新回合还会在已取消的 ctx 上空跑。标志与 inflight.Add 同在 e.mu 临界区，
-	// 不存在「检查通过后 Shutdown 抢先 Wait」的窗口。
-	if e.shuttingDown.Load() || e.sys.Ctx.Err() != nil {
+	// 新回合还会在已取消的 ctx 上空跑。
+	e.gate.Lock()
+	shuttingDown := e.shuttingDown
+	e.gate.Unlock()
+	if shuttingDown || e.sys.ctx.Err() != nil {
 		e.mu.Unlock()
 		return false
 	}
@@ -98,21 +104,34 @@ func (e *TurnEngine) tryLockOpen() bool {
 }
 
 // BeginShutdown 由 System.Shutdown 在 cancel/Wait 之前调用。
-// 置位后所有新的 Submit 都会被 tryLockOpen 拒绝。
-func (e *TurnEngine) BeginShutdown() { e.shuttingDown.Store(true) }
+// 与 dispatchLocked 的 Add 共用 gate：关门之后不会再新增在飞回合。
+func (e *TurnEngine) BeginShutdown() {
+	e.gate.Lock()
+	e.shuttingDown = true
+	e.gate.Unlock()
+}
 
 // dispatchLocked 派发一次异步回合（调用方已持有 mu）。
-func (e *TurnEngine) dispatchLocked(input string) {
-	ctx, cancel := context.WithCancel(e.sys.Ctx)
-	e.setCancel(cancel)
+// 返回 false 表示 Shutdown 已关门，调用方负责释放 mu。
+func (e *TurnEngine) dispatchLocked(input string) bool {
+	e.gate.Lock()
+	if e.shuttingDown {
+		e.gate.Unlock()
+		return false
+	}
 	// 计数在派发前置位：否则 Shutdown 的 Wait 可能赶在 goroutine 首行
 	// Add 之前返回，回合在清理后「复活」
 	e.inflight.Add(1)
+	e.gate.Unlock()
+
+	ctx, cancel := context.WithCancel(e.sys.ctx)
+	e.setCancel(cancel)
 	go e.runLocked(ctx, cancel, input)
+	return true
 }
 
 // Wait 等待进行中的回合结束（带超时兜底）。
-// Shutdown 取消 sys.Ctx 后调用：回合在 LLM 调用/退避等待的检查点退出，
+// Shutdown 取消 sys.ctx 后调用：回合在 LLM 调用/退避等待的检查点退出，
 // Wait 归零即代表 Agent.Run 已完成落盘与事件收尾。
 func (e *TurnEngine) Wait(timeout time.Duration) {
 	done := make(chan struct{})
@@ -137,6 +156,6 @@ func (e *TurnEngine) runLocked(ctx context.Context, cancel context.CancelFunc, i
 	defer cancel()
 	defer slog.Info("turn finished")
 	// 「本回合总是允许」的权限决策不跨回合：每个回合开始时清空会话级记忆
-	e.sys.Hooks.ClearTurnPermissions()
+	e.sys.hooks.ClearTurnPermissions()
 	e.runTurn(ctx, input)
 }

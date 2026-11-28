@@ -36,11 +36,11 @@ type fakeBackend struct {
 	todos         []tools.Todo
 	createdOpts   cron.JobOptions
 	updatedOpts   map[string]cron.JobOptions
-	updatedJob    cron.CronJob    // UpdateCronJob 最近一次调用快照
-	submitBusy    bool            // true = 模拟引擎忙（Submit 返回 false）
+	updatedJob    cron.CronJob        // UpdateCronJob 最近一次调用快照
+	submitBusy    bool                // true = 模拟引擎忙（Submit 返回 false）
 	smtpSet       []config.SMTPConfig // SetSMTP 调用记录
-	smtpTestErr   error           // TestSMTP 返回值（模拟发送失败）
-	smtpTestCalls int             // TestSMTP 调用次数
+	smtpTestErr   error               // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls int                 // TestSMTP 调用次数
 
 	tools          []tools.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
 	saveModelsErr  error                  // SaveModels 固定错误（写盘失败测试用）
@@ -56,17 +56,17 @@ func (f *fakeBackend) Submit(input string) bool {
 	f.submitted = append(f.submitted, input)
 	return true
 }
-func (f *fakeBackend) LastAssistantText() string         { return f.lastAssistant }
-func (f *fakeBackend) ContextUsage() agent.ContextUsage  { return agent.ContextUsage{} }
+func (f *fakeBackend) LastAssistantText() string           { return f.lastAssistant }
+func (f *fakeBackend) ContextUsage() agent.ContextUsage    { return agent.ContextUsage{} }
 func (f *fakeBackend) ListSessions() []session.SessionMeta { return nil }
-func (f *fakeBackend) SessionID() string                 { return f.sessionID }
-func (f *fakeBackend) NewSession() string                { return "" }
-func (fake *fakeBackend) SwitchSession(id string) bool   { return true }
-func (fake *fakeBackend) DeleteSession(id string) bool   { return true }
+func (f *fakeBackend) SessionID() string                   { return f.sessionID }
+func (f *fakeBackend) NewSession() string                  { return "" }
+func (fake *fakeBackend) SwitchSession(id string) bool     { return true }
+func (fake *fakeBackend) DeleteSession(id string) bool     { return true }
 func (f *fakeBackend) HistoryTurns() []session.TurnSummary { return f.history }
-func (f *fakeBackend) ListTodos() []tools.Todo           { return f.todos }
-func (f *fakeBackend) ListTools() []tools.ToolInfo       { return f.tools }
-func (f *fakeBackend) ListCronJobs() []cron.CronJob      { return f.jobs }
+func (f *fakeBackend) ListTodos() []tools.Todo             { return f.todos }
+func (f *fakeBackend) ListTools() []tools.ToolInfo         { return f.tools }
+func (f *fakeBackend) ListCronJobs() []cron.CronJob        { return f.jobs }
 func (f *fakeBackend) CreateCronJob(expr, prompt string, opts cron.JobOptions) (cron.CronJob, error) {
 	f.createdOpts = opts
 	return cron.CronJob{ID: "new-job", Cron: expr, Prompt: prompt}, nil
@@ -667,21 +667,6 @@ func TestCronEventsUpdateStateImmediately(t *testing.T) {
 	}
 }
 
-// skipped 只代表本次重叠触发被跳过，任务本体仍在运行，不能清运行态。
-func TestCronSkippedEndKeepsRunning(t *testing.T) {
-	app, _ := newTestApp("chat")
-	app.cron.running["j1"] = true
-	app.cron.pending["j1"] = true
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronEnd, Tool: "j1",
-		Status: cron.CronStatusSkipped, Text: "上一次运行尚未结束，本次已跳过"})
-	if !app.cron.running["j1"] {
-		t.Error("skipped 结束事件不应清除仍在运行的任务状态")
-	}
-	if !app.cron.pending["j1"] {
-		t.Error("skipped 不应结算乐观运行态")
-	}
-}
-
 // 事件先于在途快照到达时，旧快照不得把刚结束的任务写回「运行中」；
 // 新快照则要与尚未结束的乐观态合并。
 func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
@@ -790,9 +775,9 @@ func TestTogglePointerStable(t *testing.T) {
 	app, fake := newTestApp("tools")
 	fake.tools = []tools.ToolInfo{{Name: "read_file", Enabled: true}}
 	app.applyStateSnapshots(stateSnapshots{seq: 1, tools: fake.tools})
-	p1 := app.toggles.toolOn["read_file"]
+	p1 := app.toggles.toolOn.on["read_file"]
 	app.applyStateSnapshots(stateSnapshots{seq: 2, tools: fake.tools}) // 相同内容的新快照
-	if p2 := app.toggles.toolOn["read_file"]; p2 != p1 {
+	if p2 := app.toggles.toolOn.on["read_file"]; p2 != p1 {
 		t.Error("未变化的快照不应重建开关指针")
 	}
 }
@@ -891,13 +876,13 @@ func TestSubmitBusyShowsNotice(t *testing.T) {
 // cron 可选行为草稿转换为后端选项（合法值）。
 func TestCronOptionsDraftConversion(t *testing.T) {
 	notify := true
-	d := cronOptionsDraft{recurring: "once", overlap: "wait", timeout: "25", notify: &notify,
+	d := cronOptionsDraft{recurring: "once", timeout: "25", notify: &notify,
 		notifyEmail: " me@example.com "}
 	opts, err := d.toJobOptions()
 	if err != nil {
 		t.Fatalf("合法草稿不应报错: %v", err)
 	}
-	if opts.Recurring || !opts.WaitRunning || opts.TimeoutSec != 25 || !opts.Notify {
+	if opts.Recurring || opts.TimeoutSec != 25 || !opts.Notify {
 		t.Errorf("选项转换 = %+v", opts)
 	}
 	if opts.NotifyEmail != "me@example.com" {
@@ -907,7 +892,7 @@ func TestCronOptionsDraftConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("默认草稿不应报错: %v", err)
 	}
-	if !def.Recurring || def.WaitRunning || def.TimeoutSec != 0 || def.Notify {
+	if !def.Recurring || def.TimeoutSec != 0 || def.Notify {
 		t.Errorf("新建默认值 = %+v", def)
 	}
 }
@@ -1071,13 +1056,13 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 			name: "技能快照未变化：跳过开关图重建",
 			snap: stateSnapshots{seq: 1, skills: []skill.SkillEntry{{Name: "s1", Enabled: true}}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
-				p1 := app.toggles.skillOn["s1"]
+				p1 := app.toggles.skillOn.on["s1"]
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立技能开关，skillOn = %+v", app.toggles.skillOn)
 				}
 				// 相同内容的新快照：开关指针必须稳定（Switch 跨帧绑定同一 *bool）
 				app.applyStateSnapshots(stateSnapshots{seq: 2, skills: []skill.SkillEntry{{Name: "s1", Enabled: true}}})
-				if p2 := app.toggles.skillOn["s1"]; p2 != p1 {
+				if p2 := app.toggles.skillOn.on["s1"]; p2 != p1 {
 					t.Error("未变化的技能快照不应重建开关指针")
 				}
 			},
@@ -1088,8 +1073,8 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				{Name: "srv", Enabled: true, ToolNames: []string{"toolA"}},
 			}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
-				s1 := app.toggles.mcpOn["srv"]
-				t1 := app.toggles.mcpToolOn["srv|toolA"]
+				s1 := app.toggles.mcpOn.on["srv"]
+				t1 := app.toggles.mcpToolOn.on["srv|toolA"]
 				if s1 == nil || !*s1 {
 					t.Fatalf("首次应用应建立服务器级开关，mcpOn = %+v", app.toggles.mcpOn)
 				}
@@ -1099,10 +1084,10 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				app.applyStateSnapshots(stateSnapshots{seq: 2, mcps: []mcp.MCPServerStatus{
 					{Name: "srv", Enabled: true, ToolNames: []string{"toolA"}},
 				}})
-				if p := app.toggles.mcpOn["srv"]; p != s1 {
+				if p := app.toggles.mcpOn.on["srv"]; p != s1 {
 					t.Error("未变化的 MCP 快照不应重建服务器级开关指针")
 				}
-				if p := app.toggles.mcpToolOn["srv|toolA"]; p != t1 {
+				if p := app.toggles.mcpToolOn.on["srv|toolA"]; p != t1 {
 					t.Error("未变化的 MCP 快照不应重建逐工具开关指针")
 				}
 			},
@@ -1111,7 +1096,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 			name: "内置工具快照变化：开关图按新快照重建",
 			snap: stateSnapshots{seq: 1, tools: []tools.ToolInfo{{Name: "t1", Enabled: true}}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
-				p1 := app.toggles.toolOn["t1"]
+				p1 := app.toggles.toolOn.on["t1"]
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立工具开关，toolOn = %+v", app.toggles.toolOn)
 				}
@@ -1119,7 +1104,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				app.applyStateSnapshots(stateSnapshots{seq: 2, tools: []tools.ToolInfo{
 					{Name: "t1", Enabled: false}, {Name: "t2", Enabled: true},
 				}})
-				on := app.toggles.toolOn
+				on := app.toggles.toolOn.on
 				if p := on["t1"]; p == nil || *p {
 					t.Errorf("快照变化后 t1 开关应关闭：toolOn = %+v", on)
 				}

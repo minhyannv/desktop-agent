@@ -5,6 +5,12 @@ package backend
 
 import (
 	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
@@ -16,31 +22,27 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"sync"
-	"time"
 )
 
 // System 是后端的组装结果。
 type System struct {
-	Cfg     *config.Config
-	Ctx     context.Context
-	cancel  context.CancelFunc // Ctx 的取消函数（Shutdown 时中止运行中的回合）
-	WorkDir string
+	cfg     *config.Config
+	ctx     context.Context
+	cancel  context.CancelFunc // ctx 的取消函数（Shutdown 时中止运行中的回合）
+	workDir string
+	dataDir string // 用户级数据根（日志导出等应用数据写入）
 
-	Tools  *tools.ToolRegistry
-	Agent  *agent.Agent
-	Hooks  *hooks.HookSystem
-	Cron   *cron.CronScheduler
-	MCP    *mcp.MCPManager
-	Todos  *tools.TodoStore
-	Skills *skill.SkillCatalog
-	Memory *memory.MemorySystem
-	Engine *TurnEngine
-	CronR  *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
-	SW     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，检测禁用）
+	tools  *tools.ToolRegistry
+	agent  *agent.Agent
+	hooks  *hooks.HookSystem
+	cron   *cron.CronScheduler
+	mcp    *mcp.MCPManager
+	todos  *tools.TodoStore
+	skills *skill.SkillCatalog
+	memory *memory.MemorySystem
+	engine *TurnEngine
+	cronR  *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
+	sw     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，检测禁用）
 
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
 	// 调用 Shutdown，后到者在首个清理完成后立即返回
@@ -49,22 +51,36 @@ type System struct {
 
 // Shutdown 是优雅退出的统一清理入口（窗口关闭 / SIGINT / SIGTERM 时调用）。
 // 幂等：信号 goroutine 与主线程两条路径并发/重复调用时清理只跑一次。
-// 顺序：先取消运行中回合（Ctx 取消传播到 TurnEngine 与 cron runner 的派生
-// ctx），等运行中回合收尾（带 10s 超时兜底，防顽固回合挂死退出），
-// 再停调度循环，然后关闭全部 MCP 客户端（收掉 stdio 子进程防孤儿），
-// 最后调用日志关闭钩子（CloseLogging，空操作）。前端 poller goroutine 绑定
-// 进程生命周期，随进程退出自然终止，无需显式停止。
+// 顺序：关门（拒绝新回合）→ 取消运行中工作 → 停调度循环 → 等待主回合与
+// cron 在飞任务收尾（各带 10s 兜底）→ 关闭 MCP 子进程 → 关日志。
+// 前端 poller goroutine 绑定进程生命周期，随进程退出自然终止，无需显式停止。
 func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
 		slog.Info("shutdown started")
 		// 先关门再取消/等待：否则新回合可能在 Wait 归零与 inflight.Add 之间复活
-		s.Engine.BeginShutdown()
+		s.engine.BeginShutdown()
 		s.cancel()
-		// 等运行中回合结束：Agent.Run 返回即完成落盘与事件收尾，
-		// 硬杀会让正在写文件/发请求的工具中途截断
-		s.Engine.Wait(10 * time.Second)
-		s.Cron.Stop()
-		s.MCP.CloseAll()
+		// 先停调度：阻止新的到点触发；已在执行的任务由 ctx 取消终止
+		s.cron.Stop()
+
+		// 主回合与 cron 在飞任务并行等待，避免串行叠加超时。
+		// Agent.Run / Runner.Execute 返回即完成落盘与事件收尾，
+		// 硬杀会让正在写文件/发请求的工具中途截断。
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.engine.Wait(10 * time.Second)
+		}()
+		go func() {
+			defer wg.Done()
+			if s.cronR != nil {
+				s.cronR.Wait(10 * time.Second)
+			}
+		}()
+		wg.Wait()
+
+		s.mcp.CloseAll()
 		CloseLogging()
 	})
 }
@@ -100,8 +116,10 @@ func Setup(rootCtx context.Context) *System {
 	mcpManager := setupMCP(cfg)
 	swSvc := setupSensitiveWord(dataDir, cfg)
 	hookSys := setupHooks(cfg, swSvc)
-	// 会话存储跨 Agent 共享一个实例：index.json 的读-改-写互斥在 Store 内
+	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
+	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
+	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"))
 
 	// 创建 Agent（sysCtx 在 NewAgent 中初始化；依赖经 Params 显式注入）
 	mainAgent := agent.NewAgent(agent.Params{
@@ -117,13 +135,16 @@ func Setup(rootCtx context.Context) *System {
 		Sessions: sessions,
 	})
 
-	// task 工具需要 agent 引用，在 agent 创建后注册
-	toolReg.Register(tools.NewTaskTool(mainAgent))
+	// task 工具需要 agent 引用，在 agent 创建后注册到共享注册表与主 Agent
+	// 的克隆表；cron Agent 在随后创建时会从共享表克隆到它。
+	taskTool := tools.NewTaskTool(mainAgent)
+	toolReg.Register(taskTool)
+	mainAgent.RegisterTool(taskTool)
 
-	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属 Agent 在
-	// 专属会话执行），事件/邮件端口经 Options 注入；调度器与执行器在
-	// 组装根会合，两个领域包互不依赖。
-	cronRunner := cron.NewRunner(cronScheduler,
+	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属会话执行），
+	// 事件/邮件端口经 Options 注入；调度器与执行器在组装根会合，两个领域包
+	// 互不依赖。任务存在性经函数端口注入，Runner 不反向依赖调度器类型。
+	cronRunner := cron.NewRunner(
 		newAgentCronExecutor(agent.Params{
 			Cfg:      cfg,
 			Tools:    toolReg,
@@ -132,11 +153,15 @@ func Setup(rootCtx context.Context) *System {
 			WorkDir:  workDir,
 			DataDir:  dataDir,
 			MCP:      mcpManager,
-			Sessions: sessions,
+			Sessions: cronSessions,
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
 		cron.WithNotifier(smtpNotifier{cfg: cfg}),
+		cron.WithJobAlive(func(id string) bool {
+			_, ok := cronScheduler.GetJob(id)
+			return ok
+		}),
 	)
 	cronScheduler.SetOnFire(cronRunner.Execute)
 	// 任务删除通知执行器：终止运行中的执行，并退役执行槽唤醒所有排队触发。
@@ -159,22 +184,23 @@ func Setup(rootCtx context.Context) *System {
 	}()
 
 	sys := &System{
-		Cfg:     cfg,
-		Ctx:     ctx,
+		cfg:     cfg,
+		ctx:     ctx,
 		cancel:  cancel,
-		WorkDir: workDir,
-		Tools:   toolReg,
-		Agent:   mainAgent,
-		Hooks:   hookSys,
-		Cron:    cronScheduler,
-		MCP:     mcpManager,
-		Todos:   todoStore,
-		Skills:  catalog,
-		Memory:  memSys,
-		CronR:   cronRunner,
-		SW:      swSvc,
+		workDir: workDir,
+		dataDir: dataDir,
+		tools:   toolReg,
+		agent:   mainAgent,
+		hooks:   hookSys,
+		cron:    cronScheduler,
+		mcp:     mcpManager,
+		todos:   todoStore,
+		skills:  catalog,
+		memory:  memSys,
+		cronR:   cronRunner,
+		sw:      swSvc,
 	}
-	sys.Engine = NewTurnEngine(sys)
+	sys.engine = NewTurnEngine(sys)
 	return sys
 }
 
@@ -230,9 +256,16 @@ func setupMCP(cfg *config.Config) *mcp.MCPManager {
 // （类型化事件 + UI 权限询问通道）。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
 func setupHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSystem {
-	hookSys := hooks.NewHookSystem()
+	hookSys := newBaseHooks(sw)
 	hookSys.SetAlwaysStore(alwaysAllowStore{cfg: cfg})
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook())
+	return hookSys
+}
+
+// newBaseHooks 创建主对话与 cron 共用的基础 hook 链：
+// 工具权限询问、调用日志、大输出观察、敏感词拦截。
+func newBaseHooks(sw *sensitiveword.Service) *hooks.HookSystem {
+	hookSys := hooks.NewHookSystem()
 	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys))
 	hookSys.RegisterPreToolUse(hooks.NewLogHook())
 	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook())
@@ -255,11 +288,17 @@ func setupSensitiveWord(dataDir string, cfg *config.Config) *sensitiveword.Servi
 }
 
 // userDataDir 返回用户级数据根目录 ~/.desktop-agent。
-// 获取家目录失败时退回当前工作目录（保持可用性优先）。
 func userDataDir() string {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return tools.GetCwd()
+	return resolveUserDataDir(home, err)
+}
+
+// resolveUserDataDir 解析数据根目录。主目录不可用时回退到系统临时目录，
+// 绝不能回退到当前工作区：Setup 会对数据根执行 TightenTree，若数据根
+// 等于工作区，会把项目源码递归改成 0700/0600。
+func resolveUserDataDir(home string, homeErr error) string {
+	if homeErr == nil && home != "" {
+		return filepath.Join(home, ".desktop-agent")
 	}
-	return filepath.Join(home, ".desktop-agent")
+	return filepath.Join(os.TempDir(), "desktop-agent")
 }

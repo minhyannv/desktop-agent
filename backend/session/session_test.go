@@ -73,6 +73,46 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	}
 }
 
+// 删除索引里的最后一个会话时，仍必须报告「找到了」：found 表示 id 是否
+// 存在，而不是删除后是否还剩其他会话。否则上层会认为删除失败。
+func TestLoadIndexReturnsCopy(t *testing.T) {
+	s := NewStore(t.TempDir())
+	s.UpdateIndex("s-1", "标题")
+
+	got := s.LoadIndex()
+	got[0].Title = "被调用方改掉"
+
+	if again := s.LoadIndex(); again[0].Title != "标题" {
+		t.Fatalf("调用方修改返回值污染了缓存: %+v", again)
+	}
+}
+
+func TestDeleteIndexReportsFoundForLastSession(t *testing.T) {
+	s := NewStore(t.TempDir())
+	s.UpdateIndex("s-1", "唯一会话")
+
+	if !s.DeleteIndex("s-1") {
+		t.Fatal("删除已存在的会话应报告 found=true")
+	}
+	if got := s.LoadIndex(); len(got) != 0 {
+		t.Fatalf("索引应清空，实际 %+v", got)
+	}
+}
+
+// 删除不存在的 id 必须报告 found=false，并且不得改写索引；
+// 否则上层会假成功，把「什么都没删」当成删除完成。
+func TestDeleteIndexReportsMissingID(t *testing.T) {
+	s := NewStore(t.TempDir())
+	s.UpdateIndex("s-2", "保留会话")
+
+	if s.DeleteIndex("missing") {
+		t.Fatal("删除不存在的会话不应报告 found=true")
+	}
+	if got := s.LoadIndex(); len(got) != 1 || got[0].ID != "s-2" {
+		t.Fatalf("索引文件不应被改写，实际 %+v", got)
+	}
+}
+
 // 空计划必须写成 []（而不是被 omitempty 丢掉）：切到空会话时才能清掉上次的待办条。
 // 落盘数据缺该字段时反序列化为 nil（不覆盖内存计划）。
 func TestTurnSummaryEmptyTodosVsMissing(t *testing.T) {

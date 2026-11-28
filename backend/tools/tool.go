@@ -44,6 +44,20 @@ func (r *ToolRegistry) Register(t Tool) {
 	r.tools[t.Name()] = t
 }
 
+// Clone 返回注册表的浅拷贝：工具实例共享，名称映射独立。
+// 供每个 Agent 在共享工具集上覆盖自己的 todo_write 等有状态工具，
+// 避免主对话与 cron 子代理互相写入对方的计划存储。
+func (r *ToolRegistry) Clone() *ToolRegistry {
+	out := NewToolRegistry()
+	if r == nil {
+		return out
+	}
+	for name, t := range r.tools {
+		out.tools[name] = t
+	}
+	return out
+}
+
 // Get 按名称查找工具，找不到返回 nil。
 func (r *ToolRegistry) Get(name string) Tool {
 	return r.tools[name]

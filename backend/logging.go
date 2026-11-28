@@ -16,12 +16,10 @@ import (
 )
 
 // logDir 返回日志目录（~/.desktop-agent/logs）。
+// 与数据根共用回退策略，主目录不可用时落到系统临时目录，避免把日志
+// 写进用户工作区。
 func logDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
-	}
-	return filepath.Join(home, ".desktop-agent", "logs")
+	return filepath.Join(userDataDir(), "logs")
 }
 
 const (

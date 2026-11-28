@@ -75,13 +75,12 @@ var (
 	}
 )
 
-// deniedCommand 把首词规整为 deny list 的键：兼容绝对路径与 mkfs.ext4 变体。
-func deniedCommand(word string) string {
-	base := path.Base(strings.Trim(word, `"'`))
-	if hardDeniedCommands[base] {
-		return base
+// deniedCommand 判断已规整的命令名是否在 deny list（兼容 mkfs.ext4 变体）。
+func deniedCommand(name string) string {
+	if hardDeniedCommands[name] {
+		return name
 	}
-	if strings.HasPrefix(base, "mkfs") {
+	if strings.HasPrefix(name, "mkfs") {
 		return "mkfs"
 	}
 	return ""
@@ -297,12 +296,11 @@ func isRootOrHomeTarget(f string) bool {
 	if driveRootRe.MatchString(p) {
 		return true
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if p == home || p == filepath.Join(home, "*") {
-			return true
-		}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
 	}
-	return false
+	return p == home || p == filepath.Join(home, "*")
 }
 
 // outOfWorkspace 判断路径是否为指向工作区外的绝对路径（~ 展开后判定）。
@@ -317,6 +315,9 @@ func outOfWorkspace(base, p string) bool {
 	}
 	return !tools.PathInWorkspace(base, p)
 }
+
+// askFunc 是权限确认通道的窄接口：只关心「是否放行」，便于各规则复用。
+type askFunc func(scope, reason string) bool
 
 // checkBashCommand 对 bash 命令做权限检查，返回 "" 放行、非空为拒绝原因。
 // scope 是决策记忆键（如 "bash:rm"）：UI 可按「本次/本回合/永久」三级放宽。
@@ -336,11 +337,12 @@ func checkBashCommand(hookSys *HookSystem, ctx context.Context, cmd, base string
 		}
 
 		// 命令词级判定：已展开 $()/反引号/-c 内联，首词规整后匹配 deny list
-		if denied := deniedCommand(fields[0]); denied != "" {
+		name := path.Base(fields[0])
+		if denied := deniedCommand(name); denied != "" {
 			slog.Warn("blocked: command on deny list", "command", fields[0])
 			return "Permission denied: command '" + denied + "' is on the deny list"
 		}
-		switch path.Base(fields[0]) {
+		switch name {
 		case "rm":
 			if blocked := checkRm(ask, seg, fields); blocked != "" {
 				return blocked
@@ -363,7 +365,7 @@ func checkBashCommand(hookSys *HookSystem, ctx context.Context, cmd, base string
 }
 
 // checkRm 检查 rm 命令段：rm -rf 根目录/家目录直接拒绝，其余 rm 需确认。
-func checkRm(ask func(scope, reason string) bool, seg string, fields []string) string {
+func checkRm(ask askFunc, seg string, fields []string) string {
 	hasRF, rootTarget := false, false
 	for _, f := range fields[1:] {
 		if strings.HasPrefix(f, "-") && strings.ContainsAny(f, "rR") && strings.ContainsAny(f, "f") {
@@ -385,7 +387,7 @@ func checkRm(ask func(scope, reason string) bool, seg string, fields []string) s
 }
 
 // checkChmod 检查 chmod 命令段：chmod 777 需确认。
-func checkChmod(ask func(scope, reason string) bool, seg string, fields []string) string {
+func checkChmod(ask askFunc, seg string, fields []string) string {
 	for _, f := range fields[1:] {
 		if strings.Contains(f, "777") {
 			slog.Warn("chmod 777 needs confirmation", "command", seg)
@@ -399,7 +401,7 @@ func checkChmod(ask func(scope, reason string) bool, seg string, fields []string
 }
 
 // checkCpMv 检查 cp/mv 命令段：拷贝/移动涉及工作区外绝对路径需确认。
-func checkCpMv(ask func(scope, reason string) bool, base string, fields []string) string {
+func checkCpMv(ask askFunc, base string, fields []string) string {
 	for _, f := range fields[1:] {
 		if outOfWorkspace(base, f) {
 			slog.Warn("command touches path outside workspace", "command", fields[0], "path", f)
@@ -413,7 +415,7 @@ func checkCpMv(ask func(scope, reason string) bool, base string, fields []string
 }
 
 // checkRedirect 检查重定向绊线：> / >> / 2> 的目标是工作区外绝对路径时需确认。
-func checkRedirect(ask func(scope, reason string) bool, base string, fields []string) string {
+func checkRedirect(ask askFunc, base string, fields []string) string {
 	for i, f := range fields {
 		if !strings.HasPrefix(f, ">") && !strings.HasPrefix(f, "2>") {
 			continue

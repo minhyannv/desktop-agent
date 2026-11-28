@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"desktop-agent/backend/agent"
-	"desktop-agent/backend/cron"
 
 	"github.com/oneo-me/onevra/source/components/chat"
 )
@@ -306,14 +305,10 @@ func (a *chatApp) handleCronEvent(ev agent.AgentEvent) {
 		a.cron.runningSeq = a.snapshotSeq.Load()
 		a.pollSnapshotsAsync()
 	case agent.EventCronEnd:
-		// skipped 只代表本次重叠触发被跳过，任务本体可能仍在运行，
-		// 绝不能清运行态；其余结束状态才结算本次 running。
-		if ev.Status != cron.CronStatusSkipped {
-			delete(a.cron.pending, ev.Tool)
-			delete(a.cron.running, ev.Tool)
-			a.cron.runningSeq = a.snapshotSeq.Load()
-		}
-		// 结果即时落地：运行历史、运行次数与熔断状态经快照通道刷新
+		delete(a.cron.pending, ev.Tool)
+		delete(a.cron.running, ev.Tool)
+		a.cron.runningSeq = a.snapshotSeq.Load()
+		// 结果即时落地：运行历史、运行次数经快照通道刷新
 		a.pollSnapshotsAsync()
 	}
 }

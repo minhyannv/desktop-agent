@@ -34,6 +34,9 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 	if got.LastRun.IsZero() {
 		t.Error("触发后 LastRun 应更新")
 	}
+	if got.RunCount != 1 {
+		t.Errorf("触发后 RunCount = %d, want 1", got.RunCount)
+	}
 	if _, active := cs.gjobs[job.ID]; active {
 		t.Error("一次性任务触发后应从活跃调度注销")
 	}
@@ -81,37 +84,5 @@ func TestSetPausedUnregistersSchedule(t *testing.T) {
 	}
 	if _, active := cs.gjobs[job.ID]; !active {
 		t.Error("启用后应重新注册调度")
-	}
-}
-
-// 熔断（连续失败达阈值）自动停用并从活跃调度注销；定义保留。
-func TestFuseUnregistersSchedule(t *testing.T) {
-	cs := NewCronScheduler(t.TempDir())
-	job, err := cs.ScheduleWithOptions("* * * * *", "熔断", JobOptions{Recurring: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cs.MarkJobRun(job.ID, RunFailure)
-	cs.MarkJobRun(job.ID, RunFailure)
-	if _, active := cs.gjobs[job.ID]; !active {
-		t.Fatal("两次失败不应提前停调度")
-	}
-
-	cs.MarkJobRun(job.ID, RunFailure)
-	got, _ := cs.GetJob(job.ID)
-	if !got.Paused || got.PauseReason != "fuse" {
-		t.Fatalf("第三次失败应熔断: %+v", got)
-	}
-	if _, active := cs.gjobs[job.ID]; active {
-		t.Error("熔断后应从活跃调度注销")
-	}
-
-	// 恢复后重新挂调度
-	if !cs.SetPaused(job.ID, false) {
-		t.Fatal("SetPaused(false) 应返回 true")
-	}
-	if _, active := cs.gjobs[job.ID]; !active {
-		t.Error("熔断恢复后应重新注册调度")
 	}
 }

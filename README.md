@@ -163,7 +163,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `.memory/` | 跨会话记忆文件与 `MEMORY.md` 索引 |
 | `skills/` | 技能目录（SKILL.md + references/ 等资源） |
 | `sensitive-words.txt` | 自定义敏感词词库（一行一词，# 注释，热加载） |
-| `jobs.json` | 定时任务定义（含一次性任务已触发的保留记录） |
+| `.scheduled_tasks.json` | 定时任务定义（含一次性任务已触发的保留记录） |
 | `cron-runs/` | 定时任务运行历史（每任务环形 20 条） |
 | `.transcripts/` | 上下文压缩前的对话 transcript 快照 |
 | `.tool-results/` | 大工具结果落盘（对话历史留占位符引用 + 预览） |

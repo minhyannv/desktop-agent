@@ -530,14 +530,11 @@ func (m *MCPManager) CloseAll() {
 // AssembleToolPool 组装 builtin + MCP 工具为一个动态池。
 // handler 签名携带 ctx：MCP 工具调用随回合取消/超时即时中断（用户 Stop 生效）。
 // 返回 (工具定义列表, handler 映射)。
-func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUnionParam, builtinHandlers map[string]func(ctx context.Context, args map[string]any) string) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
+func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUnionParam, reserved map[string]bool) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
 	tools := make([]openai.ChatCompletionToolUnionParam, len(builtinDefs))
 	copy(tools, builtinDefs)
 
-	handlers := make(map[string]func(ctx context.Context, args map[string]any) string, len(builtinHandlers))
-	for k, v := range builtinHandlers {
-		handlers[k] = v
-	}
+	handlers := make(map[string]func(ctx context.Context, args map[string]any) string)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -550,9 +547,9 @@ func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUni
 	}
 	sort.Strings(serverNames)
 
-	taken := make(map[string]bool, len(handlers))
-	for k := range handlers {
-		taken[k] = true
+	taken := make(map[string]bool, len(reserved))
+	for name := range reserved {
+		taken[name] = true
 	}
 
 	for _, serverName := range serverNames {

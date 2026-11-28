@@ -147,7 +147,6 @@ func NewAgent(p Params) *Agent {
 	a := &Agent{
 		client:          NewLLMClient(llm.BaseURL, llm.APIKey),
 		model:           llm.Model,
-		tools:           p.Tools,
 		hooks:           p.Hooks,
 		catalog:         p.Catalog,
 		memory:          p.Memory,
@@ -163,6 +162,11 @@ func NewAgent(p Params) *Agent {
 	if a.todos == nil {
 		a.todos = tools.NewTodoStore() // cron 子代理等未显式注入时独立持有
 	}
+	// 每个 Agent 克隆共享工具集，并覆盖 todo_write 为本 Agent 的存储：
+	// 分发层不再需要按工具名特判。
+	a.tools = bindAgentTools(p.Tools, a.todos, func() {
+		a.roundsSinceTodo.Store(0)
+	})
 	if a.sessions == nil {
 		a.sessions = session.NewStore(fmt.Sprintf("%s/.sessions", p.DataDir))
 	}
@@ -175,15 +179,18 @@ func NewAgent(p Params) *Agent {
 	a.subTools.Register(tools.NewEditFileTool(p.WorkDir))
 	a.subTools.Register(tools.NewGlobTool(p.WorkDir))
 
-	// 恢复跨重启的会话历史（agent 上下文 + UI 回合摘要；多会话存储）
-	a.initSessions()
-	// 固定会话绑定：cron 等场景不恢复最近会话，而是切换/创建指定会话
+	// 固定会话绑定：cron 等场景不恢复最近会话，而是切换/创建指定会话。
+	// 不先 initSessions 可避免无意义地载入另一个会话，也避免 cron 专用
+	// 存储里的会话被主会话过滤规则误伤。
 	if p.SessionID != "" {
 		title := p.SessionTitle
 		if title == "" {
 			title = p.SessionID
 		}
 		a.ensureSession(p.SessionID, title)
+	} else {
+		// 恢复跨重启的会话历史（agent 上下文 + UI 回合摘要；多会话存储）
+		a.initSessions()
 	}
 
 	// 初始化系统提示上下文
@@ -707,8 +714,8 @@ func (a *Agent) failTurn(st *turnState, errText string) {
 // dispatchToolCalls 执行一轮 assistant 响应中的全部工具调用，收集配对的
 // tool result 消息。逐个分发：compact 特殊处理（只压缩在飞
 // assistant(tool_calls) 之前的前缀并回接在飞消息，见 compactPrefix）、
-// 参数解析失败回填、PreToolUse 钩子拒绝、工具同步执行（todo_write /
-// builtin / MCP，见 runForegroundTool）。
+// 参数解析失败回填、PreToolUse 钩子拒绝、工具同步执行（builtin / MCP，
+// 见 runForegroundTool）。
 // interrupted=true 表示用户在工具间隙中断：已收集的部分结果有意不入史，
 // 调用方立即终止回合，悬挂 tool_use 由收尾 trimDanglingToolUse 清理。
 func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
@@ -782,25 +789,45 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 	return results, false
 }
 
-// runForegroundTool 同步执行单个工具调用，按优先级分发：
-// todo_write（本 Agent 计划存储）→ builtin 注册表 → MCP handler → Unknown。
-// 一次查找完成存在性判断与执行：该分支每次工具调用必经。
+// runForegroundTool 同步执行单个工具调用：builtin 注册表 → MCP handler → Unknown。
+// todo_write 已在 bindAgentTools 中绑定到本 Agent 的存储，分发层无需特判。
 func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, argsJSON string,
 	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (string, tools.ToolStatus) {
-	tool := a.tools.Get(tcc.Name)
-	switch {
-	case tcc.Name == "todo_write":
-		// 计划写入本 Agent 自己的 store：主对话与 cron 子代理互不污染
-		return a.executeTodoWrite(argsJSON)
-	case tool != nil:
+	if tool := a.tools.Get(tcc.Name); tool != nil {
 		return tool.Execute(argsJSON)
-	default:
-		if h, ok := mcpHandlers[tcc.Name]; ok {
-			// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用
-			return h(ctx, args), tools.ToolStatusSuccess
-		}
-		return fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 	}
+	if h, ok := mcpHandlers[tcc.Name]; ok {
+		// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用
+		return h(ctx, args), tools.ToolStatusSuccess
+	}
+	return fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
+}
+
+// agentTodoTool 把 todo 写入后的回调接到 Agent 的 nag 计数器上。
+type agentTodoTool struct {
+	inner *tools.TodoWriteTool
+	reset func()
+}
+
+func (t agentTodoTool) Name() string        { return t.inner.Name() }
+func (t agentTodoTool) Description() string { return t.inner.Description() }
+func (t agentTodoTool) Definition() openai.ChatCompletionToolUnionParam {
+	return t.inner.Definition()
+}
+func (t agentTodoTool) Execute(args string) (string, tools.ToolStatus) {
+	t.reset()
+	return t.inner.Execute(args)
+}
+
+// bindAgentTools 克隆共享工具集并覆盖 todo_write，使每个 Agent
+// （主对话 / cron 子代理）写入自己的计划存储。
+func bindAgentTools(base *tools.ToolRegistry, todos *tools.TodoStore, reset func()) *tools.ToolRegistry {
+	out := base.Clone()
+	out.Register(agentTodoTool{
+		inner: tools.NewTodoWriteToolWithStore(todos),
+		reset: reset,
+	})
+	return out
 }
 
 // maybeExtractMemories 按回合间隔门控执行记忆提取与合并。
@@ -940,14 +967,6 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 	})
 }
 
-// executeTodoWrite 执行 todo_write：计划写入本 Agent 自己的 store
-// （主对话与 cron 子代理互不污染），并复位 nag 计数——
-// 保证「写入即清零」只有一份实现。
-func (a *Agent) executeTodoWrite(argsJSON string) (string, tools.ToolStatus) {
-	a.roundsSinceTodo.Store(0)
-	return tools.NewTodoWriteToolWithStore(a.todos).Execute(argsJSON)
-}
-
 // toolEventStatus 把工具执行状态映射为 tool_end 事件状态：
 // success → completed，error → error。
 func toolEventStatus(s tools.ToolStatus) string {
@@ -1047,15 +1066,11 @@ func printToolArgs(args string) {
 }
 
 // assembleToolPool 组装 builtin + MCP 工具为动态池。
-// handler 签名携带回合 ctx：MCP 工具随 Stop/超时即时中断；
-// builtin 工具为进程内同步执行（无外部 IO 挂起风险），ctx 暂不生效。
-// 返回 (工具定义列表, handler 映射)。
+// 返回 (工具定义列表, MCP handler 映射)；builtin 定义只用于请求，
+// 执行统一走 a.tools，不再生成一份从未被分发的 handler。
 func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
 	builtinDefs := make([]openai.ChatCompletionToolUnionParam, 0)
-
-	// 构建 builtin handlers：每个工具通过 tools.ToolRegistry.Get + Execute 调度
-	// 被禁用的工具（config）不进入本轮工具池
-	builtinHandlers := make(map[string]func(ctx context.Context, args map[string]any) string)
+	reserved := make(map[string]bool)
 	for _, name := range a.tools.Names() {
 		tool := a.tools.Get(name)
 		if tool == nil {
@@ -1065,16 +1080,15 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 			continue
 		}
 		builtinDefs = append(builtinDefs, tool.Definition())
-		toolCopy := tool
-		builtinHandlers[name] = func(ctx context.Context, args map[string]any) string {
-			argsJSON, _ := json.Marshal(args)
-			output, _ := toolCopy.Execute(string(argsJSON))
-			return output
-		}
+		reserved[name] = true
 	}
 
-	return a.mcpManager.AssembleToolPool(builtinDefs, builtinHandlers)
+	return a.mcpManager.AssembleToolPool(builtinDefs, reserved)
 }
+
+// RegisterTool 向本 Agent 的克隆工具表追加工具（如 task 工具）。
+// 不影响创建它的共享注册表，也不影响其他 Agent。
+func (a *Agent) RegisterTool(t tools.Tool) { a.tools.Register(t) }
 
 // DisableMemoryExtraction 关闭本代理的回合末记忆提取。
 // 供定时任务等重复执行场景使用：相同 prompt 反复跑，提取只会灌爆记忆库。
