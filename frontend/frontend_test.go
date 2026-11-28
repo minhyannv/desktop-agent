@@ -11,15 +11,6 @@ import (
 	"github.com/oneo-me/onevra/source/components/chat"
 
 	"desktop-agent/backend"
-	"desktop-agent/backend/agent"
-	"desktop-agent/backend/config"
-	"desktop-agent/backend/cron"
-	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/mcp"
-	"desktop-agent/backend/memory"
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/skill"
-	"desktop-agent/backend/tools"
 )
 
 // fakeBackend 是 Backend 端口的测试替身：记录关键调用，未覆盖的方法返回零值或固定值。
@@ -27,26 +18,26 @@ type fakeBackend struct {
 	submitted     []string
 	pausedJobs    map[string]bool // PauseCronJob 调用记录（jobID → paused）
 	sessionID     string          // 后端当前会话 ID（会话同步测试用）
-	history       []session.TurnSummary
+	history       []backend.TurnSummary
 	lastAssistant string
 	cfg           backend.ConfigInfo
 	cfgReadOnly   bool // 模拟写盘失败
-	jobs          []cron.CronJob
+	jobs          []backend.CronJob
 	cronRunsCalls int
-	todos         []tools.Todo
-	createdOpts   cron.JobOptions
-	updatedOpts   map[string]cron.JobOptions
-	updatedJob    cron.CronJob        // UpdateCronJob 最近一次调用快照
-	submitBusy    bool                // true = 模拟引擎忙（Submit 返回 false）
-	smtpSet       []config.SMTPConfig // SetSMTP 调用记录
-	smtpTestErr   error               // TestSMTP 返回值（模拟发送失败）
-	smtpTestCalls int                 // TestSMTP 调用次数
+	todos         []backend.Todo
+	createdOpts   backend.JobOptions
+	updatedOpts   map[string]backend.JobOptions
+	updatedJob    backend.CronJob      // UpdateCronJob 最近一次调用快照
+	submitBusy    bool                 // true = 模拟引擎忙（Submit 返回 false）
+	smtpSet       []backend.SMTPConfig // SetSMTP 调用记录
+	smtpTestErr   error                // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls int                  // TestSMTP 调用次数
 
-	tools          []tools.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
-	saveModelsErr  error                  // SaveModels 固定错误（写盘失败测试用）
-	existingSkills map[string]skill.Skill // GetSkill 背景数据（技能改名测试用）
-	skillCalls     []string               // WriteSkill/DeleteSkill 调用顺序
-	writeSkillErr  error                  // WriteSkill 固定错误
+	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
+	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
+	existingSkills map[string]backend.Skill // GetSkill 背景数据（技能改名测试用）
+	skillCalls     []string                 // WriteSkill/DeleteSkill 调用顺序
+	writeSkillErr  error                    // WriteSkill 固定错误
 }
 
 func (f *fakeBackend) Submit(input string) bool {
@@ -57,30 +48,30 @@ func (f *fakeBackend) Submit(input string) bool {
 	return true
 }
 func (f *fakeBackend) LastAssistantText() string           { return f.lastAssistant }
-func (f *fakeBackend) ContextUsage() agent.ContextUsage    { return agent.ContextUsage{} }
-func (f *fakeBackend) ListSessions() []session.SessionMeta { return nil }
+func (f *fakeBackend) ContextUsage() backend.ContextUsage  { return backend.ContextUsage{} }
+func (f *fakeBackend) ListSessions() []backend.SessionMeta { return nil }
 func (f *fakeBackend) SessionID() string                   { return f.sessionID }
 func (f *fakeBackend) NewSession() string                  { return "" }
 func (fake *fakeBackend) SwitchSession(id string) bool     { return true }
 func (fake *fakeBackend) DeleteSession(id string) bool     { return true }
-func (f *fakeBackend) HistoryTurns() []session.TurnSummary { return f.history }
-func (f *fakeBackend) ListTodos() []tools.Todo             { return f.todos }
-func (f *fakeBackend) ListTools() []tools.ToolInfo         { return f.tools }
-func (f *fakeBackend) ListCronJobs() []cron.CronJob        { return f.jobs }
-func (f *fakeBackend) CreateCronJob(expr, prompt string, opts cron.JobOptions) (cron.CronJob, error) {
+func (f *fakeBackend) HistoryTurns() []backend.TurnSummary { return f.history }
+func (f *fakeBackend) ListTodos() []backend.Todo           { return f.todos }
+func (f *fakeBackend) ListTools() []backend.ToolInfo       { return f.tools }
+func (f *fakeBackend) ListCronJobs() []backend.CronJob     { return f.jobs }
+func (f *fakeBackend) CreateCronJob(expr, prompt string, opts backend.JobOptions) (backend.CronJob, error) {
 	f.createdOpts = opts
-	return cron.CronJob{ID: "new-job", Cron: expr, Prompt: prompt}, nil
+	return backend.CronJob{ID: "new-job", Cron: expr, Prompt: prompt}, nil
 }
-func (f *fakeBackend) UpdateCronJob(id, expr, prompt string, opts cron.JobOptions) error {
+func (f *fakeBackend) UpdateCronJob(id, expr, prompt string, opts backend.JobOptions) error {
 	if f.updatedOpts == nil {
-		f.updatedOpts = map[string]cron.JobOptions{}
+		f.updatedOpts = map[string]backend.JobOptions{}
 	}
 	f.updatedOpts[id] = opts
-	f.updatedJob = cron.CronJob{ID: id, Cron: expr, Prompt: prompt}
+	f.updatedJob = backend.CronJob{ID: id, Cron: expr, Prompt: prompt}
 	return nil
 }
 func (f *fakeBackend) DeleteCronJob(id string) bool { return true }
-func (f *fakeBackend) CronRuns(jobID string) []cron.CronRunRecord {
+func (f *fakeBackend) CronRuns(jobID string) []backend.CronRunRecord {
 	f.cronRunsCalls++
 	return nil
 }
@@ -91,22 +82,22 @@ func (f *fakeBackend) PauseCronJob(id string, paused bool) bool {
 	return true
 }
 func (f *fakeBackend) CancelCronRun(jobID string) bool { return true }
-func (f *fakeBackend) ListMCPServers() []mcp.MCPServerStatus {
+func (f *fakeBackend) ListMCPServers() []backend.MCPServerStatus {
 	return nil
 }
-func (f *fakeBackend) ListSkills() []skill.SkillEntry    { return nil }
-func (f *fakeBackend) ListMemories() []memory.MemoryFile { return nil }
-func (f *fakeBackend) GetMemory(filename string) (memory.MemoryFile, bool) {
-	return memory.MemoryFile{}, false
+func (f *fakeBackend) ListSkills() []backend.SkillEntry   { return nil }
+func (f *fakeBackend) ListMemories() []backend.MemoryFile { return nil }
+func (f *fakeBackend) GetMemory(filename string) (backend.MemoryFile, bool) {
+	return backend.MemoryFile{}, false
 }
 func (f *fakeBackend) WriteMemory(filename, name, description, body string) (string, error) {
 	return "", nil
 }
-func (f *fakeBackend) DeleteMemory(filename string) error          { return nil }
-func (f *fakeBackend) SetOnEvent(fn func(agent.AgentEvent))        {}
-func (f *fakeBackend) SetPermissionAsker(fn hooks.PermissionAsker) {}
-func (f *fakeBackend) Config() backend.ConfigInfo                  { return f.cfg }
-func (f *fakeBackend) ExportLogs() string                          { return "logs.zip" }
+func (f *fakeBackend) DeleteMemory(filename string) error            { return nil }
+func (f *fakeBackend) SetOnEvent(fn func(backend.AgentEvent))        {}
+func (f *fakeBackend) SetPermissionAsker(fn backend.PermissionAsker) {}
+func (f *fakeBackend) Config() backend.ConfigInfo                    { return f.cfg }
+func (f *fakeBackend) ExportLogs() string                            { return "logs.zip" }
 
 // 配置 setter 与真实 config 语义一致：整体替换、校验名称唯一性、active 必须在列表内；
 // cfgReadOnly 模拟落盘失败：内存不变并返回 error。
@@ -152,7 +143,7 @@ func (f *fakeBackend) SaveModels(models []backend.ModelEntry, active string) err
 	f.cfg.ActiveModel = active
 	return nil
 }
-func (f *fakeBackend) SetSMTP(cfg config.SMTPConfig) error {
+func (f *fakeBackend) SetSMTP(cfg backend.SMTPConfig) error {
 	if f.cfgReadOnly {
 		return errors.New("写盘失败：配置文件只读")
 	}
@@ -160,7 +151,7 @@ func (f *fakeBackend) SetSMTP(cfg config.SMTPConfig) error {
 	f.cfg.SMTP = cfg
 	return nil
 }
-func (f *fakeBackend) TestSMTP(cfg config.SMTPConfig, to string) error {
+func (f *fakeBackend) TestSMTP(cfg backend.SMTPConfig, to string) error {
 	f.smtpTestCalls++
 	return f.smtpTestErr
 }
@@ -172,12 +163,12 @@ func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error { ret
 func (f *fakeBackend) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	return nil
 }
-func (f *fakeBackend) GetSkill(name string) (skill.Skill, bool) {
+func (f *fakeBackend) GetSkill(name string) (backend.Skill, bool) {
 	s, ok := f.existingSkills[name]
 	return s, ok
 }
 func (f *fakeBackend) WriteSkill(srcName, content string) error {
-	fm, _, err := skill.ParseSKILLMD([]byte(content))
+	fm, _, err := backend.ParseSkillMD([]byte(content))
 	if err != nil {
 		return err
 	}
@@ -190,9 +181,9 @@ func (f *fakeBackend) WriteSkill(srcName, content string) error {
 		return f.writeSkillErr
 	}
 	if f.existingSkills == nil {
-		f.existingSkills = map[string]skill.Skill{}
+		f.existingSkills = map[string]backend.Skill{}
 	}
-	f.existingSkills[name] = skill.Skill{}
+	f.existingSkills[name] = backend.Skill{}
 	// 与真实后端一致：编辑改名时写新目录成功后删旧目录
 	if srcName != "" && srcName != name {
 		f.skillCalls = append(f.skillCalls, "delete:"+srcName)
@@ -273,9 +264,9 @@ func TestWelcomeChipSends(t *testing.T) {
 // （运行结果只在定时任务面板展示）。
 func TestCronEventsNotInConversation(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronFire, Tool: "job-1", Text: "检查项目进度"})
-	app.handleEvent(agent.AgentEvent{
-		Kind: agent.EventCronEnd, Tool: "job-1", Status: "completed", Text: "项目进度正常",
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "job-1", Text: "检查项目进度"})
+	app.handleEvent(backend.AgentEvent{
+		Kind: backend.EventCronEnd, Tool: "job-1", Status: "completed", Text: "项目进度正常",
 	})
 
 	if len(app.entries) != 0 {
@@ -290,8 +281,8 @@ func TestLiveTurnSkipsSystemEntries(t *testing.T) {
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", prompt: "查一下", status: chat.Running,
 	}})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCompactStart})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "read_file", Detail: "读取结果"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCompactStart})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取结果"})
 
 	main := app.entries[0].turn
 	if len(main.tools) != 1 {
@@ -308,10 +299,10 @@ func TestToolEventsUpdateLiveTurn(t *testing.T) {
 	}})
 	// fake 事件字段与后端真实 emit 对齐：ToolStart 参数在 Detail，
 	// ToolEnd 输出在 Text（此前 fake 自填反侧字段，掩盖了前端读反的错配）
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "list_files", Detail: "列出文件"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "read_file", Detail: "读取 README"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "read_file", Detail: "读取 main.go"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolEnd, Tool: "read_file", Text: "ok"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "list_files", Detail: "列出文件"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取 README"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取 main.go"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "read_file", Text: "ok"})
 
 	tr := app.entries[0].turn
 	if len(tr.tools) != 3 {
@@ -332,7 +323,7 @@ func TestToolEventsUpdateLiveTurn(t *testing.T) {
 // 后续工具事件归属该卡片。
 func TestTurnStartCreatesCard(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnStart, Text: "继续上次的任务"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart, Text: "继续上次的任务"})
 
 	if len(app.entries) != 1 || app.entries[0].turn == nil {
 		t.Fatalf("对话流 = %d 项，want 回合卡片", len(app.entries))
@@ -343,11 +334,11 @@ func TestTurnStartCreatesCard(t *testing.T) {
 	}
 
 	// 工具事件应归属补建的卡片
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "read_file", Detail: "读取结果"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取结果"})
 	if len(tr.tools) != 1 || tr.tools[0].action != "read_file" {
 		t.Fatalf("工具卡 = %+v, want 归属补建回合", tr.tools)
 	}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolEnd, Tool: "read_file", Text: "done"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "read_file", Text: "done"})
 	if tr.tools[0].status != chat.Completed || tr.tools[0].output != "done" {
 		t.Errorf("工具完成 = %v %q, want Completed done", tr.tools[0].status, tr.tools[0].output)
 	}
@@ -358,17 +349,17 @@ func TestTurnStartCreatesCard(t *testing.T) {
 func TestStreamingDeltaAndCommit(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTextDelta, StreamID: "s1", Text: "你好"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTextDelta, StreamID: "s1", Text: "，世界"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextDelta, StreamID: "s1", Text: "你好"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextDelta, StreamID: "s1", Text: "，世界"})
 	tr := app.entries[0].turn
 	if tr.stream != "你好，世界" {
 		t.Fatalf("流式预览 = %q, want 你好，世界", tr.stream)
 	}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTextDelta, StreamID: "s2", Text: "重试"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextDelta, StreamID: "s2", Text: "重试"})
 	if tr.stream != "重试" {
 		t.Errorf("换 StreamID 后预览 = %q, want 重试（失败轮半截文本应丢弃）", tr.stream)
 	}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTextCommit, StreamID: "s2", Text: "最终回复"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, StreamID: "s2", Text: "最终回复"})
 	if tr.final != "最终回复" || tr.stream != "" {
 		t.Errorf("定稿 = final %q preview %q", tr.final, tr.stream)
 	}
@@ -379,14 +370,14 @@ func TestStreamingDeltaAndCommit(t *testing.T) {
 func TestCancelIsNotFailure(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnStart, Text: "问题"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnCancel, Text: "回合已被用户中断"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart, Text: "问题"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnCancel, Text: "回合已被用户中断"})
 	tr := app.entries[0].turn
 	if tr.status != chat.Cancelled || tr.errText != "" || tr.stopNote == "" {
 		t.Fatalf("取消状态 = %v err=%q note=%q", tr.status, tr.errText, tr.stopNote)
 	}
 	fake.lastAssistant = "上一回合的回复"
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnEnd})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	if app.runningNow() || tr.status != chat.Cancelled || tr.final != "" {
 		t.Errorf("收尾后 running=%v status=%v final=%q", app.runningNow(), tr.status, tr.final)
 	}
@@ -400,7 +391,7 @@ func TestCancelIsNotFailure(t *testing.T) {
 func TestCancelErrorRendersAsCancelled(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventError, Text: "abort: context canceled"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventError, Text: "abort: context canceled"})
 	tr := app.entries[0].turn
 	if tr.status != chat.Cancelled {
 		t.Fatalf("context canceled 应渲染为取消，status = %v", tr.status)
@@ -409,7 +400,7 @@ func TestCancelErrorRendersAsCancelled(t *testing.T) {
 		t.Errorf("取消不应带错误文本：err=%q note=%q", tr.errText, tr.stopNote)
 	}
 	fake.lastAssistant = "上一回合的回复"
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnEnd})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	if tr.final != "" || app.runningNow() {
 		t.Errorf("收尾异常：final=%q running=%v", tr.final, app.runningNow())
 	}
@@ -420,8 +411,8 @@ func TestTurnEndAfterErrorFinalizes(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
 	fake.lastAssistant = "上一回合的回复"
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventError, Text: "LLM 错误"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnEnd})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventError, Text: "LLM 错误"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	tr := app.entries[0].turn
 	if tr.status != chat.Failed || tr.errText != "LLM 错误" {
 		t.Errorf("失败回合 = %v %q", tr.status, tr.errText)
@@ -437,7 +428,7 @@ func TestTurnEndAfterErrorFinalizes(t *testing.T) {
 // 历史恢复保留 Result/Error：失败与取消不再被美化成「成功完成」。
 func TestRestoreHistoryPreservesResult(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.history = []session.TurnSummary{
+	fake.history = []backend.TurnSummary{
 		{Prompt: "成功", Final: "ok", Result: "done"},
 		{Prompt: "失败", Result: "error", Error: "超时"},
 		{Prompt: "停止", Result: "cancelled"},
@@ -609,7 +600,7 @@ func TestModelDraftEditing(t *testing.T) {
 // 运行历史只在定时任务页（或有运行中的任务）拉取，其余页面不产生 N 次文件读。
 func TestCronRunsFetchedOnlyWhenNeeded(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.jobs = []cron.CronJob{{ID: "j1"}}
+	fake.jobs = []backend.CronJob{{ID: "j1"}}
 	if sn := app.fetchStateSnapshots("chat"); sn.cronRuns != nil {
 		t.Error("对话页不应拉取运行历史")
 	}
@@ -627,13 +618,13 @@ func TestCronRunsFetchedOnlyWhenNeeded(t *testing.T) {
 func TestToolEndStatusAndTurnEndFallback(t *testing.T) {
 	app, _ := newTestApp("chat")
 	tr := app.appendTurn("问题", chat.Running)
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "bash", Detail: "rm -rf"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolEnd, Tool: "bash", Status: "denied", Text: "权限被拒绝"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "bash", Detail: "rm -rf"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "bash", Status: "denied", Text: "权限被拒绝"})
 	if tr.tools[0].status != chat.Failed || tr.tools[0].output != "权限被拒绝" {
 		t.Fatalf("拒绝的工具卡 = %v %q, want Failed", tr.tools[0].status, tr.tools[0].output)
 	}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "read_file", Detail: "main.go"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventTurnEnd})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "main.go"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	if tr.tools[1].status != chat.Cancelled {
 		t.Errorf("漏发 ToolEnd 的工具卡 = %v, want Cancelled", tr.tools[1].status)
 	}
@@ -643,8 +634,8 @@ func TestToolEndStatusAndTurnEndFallback(t *testing.T) {
 func TestTodoRefreshesOnToolEnd(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.appendTurn("问题", chat.Running)
-	fake.todos = []tools.Todo{{Content: "整理代码", Status: "completed"}}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolEnd, Tool: "todo_write",
+	fake.todos = []backend.Todo{{Content: "整理代码", Status: "completed"}}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "todo_write",
 		Status: "completed", Text: "Updated 1 tasks"})
 	if len(app.snapshots.todos) != 1 || app.snapshots.todos[0].Status != "completed" {
 		t.Fatalf("待办未即时刷新 = %+v", app.snapshots.todos)
@@ -656,11 +647,11 @@ func TestTodoRefreshesOnToolEnd(t *testing.T) {
 // 事件处理器只做纯内存更新 + 触发补拉，不在 UI 线程读磁盘。
 func TestCronEventsUpdateStateImmediately(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronFire, Tool: "j1", Text: "检查"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1", Text: "检查"})
 	if !app.cron.running["j1"] {
 		t.Fatal("触发事件应即时置运行态")
 	}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronEnd, Tool: "j1",
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
 		Status: "failed", Text: "超时", Detail: "耗时 10s"})
 	if app.cron.running["j1"] {
 		t.Error("结束事件应即时清运行态")
@@ -671,9 +662,9 @@ func TestCronEventsUpdateStateImmediately(t *testing.T) {
 // 新快照则要与尚未结束的乐观态合并。
 func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronFire, Tool: "j1", Text: "开始"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronEnd, Tool: "j1",
-		Status: cron.CronStatusCompleted, Text: "完成"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1", Text: "开始"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
+		Status: backend.CronStatusCompleted, Text: "完成"})
 	seqAtEnd := app.snapshotSeq.Load()
 
 	// 在途旧快照（序号不晚于结束事件）携带 stale 的 running=true
@@ -699,7 +690,7 @@ func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 // cron 结束事件不进对话流：完成通知已改走邮件，对话流不再注入 cron 系统行。
 func TestCronEndNeverAddsSystemLine(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCronEnd, Tool: "j1",
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
 		Status: "completed", Text: "项目进度正常", Detail: "耗时 3s"})
 	if len(app.entries) != 0 {
 		t.Fatalf("cron_end 不应进对话流（通知走邮件），entries = %d", len(app.entries))
@@ -709,11 +700,11 @@ func TestCronEndNeverAddsSystemLine(t *testing.T) {
 // 压缩事件即时更新 UI 状态，不依赖 2 秒轮询。
 func TestCompactImmediate(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCompactStart})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCompactStart})
 	if !app.compactingNow {
 		t.Error("压缩开始应即时置位")
 	}
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventCompactEnd})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCompactEnd})
 	if app.compactingNow {
 		t.Error("压缩结束应即时清位")
 	}
@@ -754,7 +745,7 @@ func TestSnapshotsSyncModels(t *testing.T) {
 // 快照合并分支：未携带的项（nil）沿用缓存，activeModel 空串不覆盖当前选中。
 func TestApplyStateSnapshotsMergeBranches(t *testing.T) {
 	app, _ := newTestApp("cron")
-	app.cron.runs = map[string][]cron.CronRunRecord{"j1": {{Status: "completed"}}}
+	app.cron.runs = map[string][]backend.CronRunRecord{"j1": {{Status: "completed"}}}
 	app.cron.running = map[string]bool{"j1": true}
 	app.model.activeModel = "m1"
 	app.applyStateSnapshots(stateSnapshots{seq: 1}) // cronRuns/cronRunning/activeModel 全零值
@@ -773,7 +764,7 @@ func TestApplyStateSnapshotsMergeBranches(t *testing.T) {
 // 每 2 秒重建指针会让开关状态与已提交值错位。
 func TestTogglePointerStable(t *testing.T) {
 	app, fake := newTestApp("tools")
-	fake.tools = []tools.ToolInfo{{Name: "read_file", Enabled: true}}
+	fake.tools = []backend.ToolInfo{{Name: "read_file", Enabled: true}}
 	app.applyStateSnapshots(stateSnapshots{seq: 1, tools: fake.tools})
 	p1 := app.toggles.toolOn.on["read_file"]
 	app.applyStateSnapshots(stateSnapshots{seq: 2, tools: fake.tools}) // 相同内容的新快照
@@ -831,8 +822,8 @@ func TestSettingsRendersModelList(t *testing.T) {
 // 旧快照后到时不得覆盖新快照（切页补拉与定时轮询两个 goroutine 并发）。
 func TestStaleSnapshotIgnored(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.applyStateSnapshots(stateSnapshots{seq: 5, todos: []tools.Todo{{Content: "new"}}})
-	app.applyStateSnapshots(stateSnapshots{seq: 4, todos: []tools.Todo{{Content: "old"}}})
+	app.applyStateSnapshots(stateSnapshots{seq: 5, todos: []backend.Todo{{Content: "new"}}})
+	app.applyStateSnapshots(stateSnapshots{seq: 4, todos: []backend.Todo{{Content: "old"}}})
 	if len(app.snapshots.todos) != 1 || app.snapshots.todos[0].Content != "new" {
 		t.Errorf("旧快照覆盖了新值，todos = %+v", app.snapshots.todos)
 	}
@@ -841,13 +832,13 @@ func TestStaleSnapshotIgnored(t *testing.T) {
 // 重启/切换会话后工具步骤、系统提示行与计划快照都要还原。
 func TestRestoreHistoryRestoresContext(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.history = []session.TurnSummary{{
+	fake.history = []backend.TurnSummary{{
 		Prompt:  "问题",
 		Final:   "答案",
 		Result:  "done",
-		Steps:   []session.TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
+		Steps:   []backend.TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
 		Notices: []string{"上下文已压缩"},
-		Todos:   []tools.Todo{{Content: "整理代码", Status: "completed"}},
+		Todos:   []backend.Todo{{Content: "整理代码", Status: "completed"}},
 	}}
 	app.restoreHistory()
 	if len(app.entries) != 2 || app.entries[0].system != "上下文已压缩" || app.entries[1].turn == nil {
@@ -901,12 +892,12 @@ func TestCronOptionsDraftConversion(t *testing.T) {
 // 不再依赖已移除的活动记录通道。
 func TestResolvePermissionClearsPending(t *testing.T) {
 	app, _ := newTestApp("chat")
-	ch := make(chan hooks.PermissionDecision, 1)
-	app.perm.pending = &hooks.PermissionRequest{Tool: "bash", Reason: "需要执行命令"}
+	ch := make(chan backend.PermissionDecision, 1)
+	app.perm.pending = &backend.PermissionRequest{Tool: "bash", Reason: "需要执行命令"}
 	app.perm.result = ch
 	app.perm.open = true
 
-	app.resolvePermission(hooks.PermissionAllowOnce)
+	app.resolvePermission(backend.PermissionAllowOnce)
 	if dec := <-ch; !dec.Allowed() {
 		t.Fatalf("批准决策未回传回合 goroutine: %v", dec)
 	}
@@ -921,7 +912,7 @@ func TestSMTPSettings(t *testing.T) {
 	fake.cfg = backend.ConfigInfo{Models: []backend.ModelEntry{{Name: "m"}}, ActiveModel: "m"}
 	app.initCfgDraft(fake.cfg)
 
-	app.settings.smtpDraft = config.SMTPConfig{Enabled: true, Host: "smtp.test", User: "u@test.com", Password: "pw"}
+	app.settings.smtpDraft = backend.SMTPConfig{Enabled: true, Host: "smtp.test", User: "u@test.com", Password: "pw"}
 	app.settings.smtpPortDraft = "587"
 	app.saveSMTP()
 	if !app.settings.smtpStatusOK || app.settings.smtpStatus == "" {
@@ -977,7 +968,7 @@ func TestSMTPSettings(t *testing.T) {
 // 启用邮件通知但缺必填项时保存被本地拦截，不落到后端。
 func TestSMTPSaveValidation(t *testing.T) {
 	app, fake := newTestApp("settings")
-	app.settings.smtpDraft = config.SMTPConfig{Enabled: true, Host: "", User: "", Password: ""}
+	app.settings.smtpDraft = backend.SMTPConfig{Enabled: true, Host: "", User: "", Password: ""}
 	app.settings.smtpPortDraft = "465"
 	app.saveSMTP()
 	if app.settings.smtpStatusOK || len(fake.smtpSet) != 0 {
@@ -989,7 +980,7 @@ func TestSMTPSaveValidation(t *testing.T) {
 // 失败/撞名就地报错、不关弹窗；校验错误（frontmatter 不合规）同样就地展示。
 func TestSaveSkillRenameNonDestructive(t *testing.T) {
 	app, fake := newTestApp("skills")
-	fake.existingSkills = map[string]skill.Skill{"old": {Name: "old", Content: "---\nname: old\ndescription: d\n---\n\nb"}}
+	fake.existingSkills = map[string]backend.Skill{"old": {Name: "old", Content: "---\nname: old\ndescription: d\n---\n\nb"}}
 	app.openSkillEdit(false, "old")
 	app.skillEdit.body = "---\nname: new\ndescription: d\n---\n\nb"
 	app.saveSkill()
@@ -1002,7 +993,7 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 
 	// 写失败：旧技能不删（非破坏），对话框保留并就地报错
 	fake.skillCalls = nil
-	fake.existingSkills["old"] = skill.Skill{Content: "---\nname: old\ndescription: d\n---\n\nb"}
+	fake.existingSkills["old"] = backend.Skill{Content: "---\nname: old\ndescription: d\n---\n\nb"}
 	fake.writeSkillErr = errors.New("磁盘已满")
 	app.openSkillEdit(false, "old")
 	app.skillEdit.body = "---\nname: new2\ndescription: d\n---\n\nb"
@@ -1020,7 +1011,7 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 	// 撞名：就地报错，不写入
 	fake.skillCalls = nil
 	fake.writeSkillErr = nil
-	fake.existingSkills["taken"] = skill.Skill{}
+	fake.existingSkills["taken"] = backend.Skill{}
 	app.openSkillEdit(false, "old")
 	app.skillEdit.body = "---\nname: taken\ndescription: d\n---\n\nb"
 	app.saveSkill()
@@ -1054,14 +1045,14 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 	}{
 		{
 			name: "技能快照未变化：跳过开关图重建",
-			snap: stateSnapshots{seq: 1, skills: []skill.SkillEntry{{Name: "s1", Enabled: true}}},
+			snap: stateSnapshots{seq: 1, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
 				p1 := app.toggles.skillOn.on["s1"]
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立技能开关，skillOn = %+v", app.toggles.skillOn)
 				}
 				// 相同内容的新快照：开关指针必须稳定（Switch 跨帧绑定同一 *bool）
-				app.applyStateSnapshots(stateSnapshots{seq: 2, skills: []skill.SkillEntry{{Name: "s1", Enabled: true}}})
+				app.applyStateSnapshots(stateSnapshots{seq: 2, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}})
 				if p2 := app.toggles.skillOn.on["s1"]; p2 != p1 {
 					t.Error("未变化的技能快照不应重建开关指针")
 				}
@@ -1069,7 +1060,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 		},
 		{
 			name: "MCP 快照未变化：跳过开关图重建",
-			snap: stateSnapshots{seq: 1, mcps: []mcp.MCPServerStatus{
+			snap: stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{
 				{Name: "srv", Enabled: true, ToolNames: []string{"toolA"}},
 			}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
@@ -1081,7 +1072,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				if t1 == nil || !*t1 {
 					t.Fatalf("首次应用应建立逐工具开关，mcpToolOn = %+v", app.toggles.mcpToolOn)
 				}
-				app.applyStateSnapshots(stateSnapshots{seq: 2, mcps: []mcp.MCPServerStatus{
+				app.applyStateSnapshots(stateSnapshots{seq: 2, mcps: []backend.MCPServerStatus{
 					{Name: "srv", Enabled: true, ToolNames: []string{"toolA"}},
 				}})
 				if p := app.toggles.mcpOn.on["srv"]; p != s1 {
@@ -1094,14 +1085,14 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 		},
 		{
 			name: "内置工具快照变化：开关图按新快照重建",
-			snap: stateSnapshots{seq: 1, tools: []tools.ToolInfo{{Name: "t1", Enabled: true}}},
+			snap: stateSnapshots{seq: 1, tools: []backend.ToolInfo{{Name: "t1", Enabled: true}}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
 				p1 := app.toggles.toolOn.on["t1"]
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立工具开关，toolOn = %+v", app.toggles.toolOn)
 				}
 				// 变化快照：禁用 t1、新增 t2 —— 开关图内容必须跟上
-				app.applyStateSnapshots(stateSnapshots{seq: 2, tools: []tools.ToolInfo{
+				app.applyStateSnapshots(stateSnapshots{seq: 2, tools: []backend.ToolInfo{
 					{Name: "t1", Enabled: false}, {Name: "t2", Enabled: true},
 				}})
 				on := app.toggles.toolOn.on
@@ -1120,7 +1111,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 			name: "后端快照未带 cron 运行态：沿用事件置位的乐观运行态",
 			setup: func(app *chatApp, _ *fakeBackend) {
 				// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间
-				app.handleEvent(agent.AgentEvent{Kind: agent.EventCronFire, Tool: "j1"})
+				app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1"})
 			},
 			snap: stateSnapshots{seq: 1}, // cronRunning 为 nil：本轮快照未带运行态
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {

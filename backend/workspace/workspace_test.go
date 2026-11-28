@@ -1,4 +1,4 @@
-package tools
+package workspace
 
 import (
 	"os"
@@ -15,7 +15,7 @@ func TestSafePathRejectsParentTraversal(t *testing.T) {
 		filepath.Join("a", "..", "..", "outside.txt"),
 		filepath.Join(filepath.Dir(root), "outside.txt"),
 	} {
-		if _, err := safePath(root, p); err == nil {
+		if _, err := SafePath(root, p); err == nil {
 			t.Errorf("%q 应被判定为逃逸", p)
 		}
 	}
@@ -25,7 +25,7 @@ func TestSafePathRejectsParentTraversal(t *testing.T) {
 func TestSafePathAllowsNormalAndDotPrefixNames(t *testing.T) {
 	root := t.TempDir()
 	for _, p := range []string{"a/b.txt", "..config", "notes.md"} {
-		got, err := safePath(root, p)
+		got, err := SafePath(root, p)
 		if err != nil {
 			t.Errorf("%q 被误拒: %v", p, err)
 			continue
@@ -45,7 +45,7 @@ func TestSafePathRejectsSymlinkEscape(t *testing.T) {
 		t.Skipf("当前环境无法创建符号链接：%v", err)
 	}
 	p := filepath.Join("link", "secret.txt")
-	if _, err := safePath(root, p); err == nil {
+	if _, err := SafePath(root, p); err == nil {
 		t.Error("通过软链接指向工作区外的路径应被拒绝")
 	}
 	if PathInWorkspace(root, p) {
@@ -67,7 +67,7 @@ func TestSafePathAllowsInternalSymlink(t *testing.T) {
 	if err := os.Symlink(inner, link); err != nil {
 		t.Skipf("当前环境无法创建符号链接：%v", err)
 	}
-	got, err := safePath(root, filepath.Join("alias", "f.txt"))
+	got, err := SafePath(root, filepath.Join("alias", "f.txt"))
 	if err != nil {
 		t.Fatalf("工作区内部的软链接应允许: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestSafePathAllowsInternalSymlink(t *testing.T) {
 }
 
 func safePathError(workDir, p string) string {
-	_, err := safePath(workDir, p)
+	_, err := SafePath(workDir, p)
 	if err == nil {
 		return ""
 	}
@@ -97,7 +97,7 @@ func TestSafePathNewFileDeepMissingAncestors(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := filepath.Join("a", "b", "c", "new.txt")
-	got, err := safePath(root, p)
+	got, err := SafePath(root, p)
 	if err != nil {
 		t.Fatalf("写新文件路径被误拒: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestResolveExistingSymlinksMissingAncestors(t *testing.T) {
 func TestSafePathMissingRootStillRejectsEscape(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "workspace") // 未创建
 	for _, p := range []string{"../outside.txt", filepath.Join("..", "escape.txt")} {
-		if _, err := safePath(root, p); err == nil {
+		if _, err := SafePath(root, p); err == nil {
 			t.Errorf("root 不存在时 %q 逃逸检查仍应生效", p)
 		}
 	}

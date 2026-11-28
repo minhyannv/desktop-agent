@@ -11,10 +11,9 @@ package frontend
 // 渲染在 view_chat.go。本文件只做状态更新，不做 IO。
 
 import (
+	"desktop-agent/backend"
 	"fmt"
 	"strings"
-
-	"desktop-agent/backend/agent"
 
 	"github.com/oneo-me/onevra/source/components/chat"
 )
@@ -66,16 +65,16 @@ func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 
 // handleEvent 处理一个后端事件（主线程）：按事件类型路由到
 // 回合事件 / 定时任务事件 / 系统提示事件三个处理器，自身只做一次分派。
-func (a *chatApp) handleEvent(ev agent.AgentEvent) {
+func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
-	case agent.EventTurnStart, agent.EventToolStart, agent.EventToolEnd,
-		agent.EventTextDelta, agent.EventTextCommit, agent.EventError,
-		agent.EventTurnCancel, agent.EventTurnEnd:
+	case backend.EventTurnStart, backend.EventToolStart, backend.EventToolEnd,
+		backend.EventTextDelta, backend.EventTextCommit, backend.EventError,
+		backend.EventTurnCancel, backend.EventTurnEnd:
 		a.handleTurnEvent(ev)
-	case agent.EventCronFire, agent.EventCronEnd:
+	case backend.EventCronFire, backend.EventCronEnd:
 		a.handleCronEvent(ev)
-	case agent.EventSubStart, agent.EventSubTurn, agent.EventSubToolStart,
-		agent.EventSubToolEnd, agent.EventSubEnd:
+	case backend.EventSubStart, backend.EventSubTurn, backend.EventSubToolStart,
+		backend.EventSubToolEnd, backend.EventSubEnd:
 		a.handleSubEvent(ev)
 	default: // EventCompactStart / EventCompactEnd / EventMemoryStart / EventMemoryEnd
 		a.handleNoticeEvent(ev)
@@ -83,9 +82,9 @@ func (a *chatApp) handleEvent(ev agent.AgentEvent) {
 }
 
 // handleTurnEvent 处理主对话回合事件：回合状态、工具步骤、流式文本与收尾。
-func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
+func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
-	case agent.EventTurnStart:
+	case backend.EventTurnStart:
 		if tr := a.liveTurn(); tr != nil && (tr.status == chat.Waiting || tr.status == chat.Running) {
 			tr.status = chat.Running
 		} else {
@@ -94,7 +93,7 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 			// appendTurn 内部无条件重设 currentTurn，无需先清旧引用。
 			a.appendTurn(ev.Text, chat.Running)
 		}
-	case agent.EventToolStart:
+	case backend.EventToolStart:
 		if tr := a.liveTurn(); tr != nil {
 			a.nextTool++
 			tr.tools = append(tr.tools, toolCall{
@@ -104,7 +103,7 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 				status: chat.Running,
 			})
 		}
-	case agent.EventToolEnd:
+	case backend.EventToolEnd:
 		if tr := a.liveTurn(); tr != nil {
 			// 从后往前找同名且仍在运行的工具调用（同一工具可多次调用）
 			for i := len(tr.tools) - 1; i >= 0; i-- {
@@ -120,7 +119,7 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 		if ev.Tool == "todo_write" {
 			a.snapshots.todos = a.backend.ListTodos()
 		}
-	case agent.EventTextDelta:
+	case backend.EventTextDelta:
 		if tr := a.liveTurn(); tr != nil {
 			if tr.streamID != ev.StreamID {
 				// 新一次 LLM 输出尝试：丢弃上一轮（可能是失败重试）的半截文本
@@ -129,7 +128,7 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 			}
 			tr.stream += ev.Text
 		}
-	case agent.EventTextCommit:
+	case backend.EventTextCommit:
 		if tr := a.liveTurn(); tr != nil {
 			if tr.final != "" {
 				tr.final += "\n\n"
@@ -138,7 +137,7 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 			tr.stream = ""
 			tr.streamID = ""
 		}
-	case agent.EventError:
+	case backend.EventError:
 		// LLM 客户端可能把用户停止包装成 "context canceled" 错误上报。
 		// 后端已让取消优先走 EventTurnCancel；这里兜底把这类文本
 		// 归一化为中性取消渲染，而不是红色失败。
@@ -150,10 +149,10 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 			tr.status = chat.Failed
 			tr.errText = ev.Text
 		}
-	case agent.EventTurnCancel:
+	case backend.EventTurnCancel:
 		// 用户主动停止：中性「已停止」，不是红色失败；引用仍在，TurnEnd 可正常收尾
 		a.cancelLiveTurn(ev.Text)
-	case agent.EventTurnEnd:
+	case backend.EventTurnEnd:
 		a.finishTurn()
 	}
 }
@@ -161,7 +160,7 @@ func (a *chatApp) handleTurnEvent(ev agent.AgentEvent) {
 // handleSubEvent 把子代理进度事件归到父 task 工具卡下（主线程）。
 // sub_start 到达时父 task 卡已由 tool_start 创建：绑定最近一张尚未归属的
 // 运行中 task 卡；后续事件按 RunID 定位，避免同回合多次 task 串号。
-func (a *chatApp) handleSubEvent(ev agent.AgentEvent) {
+func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 	tr := a.liveTurn()
 	if tr == nil {
 		return
@@ -175,7 +174,7 @@ func (a *chatApp) handleSubEvent(ev agent.AgentEvent) {
 		return nil
 	}
 	switch ev.Kind {
-	case agent.EventSubStart:
+	case backend.EventSubStart:
 		// 同一回合可顺序多次 task：取最后一张未绑定且仍在运行的 task 卡。
 		for i := len(tr.tools) - 1; i >= 0; i-- {
 			tc := &tr.tools[i]
@@ -188,7 +187,7 @@ func (a *chatApp) handleSubEvent(ev agent.AgentEvent) {
 				return
 			}
 		}
-	case agent.EventSubTurn:
+	case backend.EventSubTurn:
 		if tc := card(); tc != nil {
 			tc.subs = append(tc.subs, subStep{
 				id:     fmt.Sprintf("%s-turn-%d", ev.RunID, len(tc.subs)),
@@ -196,14 +195,14 @@ func (a *chatApp) handleSubEvent(ev agent.AgentEvent) {
 				status: chat.Completed,
 			})
 		}
-	case agent.EventSubToolStart:
+	case backend.EventSubToolStart:
 		if tc := card(); tc != nil {
 			tc.subs = append(tc.subs, subStep{
 				id:     fmt.Sprintf("%s-tool-%d", ev.RunID, len(tc.subs)),
 				action: "工具", detail: ev.Detail, status: chat.Running,
 			})
 		}
-	case agent.EventSubToolEnd:
+	case backend.EventSubToolEnd:
 		if tc := card(); tc != nil {
 			// 子代理工具串行执行：从后往前找最近一条仍在运行的工具行收敛。
 			for i := len(tc.subs) - 1; i >= 0; i-- {
@@ -214,7 +213,7 @@ func (a *chatApp) handleSubEvent(ev agent.AgentEvent) {
 				}
 			}
 		}
-	case agent.EventSubEnd:
+	case backend.EventSubEnd:
 		if tc := card(); tc != nil {
 			// 收敛起始行：子代理整体状态即 task 卡下的汇总状态。
 			for i := range tc.subs {
@@ -295,16 +294,16 @@ func (a *chatApp) finishTurn() {
 // handleCronEvent 处理定时任务事件（主线程）：只更新纯内存运行态，
 // 运行历史、任务列表与熔断状态经统一快照通道后台刷新（pollSnapshotsAsync），
 // 不在 UI 主线程做磁盘 IO；事件更新与轮询更新收敛到同一路径。
-func (a *chatApp) handleCronEvent(ev agent.AgentEvent) {
+func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
-	case agent.EventCronFire:
+	case backend.EventCronFire:
 		// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间。
 		// 记入 pending，后续旧快照也不能把乐观态抹掉。
 		a.cron.pending[ev.Tool] = true
 		a.cron.running[ev.Tool] = true
 		a.cron.runningSeq = a.snapshotSeq.Load()
 		a.pollSnapshotsAsync()
-	case agent.EventCronEnd:
+	case backend.EventCronEnd:
 		delete(a.cron.pending, ev.Tool)
 		delete(a.cron.running, ev.Tool)
 		a.cron.runningSeq = a.snapshotSeq.Load()
@@ -315,17 +314,17 @@ func (a *chatApp) handleCronEvent(ev agent.AgentEvent) {
 
 // handleNoticeEvent 处理对话流中的系统提示事件：上下文压缩与记忆提取。
 // 两者都是回合内静默的 LLM 调用，落系统行让用户知道「正在转圈」的原因。
-func (a *chatApp) handleNoticeEvent(ev agent.AgentEvent) {
+func (a *chatApp) handleNoticeEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
-	case agent.EventCompactStart:
+	case backend.EventCompactStart:
 		a.compactingNow = true
 		a.entries = append(a.entries, convEntry{system: "正在压缩上下文…"})
-	case agent.EventCompactEnd:
+	case backend.EventCompactEnd:
 		a.compactingNow = false
 		a.entries = append(a.entries, convEntry{system: "上下文已压缩"})
-	case agent.EventMemoryStart:
+	case backend.EventMemoryStart:
 		a.entries = append(a.entries, convEntry{system: "正在提取记忆…"})
-	case agent.EventMemoryEnd:
+	case backend.EventMemoryEnd:
 		a.entries = append(a.entries, convEntry{system: "记忆已更新"})
 	}
 }

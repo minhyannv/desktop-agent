@@ -17,13 +17,6 @@ import (
 	"time"
 
 	"desktop-agent/backend"
-	"desktop-agent/backend/agent"
-	"desktop-agent/backend/cron"
-	"desktop-agent/backend/mcp"
-	"desktop-agent/backend/memory"
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/skill"
-	"desktop-agent/backend/tools"
 )
 
 // pollSnapshotsAsync 分配新快照序号、后台拉取当前面板快照并回主线程应用：
@@ -64,16 +57,16 @@ func (a *chatApp) statePoller() {
 // stateSnapshots 一次轮询拉取的全量状态快照。
 type stateSnapshots struct {
 	seq         uint64 // 发起序号：旧快照后到时不覆盖新快照
-	todos       []tools.Todo
-	jobs        []cron.CronJob
-	cronRuns    map[string][]cron.CronRunRecord // nil = 本次未拉取，沿用缓存
+	todos       []backend.Todo
+	jobs        []backend.CronJob
+	cronRuns    map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
 	cronRunning map[string]bool
-	tools       []tools.ToolInfo
-	mcps        []mcp.MCPServerStatus
-	skills      []skill.SkillEntry
-	memories    []memory.MemoryFile
-	ctxUsage    agent.ContextUsage
-	sessions    []session.SessionMeta
+	tools       []backend.ToolInfo
+	mcps        []backend.MCPServerStatus
+	skills      []backend.SkillEntry
+	memories    []backend.MemoryFile
+	ctxUsage    backend.ContextUsage
+	sessions    []backend.SessionMeta
 	sessionID   string
 	models      []backend.ModelEntry // 可切换模型列表（来自 Config()）
 	activeModel string               // 当前选中模型名（来自 Config()）
@@ -101,7 +94,7 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		activeModel: cfg.ActiveModel,
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
-		cronRuns := make(map[string][]cron.CronRunRecord, len(jobs))
+		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
 		for _, j := range jobs {
 			cronRuns[j.ID] = a.backend.CronRuns(j.ID)
 		}
@@ -170,7 +163,7 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 }
 
 // rebuildToolToggles 重建内置工具开关图（tools 快照变化时）。
-func (a *chatApp) rebuildToolToggles(list []tools.ToolInfo) {
+func (a *chatApp) rebuildToolToggles(list []backend.ToolInfo) {
 	on := make(map[string]*bool, len(list))
 	for _, t := range list {
 		v := t.Enabled
@@ -180,14 +173,14 @@ func (a *chatApp) rebuildToolToggles(list []tools.ToolInfo) {
 }
 
 // rebuildMCPToggles 重建 MCP 服务器级与逐工具开关图（mcps 快照变化时）。
-func (a *chatApp) rebuildMCPToggles(servers []mcp.MCPServerStatus) {
+func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus) {
 	on, toolOn := buildMCPToggles(servers)
 	a.toggles.mcpOn.replace(on)
 	a.toggles.mcpToolOn.replace(toolOn)
 }
 
 // rebuildSkillToggles 重建技能开关图（skills 快照变化时）。
-func (a *chatApp) rebuildSkillToggles(list []skill.SkillEntry) {
+func (a *chatApp) rebuildSkillToggles(list []backend.SkillEntry) {
 	on := make(map[string]*bool, len(list))
 	for _, s := range list {
 		v := s.Enabled

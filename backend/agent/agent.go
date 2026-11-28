@@ -1,8 +1,9 @@
 // Package agent 实现桌面端 AI 编程代理的核心循环。
 //
 // 包内文件（读代码顺序）：
-//   - agent.go         本文件：Agent 结构与核心循环、工具分派、事件发射、
-//     记忆提取门控（AgentEvent 单通道协议的发射侧）
+//   - agent.go         本文件：Agent 结构、生命周期、消息历史与回合主循环
+//   - agent_tools.go   工具分派、工具池组装与 todo_write 绑定
+//   - agent_llm.go     LLM 调用与流式输出（重试、流式降级、事件定稿）
 //   - system_prompt.go 系统提示组装（技能/工具/MCP/工作区上下文）
 //   - context_usage.go 上下文占用快照（token 估算，设置页展示）
 //   - subagent.go      子代理 spawn：RunID 隔离、事件桥接（task 工具的后端）
@@ -31,12 +32,12 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/plan"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -58,7 +59,7 @@ type Params struct {
 	WorkDir  string               // 当前工作区（文件工具根）
 	DataDir  string               // 用户级数据根（transcripts/sessions 等）
 	MCP      *mcp.MCPManager      // MCP 管理器
-	Todos    *tools.TodoStore     // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
+	Todos    *plan.Store          // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
 	Sessions *session.Store       // 会话存储（跨 Agent 共享：index.json 互斥）
 
 	// 固定会话绑定（cron 等场景）：非空时代理启动即切换/创建该 ID 的会话，
@@ -91,6 +92,7 @@ type Agent struct {
 	recoveryState   *recovery.State                          // 错误恢复状态（自带互斥锁）
 	mcpManager      *mcp.MCPManager                          // MCP 管理器
 	cfg             *config.Config                           // 配置中心
+	workDir         string                                   // 工作区根（文件工具/系统提示/hooks 的统一来源）
 	onEvent         func(AgentEvent)                         // 事件回调（UI 实时展示用；nil 不通知）
 	onEventMu       sync.Mutex                               // onEvent 读写锁（跨 goroutine Emit）
 	cfgMu           sync.Mutex                               // 配置热更新锁（client/model/sysCtx 等）
@@ -101,7 +103,7 @@ type Agent struct {
 	memExtractTurns int                                      // 记忆提取倒计时（每 N 回合提取一次，控制 LLM 成本）
 	turnCtxMu       sync.RWMutex                             // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
 	turnCtx         context.Context                          // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop（Run 开始时设置、结束时复位 nil）
-	todos           *tools.TodoStore                         // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
+	todos           *plan.Store                              // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
 	turnNotices     []string                                 // 当前回合产生的系统提示行（仅回合 goroutine 读写）
 }
 
@@ -157,27 +159,19 @@ func NewAgent(p Params) *Agent {
 		recoveryState:   &recovery.State{},
 		mcpManager:      p.MCP,
 		cfg:             p.Cfg,
+		workDir:         p.WorkDir,
 		memExtractTurns: 1, // 首个回合结束即提取一次记忆
-	}
-	if a.todos == nil {
-		a.todos = tools.NewTodoStore() // cron 子代理等未显式注入时独立持有
 	}
 	// 每个 Agent 克隆共享工具集，并覆盖 todo_write 为本 Agent 的存储：
 	// 分发层不再需要按工具名特判。
 	a.tools = bindAgentTools(p.Tools, a.todos, func() {
 		a.roundsSinceTodo.Store(0)
 	})
-	if a.sessions == nil {
-		a.sessions = session.NewStore(fmt.Sprintf("%s/.sessions", p.DataDir))
-	}
 
-	// 构建子代理工具注册表
+	// 子代理工具注册表：与主对话共用同一份基线清单，
+	// 不含 task/todo_write（禁止递归）。
 	a.subTools = tools.NewToolRegistry()
-	a.subTools.Register(tools.NewBashTool())
-	a.subTools.Register(tools.NewReadFileTool(p.WorkDir))
-	a.subTools.Register(tools.NewWriteFileTool(p.WorkDir))
-	a.subTools.Register(tools.NewEditFileTool(p.WorkDir))
-	a.subTools.Register(tools.NewGlobTool(p.WorkDir))
+	tools.RegisterWorkspaceTools(a.subTools, p.WorkDir)
 
 	// 固定会话绑定：cron 等场景不恢复最近会话，而是切换/创建指定会话。
 	// 不先 initSessions 可避免无意义地载入另一个会话，也避免 cron 专用
@@ -711,125 +705,6 @@ func (a *Agent) failTurn(st *turnState, errText string) {
 	a.msgsAppend(openai.AssistantMessage("[Error] " + errText))
 }
 
-// dispatchToolCalls 执行一轮 assistant 响应中的全部工具调用，收集配对的
-// tool result 消息。逐个分发：compact 特殊处理（只压缩在飞
-// assistant(tool_calls) 之前的前缀并回接在飞消息，见 compactPrefix）、
-// 参数解析失败回填、PreToolUse 钩子拒绝、工具同步执行（builtin / MCP，
-// 见 runForegroundTool）。
-// interrupted=true 表示用户在工具间隙中断：已收集的部分结果有意不入史，
-// 调用方立即终止回合，悬挂 tool_use 由收尾 trimDanglingToolUse 清理。
-func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
-	msg openai.ChatCompletionMessage,
-	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
-) (results []openai.ChatCompletionMessageParamUnion, interrupted bool) {
-	for _, tc := range msg.ToolCalls {
-		if tc.Type != "function" {
-			// 非 function 类型无法执行：回填错误 result 保证协议配对，
-			// 模型下轮自行纠正，而不是把孤儿 tool_use 留给 API 拒绝
-			results = append(results, openai.ToolMessage(
-				fmt.Sprintf("Error: unsupported tool_call type %q", tc.Type), tc.ID))
-			continue
-		}
-		if a.cancelled(st, ctx) {
-			return results, true
-		}
-		name := tc.Function.Name
-		slog.Info("tool: call", "tool", name)
-
-		a.startTool(st, name, tc.Function.Arguments)
-
-		// compact 工具特殊处理：只压缩在飞 assistant(tool_calls) 之前的前缀
-		// 并回接在飞消息（见 compactPrefix），使随后 append 的 tool result
-		// 仍有配对的 tool_calls —— 下一轮请求协议合法，不会产生孤儿消息。
-		// continue 而非 break：同批其余 tool_calls 继续执行并回填结果。
-		if name == "compact" {
-			a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-				client, model := a.llmSnapshot()
-				return compact.CompactPrefix(a.auxCtx(), client, model, a.transcriptDir, a.msgsSnapshot(), reasoningSuppressOpts()...)
-			})
-			results = append(results, openai.ToolMessage(
-				"[Compacted. Conversation history has been summarized.]", tc.ID))
-			a.endTool(st, "completed", "上下文已压缩")
-			continue
-		}
-
-		var args map[string]any
-		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-			msgText := fmt.Sprintf("Error parsing arguments: %v", err)
-			results = append(results, openai.ToolMessage(msgText, tc.ID))
-			a.endTool(st, "error", msgText)
-			continue
-		}
-
-		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: tools.GetCwd(), Ctx: ctx}
-		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
-			results = append(results, openai.ToolMessage(blocked, tc.ID))
-			a.endTool(st, "denied", blocked)
-			continue
-		}
-
-		// 工具在回合内同步执行：一切围绕单回合完成任务目标
-		output, status := a.runForegroundTool(ctx, tcc, tc.Function.Arguments, args, mcpHandlers)
-		// PostToolUse 观察者通知（日志/统计等，不改写输出）
-		a.hooks.TriggerPostToolUse(tcc, output)
-		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
-		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
-		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output)
-		// 工具状态直达 tool_end 事件：失败不再伪装成 completed
-		a.endTool(st, toolEventStatus(status), textutil.TruncateStr(output, 80))
-
-		preview := output
-		if len(preview) > 200 {
-			preview = preview[:200]
-		}
-		slog.Info("tool: output", "tool", tcc.Name, "preview", preview)
-
-		results = append(results, openai.ToolMessage(output, tc.ID))
-	}
-	return results, false
-}
-
-// runForegroundTool 同步执行单个工具调用：builtin 注册表 → MCP handler → Unknown。
-// todo_write 已在 bindAgentTools 中绑定到本 Agent 的存储，分发层无需特判。
-func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, argsJSON string,
-	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (string, tools.ToolStatus) {
-	if tool := a.tools.Get(tcc.Name); tool != nil {
-		return tool.Execute(argsJSON)
-	}
-	if h, ok := mcpHandlers[tcc.Name]; ok {
-		// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用
-		return h(ctx, args), tools.ToolStatusSuccess
-	}
-	return fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
-}
-
-// agentTodoTool 把 todo 写入后的回调接到 Agent 的 nag 计数器上。
-type agentTodoTool struct {
-	inner *tools.TodoWriteTool
-	reset func()
-}
-
-func (t agentTodoTool) Name() string        { return t.inner.Name() }
-func (t agentTodoTool) Description() string { return t.inner.Description() }
-func (t agentTodoTool) Definition() openai.ChatCompletionToolUnionParam {
-	return t.inner.Definition()
-}
-func (t agentTodoTool) Execute(args string) (string, tools.ToolStatus) {
-	t.reset()
-	return t.inner.Execute(args)
-}
-
-// bindAgentTools 克隆共享工具集并覆盖 todo_write，使每个 Agent
-// （主对话 / cron 子代理）写入自己的计划存储。
-func bindAgentTools(base *tools.ToolRegistry, todos *tools.TodoStore, reset func()) *tools.ToolRegistry {
-	out := base.Clone()
-	out.Register(agentTodoTool{
-		inner: tools.NewTodoWriteToolWithStore(todos),
-		reset: reset,
-	})
-	return out
-}
-
 // maybeExtractMemories 按回合间隔门控执行记忆提取与合并。
 // 每次提取消耗一次 LLM 调用，逐回合执行成本过高。
 // ctx 已取消（用户 Stop / 超时）时跳过：取消的回合内容不完整，不值得提取。
@@ -911,184 +786,6 @@ func (a *Agent) llmSnapshot() (openai.Client, string) {
 	defer a.cfgMu.Unlock()
 	return a.client, a.model
 }
-
-// callLLM 向 LLM 发送对话历史（动态附加 system 消息），返回完整响应。
-// 使用 withRetry 处理瞬态错误；模型与客户端取 Run 开头绑定的回合级快照，
-// maxTokens 从 recovery state 获取。toolDefs 支持动态工具池（builtin + MCP）。
-//
-// 流式优先：文本增量经 EventTextDelta 实时上报，流成功结束后以 EventTextCommit
-// 给出本轮全文（与持久化历史一致）。每次尝试分配新 StreamID，重试或多轮工具的
-// 半截文本由前端按 ID 区分，不会串进最终回复。
-// 部分 OpenAI 兼容端点不支持 stream：首次遇到非瞬态失败即永久降级为非流式 New，
-// 且当次请求仍立即用非流式拿到结果，不丢这一轮。
-func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
-	maxTokens := recovery.DefaultMaxTokens
-	if a.recoveryState.HasEscalated() {
-		maxTokens = recovery.EscalatedMaxTokens
-	}
-
-	model, client := a.turnModel, a.turnClient
-	if model == "" { // 防御：正常调用都在 Run 内，绑定已就绪
-		client, model = a.llmSnapshot()
-	}
-	return recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
-		params := openai.ChatCompletionNewParams{
-			Model: openai.ChatModel(model),
-			Messages: append(
-				[]openai.ChatCompletionMessageParamUnion{openai.SystemMessage(system)},
-				requestMessages...,
-			),
-			Tools:     toolDefs,
-			MaxTokens: openai.Int(int64(maxTokens)),
-		}
-		opts := reasoningSuppressOpts()
-
-		streamID := fmt.Sprintf("s%d", streamSeq.Add(1))
-		if !a.streamDisabled.Load() {
-			resp, err := a.streamCompletion(ctx, client, params, opts, streamID)
-			if err == nil {
-				a.commitStreamText(streamID, resp)
-				return resp, nil
-			}
-			// 取消与瞬态错误交给 withRetry；下一次尝试换新 StreamID，
-			// 前端据此丢弃本轮只发了一半的预览文本。
-			if ctx.Err() != nil || recovery.IsTransient(err) {
-				return nil, err
-			}
-			a.streamDisabled.Store(true)
-			slog.Warn("streaming unavailable, falling back to non-streaming", "error", err)
-		}
-
-		resp, err := client.Chat.Completions.New(ctx, params, opts...)
-		if err == nil {
-			a.commitStreamText(streamID, resp)
-		}
-		return resp, err
-	})
-}
-
-// toolEventStatus 把工具执行状态映射为 tool_end 事件状态：
-// success → completed，error → error。
-func toolEventStatus(s tools.ToolStatus) string {
-	if s == tools.ToolStatusError {
-		return "error"
-	}
-	return "completed"
-}
-
-// reasoningSuppressOpts 返回「禁用推理输出」的请求 options：
-// Ollama /v1 的 reasoning_effort=none 与 vLLM / llama.cpp 的
-// chat_template_kwargs.enable_thinking=false。
-// 主循环、子代理与压缩摘要的 LLM 调用统一复用，避免多份拷贝。
-func reasoningSuppressOpts() []option.RequestOption {
-	return []option.RequestOption{
-		option.WithJSONSet("reasoning_effort", "none"),
-		option.WithJSONSet("chat_template_kwargs", map[string]interface{}{
-			"enable_thinking": false,
-		}),
-	}
-}
-
-// streamCompletion 以流式方式完成一次 LLM 调用：逐块上报文本增量，
-// 并用 ChatCompletionAccumulator 正确拼回分片到达的 tool_calls 参数，
-// 返回与非流式 New 等价的 ChatCompletion，主循环无需区分两种模式。
-func (a *Agent) streamCompletion(ctx context.Context, client openai.Client,
-	params openai.ChatCompletionNewParams, opts []option.RequestOption,
-	streamID string) (*openai.ChatCompletion, error) {
-
-	stream := client.Chat.Completions.NewStreaming(ctx, params, opts...)
-	// Stream 持有底层 HTTP 响应体：早退/取消/错误路径必须显式释放，
-	// 否则连接无法复用直至 GC；Close 幂等，正常耗尽后再调是无害空操作
-	defer stream.Close()
-	acc := openai.ChatCompletionAccumulator{}
-	for stream.Next() {
-		chunk := stream.Current()
-		if !acc.AddChunk(chunk) {
-			return nil, fmt.Errorf("stream chunk accumulation failed")
-		}
-		for _, choice := range chunk.Choices {
-			if choice.Delta.Content != "" {
-				a.Emit(AgentEvent{
-					Kind: EventTextDelta, StreamID: streamID, Text: choice.Delta.Content,
-				})
-			}
-		}
-	}
-	if err := stream.Err(); err != nil {
-		return nil, err
-	}
-	return &acc.ChatCompletion, nil
-}
-
-// commitStreamText 把一次成功的 LLM 输出全文定稿给 UI。
-// finishReason=length 的截断输出会被主循环丢弃/续写，不入 final，
-// 避免预览里的半截文本被当成正式回复保留。
-func (a *Agent) commitStreamText(streamID string, resp *openai.ChatCompletion) {
-	if resp == nil || len(resp.Choices) == 0 {
-		return
-	}
-	if resp.Choices[0].FinishReason == "length" {
-		return
-	}
-	text := resp.Choices[0].Message.Content
-	if text == "" {
-		return
-	}
-	a.Emit(AgentEvent{Kind: EventTextCommit, StreamID: streamID, Text: text})
-}
-
-// trimDanglingToolUse 移除尾部悬挂的 assistant tool_use 消息
-// （已带 ToolCalls 但没有对应 tool result），用于中断后的收尾清理。
-func trimDanglingToolUse(msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
-	for len(msgs) > 0 {
-		last := msgs[len(msgs)-1]
-		if last.OfAssistant != nil && len(last.OfAssistant.ToolCalls) > 0 {
-			msgs = msgs[:len(msgs)-1]
-			continue
-		}
-		break
-	}
-	return msgs
-}
-
-// printToolArgs 将 JSON 参数脱敏、格式化后记入 slog 日志。
-// 原始参数可能含 Authorization/API Key/文件里的密码，绝不原样落盘。
-func printToolArgs(args string) {
-	var v any
-	if err := json.Unmarshal([]byte(args), &v); err != nil {
-		return
-	}
-	pretty, err := json.MarshalIndent(textutil.RedactToolArgs(v), "  ", "  ")
-	if err != nil {
-		return
-	}
-	slog.Info("tool: args", "args", string(pretty))
-}
-
-// assembleToolPool 组装 builtin + MCP 工具为动态池。
-// 返回 (工具定义列表, MCP handler 映射)；builtin 定义只用于请求，
-// 执行统一走 a.tools，不再生成一份从未被分发的 handler。
-func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
-	builtinDefs := make([]openai.ChatCompletionToolUnionParam, 0)
-	reserved := make(map[string]bool)
-	for _, name := range a.tools.Names() {
-		tool := a.tools.Get(name)
-		if tool == nil {
-			continue
-		}
-		if a.cfg != nil && !a.cfg.IsToolEnabled(name) {
-			continue
-		}
-		builtinDefs = append(builtinDefs, tool.Definition())
-		reserved[name] = true
-	}
-
-	return a.mcpManager.AssembleToolPool(builtinDefs, reserved)
-}
-
-// RegisterTool 向本 Agent 的克隆工具表追加工具（如 task 工具）。
-// 不影响创建它的共享注册表，也不影响其他 Agent。
-func (a *Agent) RegisterTool(t tools.Tool) { a.tools.Register(t) }
 
 // DisableMemoryExtraction 关闭本代理的回合末记忆提取。
 // 供定时任务等重复执行场景使用：相同 prompt 反复跑，提取只会灌爆记忆库。

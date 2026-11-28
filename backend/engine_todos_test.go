@@ -7,7 +7,7 @@ import (
 
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/tools"
+	"desktop-agent/backend/plan"
 )
 
 // todo 按回合：用户主动 Submit 从空清单开始，上一回合完成的计划不再留在侧栏。
@@ -15,7 +15,7 @@ import (
 func TestTodoClearedOnSubmit(t *testing.T) {
 	sys := &System{
 		ctx:   context.Background(),
-		todos: tools.NewTodoStore(),
+		todos: plan.NewStore(),
 		hooks: hooks.NewHookSystem(),
 		agent: &agent.Agent{},
 	}
@@ -23,7 +23,7 @@ func TestTodoClearedOnSubmit(t *testing.T) {
 	e.runTurn = func(ctx context.Context, input string) {}
 
 	// 先放一份上一回合的已完成计划
-	sys.todos.Set([]tools.Todo{{Content: "旧任务", Status: "completed"}})
+	sys.todos.Set([]plan.Todo{{Content: "旧任务", Status: "completed"}})
 
 	// 用户主动回合：应清空 todo
 	if !e.Submit("新任务") {

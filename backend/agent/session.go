@@ -36,17 +36,14 @@ func (a *Agent) bindSession(id string, msgs []openai.ChatCompletionMessageParamU
 	a.restoreTodos(turns)
 }
 
-// restoreTodos 从会话历史中恢复计划快照：取最后一条记录了 todos 的回合摘要。
-// 无该字段（nil）按「无计划」处理；空切片表示用户/agent 已把计划清空，
-// 同样要生效（否则切到空会话会挂着上次的待办条）。
+// restoreTodos 从会话历史恢复计划快照：Todos 字段必写，直接取最后一回合。
+// 空切片表示计划已清空（会清掉上次的待办条）；无回合时视为无计划。
 func (a *Agent) restoreTodos(turns []session.TurnSummary) {
-	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Todos != nil {
-			a.todos.Set(turns[i].Todos)
-			return
-		}
+	if len(turns) == 0 {
+		a.todos.Set(nil)
+		return
 	}
-	a.todos.Set(nil)
+	a.todos.Set(turns[len(turns)-1].Todos)
 }
 
 // initSessions 启动时初始化多会话存储：

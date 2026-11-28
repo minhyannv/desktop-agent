@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/logger"
 )
 
 // ExportLogs 把日志文件夹打包为 logs-<时间戳>.zip 写入数据根 exports/，
@@ -41,7 +42,7 @@ func (s *System) ExportLogs() string {
 	w := zip.NewWriter(zf)
 
 	// 只打包日志文件夹（zip 本身已压缩）
-	files := logFiles()
+	files := logger.Files(s.dataDir)
 	written := 0
 	for _, lp := range files {
 		data, err := os.ReadFile(lp)

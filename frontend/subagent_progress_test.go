@@ -1,12 +1,11 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components/chat"
-
-	"desktop-agent/backend/agent"
 )
 
 // 子代理事件序列：progress 挂到触发它的 task 卡下，sub_end 收敛起始行。
@@ -17,12 +16,12 @@ func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 	}})
 	app.currentTurn = app.entries[0].turn
 
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: `{"description":"做个事"}`})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-1", Text: "做个事"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubTurn, Tool: "task", RunID: "sub-1", Detail: "第 1/30 轮", Text: "先看看"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "read_file a.go"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubToolEnd, Tool: "task", RunID: "sub-1", Text: "文件内容"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubEnd, Tool: "task", RunID: "sub-1", Status: "completed", Text: "已完成"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: `{"description":"做个事"}`})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-1", Text: "做个事"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "task", RunID: "sub-1", Detail: "第 1/30 轮", Text: "先看看"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "read_file a.go"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolEnd, Tool: "task", RunID: "sub-1", Text: "文件内容"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "task", RunID: "sub-1", Status: "completed", Text: "已完成"})
 
 	tr := app.entries[0].turn
 	if len(tr.tools) != 1 || tr.tools[0].runID != "sub-1" {
@@ -48,13 +47,13 @@ func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 	}})
 	app.currentTurn = app.entries[0].turn
 
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: "A"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-A", Text: "任务A"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubEnd, Tool: "task", RunID: "sub-A", Status: "completed", Text: "A 完成"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolEnd, Tool: "task", Text: "A"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: "B"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-B", Text: "任务B"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubTurn, Tool: "task", RunID: "sub-B", Detail: "第 2/30 轮", Text: "B 进度"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: "A"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-A", Text: "任务A"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "task", RunID: "sub-A", Status: "completed", Text: "A 完成"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "task", Text: "A"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: "B"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-B", Text: "任务B"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "task", RunID: "sub-B", Detail: "第 2/30 轮", Text: "B 进度"})
 
 	tr := app.entries[0].turn
 	if len(tr.tools) != 2 {
@@ -79,9 +78,9 @@ func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
 	}})
 	app.currentTurn = app.entries[0].turn
 
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventToolStart, Tool: "task", Detail: "长任务"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubStart, Tool: "task", RunID: "sub-1", Text: "长任务"})
-	app.handleEvent(agent.AgentEvent{Kind: agent.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "bash sleep"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: "长任务"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-1", Text: "长任务"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "bash sleep"})
 
 	app.finishTurn()
 	subs := app.entries[0].turn.tools[0].subs

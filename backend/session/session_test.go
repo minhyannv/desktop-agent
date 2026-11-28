@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"desktop-agent/backend/tools"
+	"desktop-agent/backend/plan"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -21,7 +21,7 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	turns := []TurnSummary{{
 		Prompt: "问题", Final: "答案", Result: "done",
 		Steps: []TurnStep{{Action: "read_file", Status: "completed"}},
-		Todos: []tools.Todo{{Content: "待办", Status: "completed"}},
+		Todos: []plan.Todo{{Content: "待办", Status: "completed"}},
 	}}
 	if err := s.Save(id, msgs, turns); err != nil {
 		t.Fatalf("持久化失败: %v", err)
@@ -52,7 +52,7 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 		Result:  "done",
 		Steps:   []TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
 		Notices: []string{"上下文已压缩"},
-		Todos:   []tools.Todo{{Content: "整理代码", Status: "completed"}},
+		Todos:   []plan.Todo{{Content: "整理代码", Status: "completed"}},
 	}
 	data, err := json.Marshal(in)
 	if err != nil {
@@ -114,20 +114,12 @@ func TestDeleteIndexReportsMissingID(t *testing.T) {
 }
 
 // 空计划必须写成 []（而不是被 omitempty 丢掉）：切到空会话时才能清掉上次的待办条。
-// 落盘数据缺该字段时反序列化为 nil（不覆盖内存计划）。
-func TestTurnSummaryEmptyTodosVsMissing(t *testing.T) {
-	data, err := json.Marshal(TurnSummary{Todos: []tools.Todo{}})
+func TestTurnSummaryEmptyTodosPersists(t *testing.T) {
+	data, err := json.Marshal(TurnSummary{Todos: []plan.Todo{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), `"todos":[]`) {
 		t.Errorf("空计划应落盘为 []，实际 %s", data)
-	}
-	var missing TurnSummary
-	if err := json.Unmarshal([]byte(`{"prompt":"old","final":"x"}`), &missing); err != nil {
-		t.Fatal(err)
-	}
-	if missing.Todos != nil {
-		t.Errorf("缺字段的 Todos 应为 nil，实际 %+v", missing.Todos)
 	}
 }

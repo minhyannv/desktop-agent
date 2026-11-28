@@ -12,24 +12,23 @@ package frontend
 
 import (
 	"context"
+	"desktop-agent/backend"
 	"encoding/json"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-
-	"desktop-agent/backend/hooks"
 )
 
 // askPermission 处理一次权限确认请求（回合 goroutine 调用，阻塞直至用户决策）。
 // 状态置位经 win.Update 切到主线程渲染对话框，随后等待 perm.result 的决策；
 // 已有未决请求时直接拒绝（回合内工具串行执行，此处仅防御并发路径）。
-func (a *chatApp) askPermission(ctx context.Context, req hooks.PermissionRequest) hooks.PermissionDecision {
-	ch := make(chan hooks.PermissionDecision, 1)
+func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionRequest) backend.PermissionDecision {
+	ch := make(chan backend.PermissionDecision, 1)
 	a.win.Update(func() {
 		if a.perm.pending != nil {
-			ch <- hooks.PermissionDeny
+			ch <- backend.PermissionDeny
 			return
 		}
 		a.perm.pending = &req
@@ -51,13 +50,13 @@ func (a *chatApp) askPermission(ctx context.Context, req hooks.PermissionRequest
 				}
 			})
 		}
-		return hooks.PermissionDeny
+		return backend.PermissionDeny
 	}
 }
 
 // resolvePermission 结算当前权限确认（主线程）：
 // 清理待决状态并唤醒阻塞的回合 goroutine（决策经 perm.result 通道回传）。
-func (a *chatApp) resolvePermission(dec hooks.PermissionDecision) {
+func (a *chatApp) resolvePermission(dec backend.PermissionDecision) {
 	req := a.perm.pending
 	ch := a.perm.result
 	if req == nil || ch == nil {
@@ -169,17 +168,17 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				})
 			}
 			if components.Button(c, "拒绝", components.ButtonOutline).Clicked() {
-				a.resolvePermission(hooks.PermissionDeny)
+				a.resolvePermission(backend.PermissionDeny)
 			}
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				if components.Button(c, "允许一次", components.ButtonSecondary).Clicked() {
-					a.resolvePermission(hooks.PermissionAllowOnce)
+					a.resolvePermission(backend.PermissionAllowOnce)
 				}
 				if components.Button(c, "本回合总是", components.ButtonSecondary).Clicked() {
-					a.resolvePermission(hooks.PermissionAllowTurn)
+					a.resolvePermission(backend.PermissionAllowTurn)
 				}
 				if components.Button(c, "永久允许", components.ButtonPrimary).Clicked() {
-					a.resolvePermission(hooks.PermissionAllowAlways)
+					a.resolvePermission(backend.PermissionAllowAlways)
 				}
 			})
 			components.Text(c, "「本回合总是」仅当前回合内同类别不再询问；「永久允许」写入配置，重启后仍生效。").
@@ -188,13 +187,13 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 	})
 	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）
 	if !a.perm.open && a.perm.pending != nil {
-		a.resolvePermission(hooks.PermissionDeny)
+		a.resolvePermission(backend.PermissionDeny)
 	}
 }
 
 // permInputDetail 提取权限请求的关键参数用于展示：
 // 优先 command/path/url 字段，否则压缩 JSON 全量（截断 500 字符）。
-func permInputDetail(req *hooks.PermissionRequest) string {
+func permInputDetail(req *backend.PermissionRequest) string {
 	for _, k := range []string{"command", "path", "url"} {
 		if s, ok := req.Input[k].(string); ok && s != "" {
 			return s

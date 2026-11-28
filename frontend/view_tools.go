@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"fmt"
 	"strings"
 
@@ -9,8 +10,6 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-
-	"desktop-agent/backend/mcp"
 )
 
 // toolTabs 渲染工具页子标签（内置工具 / MCP 服务器），点击切换 a.toolPanel.tab。
@@ -94,7 +93,7 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 
 // mcpConnBadge 渲染服务器连接状态徽标（四分支）：
 // 连接中 / 已连接（带工具数）/ 启用未连接 / 已禁用。
-func (a *chatApp) mcpConnBadge(c *ui.Context, s mcp.MCPServerStatus) {
+func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 	if a.toolPanel.connecting[s.Name] {
 		components.Badge(c, "连接中…", components.BadgeOptions{Tone: components.BadgeAccent})
 	} else if s.Connected {
@@ -109,7 +108,7 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s mcp.MCPServerStatus) {
 
 // mcpServerCard 渲染单个 MCP 服务器卡：图标、传输类型、端点与连接状态徽标，
 // 连接/断开、删除与服务器级开关，连接提示行与逐工具开关。
-func (a *chatApp) mcpServerCard(c *ui.Context, s mcp.MCPServerStatus) {
+func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
 	ui.Box(c).Padding(10, 12).Radius(10).Background(t.Surface).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

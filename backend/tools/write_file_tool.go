@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"desktop-agent/backend/workspace"
+
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -70,7 +72,7 @@ func (w *WriteFileTool) Execute(args string) (string, ToolStatus) {
 		return errMsg, errSt
 	}
 
-	abs, err := safePath(w.workDir, params.Path)
+	abs, err := workspace.SafePath(w.workDir, params.Path)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err), ToolStatusError
 	}

@@ -12,9 +12,9 @@ import (
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/mailer"
+	"desktop-agent/backend/plan"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
-	"desktop-agent/backend/tools"
 )
 
 // agentCronExecutor 实现 cron.JobExecutor：每个任务在专属会话中执行，
@@ -50,7 +50,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	p.SessionID = "cron-" + textutil.SanitizeFilename(job.ID)
 	p.SessionTitle = "cron: " + textutil.TruncateStr(job.Prompt, 40)
 	// 每个定时任务独立计划存储：与主对话、其它任务的 todo_write 互不串写
-	p.Todos = tools.NewTodoStore()
+	p.Todos = plan.NewStore()
 
 	// 独立 Hook 系统：保留权限/日志/大输出防护，但不注册 UI asker ——
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）。

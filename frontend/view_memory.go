@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"fmt"
 	"strings"
 
@@ -9,8 +10,6 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-
-	"desktop-agent/backend/memory"
 )
 
 // memoryView 渲染记忆面板：.memory/ 目录下全部跨会话记忆的元数据，
@@ -19,7 +18,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	t := c.Theme()
 
 	// 搜索过滤：记忆条目多时快速定位
-	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m memory.MemoryFile) string {
+	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryFile) string {
 		return m.Name + " " + m.Description
 	})
 	// Key 与 skillsView 同理：必须绑定过滤后的切片，
@@ -157,8 +156,8 @@ func (a *chatApp) memDialog(c *ui.Context) {
 		open:  &a.memEdit.open,
 		title: title,
 		renderFields: func(c *ui.Context) {
-			a.capField(c, "名称", &a.memEdit.name, "短 kebab-case 标识")
-			a.capField(c, "描述", &a.memEdit.desc, "一行摘要，用于索引检索")
+			settingsField(c, "名称", &a.memEdit.name, "短 kebab-case 标识", false, "")
+			settingsField(c, "描述", &a.memEdit.desc, "一行摘要，用于索引检索", false, "")
 		},
 		body:            &a.memEdit.body,
 		bodyLabel:       "正文",

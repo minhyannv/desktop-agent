@@ -13,6 +13,7 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"fmt"
 	"sort"
 	"strconv"
@@ -20,8 +21,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"desktop-agent/backend/cron"
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
@@ -37,7 +36,7 @@ const (
 )
 
 // cronJobStatus 从任务快照与运行态推导单一状态。
-func cronJobStatus(j cron.CronJob, running bool) cronJobStatusKind {
+func cronJobStatus(j backend.CronJob, running bool) cronJobStatusKind {
 	switch {
 	case running:
 		return cronStatusRunning
@@ -49,7 +48,7 @@ func cronJobStatus(j cron.CronJob, running bool) cronJobStatusKind {
 }
 
 // cronStatusBadge 返回状态徽标的文案与色调（空文案 = 不渲染徽标）。
-func cronStatusBadge(kind cronJobStatusKind, j cron.CronJob) (string, components.BadgeTone) {
+func cronStatusBadge(kind cronJobStatusKind, j backend.CronJob) (string, components.BadgeTone) {
 	switch kind {
 	case cronStatusRunning:
 		return "运行中", components.BadgeWarning
@@ -70,7 +69,7 @@ type cronJobActionsSet struct {
 
 // cronJobActions 从任务快照与运行态推导可用操作（与渲染解耦，可表驱动测试）。
 // 主操作互斥：一个任务同一时刻只显示其中一个。
-func cronJobActions(j cron.CronJob, running bool) cronJobActionsSet {
+func cronJobActions(j backend.CronJob, running bool) cronJobActionsSet {
 	acts := cronJobActionsSet{}
 	if running {
 		acts.cancelRun = true
@@ -86,11 +85,11 @@ func cronJobActions(j cron.CronJob, running bool) cronJobActionsSet {
 }
 
 // cronJobsOrdered 返回渲染顺序：运行中的任务置顶，其余保持原序（稳定排序）。
-func cronJobsOrdered(jobs []cron.CronJob, running map[string]bool) []cron.CronJob {
+func cronJobsOrdered(jobs []backend.CronJob, running map[string]bool) []backend.CronJob {
 	if len(jobs) < 2 {
 		return jobs
 	}
-	ordered := make([]cron.CronJob, len(jobs))
+	ordered := make([]backend.CronJob, len(jobs))
 	copy(ordered, jobs)
 	sort.SliceStable(ordered, func(x, y int) bool {
 		return running[ordered[x].ID] && !running[ordered[y].ID]
@@ -271,7 +270,7 @@ func (a *chatApp) createCronJob() {
 }
 
 // cronJobCard 渲染单个任务卡片。
-func (a *chatApp) cronJobCard(c *ui.Context, j cron.CronJob) {
+func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	t := c.Theme()
 	running := a.cron.running[j.ID]
 	kind := cronJobStatus(j, running)
@@ -354,7 +353,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j cron.CronJob) {
 				if acts.enable {
 					if btn := components.Button(c, "启用", components.ButtonOutline); btn.Clicked() {
 						if a.backend.PauseCronJob(j.ID, false) {
-							a.updateJobLocal(j.ID, func(u *cron.CronJob) {
+							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 								u.Paused = false
 							})
 						} else {
@@ -364,7 +363,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j cron.CronJob) {
 				} else if acts.pause {
 					if btn := components.Button(c, "停用", components.ButtonGhost); btn.Clicked() {
 						if a.backend.PauseCronJob(j.ID, true) {
-							a.updateJobLocal(j.ID, func(u *cron.CronJob) {
+							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 								u.Paused = true
 							})
 						} else {
@@ -398,7 +397,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j cron.CronJob) {
 
 // cronOverflowMenu 渲染卡片操作条右端的「⋯」菜单：
 // 编辑任务（全字段表单）与删除任务（红色项，仍走二次确认）。
-func (a *chatApp) cronOverflowMenu(c *ui.Context, j cron.CronJob) {
+func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 	ui.PopoverMenuButton(c, "⋯", func(m *ui.Menu) {
 		if m.Item("编辑任务").Chosen() {
 			if a.cron.editDraft[j.ID] == nil {
@@ -466,7 +465,7 @@ func (a *chatApp) cronOptionsForm(c *ui.Context, d *cronOptionsDraft) {
 // cronEditForm 渲染行内编辑表单：表达式、内容与可选行为全字段可改，
 // 保存走 Reschedule（保任务 ID 与运行状态）。
 // 草稿先本地校验：非法值就地报错并阻止提交，不落盘。
-func (a *chatApp) cronEditForm(c *ui.Context, j cron.CronJob) {
+func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 	d := a.cron.editDraft[j.ID]
 	if d == nil {
 		d = newCronEditDraft(j)
@@ -511,7 +510,7 @@ func (a *chatApp) cronEditForm(c *ui.Context, j cron.CronJob) {
 
 // saveCronEdit 校验并提交编辑：空字段/非法超时就地报错；
 // 一次性任务的时刻输入先规范化；成功后乐观更新本地快照行并补拉。
-func (a *chatApp) saveCronEdit(j cron.CronJob) {
+func (a *chatApp) saveCronEdit(j backend.CronJob) {
 	d := a.cron.editDraft[j.ID]
 	if d == nil {
 		return
@@ -540,7 +539,7 @@ func (a *chatApp) saveCronEdit(j cron.CronJob) {
 	delete(a.cron.editErr, j.ID)
 	a.cron.editing[j.ID] = false
 	delete(a.cron.editDraft, j.ID)
-	a.updateJobLocal(j.ID, func(u *cron.CronJob) { u.Cron, u.Prompt = expr, prompt })
+	a.updateJobLocal(j.ID, func(u *backend.CronJob) { u.Cron, u.Prompt = expr, prompt })
 	a.pollSnapshotsAsync()
 	a.showNotice("定时任务已更新", true)
 }
@@ -771,7 +770,7 @@ func parseOnceExpr(s string) string {
 }
 
 // newCronEditDraft 按当前任务构造编辑草稿。
-func newCronEditDraft(j cron.CronJob) *cronEditDraft {
+func newCronEditDraft(j backend.CronJob) *cronEditDraft {
 	return &cronEditDraft{
 		expr:   j.Cron,
 		prompt: j.Prompt,
@@ -781,7 +780,7 @@ func newCronEditDraft(j cron.CronJob) *cronEditDraft {
 
 // updateJobLocal 乐观更新本地任务快照行（启停/编辑即时生效，
 // 轮询以后端快照为准覆盖）。任务已不在列表时静默跳过。
-func (a *chatApp) updateJobLocal(id string, fn func(*cron.CronJob)) {
+func (a *chatApp) updateJobLocal(id string, fn func(*backend.CronJob)) {
 	for i := range a.cron.jobs {
 		if a.cron.jobs[i].ID == id {
 			fn(&a.cron.jobs[i])
@@ -800,7 +799,7 @@ type cronOptionsDraft struct {
 }
 
 // newCronOptionsDraft 按当前任务配置构造编辑草稿。
-func newCronOptionsDraft(j cron.CronJob) *cronOptionsDraft {
+func newCronOptionsDraft(j backend.CronJob) *cronOptionsDraft {
 	recurring := "recurring"
 	if !j.Recurring {
 		recurring = "once"
@@ -830,13 +829,13 @@ func (d cronOptionsDraft) timeoutSeconds() (int, error) {
 }
 
 // toJobOptions 把草稿转换为后端选项；超时非法时返回错误（由调用方就地反馈）。
-func (d cronOptionsDraft) toJobOptions() (cron.JobOptions, error) {
+func (d cronOptionsDraft) toJobOptions() (backend.JobOptions, error) {
 	seconds, err := d.timeoutSeconds()
 	if err != nil {
-		return cron.JobOptions{}, err
+		return backend.JobOptions{}, err
 	}
 	notify := d.notify != nil && *d.notify
-	return cron.JobOptions{
+	return backend.JobOptions{
 		Recurring:   d.recurring != "once",
 		TimeoutSec:  seconds,
 		Notify:      notify,

@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 
+	"desktop-agent/backend/workspace"
+
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -110,7 +112,7 @@ func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 	for _, m := range matches {
 		// 模式含 .. 等逃逸段时结果可能落在工作区外，统一按口径过滤；
 		// 不用 HasPrefix(rel, "..")：会误杀 "..config" 这类合法文件名
-		rel, ok := workspaceRel(workDir, m)
+		rel, ok := workspace.WorkspaceRel(workDir, m)
 		if !ok {
 			continue
 		}

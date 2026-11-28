@@ -1,0 +1,218 @@
+package backend
+
+import (
+	"context"
+	"time"
+
+	"desktop-agent/backend/skill"
+)
+
+// 本文件定义 UI 门面的视图类型。frontend 只依赖 backend 包，
+// 不直接引用领域包（agent/cron/mcp/...）的内部结构；
+// 领域的演进通过本文件的显式转换对 UI 屏蔽。
+
+// ContextUsage 是一次上下文占用的只读快照。
+type ContextUsage struct {
+	Tokens     int  // 估算 token 数（JSON 序列化字节数 / 4）
+	Percent    int  // 相对自动压缩阈值的百分比（0-100+）
+	NearLimit  bool // 是否接近压缩阈值（阈值 80% 以上）
+	Compacting bool // 是否正在执行上下文压缩
+}
+
+// Todo 是计划面板展示的一条待办。
+type Todo struct {
+	Content string
+	Status  string
+}
+
+// TurnStep 是回合内一次工具调用的持久化摘要（重启后恢复工具卡）。
+type TurnStep struct {
+	Action string
+	Detail string
+	Output string
+	Status string
+}
+
+// TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
+type TurnSummary struct {
+	Prompt  string
+	Final   string
+	Result  string
+	Error   string
+	Steps   []TurnStep
+	Notices []string
+	Todos   []Todo
+}
+
+// SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
+type SessionMeta struct {
+	ID        string
+	Title     string
+	UpdatedAt int64
+}
+
+// AgentEvent 是前后端交互的统一事件协议。
+type AgentEvent struct {
+	Kind     string // 事件类型（Event* 常量）
+	Tool     string // 相关工具/对象名
+	Text     string // 人类可读描述
+	Detail   string // 补充细节
+	Status   string // 状态标记
+	StreamID string // 流式输出标识
+	RunID    string // 子代理运行标识
+}
+
+const (
+	EventTurnStart    = "turn_start"
+	EventToolStart    = "tool_start"
+	EventToolEnd      = "tool_end"
+	EventError        = "error"
+	EventTurnEnd      = "turn_end"
+	EventCronFire     = "cron_fire"
+	EventCronEnd      = "cron_end"
+	EventCompactStart = "compact_start"
+	EventCompactEnd   = "compact_end"
+	EventMemoryStart  = "memory_start"
+	EventMemoryEnd    = "memory_end"
+	EventTextDelta    = "text_delta"
+	EventTextCommit   = "text_commit"
+	EventTurnCancel   = "turn_cancel"
+	EventSubStart     = "sub_start"
+	EventSubTurn      = "sub_turn"
+	EventSubToolStart = "sub_tool_start"
+	EventSubToolEnd   = "sub_tool_end"
+	EventSubEnd       = "sub_end"
+)
+
+// PermissionRequest 是一次需要用户决策的权限确认请求。
+type PermissionRequest struct {
+	Tool   string
+	Reason string
+	Scope  string
+	Input  map[string]any
+	Ctx    context.Context
+}
+
+// PermissionDecision 是权限确认的显式决策语义（本次 → 本回合 → 永久）。
+type PermissionDecision uint8
+
+const (
+	PermissionDeny        PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
+	PermissionAllowOnce                             // 仅允许本次调用
+	PermissionAllowTurn                             // 本回合内同 Scope 不再询问
+	PermissionAllowAlways                           // 永久允许
+)
+
+// Allowed 报告决策是否放行本次调用。
+func (d PermissionDecision) Allowed() bool { return d >= PermissionAllowOnce }
+
+// PermissionAsker 是 UI 注入的权限询问通道。
+type PermissionAsker func(ctx context.Context, req PermissionRequest) PermissionDecision
+
+// CronJob 定时任务视图。
+type CronJob struct {
+	ID          string
+	Cron        string
+	Prompt      string
+	Recurring   bool
+	Paused      bool
+	TimeoutSec  int
+	Notify      bool
+	NotifyEmail string
+	LastRun     time.Time
+	RunCount    int
+	NextRun     time.Time
+}
+
+// 定时任务运行结束状态。
+const (
+	CronStatusCompleted = "completed"
+	CronStatusFailed    = "failed"
+	CronStatusTimeout   = "timeout"
+	CronStatusCancelled = "cancelled"
+)
+
+// JobOptions 是定时任务可选行为（新建与编辑共用）。
+type JobOptions struct {
+	Recurring   bool
+	TimeoutSec  int
+	Notify      bool
+	NotifyEmail string
+}
+
+// CronRunRecord 单次定时任务运行记录。
+type CronRunRecord struct {
+	JobID     string
+	StartedAt time.Time
+	Duration  time.Duration
+	Status    string
+	Output    string
+	Error     string
+}
+
+// ToolInfo 是工具的只读快照（UI 展示用）。
+type ToolInfo struct {
+	Name        string
+	Description string
+	Enabled     bool
+}
+
+// MCPServerStatus 是一个 MCP 服务器的状态快照（UI 展示用）。
+type MCPServerStatus struct {
+	Name      string
+	Transport string
+	Endpoint  string
+	Enabled   bool
+	Connected bool
+	ToolCount int
+	ToolNames []string
+	ToolDis   map[string]bool
+	LastError string
+}
+
+// SkillEntry 是技能的只读快照（UI 展示用，不含完整内容）。
+type SkillEntry struct {
+	Name        string
+	Description string
+	Enabled     bool
+}
+
+// Skill 对应一个技能的元数据和内容。
+type Skill struct {
+	Name         string
+	Description  string
+	Content      string
+	Instructions string
+}
+
+// ParseSkillMD 解析 SKILL.md，返回技能视图与指令正文。
+func ParseSkillMD(content []byte) (Skill, string, error) {
+	fm, body, err := skill.ParseSKILLMD(content)
+	if err != nil {
+		return Skill{}, "", err
+	}
+	return Skill{
+		Name:         fm.Name,
+		Description:  fm.Description,
+		Content:      string(content),
+		Instructions: body,
+	}, body, nil
+}
+
+// MemoryFile 对应一个记忆文件的元数据和内容。
+type MemoryFile struct {
+	Filename    string
+	Name        string
+	Description string
+	Body        string
+}
+
+// SMTPConfig 是 SMTP 发信配置（设置页编辑用）。
+type SMTPConfig struct {
+	Enabled  bool
+	Host     string
+	Port     int
+	User     string
+	Password string
+	From     string
+}

@@ -5,7 +5,6 @@ package agent
 // 每个 Agent 用自己的 sysCtx 组装，无跨 Agent 共享缓存
 
 import (
-	"desktop-agent/backend/tools"
 	"fmt"
 	"sort"
 	"strings"
@@ -110,7 +109,7 @@ func (a *Agent) updateContext() map[string]any {
 
 	ctx := map[string]any{
 		"enabled_tools": enabledTools,
-		"workspace":     tools.GetCwd(),
+		"workspace":     a.workDir,
 		"memories":      memories,
 		"skills":        a.catalog.ListXML(),
 	}

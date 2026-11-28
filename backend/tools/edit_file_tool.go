@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 
+	"desktop-agent/backend/workspace"
+
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -75,7 +77,7 @@ func (e *EditFileTool) Execute(args string) (string, ToolStatus) {
 		return errMsg, errSt
 	}
 
-	abs, err := safePath(e.workDir, params.Path)
+	abs, err := workspace.SafePath(e.workDir, params.Path)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err), ToolStatusError
 	}

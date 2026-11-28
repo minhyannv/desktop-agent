@@ -1,6 +1,6 @@
 package tools
 
-// 工具参数解析公共入口：六个内置工具的 Execute 开头共用同一套
+// 工具参数解析公共入口：各内置工具的 Execute 开头共用同一套
 // Unmarshal 样板，收敛到此处保证错误文案与状态口径一致。
 
 import (

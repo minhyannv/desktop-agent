@@ -16,7 +16,7 @@ import (
 	"context"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
-	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 	"fmt"
 	"log/slog"
 	"os"
@@ -33,11 +33,8 @@ import (
 // deny 清单（sudo/shutdown/reboot/mkfs/dd/fdisk）与确认清单（rm/chmod 777）见 checkBashCommand。
 func NewPermissionHook(hookSys *HookSystem) PreToolUseHook {
 	return func(tc *ToolCallCtx) string {
-		// 基目录：工具调用上下文指定的 cwd 优先，主代理用主工作区
+		// 基目录：工具调用上下文指定的 cwd（由 Agent 注入的工作区根）
 		base := tc.Cwd
-		if base == "" {
-			base = tools.GetCwd()
-		}
 
 		if tc.Name == "bash" {
 			cmd := textutil.GetString(tc.Input, "command")
@@ -48,7 +45,7 @@ func NewPermissionHook(hookSys *HookSystem) PreToolUseHook {
 
 		if tc.Name == "write_file" || tc.Name == "edit_file" {
 			p := textutil.GetString(tc.Input, "path")
-			if !tools.PathInWorkspace(base, p) {
+			if !workspace.PathInWorkspace(base, p) {
 				// 文件工具的 safePath 会硬性拒绝逃逸路径，用户确认也无法解锁：
 				// 直接说明限制，避免「确认后依然失败」的假确认流程
 				slog.Warn("file tool outside workspace", "tool", tc.Name, "path", p)
@@ -313,7 +310,7 @@ func outOfWorkspace(base, p string) bool {
 	if !filepath.IsAbs(p) {
 		return false
 	}
-	return !tools.PathInWorkspace(base, p)
+	return !workspace.PathInWorkspace(base, p)
 }
 
 // askFunc 是权限确认通道的窄接口：只关心「是否放行」，便于各规则复用。
@@ -472,7 +469,7 @@ func NewLargeOutputHook() PostToolUseHook {
 // NewContextInjectHook 返回 UserPromptSubmit 上下文注入 hook：打印当前工作目录信息。
 func NewContextInjectHook() UserPromptSubmitHook {
 	return func(prompt string) string {
-		slog.Info("hook: user prompt submit", "cwd", tools.GetCwd())
+		slog.Info("hook: user prompt submit", "cwd", workspace.Cwd())
 		return ""
 	}
 }

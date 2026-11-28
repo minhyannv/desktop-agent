@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"fmt"
 	"strings"
 	"time"
@@ -12,9 +13,6 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/components/chat"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/tools"
 )
 
 // suggestions 是空会话时欢迎页展示的建议提问。
@@ -192,7 +190,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 }
 
 // applySessions 应用会话列表快照（只更新列表，不触碰当前会话）。
-func (a *chatApp) applySessions(sessions []session.SessionMeta) {
+func (a *chatApp) applySessions(sessions []backend.SessionMeta) {
 	a.session.sessions = sessions
 }
 
@@ -506,7 +504,7 @@ func (a *chatApp) restoreHistory() {
 			tr.stopNote = "回合已被用户中断"
 		}
 		if ts.Todos != nil { // nil = 落盘数据无计划，不覆盖当前计划
-			a.snapshots.todos = append([]tools.Todo(nil), ts.Todos...)
+			a.snapshots.todos = append([]backend.Todo(nil), ts.Todos...)
 		}
 	}
 	a.currentTurn = nil // 恢复的全部是已结束回合

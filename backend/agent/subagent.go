@@ -8,7 +8,6 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
-	"desktop-agent/backend/tools"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -58,7 +57,7 @@ func (a *Agent) spawnSubagent(description string) string {
 		"You are a coding agent at %s. "+
 			"Complete the task you were given, then return a concise summary. "+
 			"Do not delegate further.",
-		tools.GetCwd(),
+		a.workDir,
 	)
 
 	// fresh context —— 独立 system + 只有任务描述
@@ -140,7 +139,7 @@ func (a *Agent) spawnSubagent(description string) string {
 				continue
 			}
 
-			tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: tools.GetCwd(), Ctx: subCtx}
+			tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir, Ctx: subCtx}
 			a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "task", RunID: runID,
 				Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
 

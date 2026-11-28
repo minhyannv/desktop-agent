@@ -16,12 +16,15 @@ import (
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/logger"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
+	"desktop-agent/backend/plan"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 )
 
 // System 是后端的组装结果。
@@ -37,7 +40,7 @@ type System struct {
 	hooks  *hooks.HookSystem
 	cron   *cron.CronScheduler
 	mcp    *mcp.MCPManager
-	todos  *tools.TodoStore
+	todos  *plan.Store
 	skills *skill.SkillCatalog
 	memory *memory.MemorySystem
 	engine *TurnEngine
@@ -52,7 +55,7 @@ type System struct {
 // Shutdown 是优雅退出的统一清理入口（窗口关闭 / SIGINT / SIGTERM 时调用）。
 // 幂等：信号 goroutine 与主线程两条路径并发/重复调用时清理只跑一次。
 // 顺序：关门（拒绝新回合）→ 取消运行中工作 → 停调度循环 → 等待主回合与
-// cron 在飞任务收尾（各带 10s 兜底）→ 关闭 MCP 子进程 → 关日志。
+// cron 在飞任务收尾（各带 10s 兜底）→ 关闭 MCP 子进程。
 // 前端 poller goroutine 绑定进程生命周期，随进程退出自然终止，无需显式停止。
 func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
@@ -81,7 +84,6 @@ func (s *System) Shutdown() {
 		wg.Wait()
 
 		s.mcp.CloseAll()
-		CloseLogging()
 	})
 }
 
@@ -96,11 +98,10 @@ func (s alwaysAllowStore) Allow(scope string) error    { return s.cfg.AllowAlway
 // rootCtx 是进程生命周期根 ctx（main 经 signal.NotifyContext 提供）：
 // 取消即通知运行中的回合/调度器退出。
 func Setup(rootCtx context.Context) *System {
-	logPath := InitLogging()
-
 	cfg := config.LoadConfig()
-	workDir := tools.GetCwd() // 当前工作区（文件工具根）
-	dataDir := userDataDir()  // 用户级数据根（~/.desktop-agent）
+	workDir := workspace.Cwd() // 当前工作区（文件工具根）
+	dataDir := userDataDir()   // 用户级数据根（~/.desktop-agent）
+	logPath := logger.Init(dataDir)
 	// 数据目录与文件整体收紧到 0700/0600
 	fileutil.TightenTree(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
@@ -110,7 +111,7 @@ func Setup(rootCtx context.Context) *System {
 
 	catalog := setupSkills(dataDir, cfg)
 	memSys := setupMemory(dataDir, cfg)
-	todoStore := tools.NewTodoStore() // todo_write 的外部可读存储（计划面板轮询）
+	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	toolReg := setupTools(workDir, todoStore, catalog)
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := setupMCP(cfg)
@@ -223,13 +224,9 @@ func setupMemory(dataDir string, cfg *config.Config) *memory.MemorySystem {
 }
 
 // setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact）。
-func setupTools(workDir string, todoStore *tools.TodoStore, catalog *skill.SkillCatalog) *tools.ToolRegistry {
+func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatalog) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
-	toolReg.Register(tools.NewBashTool())
-	toolReg.Register(tools.NewReadFileTool(workDir))
-	toolReg.Register(tools.NewWriteFileTool(workDir))
-	toolReg.Register(tools.NewEditFileTool(workDir))
-	toolReg.Register(tools.NewGlobTool(workDir))
+	tools.RegisterWorkspaceTools(toolReg, workDir)
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore))
 	toolReg.Register(tools.NewLoadSkillTool(catalog))
 	toolReg.Register(tools.NewListSkillsTool(catalog))

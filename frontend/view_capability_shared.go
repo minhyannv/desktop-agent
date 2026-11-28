@@ -3,13 +3,12 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
-
-	"desktop-agent/backend/mcp"
 )
 
 // ptrBoolMap 把 *bool 映射解引用为值映射。
@@ -25,7 +24,7 @@ func ptrBoolMap(m map[string]*bool) map[string]bool {
 
 // buildMCPToggles 从 MCP 服务器快照构建服务器级与逐工具开关图。
 // applyStateSnapshots（快照变化重建）是唯一调用方：两份图的构建规则只此一处。
-func buildMCPToggles(servers []mcp.MCPServerStatus) (on, toolOn map[string]*bool) {
+func buildMCPToggles(servers []backend.MCPServerStatus) (on, toolOn map[string]*bool) {
 	on = make(map[string]*bool, len(servers))
 	toolOn = make(map[string]*bool)
 	for _, s := range servers {
@@ -116,14 +115,5 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 				}
 			})
 		})
-	})
-}
-
-// capField 渲染一行「标签 + 单行输入框」（技能/记忆编辑对话框共用）。
-func (a *chatApp) capField(c *ui.Context, label string, value *string, placeholder string) {
-	t := c.Theme()
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		components.Text(c, label).FontSize(13).TextColor(t.TextMuted).Width(110)
-		components.TextBox(c, value, components.TextBoxOptions{}).Placeholder(placeholder).Grow(1)
 	})
 }

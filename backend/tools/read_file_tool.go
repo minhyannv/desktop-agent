@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 
+	"desktop-agent/backend/workspace"
+
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -75,7 +77,7 @@ func (r *ReadFileTool) Execute(args string) (string, ToolStatus) {
 		return errMsg, errSt
 	}
 
-	abs, err := safePath(r.workDir, params.Path)
+	abs, err := workspace.SafePath(r.workDir, params.Path)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err), ToolStatusError
 	}

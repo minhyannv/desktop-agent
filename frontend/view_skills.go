@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -9,8 +10,6 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-
-	"desktop-agent/backend/skill"
 )
 
 // skillsView 渲染技能面板：skills/ 目录下全部技能的名称、描述与启用开关，
@@ -19,7 +18,7 @@ func (a *chatApp) skillsView(c *ui.Context) {
 	t := c.Theme()
 
 	// 搜索过滤：列表长时快速定位（名称 + 描述，大小写不敏感）
-	skills := filterByKey(a.snapshots.skills, a.lists.skillSearch, func(s skill.SkillEntry) string {
+	skills := filterByKey(a.snapshots.skills, a.lists.skillSearch, func(s backend.SkillEntry) string {
 		return s.Name + " " + s.Description
 	})
 	// Key 必须绑定 List 实际渲染的切片（即过滤结果）：

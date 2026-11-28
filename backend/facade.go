@@ -3,14 +3,7 @@ package backend
 import (
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
-	"desktop-agent/backend/cron"
-	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mailer"
-	"desktop-agent/backend/mcp"
-	"desktop-agent/backend/memory"
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/skill"
-	"desktop-agent/backend/tools"
 	"log/slog"
 	"runtime"
 )
@@ -24,19 +17,19 @@ func (s *System) Submit(input string) bool { return s.engine.Submit(input) }
 // SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 完成决策；
 // 未注册时权限 hook 安全拒绝所有需确认的操作。
-func (s *System) SetPermissionAsker(fn hooks.PermissionAsker) { s.hooks.SetAsker(fn) }
+func (s *System) SetPermissionAsker(fn PermissionAsker) { s.hooks.SetAsker(fromPermissionAsker(fn)) }
 
 // LastAssistantText 返回对话历史中最近一条助手文本回复（无则空串）。
 func (s *System) LastAssistantText() string { return s.agent.LastAssistantText() }
 
 // ContextUsage 返回当前上下文占用快照（token 估算 + 压缩状态）。
-func (s *System) ContextUsage() agent.ContextUsage { return s.agent.ContextUsage() }
+func (s *System) ContextUsage() ContextUsage { return toContextUsage(s.agent.ContextUsage()) }
 
 // HistoryTurns 返回跨重启持久化的回合摘要（时间正序，最新在后）。
-func (s *System) HistoryTurns() []session.TurnSummary { return s.agent.HistoryTurns() }
+func (s *System) HistoryTurns() []TurnSummary { return toTurnSummaries(s.agent.HistoryTurns()) }
 
 // ListSessions 返回全部会话元数据（按更新时间倒序，最新在前）。
-func (s *System) ListSessions() []session.SessionMeta { return s.agent.ListSessions() }
+func (s *System) ListSessions() []SessionMeta { return toSessionMetas(s.agent.ListSessions()) }
 
 // SessionID 返回后端当前会话 ID（删除当前会话后自动切换等场景的权威来源）。
 func (s *System) SessionID() string { return s.agent.SessionID() }
@@ -51,28 +44,28 @@ func (s *System) SwitchSession(id string) bool { return s.agent.SwitchSession(id
 func (s *System) DeleteSession(id string) bool { return s.agent.DeleteSession(id) }
 
 // ListTodos 返回 agent 当前计划快照（todo_write 写入的待办列表）。
-func (s *System) ListTodos() []tools.Todo { return s.todos.Snapshot() }
+func (s *System) ListTodos() []Todo { return toTodos(s.todos.Snapshot()) }
 
 // ListCronJobs 返回全部 cron 任务（按 ID 排序）。
-func (s *System) ListCronJobs() []cron.CronJob { return s.cron.Jobs() }
+func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
 
 // CreateCronJob 手动创建一个定时任务（cron 表达式非法时返回错误）。
 // opts 覆盖周期性 / 超时 / 重叠策略 / 完成通知，面板与 LLM 工具共用同一套语义。
-func (s *System) CreateCronJob(expr, prompt string, opts cron.JobOptions) (cron.CronJob, error) {
-	job, err := s.cron.ScheduleWithOptions(expr, prompt, opts)
+func (s *System) CreateCronJob(expr, prompt string, opts JobOptions) (CronJob, error) {
+	job, err := s.cron.ScheduleWithOptions(expr, prompt, fromJobOptions(opts))
 	if err != nil {
 		slog.Warn("cron create failed", "expr", expr, "error", err)
-		return cron.CronJob{}, err
+		return CronJob{}, err
 	}
 	slog.Info("cron created", "id", job.ID, "expr", expr)
-	return job, nil
+	return toCronJob(job), nil
 }
 
 // UpdateCronJob 修改已有定时任务的表达式、内容与可选行为
 // （保任务 ID 与运行状态；落盘持久化）。
 // 表达式非法或任务不存在返回错误。
-func (s *System) UpdateCronJob(id, expr, prompt string, opts cron.JobOptions) error {
-	if _, err := s.cron.Reschedule(id, expr, prompt, opts); err != nil {
+func (s *System) UpdateCronJob(id, expr, prompt string, opts JobOptions) error {
+	if _, err := s.cron.Reschedule(id, expr, prompt, fromJobOptions(opts)); err != nil {
 		slog.Warn("cron update failed", "id", id, "expr", expr, "error", err)
 		return err
 	}
@@ -90,7 +83,7 @@ func (s *System) DeleteCronJob(id string) bool {
 }
 
 // CronRuns 返回指定定时任务的运行历史（新的在前；独立会话执行的记录落盘于此）。
-func (s *System) CronRuns(jobID string) []cron.CronRunRecord { return s.cronR.Runs(jobID) }
+func (s *System) CronRuns(jobID string) []CronRunRecord { return toCronRunRecords(s.cronR.Runs(jobID)) }
 
 // RunCronNow 手动触发一次定时任务（与到点触发同一执行路径）；任务不存在返回 false。
 func (s *System) RunCronNow(jobID string) bool {
@@ -117,26 +110,32 @@ func (s *System) CancelCronRun(jobID string) bool {
 }
 
 // ListTools 返回已注册工具的只读快照（名称 + 描述 + 启用状态，按名称排序）。
-func (s *System) ListTools() []tools.ToolInfo {
+func (s *System) ListTools() []ToolInfo {
 	infos := s.tools.Snapshot()
 	for i := range infos {
 		infos[i].Enabled = s.cfg.IsToolEnabled(infos[i].Name)
 	}
-	return infos
+	return toToolInfos(infos)
 }
 
 // ListMCPServers 返回全部已配置 MCP 服务器的状态快照（按名称排序）。
-func (s *System) ListMCPServers() []mcp.MCPServerStatus { return s.mcp.ServerStatuses() }
+func (s *System) ListMCPServers() []MCPServerStatus {
+	return toMCPServerStatuses(s.mcp.ServerStatuses())
+}
 
 // ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
-func (s *System) ListSkills() []skill.SkillEntry { return s.skills.Entries() }
+func (s *System) ListSkills() []SkillEntry { return toSkillEntries(s.skills.Entries()) }
 
 // ListMemories 返回全部记忆文件的元数据快照（按文件名排序）。
-func (s *System) ListMemories() []memory.MemoryFile { return s.memory.ListFiles() }
+func (s *System) ListMemories() []MemoryFile { return toMemoryFiles(s.memory.ListFiles()) }
 
 // GetMemory 返回单个记忆文件的完整内容（编辑用）。
-func (s *System) GetMemory(filename string) (memory.MemoryFile, bool) {
-	return s.memory.GetMemory(filename)
+func (s *System) GetMemory(filename string) (MemoryFile, bool) {
+	f, ok := s.memory.GetMemory(filename)
+	if !ok {
+		return MemoryFile{}, false
+	}
+	return toMemoryFile(f), true
 }
 
 // WriteMemory 新建或覆盖一个记忆文件（UI 编辑入口）。
@@ -165,7 +164,13 @@ func (s *System) DeleteMemory(filename string) error {
 }
 
 // SetOnEvent 注册 agent 回合事件回调（见 agent.Agent.SetOnEvent）。
-func (s *System) SetOnEvent(fn func(agent.AgentEvent)) { s.agent.SetOnEvent(fn) }
+func (s *System) SetOnEvent(fn func(AgentEvent)) {
+	if fn == nil {
+		s.agent.SetOnEvent(nil)
+		return
+	}
+	s.agent.SetOnEvent(func(e agent.AgentEvent) { fn(toAgentEvent(e)) })
+}
 
 // Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
 func (s *System) Cancel() { s.engine.Cancel() }
@@ -185,9 +190,9 @@ type ConfigInfo struct {
 	Version              string       // 应用版本（构建时注入，缺省 dev）
 	GoVersion            string       // Go 运行时版本
 	WorkDir              string
-	ConfigPath           string            // 配置文件路径
-	SMTP                 config.SMTPConfig // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
-	SensitiveWordEnabled bool              // 敏感词检测开关（用户输入命中即拦截）
+	ConfigPath           string     // 配置文件路径
+	SMTP                 SMTPConfig // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	SensitiveWordEnabled bool       // 敏感词检测开关（用户输入命中即拦截）
 }
 
 // Config 返回 UI 展示用的配置快照。
@@ -204,7 +209,7 @@ func (s *System) Config() ConfigInfo {
 		GoVersion:            runtime.Version(),
 		WorkDir:              s.workDir,
 		ConfigPath:           s.cfg.Path(),
-		SMTP:                 s.cfg.SMTPInfo(),
+		SMTP:                 toSMTP(s.cfg.SMTPInfo()),
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
 	}
 }
@@ -244,16 +249,17 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 }
 
 // SetSMTP 更新 SMTP 邮件通知配置并落盘。Runner 每次发信实时读配置，无需额外热切换。
-func (s *System) SetSMTP(cfg config.SMTPConfig) error {
+func (s *System) SetSMTP(cfg SMTPConfig) error {
 	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
-	return s.cfg.SetSMTP(cfg)
+	return s.cfg.SetSMTP(fromSMTP(cfg))
 }
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页「发送测试邮件」验证连通性。
-func (s *System) TestSMTP(cfg config.SMTPConfig, to string) error {
+func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 	// 测试发信强制启用，避免草稿里 Enabled 未勾就测不了；其余必填项仍由 Send 校验。
-	cfg.Enabled = true
-	return mailer.New(cfg).Send(to, "desktop-agent 邮件通知测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置正确。")
+	c := fromSMTP(cfg)
+	c.Enabled = true
+	return mailer.New(c).Send(to, "desktop-agent 邮件通知测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置正确。")
 }
 
 // SetToolEnabled 设置内置工具开关（下一回合的工具池与系统提示生效）。
@@ -290,7 +296,13 @@ func (s *System) SetSensitiveWordEnabled(enabled bool) error {
 }
 
 // GetSkill 返回单个技能的完整内容（编辑用）。
-func (s *System) GetSkill(name string) (skill.Skill, bool) { return s.skills.Get(name) }
+func (s *System) GetSkill(name string) (Skill, bool) {
+	sk, ok := s.skills.Get(name)
+	if !ok {
+		return Skill{}, false
+	}
+	return toSkill(sk), true
+}
 
 // WriteSkill 写入完整 SKILL.md 内容（UI 编辑入口）。
 // srcName 非空表示编辑该既有技能（支持改名）；校验错误原样返回给 UI。

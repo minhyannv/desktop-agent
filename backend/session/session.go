@@ -19,7 +19,7 @@ package session
 
 import (
 	"desktop-agent/backend/fileutil"
-	"desktop-agent/backend/tools"
+	"desktop-agent/backend/plan"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -48,13 +48,13 @@ type TurnStep struct {
 // 计划快照，用于会话切换与重启后恢复待办条（不用 omitempty，空切片必须
 // 落盘才能区分「清空了计划」与「旧数据没有该字段」）。
 type TurnSummary struct {
-	Prompt  string       `json:"prompt"`            // 本回合用户输入（或注入来源标记）
-	Final   string       `json:"final"`             // 最后一条助手文本
-	Result  string       `json:"result,omitempty"`  // 回合结束状态：done / error / cancelled / max_tokens
-	Error   string       `json:"error,omitempty"`   // 错误信息（成功为空）
-	Steps   []TurnStep   `json:"steps,omitempty"`   // 工具调用步骤（按发生顺序）
-	Notices []string     `json:"notices,omitempty"` // 回合内产生的系统提示行（如压缩说明）
-	Todos   []tools.Todo `json:"todos"`             // 回合结束时的计划快照（nil = 旧数据未记录）
+	Prompt  string      `json:"prompt"`            // 本回合用户输入（或注入来源标记）
+	Final   string      `json:"final"`             // 最后一条助手文本
+	Result  string      `json:"result,omitempty"`  // 回合结束状态：done / error / cancelled / max_tokens
+	Error   string      `json:"error,omitempty"`   // 错误信息（成功为空）
+	Steps   []TurnStep  `json:"steps,omitempty"`   // 工具调用步骤（按发生顺序）
+	Notices []string    `json:"notices,omitempty"` // 回合内产生的系统提示行（如压缩说明）
+	Todos   []plan.Todo `json:"todos"`             // 回合结束时的计划快照（空数组表示计划已清空）
 }
 
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。

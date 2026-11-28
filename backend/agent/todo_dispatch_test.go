@@ -4,15 +4,16 @@ import (
 	"strings"
 	"testing"
 
+	"desktop-agent/backend/plan"
 	"desktop-agent/backend/tools"
 )
 
 func TestBindAgentToolsUsesOwnTodoStore(t *testing.T) {
-	shared := tools.NewTodoStore()
+	shared := plan.NewStore()
 	base := tools.NewToolRegistry()
 	base.Register(tools.NewTodoWriteToolWithStore(shared))
 
-	own := tools.NewTodoStore()
+	own := plan.NewStore()
 	reset := false
 	got := bindAgentTools(base, own, func() { reset = true })
 

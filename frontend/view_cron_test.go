@@ -1,10 +1,9 @@
 package frontend
 
 import (
+	"desktop-agent/backend"
 	"testing"
 	"time"
-
-	"desktop-agent/backend/cron"
 )
 
 // TestCronScheduleText 覆盖 cronScheduleText 的常见模式转写与安全回退。
@@ -70,13 +69,13 @@ func TestCronNumList(t *testing.T) {
 func TestCronJobStatusDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
-		job     cron.CronJob
+		job     backend.CronJob
 		running bool
 		want    cronJobStatusKind
 	}{
-		{"未停用正常调度", cron.CronJob{}, false, cronStatusActive},
-		{"手动停用", cron.CronJob{Paused: true}, false, cronStatusPaused},
-		{"运行中优先于一切", cron.CronJob{Paused: true}, true, cronStatusRunning},
+		{"未停用正常调度", backend.CronJob{}, false, cronStatusActive},
+		{"手动停用", backend.CronJob{Paused: true}, false, cronStatusPaused},
+		{"运行中优先于一切", backend.CronJob{Paused: true}, true, cronStatusRunning},
 	}
 	for _, tc := range cases {
 		if got := cronJobStatus(tc.job, tc.running); got != tc.want {
@@ -90,14 +89,14 @@ func TestCronJobStatusDerivation(t *testing.T) {
 func TestCronJobActionsDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
-		job     cron.CronJob
+		job     backend.CronJob
 		running bool
 		want    cronJobActionsSet
 	}{
-		{"空闲未停用", cron.CronJob{}, false, cronJobActionsSet{runNow: true, pause: true}},
-		{"运行中未停用", cron.CronJob{}, true, cronJobActionsSet{cancelRun: true, pause: true}},
-		{"运行中已停用", cron.CronJob{Paused: true}, true, cronJobActionsSet{cancelRun: true, enable: true}},
-		{"已停用", cron.CronJob{Paused: true}, false, cronJobActionsSet{enable: true}},
+		{"空闲未停用", backend.CronJob{}, false, cronJobActionsSet{runNow: true, pause: true}},
+		{"运行中未停用", backend.CronJob{}, true, cronJobActionsSet{cancelRun: true, pause: true}},
+		{"运行中已停用", backend.CronJob{Paused: true}, true, cronJobActionsSet{cancelRun: true, enable: true}},
+		{"已停用", backend.CronJob{Paused: true}, false, cronJobActionsSet{enable: true}},
 	}
 	for _, tc := range cases {
 		if got := cronJobActions(tc.job, tc.running); got != tc.want {
@@ -143,7 +142,7 @@ func TestCronOptionsDraftTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("toJobOptions 意外出错: %v", err)
 	}
-	want := cron.JobOptions{Recurring: true, TimeoutSec: 30, Notify: true, NotifyEmail: "ops@example.com"}
+	want := backend.JobOptions{Recurring: true, TimeoutSec: 30, Notify: true, NotifyEmail: "ops@example.com"}
 	if opts != want {
 		t.Errorf("toJobOptions = %+v, want %+v", opts, want)
 	}
@@ -153,7 +152,7 @@ func TestCronOptionsDraftTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("toJobOptions 意外出错: %v", err)
 	}
-	if opts2 != (cron.JobOptions{}) {
+	if opts2 != (backend.JobOptions{}) {
 		t.Errorf("默认草稿转换 = %+v，应全为零值", opts2)
 	}
 }
@@ -220,7 +219,7 @@ func TestParseOnceExpr(t *testing.T) {
 
 // TestCronJobsOrdered 运行中任务置顶，其余保持原序（稳定排序）。
 func TestCronJobsOrdered(t *testing.T) {
-	jobs := []cron.CronJob{
+	jobs := []backend.CronJob{
 		{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"},
 	}
 	running := map[string]bool{"c": true}
@@ -239,7 +238,7 @@ func TestCronJobsOrdered(t *testing.T) {
 		}
 	}
 	// 短列表原样返回
-	single := []cron.CronJob{{ID: "x"}}
+	single := []backend.CronJob{{ID: "x"}}
 	if got := cronJobsOrdered(single, nil); len(got) != 1 || got[0].ID != "x" {
 		t.Errorf("单任务应原样返回: %v", got)
 	}
@@ -248,14 +247,14 @@ func TestCronJobsOrdered(t *testing.T) {
 // TestUpdateJobLocal 乐观更新命中目标行，任务不存在时静默跳过。
 func TestUpdateJobLocal(t *testing.T) {
 	app, _ := newTestApp("cron")
-	app.cron.jobs = []cron.CronJob{
+	app.cron.jobs = []backend.CronJob{
 		{ID: "a", Paused: false}, {ID: "b", Paused: false},
 	}
-	app.updateJobLocal("b", func(j *cron.CronJob) { j.Paused = true })
+	app.updateJobLocal("b", func(j *backend.CronJob) { j.Paused = true })
 	if !app.cron.jobs[1].Paused || app.cron.jobs[0].Paused {
 		t.Errorf("乐观更新应只命中目标行: %+v", app.cron.jobs)
 	}
-	app.updateJobLocal("missing", func(j *cron.CronJob) { j.Paused = true })
+	app.updateJobLocal("missing", func(j *backend.CronJob) { j.Paused = true })
 	if app.cron.jobs[0].Paused {
 		t.Error("不存在的任务不应影响列表")
 	}
@@ -265,7 +264,7 @@ func TestUpdateJobLocal(t *testing.T) {
 // 成功后收起表单并乐观更新本地快照行。
 func TestSaveCronEdit(t *testing.T) {
 	app, fake := newTestApp("cron")
-	app.cron.jobs = []cron.CronJob{{ID: "j1", Cron: "0 9 * * *", Prompt: "旧内容", Recurring: false}}
+	app.cron.jobs = []backend.CronJob{{ID: "j1", Cron: "0 9 * * *", Prompt: "旧内容", Recurring: false}}
 	notify := false
 	app.cron.editDraft["j1"] = &cronEditDraft{
 		expr:   "2026-11-25 22:00",
@@ -292,7 +291,7 @@ func TestSaveCronEdit(t *testing.T) {
 	// 空内容就地报错，不落盘
 	app.cron.editDraft["j2"] = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: defaultCronOptionsDraft()}
 	app.cron.editing["j2"] = true
-	app.cron.jobs = append(app.cron.jobs, cron.CronJob{ID: "j2"})
+	app.cron.jobs = append(app.cron.jobs, backend.CronJob{ID: "j2"})
 	app.saveCronEdit(app.cron.jobs[1])
 	if app.cron.editErr["j2"] == "" {
 		t.Error("空内容应就地报错")
