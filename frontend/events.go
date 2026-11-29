@@ -184,6 +184,8 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 					id: ev.RunID + "-start", action: "子代理",
 					detail: ev.Text, status: chat.Running,
 				})
+				// 子代理开始时自动展开 task 行，进度即时可见；用户仍可手动收起。
+				tc.state.Expanded = true
 				return
 			}
 		}

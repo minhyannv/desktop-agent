@@ -116,15 +116,14 @@ type convEntry struct {
 	system string      // 非 turn 时的系统提示文案
 }
 
-// subStep 是子代理在 task 卡下的一条进度行（轮次/工具调用）。
-// 步骤随事件即时追加，运行中不展开也能从头部看到进度。
+// subStep 是子代理在 task 工具行内的一条进度（轮次/工具调用）。
+// 事件即时追加，展开 task 行即可看到完整层级。
 type subStep struct {
 	id     string
 	action string // 轮次/工具名
 	detail string // 头部单行预览
-	output string // 展开内容
+	output string // 结果摘要/汇总输出
 	status chat.Status
-	state  chat.ActivityState
 }
 
 // toolCall 记录回合内的一次工具调用（活动卡）。
@@ -146,7 +145,6 @@ type turnRecord struct {
 	status   chat.Status
 	tools    []toolCall
 	group    chat.GroupState // 工具步骤组的展开状态
-	subGroup chat.GroupState // 子代理进度步骤组的展开状态（独立于工具组，完成后仍可点开）
 	errText  string
 	final    string         // 已定稿回复（markdown；多轮工具调用可累积多段）
 	stream   string         // 当前 LLM 输出的未定稿增量（重试/换轮即丢弃）

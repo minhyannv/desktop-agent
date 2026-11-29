@@ -267,7 +267,6 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	}
 	if len(tr.tools) > 0 {
 		acts := make([]chat.Activity, 0, len(tr.tools))
-		subActs := make([]chat.Activity, 0)
 		for i := range tr.tools {
 			tc := &tr.tools[i]
 			act := chat.Activity{
@@ -278,32 +277,24 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 				State:  &tc.state,
 				Mono:   true,
 			}
-			if tc.output != "" {
+			switch {
+			case len(tc.subs) > 0:
+				// 子代理进度嵌在 task 工具行内部：展开即见轮次与工具，
+				// 不再单独成组排到工具列表之后。汇总输出附在步骤末尾。
+				subs := tc.subs
+				output := tc.output
+				act.Mono = false
+				act.MaxHeight = 320
+				act.Content = func(c *ui.Context) {
+					subagentDetail(c, subs, output)
+				}
+			case tc.output != "":
 				output := tc.output
 				act.Content = func(c *ui.Context) {
 					ui.Text(c, output).FontSize(12).Selectable()
 				}
 			}
 			acts = append(acts, act)
-			// task 卡的子代理进度：缩进为独立活动行，运行中即时可见。
-			for j := range tc.subs {
-				ss := &tc.subs[j]
-				sub := chat.Activity{
-					ID:     ss.id,
-					Action: "  ↳ " + ss.action,
-					Detail: ss.detail,
-					Status: ss.status,
-					State:  &ss.state,
-					Mono:   true,
-				}
-				if ss.output != "" {
-					output := ss.output
-					sub.Content = func(c *ui.Context) {
-						ui.Text(c, output).FontSize(12).Selectable()
-					}
-				}
-				subActs = append(subActs, sub)
-			}
 		}
 		opts.Steps = []chat.Step{{
 			ID:         tr.id + "-tools",
@@ -311,16 +302,6 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 			Activities: acts,
 			Group:      &tr.group,
 		}}
-		if len(subActs) > 0 {
-			opts.Steps = append(opts.Steps, chat.Step{
-				ID:         tr.id + "-sub steps",
-				Title:      "子代理进度",
-				Activities: subActs,
-				// 必须传非 nil Group：nil 时 chat 包完成后默认折叠，
-				// 且 set() 对 nil 接收者是空操作，导致这一行永远点不开。
-				Group: &tr.subGroup,
-			})
-		}
 	}
 	body := tr.final
 	if tr.stream != "" {
@@ -356,6 +337,61 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		}
 	}
 	chat.Turn(c, &tr.state, opts)
+}
+
+// subagentDetail 渲染 task 工具行展开后的子代理步骤：左侧竖线表示从属层级，
+// 逐行显示轮次/工具与结果摘要，最后附子代理的汇总输出。
+func subagentDetail(c *ui.Context, subs []subStep, output string) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().MinWidth(0).Gap(8).Children(func() {
+		ui.Column(c).FillWidth().MinWidth(0).Gap(6).
+			Padding(0, 0, 2, 10).BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
+			Children(func() {
+				for i := range subs {
+					subStepRow(c, &subs[i])
+				}
+			})
+		if output != "" {
+			ui.Text(c, output).FontSize(12).Selectable()
+		}
+	})
+}
+
+// subStepRow 渲染一条子代理进度：状态点 + 动作 + 详情，结果只取首行摘要。
+func subStepRow(c *ui.Context, ss *subStep) {
+	t := c.Theme()
+	color := t.TextMuted
+	switch ss.status {
+	case chat.Running:
+		color = t.Accent
+	case chat.Completed:
+		color = t.Success
+	case chat.Failed:
+		color = t.Danger
+	}
+	ui.Column(c).FillWidth().MinWidth(0).Gap(2).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(color)
+			components.Text(c, ss.action).Shrink(0).FontSize(12).FontWeight(500).TextColor(t.Text)
+			if ss.detail != "" {
+				components.Text(c, ss.detail).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
+					FontSize(12).TextColor(t.TextMuted)
+			}
+		})
+		if line := firstLine(ss.output); line != "" {
+			components.Text(c, line).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+		}
+	})
+}
+
+// firstLine 返回文本首个非空行，用于进度行的一行结果摘要。
+func firstLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // retryButton 渲染失败/取消回合的「重试」按钮：重新提交原提示词。

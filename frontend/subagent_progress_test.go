@@ -37,6 +37,9 @@ func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 	if subs[2].status != chat.Completed || subs[2].output != "文件内容" {
 		t.Errorf("工具行未收敛: %+v", subs[2])
 	}
+	if !tr.tools[0].state.Expanded {
+		t.Error("子代理开始后 task 行应自动展开")
+	}
 }
 
 // 同回合两次 task：各自的 sub_* 事件不能串到另一张卡。
@@ -110,9 +113,8 @@ func TestSubagentProgressRenders(t *testing.T) {
 	tt.Frame() // 冒烟：含子步骤的回合渲染不 panic
 }
 
-// 回归：完成后「子代理进度」必须能点开。
-// chat.Step 的 Group 为 nil 时，完成态默认折叠且 set() 对 nil 接收者是空操作，
-// 导致这一行永远点不开——必须由 turnRecord.subGroup 提供非 nil Group。
+// 回归：完成后「task 工具行」必须能点开看到子代理步骤。
+// 子代理不再是独立步骤组，而是 task 活动行内的展开内容。
 func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
@@ -127,6 +129,8 @@ func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 			{id: "sub-1-tool-0", action: "工具", detail: "read_file a.go", status: chat.Completed, output: "ok"},
 		},
 	}}
+	// 完成态工具组默认折叠：先固定为展开，聚焦验证 task 行的展开行为。
+	tr.group.SetExpanded(true)
 
 	tt := ui.NewTester(app.view, 800, 600)
 	tt.Frame()
@@ -134,18 +138,17 @@ func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	if err := tt.Click("执行了 1 个工具"); err != nil {
 		t.Fatalf("展开步骤区失败: %v", err)
 	}
-	if !tt.HasText("子代理进度") {
-		t.Fatal("展开步骤区后看不到子代理进度标题")
-	}
 	if tt.HasText("read_file a.go") {
-		t.Fatal("子步骤应在子代理进度折叠时隐藏")
+		t.Fatal("子步骤应在 task 行折叠时隐藏")
 	}
-	// 关键回归点：nil Group 时这一步点击无效，子步骤永远出不来
-	if err := tt.Click("子代理进度"); err != nil {
-		t.Fatalf("点击子代理进度失败: %v", err)
+	if err := tt.Click("task 做事"); err != nil {
+		t.Fatalf("点击 task 工具行失败: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("read_file a.go") {
-		t.Fatal("点击子代理进度后子步骤未展开（Group 为 nil 或指向错误状态）")
+		t.Fatal("点击 task 工具行后子步骤未展开")
+	}
+	if tt.HasText("子代理进度") {
+		t.Fatal("子代理不应再渲染为独立步骤组")
 	}
 }
