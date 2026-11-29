@@ -15,8 +15,6 @@ import (
 // skillsView 渲染技能面板：skills/ 目录下全部技能的名称、描述与启用开关，
 // 并支持新建 / 编辑 / 删除（经 skillDialog）；顶部搜索框按名称/描述过滤。
 func (a *chatApp) skillsView(c *ui.Context) {
-	t := c.Theme()
-
 	// 搜索过滤：列表长时快速定位（名称 + 描述，大小写不敏感）
 	skills := filterByKey(a.snapshots.skills, a.lists.skillSearch, func(s backend.SkillEntry) string {
 		return s.Name + " " + s.Description
@@ -26,12 +24,8 @@ func (a *chatApp) skillsView(c *ui.Context) {
 	// 行身份与滚动状态张冠李戴。
 	a.lists.skillList.Key = func(i int) any { return skills[i].Name }
 
-	ui.Column(c).Fill().Padding(24, 16).Gap(14).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
-			components.Text(c, "技能").FontSize(20).Bold()
-			components.Text(c, fmt.Sprintf("%d 个技能", len(a.snapshots.skills))).
-				FontSize(12).TextColor(t.TextMuted)
-			ui.Box(c).Grow(1)
+	pageLayout(c, func() {
+		pageHeader(c, "技能", fmt.Sprintf("%d 个技能", len(a.snapshots.skills)), func() {
 			if btn := components.Button(c, "导入压缩包", components.ButtonOutline).Disabled(a.importing); btn.Clicked() {
 				a.importSkill()
 			}

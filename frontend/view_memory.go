@@ -15,8 +15,6 @@ import (
 // memoryView 渲染记忆面板：.memory/ 目录下全部跨会话记忆的元数据，
 // 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按名称/描述过滤。
 func (a *chatApp) memoryView(c *ui.Context) {
-	t := c.Theme()
-
 	// 搜索过滤：记忆条目多时快速定位
 	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryFile) string {
 		return m.Name + " " + m.Description
@@ -25,12 +23,8 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	// 旧实现绑定全量 a.memories，输入搜索词后行数与 Key 序列错位。
 	a.lists.memList.Key = func(i int) any { return memories[i].Filename }
 
-	ui.Column(c).Fill().Padding(24, 16).Gap(14).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
-			components.Text(c, "记忆").FontSize(20).Bold()
-			components.Text(c, fmt.Sprintf("%d 条记忆", len(a.snapshots.memories))).
-				FontSize(12).TextColor(t.TextMuted)
-			ui.Box(c).Grow(1)
+	pageLayout(c, func() {
+		pageHeader(c, "记忆", fmt.Sprintf("%d 条记忆", len(a.snapshots.memories)), func() {
 			if btn := components.Button(c, "新建记忆", components.ButtonPrimary); btn.Clicked() {
 				a.openMemEdit(true, "")
 			}

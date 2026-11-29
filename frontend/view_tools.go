@@ -47,12 +47,8 @@ func (a *chatApp) toolsView(c *ui.Context) {
 	t := c.Theme()
 	a.lists.toolList.Key = func(i int) any { return a.snapshots.tools[i].Name }
 
-	ui.Column(c).Fill().Padding(24, 16).Gap(14).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
-			components.Text(c, "工具").FontSize(20).Bold()
-			components.Text(c, fmt.Sprintf("%d 个内置 · %d 个 MCP 服务器", len(a.snapshots.tools), len(a.snapshots.mcps))).
-				FontSize(12).TextColor(t.TextMuted)
-		})
+	pageLayout(c, func() {
+		pageHeader(c, "工具", fmt.Sprintf("%d 个内置 · %d 个 MCP 服务器", len(a.snapshots.tools), len(a.snapshots.mcps)), nil)
 
 		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组
 		if a.runningNow() {
@@ -76,12 +72,12 @@ func (a *chatApp) toolsView(c *ui.Context) {
 func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	t := c.Theme()
 	if len(a.snapshots.mcps) == 0 {
-		components.Text(c, "MCP 服务器").FontSize(13).Bold().TextColor(t.TextMuted)
+		components.Text(c, "MCP 服务器").FontSize(14).Bold()
 		components.Text(c, "暂无 MCP 服务器").
 			FontSize(12).TextColor(t.TextMuted)
 		return
 	}
-	components.Text(c, "MCP 服务器").FontSize(13).Bold().TextColor(t.TextMuted)
+	components.Text(c, "MCP 服务器").FontSize(14).Bold()
 	// 服务器数量与逐工具开关会增长，必须走 List 获得滚动与虚拟化；
 	// Grow(1) 占满剩余高度（取代按 96px/条估算的固定高度：
 	// 估算少了装不下逐工具开关，多了白占空间，且撑破 Column 时无法滚动）。
@@ -110,7 +106,7 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 // 连接/断开、删除与服务器级开关，连接提示行与逐工具开关。
 func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
-	ui.Box(c).Padding(10, 12).Radius(10).Background(t.Surface).Children(func() {
+	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Plug()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, s.Name).Bold()
@@ -274,8 +270,8 @@ func parseMCPHeaders(s string) (map[string]string, error) {
 func (a *chatApp) mcpAddForm(c *ui.Context) {
 	t := c.Theme()
 	remote := a.toolPanel.draftTransport != "stdio"
-	ui.Box(c).Padding(10, 12).Radius(10).Background(t.Surface).Gap(8).Children(func() {
-		components.Text(c, "新增 MCP 服务器").FontSize(13).Bold()
+	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(8).Children(func() {
+		components.Text(c, "新增 MCP 服务器").FontSize(14).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "传输机制").FontSize(12).TextColor(t.TextMuted)
 			sel := components.NativeSelect(c, &a.toolPanel.draftTransport,
@@ -344,7 +340,7 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		emptyState(c, lucide.Wrench(), "没有可用的内置工具。", "", nil)
 		return
 	}
-	components.Text(c, "内置工具").FontSize(13).Bold().TextColor(c.Theme().TextMuted)
+	components.Text(c, "内置工具").FontSize(14).Bold()
 	components.List(c, &a.lists.toolList, len(a.snapshots.tools), func(i int) {
 		tool := a.snapshots.tools[i]
 		capabilityCard(c, tool.Name, tool.Description, !tool.Enabled, func(c *ui.Context) {

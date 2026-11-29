@@ -56,22 +56,24 @@ func (a *chatApp) todoSection(c *ui.Context) {
 		}
 	}
 
-	// 标题行：折叠开关 + 待办计数 + 进行中预览
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		label := fmt.Sprintf("待办 · %d 项", len(a.snapshots.todos))
-		if a.todoExpanded {
-			label = "收起待办"
-		}
-		if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
-			a.todoExpanded = !a.todoExpanded
-		}
-		if current != "" {
-			components.Text(c, "进行中："+current).
-				FontSize(12).TextColor(t.TextMuted).Grow(1)
-		} else {
-			components.Text(c, fmt.Sprintf("进行中 %d 项", inProgress)).
-				FontSize(12).TextColor(t.TextMuted).Grow(1)
-		}
+	// 标题行：折叠开关 + 待办计数 + 进行中预览（整体是输入区上方的极简条）
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			label := fmt.Sprintf("待办 · %d 项", len(a.snapshots.todos))
+			if a.todoExpanded {
+				label = "收起待办"
+			}
+			if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
+				a.todoExpanded = !a.todoExpanded
+			}
+			if current != "" {
+				components.Text(c, "进行中："+current).
+					FontSize(12).TextColor(t.TextMuted).Grow(1)
+			} else {
+				components.Text(c, fmt.Sprintf("进行中 %d 项", inProgress)).
+					FontSize(12).TextColor(t.TextMuted).Grow(1)
+			}
+		})
 	})
 
 	if !a.todoExpanded {
@@ -83,7 +85,7 @@ func (a *chatApp) todoSection(c *ui.Context) {
 	a.lists.planList.Key = func(i int) any { return a.snapshots.todos[i].Content }
 	components.List(c, &a.lists.planList, len(a.snapshots.todos), func(i int) {
 		todo := a.snapshots.todos[i]
-		ui.Box(c).Padding(6, 10).Radius(8).Background(t.Surface).Children(func() {
+		ui.Box(c).Padding(8, 12).Radius(10).Background(t.Surface).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				components.Text(c, todo.Content).FontSize(12.5).Grow(1).Selectable()
 				components.Badge(c, todoStatusText(todo.Status), components.BadgeOptions{

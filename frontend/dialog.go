@@ -162,7 +162,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 			components.Text(c, "工具 "+req.Tool+"："+req.Reason).
 				FontSize(13).TextColor(t.Text).Selectable()
 			if detail := permInputDetail(req); detail != "" {
-				ui.Box(c).FillWidth().Padding(10, 12).Radius(8).
+				ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
 					Background(t.Background.Mix(t.Text, .06)).Children(func() {
 					components.Text(c, detail).FontSize(12).Selectable()
 				})

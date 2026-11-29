@@ -19,6 +19,7 @@
 //   - events.go     事件处理（回合/子代理/cron/系统提示）；
 //   - snapshots.go  状态快照轮询（唯一的后台拉取通道）；
 //   - dialog.go     权限确认与危险操作确认对话框；
+//   - theme_content.go 内容优先主题（间距/字号/圆角/滚动条）；
 //   - view_shell.go Shell 骨架：view / noticeBar / leftNav / navSection；
 //   - view_chat.go  对话页（对话流/输入区/历史抽屉）；
 //   - view_cron.go  定时任务面板；
@@ -26,6 +27,7 @@
 //   - view_skills.go 技能面板；
 //   - view_memory.go 记忆面板；
 //   - view_capability_shared.go 能力面板共享组件（卡片/搜索/表单浮层）；
+//   - view_page.go  统一页面骨架（页头/区块/卡片，720 栅格）；
 //   - view_settings.go 设置页（模型/SMTP/工具开关）。
 package frontend
 
@@ -41,7 +43,6 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/components/chat"
 	shell "github.com/oneo-me/onevra/source/shells/sidebar"
-	"github.com/oneo-me/onevra/source/theme"
 
 	"desktop-agent/backend"
 	"desktop-agent/backend/textutil"
@@ -594,7 +595,7 @@ func Run(bk Backend) error {
 			StateKey: "desktop-agent-main",
 			Left:     app.leftNav,
 			Content:  app.view,
-			Theme:    theme.Onevra,
+			Theme:    contentTheme,
 		})
 		app.win = app.sh.Window()
 		// 订阅回合事件：回合 goroutine → win.Update → 主线程状态

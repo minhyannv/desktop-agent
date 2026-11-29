@@ -26,8 +26,7 @@ var suggestions = []string{
 // chatView 渲染对话面板：会话栏、回合流（或欢迎页）、待办条、
 // Composer 输入区与上下文状态行。
 func (a *chatApp) chatView(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Fill().Padding(0, 16, 12, 16).Gap(14).Children(func() {
+	pageLayout(c, func() {
 		a.sessionBar(c)
 		if len(a.entries) == 0 && !a.runningNow() {
 			a.welcome(c)
@@ -38,7 +37,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 					if e.turn != nil {
 						a.turnView(c, e.turn)
 					} else {
-						components.Text(c, e.system).FontSize(12).TextColor(t.TextMuted).Selectable()
+						components.Text(c, e.system).FontSize(12.5).TextColor(c.Theme().TextMuted).Selectable()
 					}
 				}
 			})
@@ -73,19 +72,24 @@ func (a *chatApp) newSessionAction(switchToChat bool) {
 // 但历史抽屉始终可浏览（只读查看不影响回合）；删除只作用于当前会话，
 // 删除后后端自动切到最近会话（无剩余时新建空会话）。
 func (a *chatApp) sessionBar(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, "新建对话", components.ButtonSecondary).
-				Disabled(a.runningNow()); btn.Clicked() {
-				a.newSessionAction(false)
-			}
-			// 历史对话：全窗口遮罩 + 右侧全高抽屉（Esc / 遮罩点击收起）
-			if histBtn := components.Button(c, "历史对话", components.ButtonGhost); histBtn.Clicked() {
-				a.refreshSessions() // 打开时即时刷新，避免显示旧列表
-				a.session.historyExpanded = !a.session.historyExpanded
-			}
-			a.historyDrawer(c)
-		})
+	subtitle := "与 Desktop Agent 协作"
+	if n := len(a.entries); n > 0 {
+		subtitle = fmt.Sprintf("%d 个回合", n)
+		if a.model.activeModel != "" {
+			subtitle += " · " + a.model.activeModel
+		}
+	}
+	pageHeader(c, "对话", subtitle, func() {
+		if btn := components.Button(c, "新建对话", components.ButtonSecondary).
+			Disabled(a.runningNow()); btn.Clicked() {
+			a.newSessionAction(false)
+		}
+		// 历史对话：全窗口遮罩 + 右侧全高抽屉（Esc / 遮罩点击收起）
+		if histBtn := components.Button(c, "历史对话", components.ButtonGhost); histBtn.Clicked() {
+			a.refreshSessions() // 打开时即时刷新，避免显示旧列表
+			a.session.historyExpanded = !a.session.historyExpanded
+		}
+		a.historyDrawer(c)
 	})
 }
 
@@ -224,9 +228,9 @@ func (a *chatApp) rebuildChat() {
 // 尚未配置模型时优先引导去设置页。
 func (a *chatApp) welcome(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
-		components.Icon(c, lucide.Sparkles).Size(36, 36).TextColor(t.Accent)
-		components.Text(c, "有什么可以帮你？").FontSize(24).Bold()
+	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
+		components.Icon(c, lucide.Sparkles).Size(28, 28).TextColor(t.Accent)
+		components.Text(c, "有什么可以帮你？").FontSize(22).Bold()
 		if len(a.model.models) == 0 {
 			components.Text(c, "尚未配置模型").FontSize(13).TextColor(t.TextMuted)
 			if btn := components.Button(c, "去设置", components.ButtonPrimary); btn.Clicked() {
@@ -234,7 +238,7 @@ func (a *chatApp) welcome(c *ui.Context) {
 			}
 			return
 		}
-		ui.Row(c).Wrap().Justify(ui.Center).Gap(8).Margin(14, 0, 0, 0).Children(func() {
+		ui.Row(c).MaxWidth(560).Wrap().Justify(ui.Center).Gap(8).Margin(20, 0, 0, 0).Children(func() {
 			for _, s := range suggestions {
 				s := s
 				if components.Button(c, s, components.ButtonOutline).Clicked() {

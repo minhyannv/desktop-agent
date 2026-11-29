@@ -42,9 +42,9 @@ func buildMCPToggles(servers []backend.MCPServerStatus) (on, toolOn map[string]*
 // 内置工具/技能/记忆三处共用，卡片样式与布局收敛到一处。
 func capabilityCard(c *ui.Context, name, desc string, disabled bool, trailing func(*ui.Context)) {
 	t := c.Theme()
-	ui.Box(c).Padding(10, 12).Radius(10).Background(t.Surface).Gap(4).Children(func() {
+	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(4).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, name).FontSize(13).Bold().Grow(1)
+			components.Text(c, name).FontSize(13.5).Bold().Grow(1)
 			if disabled {
 				components.Badge(c, "已禁用", components.BadgeOptions{Tone: components.BadgeWarning})
 			}

@@ -65,8 +65,10 @@ func (a *chatApp) noticeBar(c *ui.Context) {
 	if a.notice.noticeOK {
 		color = t.Accent
 	}
-	ui.Box(c).FillWidth().Padding(8, 12).Radius(8).Background(t.Surface).Children(func() {
-		components.Text(c, a.notice.notice).FontSize(12).TextColor(color).Selectable()
+	ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Box(c).MaxWidth(pageWidth).FillWidth().Padding(10, 14).Radius(10).Background(t.Surface).Children(func() {
+			components.Text(c, a.notice.notice).FontSize(12.5).TextColor(color).Selectable()
+		})
 	})
 }
 
@@ -129,7 +131,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 // 与可点条目拉开视觉层级。
 func (a *chatApp) navSection(c *ui.Context, label string, fn func()) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().MinWidth(0).Gap(t.Space(1)).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(t.Space(2)).Children(func() {
 		components.Text(c, label).FontSize(t.Rem(.75)).Bold().TextColor(t.TextMuted).
 			Padding(t.Space(1), t.Space(2), t.Space(1), t.Space(2))
 		fn()

@@ -105,8 +105,8 @@ func (a *chatApp) cronView(c *ui.Context) {
 	jobs := cronJobsOrdered(a.cron.jobs, a.cron.running)
 	a.lists.cronList.Key = func(i int) any { return jobs[i].ID }
 
-	ui.Column(c).Fill().Padding(24, 16).Gap(14).Children(func() {
-		a.cronHeader(c)
+	pageLayout(c, func() {
+		a.cronHeader(c, len(jobs))
 		if a.cron.createOpen {
 			a.cronCreatePanel(c)
 		}
@@ -121,19 +121,17 @@ func (a *chatApp) cronView(c *ui.Context) {
 	})
 }
 
-// cronHeader 渲染页头：图标 + 标题 + 计数 + 唯一的主按钮「新建任务」。
-func (a *chatApp) cronHeader(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-		components.Icon(c, lucide.AlarmClock()).Size(21, 21).TextColor(t.Accent)
-		components.Text(c, "定时任务").FontSize(20).Bold()
-		components.Text(c, fmt.Sprintf("%d 个", len(a.cron.jobs))).
-			FontSize(12).TextColor(t.TextMuted)
-		ui.Box(c).Grow(1)
-		newLabel := "＋ 新建任务"
-		if a.cron.createOpen {
-			newLabel = "收起"
-		}
+// cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建任务」。
+func (a *chatApp) cronHeader(c *ui.Context, count int) {
+	subtitle := fmt.Sprintf("%d 个任务", count)
+	if len(a.cron.running) > 0 {
+		subtitle += " · 运行中"
+	}
+	newLabel := "新建任务"
+	if a.cron.createOpen {
+		newLabel = "收起"
+	}
+	pageHeader(c, "定时任务", subtitle, func() {
 		if btn := components.Button(c, newLabel, components.ButtonPrimary); btn.Clicked() {
 			a.cron.createOpen = !a.cron.createOpen
 			if !a.cron.createOpen {
@@ -203,7 +201,7 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronOptionsDraft) {
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
 	once := a.cron.draftOpts.recurring == "once"
-	ui.Box(c).FillWidth().Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).FillWidth().Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "新建定时任务").FontSize(14).Bold()
 
 		a.cronTypeSelect(c, &a.cron.draftOpts)
@@ -276,7 +274,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	kind := cronJobStatus(j, running)
 	acts := cronJobActions(j, running)
 
-	ui.Box(c).Padding(14).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		// ① 调度头：状态图标 + 人类可读描述 + 一次性徽标；右侧单一状态徽标
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			statusIcon, statusColor := lucide.AlarmClock(), t.Accent
@@ -322,7 +320,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		components.Text(c, j.Prompt).FontSize(13).Selectable().Grow(1)
 
 		// ④ 操作条：主操作在左（互斥），历史与「⋯」菜单靠右
-		ui.Box(c).FillWidth().Padding(8, 10).Radius(8).
+		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).
 			Background(t.Background.Mix(t.Text, .03)).Children(func() {
 			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 				if acts.cancelRun {
@@ -428,7 +426,7 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 // 任务正在执行时明确展示，不再只靠侧栏底部那行全局指示。
 func (a *chatApp) cronRunningBanner(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(10, 12).Radius(8).
+	ui.Row(c).FillWidth().Padding(12, 14).Radius(10).
 		Background(t.Accent.Mix(t.Background, .9)).
 		Gap(8).AlignItems(ui.Center).Children(func() {
 		components.Icon(c, lucide.LoaderCircle()).Size(16, 16).TextColor(t.Accent)
@@ -473,7 +471,7 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 	}
 	t := c.Theme()
 	once := d.opts.recurring == "once"
-	ui.Box(c).FillWidth().Padding(10, 12).Radius(8).
+	ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
 		Background(t.Background.Mix(t.Text, .04)).Gap(8).Children(func() {
 		components.Text(c, "编辑任务").FontSize(12).Bold()
 

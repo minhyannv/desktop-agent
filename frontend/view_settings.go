@@ -85,21 +85,23 @@ func (a *chatApp) settingsView(c *ui.Context) {
 		a.initCfgDraft(cfg)
 	}
 
-	components.ScrollView(c, components.ScrollViewOptions{}).
-		Fill().Padding(24, 16).Gap(14).Children(func() {
-		components.Text(c, "设置").FontSize(20).Bold()
+	ui.Column(c).Fill().AlignItems(ui.Center).Children(func() {
+		components.ScrollView(c, components.ScrollViewOptions{}).
+			MaxWidth(pageWidth).Fill().Padding(28, 0, 24, 0).Gap(24).Children(func() {
+			pageHeader(c, "设置", "模型、邮件、敏感词与快捷键", nil)
 
-		// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）
-		if a.runningNow() {
-			components.Text(c, "回合进行中：保存的配置下一回合生效").
-				FontSize(12).TextColor(t.Warning)
-		}
+			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）
+			if a.runningNow() {
+				components.Text(c, "回合进行中：保存的配置下一回合生效").
+					FontSize(12).TextColor(t.Warning)
+			}
 
-		a.modelsPanel(c)
-		a.smtpPanel(c)
-		a.sensitiveWordPanel(c)
-		a.envPanel(c, cfg)
-		a.shortcutsPanel(c)
+			a.modelsPanel(c)
+			a.smtpPanel(c)
+			a.sensitiveWordPanel(c)
+			a.envPanel(c, cfg)
+			a.shortcutsPanel(c)
+		})
 	})
 }
 
@@ -110,14 +112,14 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 	t := c.Theme()
 	pendingAdd, pendingRemove, pendingCurrent := false, -1, -1
 
-	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, fmt.Sprintf("可切换模型（%d）", len(a.settings.draft.models))).FontSize(14).Bold()
 		components.Text(c, "API 地址与密钥须为 OpenAI API 兼容格式").FontSize(12).TextColor(t.TextMuted)
 
 		for i := range a.settings.draft.models {
 			i := i
 			r := &a.settings.draft.models[i]
-			ui.Box(c).FillWidth().Padding(10).Radius(8).Border(1, t.Border).Gap(6).Children(func() {
+			ui.Box(c).FillWidth().Padding(12, 14).Radius(10).Border(1, t.Border).Gap(6).Children(func() {
 				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 					components.Text(c, "名称").FontSize(12).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.name, components.TextBoxOptions{}).
@@ -176,7 +178,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 // 独立于模型配置单独保存。
 func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "邮件通知（SMTP）").FontSize(14).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
@@ -215,7 +217,7 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 // + 词库说明 + 保存回执。开关即时生效，无需重启。
 func (a *chatApp) sensitiveWordPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "敏感词检测").FontSize(14).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
@@ -247,7 +249,7 @@ func (a *chatApp) saveSensitiveWord() {
 // envPanel 渲染环境信息与日志导出面板。
 func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
-	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		settingsRow(c, "当前模型", cfg.ActiveModel)
 		settingsRow(c, "工作目录", cfg.WorkDir)
 		settingsRow(c, "配置文件", cfg.ConfigPath)
@@ -275,7 +277,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 // shortcutsPanel 渲染全局快捷键说明面板（与 view 中注册的 OnShortcut 一致）。
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).Padding(16).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "快捷键").FontSize(14).Bold()
 		settingsRow(c, "新建会话", "Ctrl+N")
 		settingsRow(c, "打开设置", "Ctrl+,")
