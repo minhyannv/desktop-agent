@@ -54,7 +54,7 @@ func (t *ScheduleCronTool) Definition() openai.ChatCompletionToolUnionParam {
 			"properties": map[string]any{
 				"cron":         map[string]string{"type": "string", "description": "5-field cron expression (minute hour day month weekday)"},
 				"prompt":       map[string]string{"type": "string", "description": "Prompt to inject when the job fires"},
-				"recurring":    map[string]string{"type": "boolean", "description": "Optional, defaults to true. Set false only for one-shot reminders (job auto-deletes after firing once); recurring jobs must be cancelled explicitly."},
+				"recurring":    map[string]string{"type": "boolean", "description": "Optional, defaults to true. Set false only for one-shot reminders: the job stops scheduling after firing once and its definition is kept as a record. Recurring jobs must be cancelled explicitly."},
 				"timeout_sec":  map[string]string{"type": "integer", "description": "Optional, per-run timeout in seconds (0 = default 600 seconds)."},
 				"notify":       map[string]string{"type": "boolean", "description": "Optional, defaults to false. When true, email the run result to notify_email after each run (requires SMTP configured in Settings)."},
 				"notify_email": map[string]string{"type": "string", "description": "Recipient email address for notifications. Required when notify is true."},
@@ -158,7 +158,7 @@ func NewCancelCronTool(cs *cron.CronScheduler) *CancelCronTool {
 func (t *CancelCronTool) Name() string { return "cancel_cron" }
 
 // cancelCronToolDescription 是 cancel_cron 工具的人类可读描述，Definition 与 Description 共用。
-const cancelCronToolDescription = "Cancel a scheduled cron job by ID."
+const cancelCronToolDescription = "Permanently delete a cron job by ID (definition is removed, not kept; a run in progress is aborted). Pausing without deleting is only available in the UI panel."
 
 // Description 返回工具的人类可读描述。
 func (t *CancelCronTool) Description() string {
@@ -186,7 +186,7 @@ func (t *CancelCronTool) Execute(args string) (string, ToolStatus) {
 	if errSt != ToolStatusSuccess {
 		return errMsg, errSt
 	}
-	// 任务不存在返回错误：模型需要知道该 ID 已失效（可能一次性任务已触发删除），
+	// 任务不存在返回错误：模型需要知道该 ID 已失效（如任务已被用户在面板删除），
 	// 用 list_crons 拿最新列表而不是对陈旧 ID 反复重试
 	if !t.scheduler.Delete(a.JobID) {
 		return fmt.Sprintf("Error: job %s not found", a.JobID), ToolStatusError
