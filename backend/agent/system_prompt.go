@@ -74,7 +74,6 @@ func assembleSystemPrompt(ctx map[string]any) string {
 	}
 
 	sections = append(sections, fmt.Sprintf("Available tools: %s", strings.Join(enabledTools, ", ")))
-	// MCP 工具前缀说明
 	sections = append(sections, "MCP tools are prefixed mcp__{server}__{tool}.")
 
 	workspace, _ := ctx["workspace"].(string)
@@ -99,7 +98,6 @@ func assembleSystemPrompt(ctx map[string]any) string {
 	}
 	sections = append(sections, memoryPrompt)
 
-	// 已连接的 MCP 服务器列表
 	if mcpServers, _ := ctx["mcp_servers"].([]string); len(mcpServers) > 0 {
 		sections = append(sections, fmt.Sprintf("Connected MCP servers: %s",
 			strings.Join(mcpServers, ", ")))
@@ -134,7 +132,6 @@ func (a *Agent) updateContext() map[string]any {
 		"skills":        a.catalog.ListXML(),
 	}
 
-	// 添加已连接的 MCP 服务器列表
 	if a.mcpManager != nil {
 		ctx["mcp_servers"] = a.mcpManager.ConnectedServers()
 	}

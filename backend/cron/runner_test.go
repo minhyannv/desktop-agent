@@ -184,7 +184,13 @@ func TestClassifyCronRun(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			status, errText := classifyCronRun(c.turnStatus, c.turnErr, c.ctxErr, c.cause, timeout)
+			status, errText := classifyCronRun(runTermination{
+				turnStatus: c.turnStatus,
+				turnErr:    c.turnErr,
+				ctxErr:     c.ctxErr,
+				cause:      c.cause,
+				timeout:    timeout,
+			})
 			if status != c.wantStatus {
 				t.Errorf("status = %q, want %q", status, c.wantStatus)
 			}

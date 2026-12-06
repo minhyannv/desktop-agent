@@ -43,7 +43,7 @@ func (a *Agent) spawnSubagent(description string) string {
 	slog.Info("subagent: spawned", "run", runID)
 
 	// 收尾统一发 sub_end：无论正常/出错/撞顶/取消，前端都能收敛子步骤。
-	endStatus := "completed"
+	endStatus := toolEndCompleted
 	endText := ""
 	defer func() {
 		if endText == "" {
@@ -61,18 +61,15 @@ func (a *Agent) spawnSubagent(description string) string {
 		a.workDir,
 	)
 
-	// fresh context —— 独立 system + 只有任务描述
 	subMessages := []openai.ChatCompletionMessageParamUnion{
 		openai.SystemMessage(subSystem),
 		openai.UserMessage(description),
 	}
 
-	// 取消检查点：LLM 请求之间、每个工具调用之前都检查回合 ctx。
-	// 工具本身是同步的（bash/read/write），执行中无法打断，但在工具间隙
-	// Stop 能立刻生效，不必等整条 30 轮循环跑完。
+	// 取消检查点落在工具间隙：工具同步执行无法打断，但 Stop 不必等满 30 轮。
 	cancelled := func() bool {
 		if a.auxCtx().Err() != nil {
-			endStatus, endText = "cancelled", "子代理已被用户中断"
+			endStatus, endText = toolEndCancelled, "子代理已被用户中断"
 			return true
 		}
 		return false
@@ -92,8 +89,7 @@ func (a *Agent) spawnSubagent(description string) string {
 		}
 
 		subCtx := a.auxCtx()
-		// 与主循环同一重试防护（recovery.WithRetry）：子代理是同一进程内的 LLM 消费方，
-		// 对 429/5xx/超时同样需要指数退避，单次瞬态错误不应直接失败整个子任务
+		// 与主循环同款重试防护：429/5xx/超时需指数退避，单次瞬态错误不该失败整个子任务。
 		resp, err := recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
 			return client.Chat.Completions.New(subCtx, params, reasoningSuppressOpts()...)
 		})
@@ -102,12 +98,11 @@ func (a *Agent) spawnSubagent(description string) string {
 				return "Subagent cancelled by user."
 			}
 			slog.Warn("subagent: error", "err", err)
-			endStatus, endText = "error", fmt.Sprintf("子代理出错: %v", err)
+			endStatus, endText = toolEndError, fmt.Sprintf("子代理出错: %v", err)
 			return fmt.Sprintf("Subagent error: %v", err)
 		}
-		// 空 choices 防御：异常端点返回 200 + 空 choices 时不得 panic
 		if len(resp.Choices) == 0 {
-			endStatus, endText = "error", "子代理出错: 响应无有效内容"
+			endStatus, endText = toolEndError, "子代理出错: 响应无有效内容"
 			return "Subagent error: empty choices in response"
 		}
 
@@ -115,12 +110,10 @@ func (a *Agent) spawnSubagent(description string) string {
 		if msg.Content != "" || len(msg.ToolCalls) > 0 {
 			subMessages = append(subMessages, msg.ToParam())
 		}
-		// 一轮完成即播报：Text 为本轮助手文本（若有），Detail 标轮次。
 		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "task", RunID: runID,
 			Text:   textutil.TruncateStr(msg.Content, 160),
 			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
 
-		// 不再调工具 → 完成
 		if len(msg.ToolCalls) == 0 {
 			break
 		}
@@ -144,11 +137,10 @@ func (a *Agent) spawnSubagent(description string) string {
 			a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "task", RunID: runID,
 				Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
 
-			// 子代理同样过 hooks（权限照常生效）
 			if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
 				subMessages = append(subMessages, openai.ToolMessage(blocked, tc.ID))
 				a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
-					Status: "denied", Text: blocked})
+					Status: toolEndDenied, Text: blocked})
 				continue
 			}
 
@@ -162,7 +154,6 @@ func (a *Agent) spawnSubagent(description string) string {
 				output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 			}
 
-			// PostToolUse 观察者通知（日志/统计等，不改写输出）
 			a.hooks.TriggerPostToolUse(tcc, output)
 
 			// 输出预览：日志与事件共用同一份截断，避免 UI 与日志口径不一致。
@@ -176,8 +167,7 @@ func (a *Agent) spawnSubagent(description string) string {
 		}
 	}
 
-	// 若 30 轮撞顶时最后一条是 tool_result，
-	// 从后往前找第一条 assistant 文本
+	// 撞顶时若最后一条是 tool_result，从后往前找第一条 assistant 文本。
 	result := ""
 	for i := len(subMessages) - 1; i >= 0; i-- {
 		if text := extractAssistantText(subMessages[i]); text != "" {

@@ -36,6 +36,16 @@ func (a *Agent) bindSession(id string, msgs []openai.ChatCompletionMessageParamU
 	a.restoreTodos(turns)
 }
 
+// loadSession 统一「载入 → 清理悬挂 tool_use → 绑定」三步顺序：
+// initSessions 与 SwitchSession 原先是逐字复制的两份。
+// 返回绑定后的消息历史，供调用方记录恢复条数。
+func (a *Agent) loadSession(id string) []openai.ChatCompletionMessageParamUnion {
+	msgs, turns := a.sessions.Load(id)
+	msgs = trimDanglingToolUse(msgs)
+	a.bindSession(id, msgs, turns)
+	return msgs
+}
+
 // restoreTodos 从会话历史恢复计划快照：Todos 字段必写，直接取最后一回合。
 // 空切片表示计划已清空（会清掉上次的待办条）；无回合时视为无计划。
 func (a *Agent) restoreTodos(turns []session.TurnSummary) {
@@ -56,9 +66,7 @@ func (a *Agent) initSessions() {
 		slog.Info("session: new", "id", a.sessionID)
 		return
 	}
-	msgs, turns := a.sessions.Load(metas[0].ID)
-	msgs = trimDanglingToolUse(msgs)
-	a.bindSession(metas[0].ID, msgs, turns)
+	msgs := a.loadSession(metas[0].ID)
 	slog.Info("session: restored", "id", metas[0].ID, "messages", len(msgs))
 }
 
@@ -108,6 +116,17 @@ func (a *Agent) saveSession(userInput, result, errText string) {
 }
 
 // HistoryTurns 返回当前会话的回合摘要副本（时间正序）。
+// LastTurnOutcome 取本回合落档的回合摘要状态。
+// ok=false 表示本回合没有产生摘要（例如提交被拦截），语义由调用方决定。
+func (a *Agent) LastTurnOutcome() (result, errText string, ok bool) {
+	turns := a.HistoryTurns()
+	if len(turns) == 0 {
+		return "", "", false
+	}
+	t := turns[len(turns)-1]
+	return t.Result, t.Error, true
+}
+
 func (a *Agent) HistoryTurns() []session.TurnSummary {
 	return a.turnsSnapshot()
 }
@@ -147,9 +166,7 @@ func (a *Agent) SwitchSession(id string) bool {
 	if !found {
 		return false
 	}
-	msgs, turns := a.sessions.Load(id)
-	msgs = trimDanglingToolUse(msgs)
-	a.bindSession(id, msgs, turns)
+	a.loadSession(id)
 	return true
 }
 

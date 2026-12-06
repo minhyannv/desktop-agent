@@ -72,9 +72,9 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 // success → completed，error → error。
 func toolEventStatus(s tools.ToolStatus) string {
 	if s == tools.ToolStatusError {
-		return "error"
+		return toolEndError
 	}
-	return "completed"
+	return toolEndCompleted
 }
 
 // reasoningSuppressOpts 返回「禁用推理输出」的请求 options：

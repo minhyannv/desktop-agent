@@ -24,7 +24,7 @@
 - **定时任务** — 周期性 / 一次性任务，支持单次超时、重叠触发自动跳过、运行历史、邮件通知。一次性任务触发后保留定义供查看；无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
 - **MCP 插件** — 启用即连接、启动自动重连，单次调用 120s 超时；服务器与工具均可逐个开关，连接错误就地展示。
 - **Skill 系统** — SKILL.md 严格规范（agentskills.io spec），支持 references/、assets/、scripts/ 资源目录与 zip 导入。
-- **跨会话记忆** — 每轮注入相关记忆到用户消息，回合末自动提取新记忆并合并去重。
+- **跨会话记忆** — 每轮注入相关记忆；用户说「记住 / 忘掉 / 改成…」时由 `memory_write` 当场落盘（同名覆盖，不留矛盾副本），该回合跳过后台提取；其余回合每 3 回合自动抽取、合并去重，全程遮蔽凭据。
 - **上下文自动压缩** — 逼近窗口上限时按四层流水线压缩历史，工具结果优先、对话摘要兜底。
 - **权限控制** — 所有工具调用统一审批：按工具配置「每次审批 / 本会话审批一次 / 无需审批」，越过工作区单独审批；`sudo`、`rm -rf /` 等硬拒绝不受配置影响。
 - **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
@@ -138,10 +138,10 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_executor.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（重叠/超时/运行历史/通知） |
-| `backend/tools/` | 全部内置工具：Tool 接口 + ToolRegistry + bash/文件/glob/todo/task/compact/cron/skill 工具 |
+| `backend/tools/` | 全部内置工具：Tool 接口 + ToolRegistry + bash/文件/glob/todo/task/compact/cron/skill/memory_write 工具 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/开关等类型与加载 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
-| `backend/memory/` | 跨会话记忆持久化 |
+| `backend/memory/` | 跨会话记忆：索引、后台抽取合并、显式写入端口 |
 | `backend/skill/` | SKILL.md 加载与校验 |
 | `backend/session/` | 会话持久化：Store + 回合摘要类型 |
 | `backend/compact/` | 上下文压缩纯函数库 |

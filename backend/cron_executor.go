@@ -35,9 +35,11 @@ func (e *agentCronExecutor) RunJob(ctx context.Context, job cron.CronJob) cron.R
 	ag := e.newAgent(job)
 	ag.Run(ctx, job.Prompt)
 	res := cron.RunResult{}
-	// Run 无返回值：结束状态从本回合摘要读取（saveSession 在回合结束时落档）
-	if turns := ag.HistoryTurns(); len(turns) > 0 {
-		res.TurnStatus, res.TurnErr = turns[len(turns)-1].Result, turns[len(turns)-1].Error
+	// Run 无返回值：结果由回合末 saveSession 落档，这里回读本回合摘要。
+	// ok=false（如提交被拦截）时保持 TurnStatus 为零值，下游仍按 completed
+	// 归档——这是既有行为，本次重构不改。
+	if result, errText, ok := ag.LastTurnOutcome(); ok {
+		res.TurnStatus, res.TurnErr = result, errText
 	}
 	res.FinalText = ag.LastAssistantText()
 	return res
@@ -57,10 +59,10 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 只有审批模式配置为「无需审批」的工具能在这里执行。
 	p.Hooks = newBaseHooks(e.params.Cfg, e.sw)
 
-	ag := agent.NewAgent(p)
-	// 关闭回合末记忆提取：重复任务每次跑相同 prompt，提取只会灌爆记忆库
-	ag.DisableMemoryExtraction()
-	return ag
+	// 关闭回合末记忆提取：重复任务每次跑相同 prompt，提取只会灌爆记忆库。
+	// 构造期传入，避免运行时改写倒计时造成跨 goroutine 竞态。
+	p.DisableMemoryExtraction = true
+	return agent.NewAgent(p)
 }
 
 // cronEventSink 实现 cron.EventSink：把执行域生命周期事件翻译成

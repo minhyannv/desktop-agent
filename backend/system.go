@@ -137,17 +137,7 @@ func Setup(rootCtx context.Context) *System {
 		Sessions: sessions,
 	})
 
-	// task 工具需要 agent 引用，在 agent 创建后注册到共享注册表与主 Agent
-	// 的克隆表；cron Agent 在随后创建时会从共享表克隆到它。
-	taskTool := tools.NewTaskTool(mainAgent)
-	toolReg.Register(taskTool)
-	mainAgent.RegisterTool(taskTool)
-
-	// memory_write 只挂到主 Agent 的克隆工具表，故意不注册进共享 toolReg：
-	// cron Agent 随后从共享表克隆，无人值守的重复任务不应写记忆（后台提取
-	// 已由 DisableMemoryExtraction 关掉，这里补齐显式写入通道的隔离）。
-	// 子代理的工具表由 RegisterWorkspaceTools 独立构造，同样不含此工具。
-	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
+	registerMainOnlyTools(toolReg, mainAgent, memSys)
 
 	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
 	// 会话新建/切换/删除入口同步（见 facade.go）
@@ -181,20 +171,9 @@ func Setup(rootCtx context.Context) *System {
 	// 两层合起来保证已删任务不再执行、不发结果邮件。
 	cronScheduler.SetOnCancel(cronRunner.RemoveJob)
 
-	// 启动 cron 调度器
 	cronScheduler.Start()
 
-	// MCP 启动自动重连：启用状态持久化在配置里，重启后按配置恢复连接
-	// （stdio 子进程随进程退出关闭；逐个串行连接，失败记录在状态快照 LastError）
-	go func() {
-		for _, st := range mcpManager.ServerStatuses() {
-			if st.Enabled && !st.Connected {
-				if msg := mcpManager.Connect(st.Name); msg != "" {
-					slog.Warn("mcp: auto-reconnect failed", "server", st.Name, "msg", msg)
-				}
-			}
-		}
-	}()
+	startMCPReconnect(mcpManager)
 
 	sys := &System{
 		cfg:     cfg,
@@ -215,6 +194,33 @@ func Setup(rootCtx context.Context) *System {
 	}
 	sys.engine = NewTurnEngine(sys)
 	return sys
+}
+
+// registerMainOnlyTools 注册两个「只有主 Agent 能用」的工具。
+//
+// 顺序契约（改动前先读）：task 必须在 mainAgent 创建之后、cron Agent 从共享表
+// 克隆之前注册，否则 cron 拿不到它；memory_write 只能挂主 Agent 的克隆表，
+// 绝不进共享 toolReg —— cron 与子代理都不该写记忆（后台提取已在构造期关闭，
+// 这里补齐显式写入通道的隔离）。
+func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem) {
+	taskTool := tools.NewTaskTool(mainAgent)
+	toolReg.Register(taskTool)
+	mainAgent.RegisterTool(taskTool)
+	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
+}
+
+// startMCPReconnect 按持久化的启用状态恢复 MCP 连接：stdio 子进程随进程退出
+// 关闭，重启后逐个串行重连；失败只记 warn，不阻断启动。
+func startMCPReconnect(m *mcp.MCPManager) {
+	go func() {
+		for _, st := range m.ServerStatuses() {
+			if st.Enabled && !st.Connected {
+				if msg := m.Connect(st.Name); msg != "" {
+					slog.Warn("mcp: auto-reconnect failed", "server", st.Name, "msg", msg)
+				}
+			}
+		}
+	}()
 }
 
 // setupSkills 初始化技能目录与注册表

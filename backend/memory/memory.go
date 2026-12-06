@@ -28,6 +28,15 @@ import (
 // consolidateThreshold 触发记忆合并去重的最小记忆文件数。
 const consolidateThreshold = 10
 
+const (
+	// 选择侧：注入最近几条用户消息、送给辅助 LLM 的字节预算
+	selectionUserWindow = 3
+	selectionBudget     = 2000
+	// 提取侧：取最后几条消息、送给辅助 LLM 的字节预算
+	extractionMsgWindow = 10
+	extractionBudget    = 4000
+)
+
 // jsonArrayNonGreedy 非贪婪匹配 JSON 数组（用于 selectRelevantMemories）。
 var jsonArrayNonGreedy = regexp.MustCompile(`(?s)\[.*?\]`)
 
@@ -272,7 +281,9 @@ func (ms *MemorySystem) SaveMemory(filename, name, description, body string) (st
 	if target == ".md" {
 		target = "memory.md"
 	}
-	if filename != "" && filepath.Base(filename) != target {
+	// 编辑既有记忆且 name 变化导致 slug 不同：先预检冲突、写完再删旧文件。
+	renamed := filename != "" && filepath.Base(filename) != target
+	if renamed {
 		if _, err := os.Stat(filepath.Join(ms.memoryDir, target)); err == nil {
 			return "", fmt.Errorf("记忆 %s 已存在，改名冲突", target)
 		}
@@ -282,7 +293,7 @@ func (ms *MemorySystem) SaveMemory(filename, name, description, body string) (st
 	if err := fileutil.WriteFile(path, []byte(content)); err != nil {
 		return "", err
 	}
-	if filename != "" && filepath.Base(filename) != target {
+	if renamed {
 		old := filepath.Join(ms.memoryDir, filepath.Base(filename))
 		if filepath.Base(filename) != "MEMORY.md" {
 			_ = os.Remove(old)
@@ -380,8 +391,8 @@ func recentUserText(messages []openai.ChatCompletionMessageParamUnion) []string 
 			texts = append(texts, text)
 		}
 	}
-	if len(texts) > 3 {
-		texts = texts[len(texts)-3:]
+	if len(texts) > selectionUserWindow {
+		texts = texts[len(texts)-selectionUserWindow:]
 	}
 	return texts
 }
@@ -420,7 +431,7 @@ func (ms *MemorySystem) selectRelevantMemories(ctx context.Context, messages []o
 		return nil
 	}
 
-	recent := utf8Truncate(strings.Join(recentUserText(messages), " "), 2000)
+	recent := utf8Truncate(strings.Join(recentUserText(messages), " "), selectionBudget)
 	if strings.TrimSpace(recent) == "" {
 		return nil
 	}
@@ -490,8 +501,8 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 	defer ms.opsMu.Unlock()
 
 	start := 0
-	if len(messages) > 10 {
-		start = len(messages) - 10
+	if len(messages) > extractionMsgWindow {
+		start = len(messages) - extractionMsgWindow
 	}
 	var dialogueParts []string
 	for _, m := range messages[start:] {
@@ -518,7 +529,7 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 
 	// 对话原文可能含用户贴出的 API Key / token：送进辅助 LLM 之前先遮蔽，
 	// 否则密钥会被写进记忆文件并永久保存在数据目录。
-	dialogue = textutil.RedactSecretPatterns(utf8Truncate(dialogue, 4000))
+	dialogue = textutil.RedactSecretPatterns(utf8Truncate(dialogue, extractionBudget))
 
 	prompt := "Extract user preferences, constraints, or project facts from this dialogue.\n" +
 		"Return a JSON array. Each item: {name, description, body}.\n" +

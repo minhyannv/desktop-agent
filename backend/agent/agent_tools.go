@@ -41,46 +41,43 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 
 		a.startTool(st, name, tc.Function.Arguments)
 
-		// compact 工具特殊处理：只压缩在飞 assistant(tool_calls) 之前的前缀
-		// 并回接在飞消息（见 compactPrefix），使随后 append 的 tool result
-		// 仍有配对的 tool_calls —— 下一轮请求协议合法，不会产生孤儿消息。
-		// continue 而非 break：同批其余 tool_calls 继续执行并回填结果。
+		// 三个提前退出分支动作相同，集中定义避免漏发 ToolEnd（非 function 分支在 startTool 之前，不参与配对）。
+		finish := func(resultText, endStatus, endText string) {
+			results = append(results, openai.ToolMessage(resultText, tc.ID))
+			a.endTool(st, endStatus, endText)
+		}
+
+		// 只压缩在飞 assistant(tool_calls) 之前的前缀并回接，保证后续 tool result
+		// 仍有配对的 tool_calls（否则孤儿 tool_use 会被 API 拒绝）。
 		if name == "compact" {
 			a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
 				client, model := a.llmSnapshot()
 				return compact.CompactPrefix(a.auxCtx(), client, model, a.transcriptDir, a.msgsSnapshot(), reasoningSuppressOpts()...)
 			})
-			results = append(results, openai.ToolMessage(
-				"[Compacted. Conversation history has been summarized.]", tc.ID))
-			a.endTool(st, "completed", "上下文已压缩")
+			finish("[Compacted. Conversation history has been summarized.]",
+				toolEndCompleted, "上下文已压缩")
 			continue
 		}
 
 		var args map[string]any
 		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 			msgText := fmt.Sprintf("Error parsing arguments: %v", err)
-			results = append(results, openai.ToolMessage(msgText, tc.ID))
-			a.endTool(st, "error", msgText)
+			finish(msgText, toolEndError, msgText)
 			continue
 		}
 
 		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.workDir, Ctx: ctx}
 		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
-			results = append(results, openai.ToolMessage(blocked, tc.ID))
-			a.endTool(st, "denied", blocked)
+			finish(blocked, toolEndDenied, blocked)
 			continue
 		}
 
-		// 工具在回合内同步执行：一切围绕单回合完成任务目标
 		output, status := a.runForegroundTool(ctx, tcc, tc.Function.Arguments, args, mcpHandlers)
-		// 显式写入优先：主模型本回合已通过 memory_write 落盘/删除记忆，
-		// 回合末后台提取不能再基于压缩前旧快照重抽同一件事（同名覆盖精确
-		// 内容、异名产生重复、刚删的记忆被复活）。仅成功时置位——工具失败
-		// 或被权限钩子拒绝时仍保留后台流水线兜底。
+		// 显式写入优先：本回合已落盘的内容不能再被旧快照重抽（覆盖/重复/复活）。
+		// 仅成功时置位，失败或被权限钩子拒绝时保留后台流水线兜底。
 		if name == "memory_write" && status == tools.ToolStatusSuccess {
 			st.memoryWritten = true
 		}
-		// PostToolUse 观察者通知（日志/统计等，不改写输出）
 		a.hooks.TriggerPostToolUse(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃

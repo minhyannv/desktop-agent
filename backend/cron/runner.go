@@ -250,7 +250,13 @@ func (r *Runner) shouldReport(job CronJob) bool {
 func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context,
 	timeout time.Duration, start time.Time) CronRunRecord {
 	rec := CronRunRecord{JobID: job.ID, StartedAt: start, Duration: time.Since(start)}
-	rec.Status, rec.Error = classifyCronRun(res.TurnStatus, res.TurnErr, ctx.Err(), context.Cause(ctx), timeout)
+	rec.Status, rec.Error = classifyCronRun(runTermination{
+		turnStatus: res.TurnStatus,
+		turnErr:    res.TurnErr,
+		ctxErr:     ctx.Err(),
+		cause:      context.Cause(ctx),
+		timeout:    timeout,
+	})
 	if rec.Status == CronStatusCompleted {
 		rec.Output = textutil.TruncateStr(res.FinalText, cronOutputLimit)
 	}
@@ -259,11 +265,17 @@ func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context,
 	return rec
 }
 
+// notificationConfigured 把「开关 / 收件人 / 端口注入」三个互不相关的
+// 前置条件收成一个具名判定，notifyByEmail 主体只关心发送。
+func (r *Runner) notificationConfigured(job CronJob) bool {
+	return job.Notify && strings.TrimSpace(job.NotifyEmail) != "" && r.notifier != nil
+}
+
 // notifyByEmail 在任务开启 Notify 且配好收件人时把运行结果发一封邮件。
 // 任何缺配置（未开启 / 无收件人 / 未注入 Notifier）都静默跳过；发送失败
 // 只记 warn，绝不影响任务本体的执行。
 func (r *Runner) notifyByEmail(job CronJob, result, detail string) {
-	if !job.Notify || strings.TrimSpace(job.NotifyEmail) == "" || r.notifier == nil {
+	if !r.notificationConfigured(job) {
 		return
 	}
 	subject := fmt.Sprintf("[定时任务] %s — %s", job.ID, textutil.TruncateStr(job.Prompt, 40))
@@ -290,24 +302,44 @@ func (r *Runner) emitEnded(jobID, status, result, detail string) {
 	}
 }
 
+// 回合结束状态：由 agent 包写入 sessionTurns.Result，本包只按字符串分类。
+// 两包互不 import，故各自定义同名常量，字面值必须保持一致。
+const (
+	turnDone      = "done"
+	turnError     = "error"
+	turnCancelled = "cancelled"
+	turnMaxTokens = "max_tokens"
+	turnBlocked   = "blocked"
+)
+
+// runTermination 汇总一次运行的全部终止信号，避免 classifyCronRun
+// 以五个松散参数表达同一件事。
+type runTermination struct {
+	turnStatus string
+	turnErr    string
+	ctxErr     error
+	cause      error
+	timeout    time.Duration
+}
+
 // classifyCronRun 把回合摘要与 ctx 终止原因翻译成运行记录状态。
 // 抽成纯函数是为了覆盖四种边界：正常完成、手动取消、真超时、应用退出。
 // 注意区分 cause：WithTimeout 到期返回 DeadlineExceeded（真失败），
 // 而 Shutdown 取消 baseCtx 返回 Canceled（外部中断，不该算任务失败）。
-func classifyCronRun(turnStatus, turnErr string, ctxErr, cause error, timeout time.Duration) (status, errText string) {
+func classifyCronRun(t runTermination) (status, errText string) {
 	switch {
-	case turnStatus == "" || turnStatus == "done":
+	case t.turnStatus == "" || t.turnStatus == turnDone:
 		return CronStatusCompleted, ""
-	case errors.Is(cause, errCronCancelled):
+	case errors.Is(t.cause, errCronCancelled):
 		return CronStatusCancelled, "已手动取消"
-	case errors.Is(cause, context.DeadlineExceeded):
-		return CronStatusTimeout, "运行超时（" + timeout.String() + "）"
-	case ctxErr != nil:
+	case errors.Is(t.cause, context.DeadlineExceeded):
+		return CronStatusTimeout, "运行超时（" + t.timeout.String() + "）"
+	case t.ctxErr != nil:
 		return CronStatusCancelled, "应用退出或外部中断，运行已终止"
 	default:
-		errText = textutil.TruncateStr(turnErr, 500)
+		errText = textutil.TruncateStr(t.turnErr, 500)
 		if errText == "" {
-			errText = turnStatus
+			errText = t.turnStatus
 		}
 		return CronStatusFailed, errText
 	}
