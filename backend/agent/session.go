@@ -100,7 +100,7 @@ func (a *Agent) saveSession(userInput, result, errText string) {
 		Error:   errText,
 		Steps:   append([]session.TurnStep(nil), a.turnSteps...),
 		Notices: append([]string(nil), a.turnNotices...),
-		Todos:   a.todos.Snapshot(), // Snapshot 返回非 nil 空切片：新数据可表达「计划已清空」
+		Todos:   a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
 	}
 	turns = append(turns, t)
 	a.turnsAppend(t)

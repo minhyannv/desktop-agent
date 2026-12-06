@@ -73,7 +73,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 说明：
 - `-s -w` 去符号表可减小约 30% 体积；`-trimpath` 使产物路径无关、可复现。
 - macOS 产物为裸二进制，双击运行需先 `chmod +x` 并通过 Gatekeeper（`xattr -d com.apple.quarantine <binary>`）。
-- 数据目录默认 `~/.desktop-agent`（Windows 下为 `%USERPROFILE%\.desktop-agent`）。若从 home 目录（或其祖先目录）启动，该目录会落在工作区内、可被文件工具默认读取，程序会自动改用系统临时目录下的 `desktop-agent/` 并在启动日志告警；换工作区后数据不会自动迁移，请把原目录内容拷到新位置。
+- 数据目录默认 `~/.desktop-agent`（Windows 下为 `%USERPROFILE%\.desktop-agent`）。若从 home 目录（或其祖先目录）启动，该目录会落在工作区内、可被文件工具默认读取，程序会自动改用系统临时目录下的 `desktop-agent/` 并在启动日志告警。
 
 ## 配置
 

@@ -4,8 +4,11 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/fileutil"
 )
 
 // makeZip 在临时路径构造一个 zip 文件：files 为「路径 → 内容」。
@@ -31,6 +34,39 @@ func makeZip(t *testing.T, files map[string]string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// 解压落盘即按 0600/0700：数据文件权限不依赖启动后的补收紧。
+func TestExtractZipFileWritesPrivateFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 POSIX 权限位")
+	}
+	zipPath := makeZip(t, map[string]string{"SKILL.md": "x"})
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	dest := filepath.Join(t.TempDir(), "nested", "SKILL.md")
+	remaining := uint64(importMaxTotalSize)
+	if err := extractZipFile(r.File[0], dest, &remaining); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != fileutil.FilePerm {
+		t.Errorf("解压文件权限 = %o, want %o", got, fileutil.FilePerm)
+	}
+	dinfo, err := os.Stat(filepath.Dir(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dinfo.Mode().Perm(); got != fileutil.DirPerm {
+		t.Errorf("解压目录权限 = %o, want %o", got, fileutil.DirPerm)
+	}
 }
 
 // 解压总量按实际写入字节计算，不能只看 zip 自报的 UncompressedSize64。

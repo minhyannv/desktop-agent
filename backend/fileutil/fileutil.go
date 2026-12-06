@@ -1,7 +1,8 @@
 // Package fileutil 是 ~/.desktop-agent/ 下应用数据文件的统一写入约定。
 //
 // 这些数据包含 API Key、完整对话、工具输出、记忆与定时任务结果，属于敏感内容：
-//   - 目录一律 0700，文件一律 0600（旧版本用 0755/0644，同机其他用户可读）；
+//   - 目录一律 0700，文件一律 0600；所有写入点必须走本包，权限在创建时
+//     一次性固定，不做启动后的补收紧；
 //   - 一律「同目录临时文件 → fsync → rename」原子替换，进程中途崩溃不会
 //     留下截断的半份数据，也不会出现读到写一半的窗口（崩溃残留的临时文件
 //     由启动时的 CleanTempFiles 清扫）；
@@ -22,37 +23,10 @@ const (
 	FilePerm os.FileMode = 0o600
 )
 
-// MkdirAll 创建应用数据目录。os.MkdirAll 对已存在目录不修改权限，
-// 所以额外 Chmod 一次，把旧版本遗留的 0755 目录收紧到 0700。
-// 已存在的中间目录由启动时的 TightenTree 统一收紧（MkdirAll 不知
-// 数据根在哪，无法逐级上溯）。
-// Windows 不支持 POSIX 权限位，Chmod 失败可忽略。
+// MkdirAll 创建应用数据目录，权限固定 0700。
+// Windows 不支持 POSIX 权限位。
 func MkdirAll(dir string) error {
-	if err := os.MkdirAll(dir, DirPerm); err != nil {
-		return err
-	}
-	_ = os.Chmod(dir, DirPerm)
-	return nil
-}
-
-// TightenTree 递归收紧数据根目录：目录 → 0700、普通文件 → 0600。
-// 旧版本用 0755/0644 落盘：MkdirAll 只收紧最终目录，已存在的中间
-// 目录保持旧权限，同机其他用户仍可列目录、读文件；启动时对数据根
-// 一次递归收紧补齐全部层级。Windows 不支持 POSIX 权限位，失败静默忽略。
-func TightenTree(root string) {
-	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil // 单个条目失败（权限/占用）不中断整体收紧
-		}
-		switch {
-		case d.IsDir():
-			_ = os.Chmod(p, DirPerm)
-		case d.Type().IsRegular():
-			_ = os.Chmod(p, FilePerm)
-		}
-		return nil
-	})
-	_ = os.Chmod(root, DirPerm)
+	return os.MkdirAll(dir, DirPerm)
 }
 
 // WriteFile 原子写入应用数据文件，权限固定 0600。

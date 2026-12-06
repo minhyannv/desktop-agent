@@ -44,7 +44,7 @@ func TestDataDirOutsideWorkspaceWhenLaunchedFromHome(t *testing.T) {
 	}
 }
 
-// 数据根等于工作区本身也要隔离（Setup 还会在此执行 TightenTree）。
+// 数据根等于工作区本身也要隔离。
 func TestDataDirOutsideWorkspaceWhenDataDirEqualsWorkspace(t *testing.T) {
 	workDir := t.TempDir()
 	got := dataDirOutsideWorkspace(workDir, workDir)

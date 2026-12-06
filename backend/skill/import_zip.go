@@ -16,6 +16,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"desktop-agent/backend/fileutil"
 )
 
 // 导入限制：防 zip 炸弹与异常大文件。
@@ -168,7 +170,7 @@ func (c *SkillCatalog) installSkillDir(tmp, skillName string) error {
 	if _, err := os.Stat(target); err == nil {
 		return fmt.Errorf("已存在同名技能：%s", skillName)
 	}
-	if err := os.MkdirAll(c.skillsDir, 0o755); err != nil {
+	if err := fileutil.MkdirAll(c.skillsDir); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, target); err != nil {
@@ -196,7 +198,7 @@ func cleanZipPath(name string) string {
 // 单文件与整包总量都按实际写入字节计算，remaining 由调用方跨条目累计；
 // zip 自报的 UncompressedSize64 只用于提前拒绝，不能作为安全边界。
 func extractZipFile(f *zip.File, dest string, remaining *uint64) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	if err := fileutil.MkdirAll(filepath.Dir(dest)); err != nil {
 		return err
 	}
 	src, err := f.Open()
@@ -204,7 +206,8 @@ func extractZipFile(f *zip.File, dest string, remaining *uint64) error {
 		return err
 	}
 	defer src.Close()
-	out, err := os.Create(dest)
+	// 技能文件属于应用数据：创建时即按 0600，不依赖启动后递归改权限。
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fileutil.FilePerm)
 	if err != nil {
 		return err
 	}

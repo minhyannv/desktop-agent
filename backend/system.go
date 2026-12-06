@@ -102,8 +102,7 @@ func Setup(rootCtx context.Context) *System {
 	workDir := workspace.Cwd()      // 当前工作区（文件工具根）
 	dataDir := userDataDir(workDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
 	logPath := logger.Init(dataDir)
-	// 数据目录与文件整体收紧到 0700/0600，并清扫崩溃/退出残留的临时写入文件
-	fileutil.TightenTree(dataDir)
+	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）
 	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
 	// 传播到 TurnEngine 回合 / cron runner 派生 ctx，中止运行中工作
@@ -330,8 +329,8 @@ func dataDirOutsideWorkspace(dataDir, workDir string) string {
 }
 
 // resolveUserDataDir 解析数据根目录。主目录不可用时回退到系统临时目录，
-// 绝不能回退到当前工作区：Setup 会对数据根执行 TightenTree，若数据根
-// 等于工作区，会把项目源码递归改成 0700/0600。
+// 绝不能回退到当前工作区：工作区是文件工具的读写范围，数据根落在里面
+// 会让 API Key、会话与记忆被文件工具直接读到。
 func resolveUserDataDir(home string, homeErr error) string {
 	if homeErr == nil && home != "" {
 		return filepath.Join(home, ".desktop-agent")

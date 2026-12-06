@@ -100,12 +100,9 @@ func validPermission(mode string) bool {
 	return mode == PermissionAsk || mode == PermissionSession || mode == PermissionAllow
 }
 
-// normalizePermissions 规范化审批配置：整段缺失（配置文件未写）时取内置默认值；
-// 非法的模式取值回退为最严格的每次审批，非法的工具条目直接丢弃。
+// normalizePermissions 规范化审批配置：非法的模式取值回退为最严格的
+// 每次审批，非法的工具条目直接丢弃；合法取值原样保留。
 func normalizePermissions(p PermissionsConfig) PermissionsConfig {
-	if p.Default == "" && p.OutsideWorkspace == "" && len(p.Tools) == 0 {
-		return defaultPermissions()
-	}
 	if !validPermission(p.Default) {
 		p.Default = PermissionAsk
 	}
@@ -252,7 +249,7 @@ func defaultFileConfig() fileConfig {
 
 // LoadConfig 加载配置：以 ~/.desktop-agent/config.json 文件为准（用户全部通过界面配置）。
 // 配置文件不存在时写入默认配置；文件损坏时将原文件备份为 config.json.corrupt
-// 并以默认配置继续（避免下次落盘用默认值静默覆盖用户配置）；为空的字段回退内置默认值。
+// 并以默认配置继续（避免下次落盘用默认值静默覆盖用户配置）；审批配置取值非法时按最严格处理。
 func LoadConfig() *Config { return loadConfigFrom(configPath()) }
 
 // LoadConfigFrom 从指定路径加载配置（路径不存在时写入默认配置）。
@@ -282,8 +279,7 @@ func loadConfigFrom(path string) *Config {
 			}
 			f.DisabledTools = disk.DisabledTools
 			f.DisabledSkills = disk.DisabledSkills
-			// permissions 段：整段缺失时取内置默认值，非法取值逐项回退。
-			// 旧的 alwaysAllow 清单不再读取：永久免审批统一由本段的 allow 模式表达。
+			// permissions 段：逐项校验，非法取值回退为每次审批。
 			f.Permissions = normalizePermissions(disk.Permissions)
 			// SMTP 段：磁盘上存在即采用；未设置端口时给 465 默认值。
 			f.SMTP = disk.SMTP

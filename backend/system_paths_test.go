@@ -27,7 +27,7 @@ func TestResolveUserDataDirFallbackDoesNotUseWorkingDirectory(t *testing.T) {
 		t.Fatalf("回退目录应为绝对路径，得到 %q", got)
 	}
 	if rel, err := filepath.Rel(cwd, got); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		t.Fatalf("回退目录 %q 落在工作区 %q 内，TightenTree 会递归改工作区权限", got, cwd)
+		t.Fatalf("回退目录 %q 落在工作区 %q 内，数据根会暴露给文件工具", got, cwd)
 	}
 	if got == cwd {
 		t.Fatalf("回退目录不能等于工作区 %q", cwd)

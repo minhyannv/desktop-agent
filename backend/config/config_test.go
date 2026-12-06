@@ -230,8 +230,8 @@ func TestSetMCPServerValidation(t *testing.T) {
 	}
 }
 
-// 审批配置：整段缺失时取内置默认值；显式配置（含按工具覆盖）随配置加载、
-// 后续保存不丢失；非法取值回退为每次审批。
+// 审批配置：显式配置（含按工具覆盖）随配置加载、后续保存不丢失；
+// 非法取值回退为每次审批。
 func TestPermissionsPersistAcrossLoadAndSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	raw := `{
@@ -276,31 +276,24 @@ func TestPermissionsPersistAcrossLoadAndSave(t *testing.T) {
 	}
 }
 
-// 配置文件未写 permissions 段（旧版本配置）时取内置默认值：
-// 只读工具免审批、工作区内文件写入按会话审批、其余每次审批。
-func TestPermissionsDefaultWhenSectionMissing(t *testing.T) {
+// 配置文件未写 permissions 段时不做猜测：一律按最严格的每次审批。
+func TestPermissionsMissingSectionIsStrictest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	raw := `{"model": {"active": "m1", "models": [{"name":"m1","baseUrl":"https://m1/v1","apiKey":"sk-1"}]}}`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := loadConfigFrom(path)
-	want := map[string]string{
-		"read_file":     PermissionAllow,
-		"glob":          PermissionAllow,
-		"write_file":    PermissionSession,
-		"edit_file":     PermissionSession,
-		"bash":          PermissionAsk,
-		"list_crons":    PermissionAllow,
-		"schedule_cron": PermissionAsk,
-	}
-	for tool, mode := range want {
-		if got := c.ToolPermission(tool); got != mode {
-			t.Errorf("%s 审批模式 = %q, want %q", tool, got, mode)
+	for _, tool := range []string{
+		"read_file", "glob", "write_file", "edit_file",
+		"bash", "list_crons", "schedule_cron",
+	} {
+		if got := c.ToolPermission(tool); got != PermissionAsk {
+			t.Errorf("%s 审批模式 = %q, want %q", tool, got, PermissionAsk)
 		}
 	}
 	if got := c.Permissions().OutsideWorkspace; got != PermissionAsk {
-		t.Errorf("越过工作区默认应为每次审批，got %q", got)
+		t.Errorf("越过工作区应为每次审批，got %q", got)
 	}
 }
 

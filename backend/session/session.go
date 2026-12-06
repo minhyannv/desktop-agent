@@ -45,8 +45,8 @@ type TurnStep struct {
 // TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
 // Prompt/Final 是 UI 对话展示的主字段；Result/Error 记录回合结束状态。
 // Steps/Notices 还原工具步骤与回合内系统提示行；Todos 是该回合结束时的
-// 计划快照，用于会话切换与重启后恢复待办条（不用 omitempty，空切片必须
-// 落盘才能区分「清空了计划」与「旧数据没有该字段」）。
+// 计划快照，用于会话切换与重启后恢复待办条（不用 omitempty：空切片必须
+// 落盘，切到空计划会话时才能清掉上次的待办条）。
 type TurnSummary struct {
 	Prompt  string      `json:"prompt"`            // 本回合用户输入（或注入来源标记）
 	Final   string      `json:"final"`             // 最后一条助手文本

@@ -244,8 +244,8 @@ func TestCronJobsOrdered(t *testing.T) {
 	}
 }
 
-// TestCronRunStatusPresentation 覆盖 C4 修复后的状态文案：
-// 未知状态原样显示、空串显示「未知状态」，skipped 仅作为历史数据兼容保留。
+// TestCronRunStatusPresentation 覆盖状态文案：只认当前版本会落盘的状态，
+// 其余（含旧状态 skipped）一律原样显示，空串显示「未知状态」。
 func TestCronRunStatusPresentation(t *testing.T) {
 	cases := []struct {
 		status string
@@ -255,7 +255,7 @@ func TestCronRunStatusPresentation(t *testing.T) {
 		{"failed", "失败"},
 		{"timeout", "超时"},
 		{"cancelled", "已取消"},
-		{"skipped", "跳过"},
+		{"skipped", "skipped"},
 		{"weird", "weird"},
 		{"", "未知状态"},
 	}
