@@ -244,6 +244,29 @@ func TestCronJobsOrdered(t *testing.T) {
 	}
 }
 
+// TestCronRunStatusPresentation 锁住 C4 修复前的状态文案现状：
+// 未知状态（含空串）被 default 静默当成 skipped，显示成「跳过」。
+// 修 C4 时未知状态改为原样显示，skipped 只作为历史数据兼容保留。
+func TestCronRunStatusPresentation(t *testing.T) {
+	cases := []struct {
+		status string
+		want   string
+	}{
+		{"completed", "完成"},
+		{"failed", "失败"},
+		{"timeout", "超时"},
+		{"cancelled", "已取消"},
+		{"skipped", "跳过"},
+		{"weird", "跳过"},
+		{"", "跳过"},
+	}
+	for _, tc := range cases {
+		if got := cronRunStatusText(tc.status); got != tc.want {
+			t.Errorf("cronRunStatusText(%q) = %q, want %q", tc.status, got, tc.want)
+		}
+	}
+}
+
 // TestUpdateJobLocal 乐观更新命中目标行，任务不存在时静默跳过。
 func TestUpdateJobLocal(t *testing.T) {
 	app, _ := newTestApp("cron")

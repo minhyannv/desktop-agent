@@ -176,6 +176,9 @@ func TestClassifyCronRun(t *testing.T) {
 	}{
 		{"done→completed", "done", "", nil, nil, CronStatusCompleted, ""},
 		{"空turnStatus→completed", "", "", nil, nil, CronStatusCompleted, ""},
+		// C4 现状：空状态命中首个 case 直接判 completed，连手动取消 cause
+		// 都被吞掉。修 C4 后翻转为 cancelled /「已手动取消」。
+		{"空turnStatus吞掉手动取消原因", "", "", context.Canceled, errCronCancelled, CronStatusCompleted, ""},
 		{"手动取消", "cancelled", "", context.Canceled, errCronCancelled, CronStatusCancelled, "已手动取消"},
 		{"真超时", "cancelled", "", context.DeadlineExceeded, context.DeadlineExceeded, CronStatusTimeout, "运行超时"},
 		{"应用退出", "cancelled", "", context.Canceled, nil, CronStatusCancelled, "应用退出"},
