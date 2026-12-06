@@ -4,6 +4,7 @@ import (
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/mailer"
+	"desktop-agent/backend/safego"
 	"log/slog"
 	"runtime"
 	"sort"
@@ -119,7 +120,7 @@ func (s *System) RunCronNow(jobID string) bool {
 	if !ok {
 		return false
 	}
-	go s.cronR.Execute(job)
+	safego.Go("cron.manual", func() { s.cronR.Execute(job) })
 	return true
 }
 
@@ -398,11 +399,11 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 	}
 	if enabled {
 		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果
-		go func() {
+		safego.Go("mcp.enable", func() {
 			if msg := s.mcp.Connect(name); msg != "" {
 				slog.Warn("mcp: connect on enable failed", "server", name, "msg", msg)
 			}
-		}()
+		})
 	} else {
 		s.mcp.Disconnect(name)
 	}

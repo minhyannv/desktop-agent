@@ -11,6 +11,7 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 )
 
 // maskKey 将 API Key 脱敏为 "前4位 •••• 后4位"。
@@ -496,13 +497,13 @@ func (a *chatApp) exportLogs() {
 		return
 	}
 	a.settings.exporting = true
-	go func() {
+	safego.Go("ui.exportLogs", func() {
 		path := a.backend.ExportLogs()
 		a.win.Update(func() {
 			a.settings.exporting = false
 			a.settings.diagPath = path
 		})
-	}()
+	})
 }
 
 // smtpTestResult 记录测试发信结果回执（主线程）。
@@ -536,11 +537,11 @@ func (a *chatApp) testSMTP() {
 		return
 	}
 	a.settings.smtpTesting = true
-	go func() {
+	safego.Go("ui.smtpTest", func() {
 		err := a.backend.TestSMTP(cfg, to)
 		a.win.Update(func() {
 			a.settings.smtpTesting = false
 			a.smtpTestResult(err, to)
 		})
-	}()
+	})
 }

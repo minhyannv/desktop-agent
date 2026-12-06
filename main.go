@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 	"desktop-agent/frontend"
 )
 
@@ -29,11 +30,11 @@ func main() {
 	sys := backend.Setup(rootCtx)
 
 	// 信号触发：后台 goroutine 执行清理后退出（前端 UI 循环不监听 ctx）
-	go func() {
+	safego.Go("main.signalShutdown", func() {
 		<-rootCtx.Done()
 		sys.Shutdown()
 		os.Exit(0)
-	}()
+	})
 
 	err := frontend.Run(sys)
 	// 窗口正常关闭：主线程走同一清理路径

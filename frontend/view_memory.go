@@ -3,6 +3,7 @@ package frontend
 
 import (
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 	"fmt"
 	"strings"
 
@@ -84,7 +85,7 @@ func (a *chatApp) openMemEdit(isNew bool, filename string) {
 				a.memEdit.body = m.Body
 			}
 		} else {
-			go func() {
+			safego.Go("ui.memoryLoad", func() {
 				m, ok := a.backend.GetMemory(filename)
 				a.win.Update(func() {
 					if a.memEdit.isNew || a.memEdit.file != filename {
@@ -96,7 +97,7 @@ func (a *chatApp) openMemEdit(isNew bool, filename string) {
 						a.memEdit.body = m.Body
 					}
 				})
-			}()
+			})
 		}
 	}
 	a.memEdit.open = true
@@ -131,10 +132,10 @@ func (a *chatApp) saveMemory() {
 		apply(err)
 		return
 	}
-	go func() {
+	safego.Go("ui.memorySave", func() {
 		_, err := a.backend.WriteMemory(file, name, desc, body)
 		a.win.Update(func() { apply(err) })
-	}()
+	})
 }
 
 // memDialog 渲染记忆新建/编辑表单浮层（共用 formDialog）。

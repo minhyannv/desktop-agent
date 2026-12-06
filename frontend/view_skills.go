@@ -3,6 +3,7 @@ package frontend
 
 import (
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -95,7 +96,7 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	} else {
 		// GetSkill 读磁盘，不能阻塞 UI 主线程；回包时确认用户仍停在
 		// 同一个编辑目标，避免快速切换后把上一个技能内容写进当前草稿。
-		go func() {
+		safego.Go("ui.skillLoad", func() {
 			s, ok := a.backend.GetSkill(name)
 			a.win.Update(func() {
 				if a.skillEdit.isNew || a.skillEdit.name != name {
@@ -105,7 +106,7 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 					a.skillEdit.body = s.Content
 				}
 			})
-		}()
+		})
 	}
 	a.skillEdit.open = true
 }
@@ -142,10 +143,10 @@ func (a *chatApp) saveSkill() {
 		apply(a.backend.WriteSkill(srcName, body))
 		return
 	}
-	go func() {
+	safego.Go("ui.skillSave", func() {
 		err := a.backend.WriteSkill(srcName, body)
 		a.win.Update(func() { apply(err) })
-	}()
+	})
 }
 
 // importSkill 打开系统文件选择框挑 zip，交给后端校验导入；
@@ -155,7 +156,7 @@ func (a *chatApp) importSkill() {
 		return
 	}
 	a.importing = true
-	go func() {
+	safego.Go("ui.skillImport", func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Title:   "导入技能压缩包",
 			Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
@@ -185,7 +186,7 @@ func (a *chatApp) importSkill() {
 				a.pollSnapshotsAsync()
 			}
 		})
-	}()
+	})
 }
 
 // skillDialog 渲染技能新建/编辑浮层（共用 formDialog）：

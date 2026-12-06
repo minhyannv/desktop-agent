@@ -20,6 +20,7 @@ import (
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
+	"desktop-agent/backend/safego"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
@@ -72,20 +73,20 @@ func (s *System) Shutdown() {
 		//   与事件收尾，硬杀会让正在写文件/发请求的工具中途截断。
 		var wg sync.WaitGroup
 		wg.Add(3)
-		go func() {
+		safego.Go("shutdown.cron", func() {
 			defer wg.Done()
 			s.cron.Stop()
-		}()
-		go func() {
+		})
+		safego.Go("shutdown.turn", func() {
 			defer wg.Done()
 			s.engine.Wait(10 * time.Second)
-		}()
-		go func() {
+		})
+		safego.Go("shutdown.cronRun", func() {
 			defer wg.Done()
 			if s.cronR != nil {
 				s.cronR.Wait(10 * time.Second)
 			}
-		}()
+		})
 		wg.Wait()
 
 		s.mcp.CloseAll()
@@ -221,7 +222,7 @@ func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, 
 // startMCPReconnect 按持久化的启用状态恢复 MCP 连接：stdio 子进程随进程退出
 // 关闭，重启后逐个串行重连；失败只记 warn，不阻断启动。
 func startMCPReconnect(m *mcp.MCPManager) {
-	go func() {
+	safego.Go("mcp.reconnect", func() {
 		for _, st := range m.ServerStatuses() {
 			if st.Enabled && !st.Connected {
 				if msg := m.Connect(st.Name); msg != "" {
@@ -229,7 +230,7 @@ func startMCPReconnect(m *mcp.MCPManager) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 // setupSkills 初始化技能目录与注册表

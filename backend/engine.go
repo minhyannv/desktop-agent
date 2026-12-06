@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 )
 
@@ -126,7 +127,7 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 
 	ctx, cancel := context.WithCancel(e.sys.ctx)
 	e.setCancel(cancel)
-	go e.runLocked(ctx, cancel, input)
+	safego.Go("engine.turn", func() { e.runLocked(ctx, cancel, input) })
 	return true
 }
 
@@ -135,10 +136,10 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 // Wait 归零即代表 Agent.Run 已完成落盘与事件收尾。
 func (e *TurnEngine) Wait(timeout time.Duration) {
 	done := make(chan struct{})
-	go func() {
+	safego.Go("engine.wait", func() {
 		e.inflight.Wait()
 		close(done)
-	}()
+	})
 	select {
 	case <-done:
 	case <-time.After(timeout):

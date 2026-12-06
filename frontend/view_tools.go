@@ -3,6 +3,7 @@ package frontend
 
 import (
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 	"fmt"
 	"strings"
 
@@ -121,10 +122,10 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			if s.Connected {
 				if btn := components.Button(c, "断开", components.ButtonGhost); btn.Clicked() {
 					name := s.Name
-					go func() {
+					safego.Go("ui.mcpDisconnect", func() {
 						a.backend.DisconnectMCPServer(name)
 						a.win.Update(func() { a.pollSnapshotsAsync() })
-					}()
+					})
 				}
 			} else if s.Enabled && !a.toolPanel.connecting[s.Name] {
 				label := "连接"
@@ -137,7 +138,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					if a.win != nil {
 						a.win.Update(func() {})
 					}
-					go func() {
+					safego.Go("ui.mcpConnect", func() {
 						// 连接是网络/进程 IO（最长 30 秒）：放后台，
 						// 完成后回主线程收敛状态
 						result := a.backend.ConnectMCPServer(name)
@@ -149,7 +150,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 							}
 							a.pollSnapshotsAsync()
 						})
-					}()
+					})
 				}
 			}
 			components.Switch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 )
 
 // pollSnapshotsAsync 分配新快照序号、后台拉取当前面板快照并回主线程应用：
@@ -35,13 +36,13 @@ func (a *chatApp) pollSnapshotsAsync() {
 	if !a.snapshotFetching.CompareAndSwap(false, true) {
 		return
 	}
-	go func() {
+	safego.Go("ui.snapshot", func() {
 		defer a.snapshotFetching.Store(false)
 		seq := a.snapshotSeq.Add(1)
 		sn := a.fetchStateSnapshots(a.currentNav())
 		sn.seq = seq
 		win.Update(func() { a.applyStateSnapshots(sn) })
-	}()
+	})
 }
 
 // statePoller 每 2 秒刷新一次状态快照（后台只读拉取，写回 UI 状态

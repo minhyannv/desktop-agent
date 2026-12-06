@@ -45,6 +45,7 @@ import (
 	shell "github.com/oneo-me/onevra/source/shells/sidebar"
 
 	"desktop-agent/backend"
+	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 )
 
@@ -665,7 +666,7 @@ func Run(bk Backend) error {
 		// 权限确认走 UI 弹窗：回合 goroutine 阻塞等待用户决策（见 askPermission）
 		bk.SetPermissionAsker(app.askPermission)
 		bk.SetUserAsker(app.askUserQuestion)
-		go app.statePoller()
+		safego.Go("ui.poller", func() { app.statePoller() })
 		app.pollSnapshotsAsync() // 启动即拉一次首屏快照，不等第一个 2 秒 tick
 	})
 	return mygo.App.Run()

@@ -14,6 +14,7 @@ package cron
 import (
 	"context"
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"errors"
@@ -262,10 +263,10 @@ func (r *Runner) Wait(timeout time.Duration) {
 	r.admission.Unlock()
 
 	done := make(chan struct{})
-	go func() {
+	safego.Go("cron.wait", func() {
 		r.inflight.Wait()
 		close(done)
-	}()
+	})
 	select {
 	case <-done:
 	case <-time.After(timeout):

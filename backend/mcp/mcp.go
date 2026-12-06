@@ -9,6 +9,7 @@ import (
 	"context"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/safeenv"
+	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"fmt"
@@ -599,10 +600,10 @@ func (m *MCPManager) CloseAll() {
 	// 等在飞 Connect 收尾（失败分支要回锁记状态，不能在锁内等）。
 	// ctx 已取消，正常立即返回；超时仅防御传输层关闭阻塞。
 	done := make(chan struct{})
-	go func() {
+	safego.Go("mcp.closeWait", func() {
 		m.connWg.Wait()
 		close(done)
-	}()
+	})
 	select {
 	case <-done:
 	case <-time.After(closeAllWait):

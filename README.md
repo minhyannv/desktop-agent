@@ -148,6 +148,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/session/` | 会话持久化：Store + 回合摘要类型 |
 | `backend/compact/` | 上下文压缩纯函数库 |
 | `backend/recovery/` | 错误恢复：重试与 PromptTooLong 长文降级状态机 |
+| `backend/safego/` | 后台 goroutine 统一启动器：panic 捕获 + 任务名/调用栈日志，避免单任务崩溃拖垮进程 |
 | `backend/hooks/` | Hook 系统（权限、日志、敏感词拦截与打码） |
 | `backend/sensitiveword/` | 敏感词检测服务（go-swd 封装：开关 + 自定义词库原子热加载 + Check） |
 | `backend/mailer/` | SMTP 发信（465 隐式 TLS / 其余 STARTTLS） |
@@ -175,10 +176,11 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `logs/` | 运行日志 `agent.log`（10MB 滚动，保留 7 份 / 7 天，gzip 压缩） |
 
 - 配置文件含明文 API Key 与 SMTP 密码，按 `0600` 落盘、目录 `0700`；全部应用数据（会话快照、cron 定义与运行记录、记忆、日志）走 `backend/fileutil` 原子替换（临时文件 + `fsync` + `rename`），崩溃不留半份数据，崩溃/退出残留的临时文件在启动时自动清扫。用户工作区源码文件不走此链路，仍按常规权限写入。
-- 文件工具经 `safePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks`，确认真实路径仍在工作区内，阻止链接逃逸；glob 与技能资源读取额外做逐段链接检查（不依赖 `EvalSymlinks`，junction 同样拦截），技能资源另设 50MB 大小上限。
+- 文件工具经 `safePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks`，确认真实路径仍在工作区内，阻止链接逃逸；`read_file` 只 Open 一次，Stat 与读取走同一 fd（路径在两次调用间被替换也读回原文件），读取上限 +1 字节兜底防止内容暴涨撑爆内存；glob 与技能资源读取额外做逐段链接检查（不依赖 `EvalSymlinks`，junction 同样拦截），技能资源另设 50MB 大小上限。
 - 子进程环境（bash、MCP stdio）经 `safeenv` 过滤：凭据类变量（secret/token/password/api_key 等）与带凭据的代理配置不继承到子进程，用户显式为 MCP 服务器配置的环境变量除外。
 - 来自 LLM 输出的文件名（记忆、工具结果落盘）一律白名单规整（仅字母/数字/下划线/连字符），杜绝 `..\..\evil` 任意路径写。
 - 工具参数与日志做敏感信息脱敏（API Key、Bearer、token 等形态遮蔽）。
+- 全部后台 goroutine（回合、cron、MCP 连接与重连、UI 异步回调、关闭收尾）经 `backend/safego` 启动：单个任务的 panic 被记录为含任务名与调用栈的 error 日志后结束该任务，不会拖垮整个进程；任务内部的清理 defer 照常执行。
 - `System.Shutdown()` 由窗口关闭或 SIGINT/SIGTERM 触发：停回合与调度器、关闭 MCP 子进程、释放日志句柄。
 
 ## License
