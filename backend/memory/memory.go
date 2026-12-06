@@ -1,8 +1,11 @@
 package memory
 
-// Memory backend.System：持久化跨会话知识
-// 启动时扫描 .memory/ 目录，构建记忆索引
-// 每轮注入相关记忆到用户消息，回合末提取新记忆并合并去重
+// 跨会话知识的持久化。三条路径：
+//   - 读：LoadMemories 每轮选最多 5 条注入用户消息，系统提示常驻 MEMORY.md 索引；
+//   - 显式写：主模型调 memory_write 工具（SaveMemory / DeleteMemory）当场落盘或删除；
+//   - 后台写：ExtractMemories 定期从对话抽取、ConsolidateMemories 合并去重。
+// 写入口全部由 opsMu 串行化；索引在批量写结束后统一重建一次。
+// 显式写入成功的回合由 agent 跳过后台提取，避免旧快照覆盖或复活已删记忆。
 
 import (
 	"context"

@@ -139,11 +139,11 @@ func (a *Agent) clearTurnLLM() {
 
 // finishTurn 是回合收尾 defer：配对未结束的工具卡、清理悬挂 tool_use、
 // 按最终状态决定是否落盘。中断可能落在 assistant(tool_use) 与 results 之间，
-// 不清理会让下一回合被 API 拒绝。既有的状态覆盖行为原样保留。
+// 不清理会让下一回合被 API 拒绝。
 func (a *Agent) finishTurn(ctx context.Context, st *turnState, userInput string) {
 	a.endTool(st, toolEndCancelled, "回合中断，工具未执行完")
 	if st.cancellationReclassifies(ctx.Err()) {
-		st.status = turnCancelled // 原样保留：仍会覆盖 error / max_tokens / blocked
+		st.status = turnCancelled // 取消优先于已记录的错误态：error / max_tokens / blocked 均被覆盖
 	}
 	a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
 	if st.shouldPersist() {

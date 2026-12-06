@@ -36,8 +36,8 @@ func (e *agentCronExecutor) RunJob(ctx context.Context, job cron.CronJob) cron.R
 	ag.Run(ctx, job.Prompt)
 	res := cron.RunResult{}
 	// Run 无返回值：结果由回合末 saveSession 落档，这里回读本回合摘要。
-	// ok=false（如提交被拦截）时保持 TurnStatus 为零值，下游仍按 completed
-	// 归档——这是既有行为，本次重构不改。
+	// 提交被拦截时没有摘要（ok=false），TurnStatus 保持空串，
+	// 下游 classifyCronRun 会把空状态按「正常完成」归档。
 	if result, errText, ok := ag.LastTurnOutcome(); ok {
 		res.TurnStatus, res.TurnErr = result, errText
 	}
