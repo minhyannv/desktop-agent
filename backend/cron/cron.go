@@ -52,15 +52,34 @@ type JobOptions struct {
 	NotifyEmail string // 邮件通知收件人（Notify 开启时必填）
 }
 
+// FireHandle 是调度器向执行器申请一次触发的回执。
+//
+// Accepted=false：执行器拒绝（已关门 / 同任务正在执行），任务不得记账，
+// 保留调度让下次到点重试；Reason 只用于日志，模型与用户都看不到。
+// Accepted=true：start 是已占好执行名额的启动器，调度器完成记账后
+// 必须在锁外调用一次；不调用会永久占用名额。
+type FireHandle struct {
+	Accepted bool
+	Reason   string
+	start    func()
+}
+
+// Start 启动已准入的执行（只调用一次；拒绝时为空操作）。
+func (h FireHandle) Start() {
+	if h.start != nil {
+		h.start()
+	}
+}
+
 // CronScheduler 封装 cron 调度器的注册、匹配和到点回调。
 type CronScheduler struct {
-	jobs     map[string]CronJob    // 任务定义（持久化）：停用/已触发的一次性任务也保留
-	gjobs    map[string]gocron.Job // 活跃调度：job_id -> gocron.Job；停用/已触发时注销
-	sched    gocron.Scheduler      // gocron 调度器（活跃集的执行层）
-	idSeq    uint64                // 任务 ID 递增序号（lock 内读写，消除随机碰撞）
-	jobsPath string                // 任务定义持久化文件路径（全部任务一律持久化）
-	onFire   func(CronJob)         // 到点回调（由 Runner 接管；nil 时任务仅记录日志）
-	onCancel func(jobID string)    // 任务删除回调（Cancel 删除后在锁外调用；执行器用它终止该任务的运行）
+	jobs     map[string]CronJob       // 任务定义（持久化）：停用/已触发的一次性任务也保留
+	gjobs    map[string]gocron.Job    // 活跃调度：job_id -> gocron.Job；停用/已触发时注销
+	sched    gocron.Scheduler         // gocron 调度器（活跃集的执行层）
+	idSeq    uint64                   // 任务 ID 递增序号（lock 内读写，消除随机碰撞）
+	jobsPath string                   // 任务定义持久化文件路径（全部任务一律持久化）
+	onFire   func(CronJob) FireHandle // 到点准入回调（由 Runner 接管；nil 时只记账）
+	onCancel func(jobID string)       // 任务删除回调（Cancel 删除后在锁外调用；执行器用它终止该任务的运行）
 
 	lock sync.Mutex // 保护 jobs、gjobs、idSeq、onFire 与 onCancel
 }
@@ -120,10 +139,8 @@ func (cs *CronScheduler) registerLocked(job CronJob) error {
 		// 上次未结束时跳过本次触发（gocron 内置，不产生 skipped 记录）
 		gocron.WithSingletonMode(gocron.LimitModeReschedule),
 	}
-	if !job.Recurring {
-		// 一次性任务：到点触发一次后不再触发（定义保留）
-		opts = append(opts, gocron.WithLimitedRuns(1))
-	}
+	// 一次性语义由 fire 在「执行器接纳」后 unregisterLocked 实现，不能交给
+	// gocron.WithLimitedRuns(1)：被拒绝的那次也会耗掉唯一额度，任务再也跑不了。
 	gj, err := cs.sched.NewJob(def, gocron.NewTask(cs.fire, job.ID), opts...)
 	if err != nil {
 		return err
@@ -376,16 +393,30 @@ func (cs *CronScheduler) Stop() {
 	}
 }
 
-// fire 是 gocron 到点回调：更新触发时间与计数并派发 onFire。
-// 一次性任务触发后从活跃调度注销，定义保留（运行统计可查）。
+// fire 是 gocron 到点回调：先向执行器申请准入，只有被接纳才记账并注销调度。
+//
+// 准入与记账同处 cs.lock 临界区：删除/停用无法插到两者之间；onFire 只占名额、
+// 不跑任务，所以持锁时间很短。真正的执行在解锁后由 handle.Start() 启动。
+// 拒绝时任务保持原样，下次到点重试——一次性任务因此不会因关门或重入而静默丢失。
 func (cs *CronScheduler) fire(jobID string) {
 	cs.lock.Lock()
 	j, ok := cs.jobs[jobID]
-	if !ok || j.Paused {
-		// 任务已删除或已停用：注册与注销竞态窗口内的迟到触发，直接丢弃
+	if !ok || j.Paused || (!j.Recurring && !j.LastRun.IsZero()) {
+		// 已删除、已停用，或一次性任务已记账（注销 gocron job 前的迟到触发）
 		cs.lock.Unlock()
 		return
 	}
+	handle := FireHandle{Accepted: true}
+	if cs.onFire != nil {
+		handle = cs.onFire(j)
+	}
+	if !handle.Accepted {
+		cs.lock.Unlock()
+		slog.Warn("cron: fire rejected, job kept for retry",
+			"job", jobID, "reason", handle.Reason)
+		return
+	}
+
 	j.LastRun = time.Now()
 	j.RunCount++
 	cs.jobs[jobID] = j
@@ -393,13 +424,10 @@ func (cs *CronScheduler) fire(jobID string) {
 		cs.unregisterLocked(jobID)
 	}
 	cs.saveJobsLocked()
-	onFire := cs.onFire
 	cs.lock.Unlock()
 
 	slog.Info("cron: fired", "job", jobID, "prompt", textutil.TruncateStr(j.Prompt, 40))
-	if onFire != nil {
-		onFire(j) // gocron task 本就在独立 goroutine，同步派发不阻塞其他任务节拍
-	}
+	handle.Start()
 }
 
 // SetPaused 设置任务的手动启停状态（面板「停用/启用」按钮）。
@@ -426,8 +454,8 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 	return true
 }
 
-// SetOnFire 注册到点回调（gocron task goroutine 每次命中任务时调用）。
-func (cs *CronScheduler) SetOnFire(fn func(CronJob)) {
+// SetOnFire 注册到点准入回调（gocron task goroutine 每次命中任务时调用）。
+func (cs *CronScheduler) SetOnFire(fn func(CronJob) FireHandle) {
 	cs.lock.Lock()
 	cs.onFire = fn
 	cs.lock.Unlock()

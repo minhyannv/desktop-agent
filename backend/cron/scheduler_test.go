@@ -20,7 +20,10 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 	}
 
 	fired := ""
-	cs.SetOnFire(func(j CronJob) { fired = j.ID })
+	cs.SetOnFire(func(j CronJob) FireHandle {
+		fired = j.ID
+		return FireHandle{Accepted: true}
+	})
 	// 直接调 fire 模拟到点：绕过 gocron 计时，只验证一次性任务的调度语义
 	cs.fire(job.ID)
 

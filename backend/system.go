@@ -173,7 +173,7 @@ func Setup(rootCtx context.Context) *System {
 			return ok
 		}),
 	)
-	cronScheduler.SetOnFire(cronRunner.Execute)
+	cronScheduler.SetOnFire(cronRunner.Fire)
 	// 任务删除通知执行器：取消正在运行的执行（RemoveJob，运行态一并摘除）。
 	// 尚未开始的迟到触发由 fire 拿锁后复查任务存在性自行丢弃；
 	// 两层合起来保证已删任务不再执行、不发结果邮件。

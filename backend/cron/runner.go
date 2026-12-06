@@ -91,14 +91,20 @@ type CronRunRecord struct {
 	Error     string        `json:"error,omitempty"`  // 失败/超时原因
 }
 
-// cronRun 是一次真实执行的运行态条目。用指针身份区分不同 run，
+// cronRun 是一次已准入执行的运行态条目。用指针身份区分不同 run，
 // 避免旧的延迟收尾误清掉同一任务后来新建的 run。
+// ctx 在建条目时就定好超时：准入与记账之间隔了一小段临界区，
+// 超时必须从这个时间点起算，而不是从真正开始跑提示时起算。
 type cronRun struct {
-	cancel context.CancelCauseFunc
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	cancelTimeout context.CancelFunc
+	timeout       time.Duration
+	jobID         string
 }
 
-// Runner 定时任务执行器：到点触发由 CronScheduler.SetOnFire 直连，
-// 手动触发由上层取任务后调用同一个 Execute。
+// Runner 定时任务执行器：到点触发经 Fire 给出准入回执，调度器接纳后才记账；
+// 手动触发由上层取任务后调用 Execute（同样先准入）。两者共用 admit/executeAdmitted。
 type Runner struct {
 	executor JobExecutor       // 执行端口：真正跑一次任务提示
 	sink     EventSink         // 事件端口：生命周期播报（nil 时静默）
@@ -149,14 +155,39 @@ func NewRunner(executor JobExecutor, baseCtx context.Context, runsDir string, op
 	return r
 }
 
-// Execute 执行一次定时任务（跨任务并行；同任务重入由 gocron 的
-// singleton mode 或此处的运行态检查拦截）。
-// 由调度线程经 onFire 同步派发，也可经 RunNow 手动触发。
-func (r *Runner) Execute(job CronJob) {
-	if !r.beginExecution() {
-		return
+// Fire 为一次到点触发申请准入，不启动执行。
+// 调度器拿到 Accepted=true 后先记账，再在锁外调用 handle.Start()。
+func (r *Runner) Fire(job CronJob) FireHandle {
+	run, reason := r.admit(job)
+	if run == nil {
+		return FireHandle{Reason: reason}
 	}
-	defer r.inflight.Done()
+	return FireHandle{
+		Accepted: true,
+		start:    func() { r.executeAdmitted(job, run) },
+	}
+}
+
+// Execute 手动触发一次定时任务；返回是否获准执行（关门或同任务重入时为 false）。
+func (r *Runner) Execute(job CronJob) bool {
+	run, _ := r.admit(job)
+	if run == nil {
+		return false
+	}
+	r.executeAdmitted(job, run)
+	return true
+}
+
+// admit 原子完成「关门检查 → inflight 登记 → 同任务重入检查 → 运行态置位」。
+// 与 Wait 共用 admission 锁，保证关门后不再 Add，避免 WaitGroup 的 Add/Wait 竞态。
+func (r *Runner) admit(job CronJob) (*cronRun, string) {
+	r.admission.Lock()
+	if r.closed {
+		r.admission.Unlock()
+		return nil, "执行器已关闭"
+	}
+	r.inflight.Add(1)
+	r.admission.Unlock()
 
 	timeout := cronRunTimeoutDefault
 	if job.TimeoutSec > 0 {
@@ -166,34 +197,35 @@ func (r *Runner) Execute(job CronJob) {
 	//（errCronCancelled cause）、正常完成（cancel(nil)）
 	inner, cancelTimeout := context.WithTimeout(r.baseCtx, timeout)
 	ctx, cancel := context.WithCancelCause(inner)
-	defer cancelTimeout()
-	defer cancel(nil) // 正常完成路径释放 ctx 资源；取消/超时已自带 cause
 
 	// 手动触发与到点触发可能并发，gocron 的 singleton mode 只覆盖前者：
 	// 原子完成「检查未在运行 → 注册运行态」。
-	run := &cronRun{cancel: cancel}
 	r.mu.Lock()
 	if _, running := r.running[job.ID]; running {
 		r.mu.Unlock()
-		return
+		cancel(nil)
+		cancelTimeout()
+		r.inflight.Done()
+		return nil, "任务已在执行中"
+	}
+	run := &cronRun{
+		ctx: ctx, cancel: cancel, cancelTimeout: cancelTimeout,
+		timeout: timeout, jobID: job.ID,
 	}
 	r.running[job.ID] = run
 	r.mu.Unlock()
+	return run, ""
+}
 
-	// 只清除自己那一次 run，避免旧执行的延迟收尾误清同一任务的新 run
-	defer func() {
-		r.mu.Lock()
-		if r.running[job.ID] == run {
-			delete(r.running, job.ID)
-		}
-		r.mu.Unlock()
-	}()
+// executeAdmitted 执行已获准的一次运行；run 由 admit 独占分配。
+func (r *Runner) executeAdmitted(job CronJob, run *cronRun) {
+	defer r.releaseRun(run)
 
 	start := time.Now()
 	r.emitFired(job.ID, textutil.TruncateStr(job.Prompt, 120))
 
-	res := r.executor.RunJob(ctx, job)
-	rec := r.finishRun(job, res, ctx, timeout, start)
+	res := r.executor.RunJob(run.ctx, job)
+	rec := r.finishRun(job, res, run.ctx, run.timeout, start)
 
 	if r.shouldReport(job) {
 		result := rec.Output
@@ -206,20 +238,22 @@ func (r *Runner) Execute(job CronJob) {
 	}
 }
 
-// beginExecution 登记一次执行；Wait 关门后返回 false。
-func (r *Runner) beginExecution() bool {
-	r.admission.Lock()
-	defer r.admission.Unlock()
-	if r.closed {
-		return false
+// releaseRun 归还执行名额与运行态。只清自己那一次 run，
+// 避免旧执行的延迟收尾误清同一任务后来新建的 run。
+func (r *Runner) releaseRun(run *cronRun) {
+	r.mu.Lock()
+	if r.running[run.jobID] == run {
+		delete(r.running, run.jobID)
 	}
-	r.inflight.Add(1)
-	return true
+	r.mu.Unlock()
+	run.cancel(nil)
+	run.cancelTimeout()
+	r.inflight.Done()
 }
 
 // Wait 关闭执行入口并等待所有在飞执行结束（带超时兜底）。
 // 与 CronScheduler.Stop 并行调用是安全的：admission 门保证「关门 + 计数」
-// 与「Stop 停止派发」的原子交错——关门后 beginExecution 一律拒绝，不存在
+// 与「Stop 停止派发」的原子交错——关门后 admit 一律拒绝，不存在
 // Add-vs-Wait 竞态；关门瞬间已计入的执行由已取消的 ctx 快速收尾。
 // Wait 负责收尾已经开始的执行，避免关闭 MCP/日志时截断正在进行的任务。
 func (r *Runner) Wait(timeout time.Duration) {
