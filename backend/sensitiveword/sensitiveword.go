@@ -18,26 +18,34 @@ import (
 )
 
 // Service 是敏感词检测的应用服务。
-// 并发安全：开关走 atomic，自定义词库热加载在互斥锁内。
+// 并发安全：开关与引擎指针都走 atomic；热加载在 mutex 内构造完整新引擎后
+// 一次原子替换，Check 读到的永远是完整词库（旧的或新的），没有中间态。
 type Service struct {
 	enabled    atomic.Bool
-	engine     *swd.Engine
+	engine     atomic.Pointer[swd.Engine]
 	customPath string // 自定义词库路径（可不存在；存在则加载并热更新）
 
-	mu          sync.Mutex // 自定义词库热加载互斥
+	mu          sync.Mutex // 串行化热加载，避免并发 reload 互相覆盖
 	customMtime time.Time  // 上次加载的 mtime（零值 = 尚未加载过）
 	customSize  int64
-	customWords []string // 已加载的自定义词（变更时整体替换）
+
+	// 下面两个探针只供并发契约测试注入交错点，生产恒为 nil。
+	// 赋值必须发生在相关 goroutine 启动之前。
+	checkProbe func() // Check 越过 reloadCustom、读引擎之前
+	swapProbe  func() // 新引擎构造完成、原子替换之前
 }
 
 // New 创建检测服务。customPath 为用户自定义词库路径，传空表示只用内置词库。
+// 自定义词在首次 Check 时加载（mtime 判定），不阻塞构造。
 func New(customPath string) (*Service, error) {
 	engine, err := swd.New()
 	if err != nil {
 		return nil, err
 	}
 	slog.Info("sensitiveword: builtin dict loaded", "words", engine.Len())
-	return &Service{engine: engine, customPath: customPath}, nil
+	s := &Service{customPath: customPath}
+	s.engine.Store(engine)
+	return s, nil
 }
 
 // SetEnabled 切换检测开关（即时生效，不重建自动机）。
@@ -53,11 +61,18 @@ func (s *Service) Check(text string) swd.Result {
 		return swd.Result{}
 	}
 	s.reloadCustom()
-	return s.engine.Check(text)
+	if s.checkProbe != nil {
+		s.checkProbe()
+	}
+	return s.engine.Load().Check(text)
 }
 
-// reloadCustom 检查自定义词库文件并按 mtime/size 变更热加载：
-// 旧词整体移除、新词整体加入（每次 Add/Remove 各重建一次自动机）。
+// reloadCustom 检查自定义词库文件并按 mtime/size 变更热加载。
+//
+// 关键：先在临时引擎上构造「内置词库 + 新自定义词」的完整自动机，
+// 构造完成后一次原子替换。旧方案是先 RemoveWords 再 AddLabeledWords，
+// 两次 rebuild 之间会暴露「旧词已删、新词未加」的残缺快照，并发 Check
+// 会读到它并漏检；整体替换让 Check 只可能看到完整的旧词库或新词库。
 func (s *Service) reloadCustom() {
 	if s.customPath == "" {
 		return
@@ -76,21 +91,22 @@ func (s *Service) reloadCustom() {
 		slog.Warn("sensitiveword: custom dict reload failed", "err", err)
 		return
 	}
-	if len(s.customWords) > 0 {
-		if err := s.engine.RemoveWords(s.customWords); err != nil {
-			slog.Warn("sensitiveword: custom dict remove failed", "err", err)
-		}
+	labeled := make(map[string]swd.Label, len(words))
+	for _, w := range words {
+		labeled[w] = swd.Customized // 自定义标签：Custom 分类、高风险、置信 100
 	}
-	if len(words) > 0 {
-		add := make(map[string]swd.Label, len(words))
-		for _, w := range words {
-			add[w] = swd.Customized // 自定义标签：Custom 分类、高风险、置信 100
-		}
-		if err := s.engine.AddLabeledWords(add); err != nil {
-			slog.Warn("sensitiveword: custom dict add failed", "err", err)
-		}
+	// swd.New 内部把内置词库与 labeled 一起构建，只 rebuild 一次；
+	// 新引擎构造期间对外完全不可见，失败则保留旧引擎。
+	next, err := swd.New(swd.WithLabeledWords(labeled))
+	if err != nil {
+		slog.Warn("sensitiveword: custom dict rebuild failed", "err", err)
+		return
 	}
-	s.customWords, s.customMtime, s.customSize = words, fi.ModTime(), fi.Size()
+	if s.swapProbe != nil {
+		s.swapProbe()
+	}
+	s.engine.Store(next)
+	s.customMtime, s.customSize = fi.ModTime(), fi.Size()
 	slog.Info("sensitiveword: custom dict loaded", "words", len(words), "path", s.customPath)
 }
 

@@ -14,8 +14,8 @@ func newTestService(t *testing.T, customPath string) *Service {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if svc.engine.Len() < 10000 {
-		t.Fatalf("内置词库加载异常: %d 词", svc.engine.Len())
+	if n := svc.engine.Load().Len(); n < 10000 {
+		t.Fatalf("内置词库加载异常: %d 词", n)
 	}
 	return svc
 }

@@ -99,7 +99,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 **敏感词检测** — 设置页开关（`config.json` 的 `sensitiveWord.enabled`），即时生效：
 - 用户输入命中 → 直接拦截返回：不发给模型、不写入历史与落盘，拦截原因（含命中词列表）直接展示给用户；
 - 内置词库来自 [go-swd](https://github.com/kirklin/go-swd)（约 1.6 万条，含色情低俗/涉政/暴恐/违禁/广告法等分类）；
-- 自定义词库：`~/.desktop-agent/sensitive-words.txt`，一行一词（`#` 开头为注释），修改保存后自动热加载。
+- 自定义词库：`~/.desktop-agent/sensitive-words.txt`，一行一词（`#` 开头为注释），修改保存后自动热加载；热加载构造完整新词库后一次性原子替换，检测不会读到半更新状态。
 
 ## 架构
 
@@ -149,7 +149,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/compact/` | 上下文压缩纯函数库 |
 | `backend/recovery/` | 错误恢复：重试与 PromptTooLong 长文降级状态机 |
 | `backend/hooks/` | Hook 系统（权限、日志、敏感词拦截与打码） |
-| `backend/sensitiveword/` | 敏感词检测服务（go-swd 封装：开关 + 自定义词库热加载 + Check/Mask） |
+| `backend/sensitiveword/` | 敏感词检测服务（go-swd 封装：开关 + 自定义词库原子热加载 + Check） |
 | `backend/mailer/` | SMTP 发信（465 隐式 TLS / 其余 STARTTLS） |
 | `backend/fileutil/` | 应用数据统一写入：0700 目录 / 0600 文件 / 原子替换 |
 | `backend/safeenv/` | 子进程环境变量过滤：凭据类键名与带凭据的代理配置不继承 |
