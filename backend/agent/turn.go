@@ -118,6 +118,7 @@ func (a *Agent) finishTurn(ctx context.Context, st *turnState, userInput string)
 	if st.shouldPersist() {
 		a.saveSession(userInput, st.status, st.errText)
 	}
+	a.recordLastTurn(st) // 结局快照与是否落档无关：blocked 也要能被 cron 读到
 }
 
 // runTurnLoop 驱动「请求 LLM → 处理响应 → 执行工具」循环，直到单轮返回 roundFinish。

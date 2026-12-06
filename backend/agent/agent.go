@@ -111,6 +111,8 @@ type Agent struct {
 	turnCtx               context.Context                          // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop（Run 开始时设置、结束时复位 nil）
 	todos                 *plan.Store                              // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
 	turnNotices           []string                                 // 当前回合产生的系统提示行（仅回合 goroutine 读写）
+	lastTurnMu            sync.RWMutex                             // 本回合结局快照：回合 goroutine 写，cron 执行器读
+	lastTurn              lastTurnOutcome                          // 与是否落档无关（blocked 不落档也要能被读到）
 }
 
 // auxCtx 返回辅助 LLM 调用（子代理/压缩摘要）应使用的 ctx：

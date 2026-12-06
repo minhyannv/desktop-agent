@@ -115,18 +115,48 @@ func (a *Agent) saveSession(userInput, result, errText string) {
 	a.sessions.UpdateIndex(id, session.Title(turns[0].Prompt))
 }
 
-// HistoryTurns 返回当前会话的回合摘要副本（时间正序）。
-// LastTurnOutcome 取本回合落档的回合摘要状态。
-// ok=false 表示本回合没有产生摘要（例如提交被拦截），语义由调用方决定。
-func (a *Agent) LastTurnOutcome() (result, errText string, ok bool) {
-	turns := a.HistoryTurns()
-	if len(turns) == 0 {
-		return "", "", false
-	}
-	t := turns[len(turns)-1]
-	return t.Result, t.Error, true
+// lastTurnOutcome 是本回合结局快照。sessionTurns 只对「落档」的回合追加摘要，
+// 提交被拦截的回合不落档；下游若回读历史，会拿到上一次触发的结果（C3）。
+// 因此收尾时无条件记录本回合结局，与是否落盘无关。
+type lastTurnOutcome struct {
+	status  string
+	errText string
+	final   string // 本回合产生的最终回复；没产生则为空
+	ok      bool   // 本 Agent 是否跑完过一个回合
 }
 
+// recordLastTurn 在回合收尾时写入结局快照。finalized 表示最终答案已入史，
+// 此时 LastAssistantText 才是本回合的回复，否则绝不借用上一次的文本。
+func (a *Agent) recordLastTurn(st *turnState) {
+	final := ""
+	if st.finalized {
+		final = a.LastAssistantText()
+	}
+	a.lastTurnMu.Lock()
+	a.lastTurn = lastTurnOutcome{status: st.status, errText: st.errText, final: final, ok: true}
+	a.lastTurnMu.Unlock()
+}
+
+// LastTurnOutcome 返回本回合结局状态；ok=false 表示尚未跑完任何回合。
+// 不回读会话摘要，避免被拦截（不落档）的回合拿到上一次触发的状态。
+func (a *Agent) LastTurnOutcome() (result, errText string, ok bool) {
+	a.lastTurnMu.RLock()
+	defer a.lastTurnMu.RUnlock()
+	if !a.lastTurn.ok {
+		return "", "", false
+	}
+	return a.lastTurn.status, a.lastTurn.errText, true
+}
+
+// LastTurnFinalText 返回本回合产生的最终回复；拦截 / 错误 / 取消等没有
+// 最终答案的回合返回空串，不会回读上一次触发的回复。
+func (a *Agent) LastTurnFinalText() string {
+	a.lastTurnMu.RLock()
+	defer a.lastTurnMu.RUnlock()
+	return a.lastTurn.final
+}
+
+// HistoryTurns 返回当前会话的回合摘要副本（时间正序）。
 func (a *Agent) HistoryTurns() []session.TurnSummary {
 	return a.turnsSnapshot()
 }

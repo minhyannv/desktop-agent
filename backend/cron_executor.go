@@ -35,13 +35,13 @@ func (e *agentCronExecutor) RunJob(ctx context.Context, job cron.CronJob) cron.R
 	ag := e.newAgent(job)
 	ag.Run(ctx, job.Prompt)
 	res := cron.RunResult{}
-	// Run 无返回值：结果由回合末 saveSession 落档，这里回读本回合摘要。
-	// 提交被拦截时没有摘要（ok=false），TurnStatus 保持空串，
-	// 下游 classifyCronRun 会把空状态按「正常完成」归档。
+	// Run 无返回值：收尾时写入本回合结局快照，这里直接读它。
+	// 不能回读会话摘要或 LastAssistantText —— 提交被拦截的回合不落档，
+	// 回读会拿到上一次触发的状态与回复，把「被拦截」误记成完成。
 	if result, errText, ok := ag.LastTurnOutcome(); ok {
 		res.TurnStatus, res.TurnErr = result, errText
 	}
-	res.FinalText = ag.LastAssistantText()
+	res.FinalText = ag.LastTurnFinalText()
 	return res
 }
 

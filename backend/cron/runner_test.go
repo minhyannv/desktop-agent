@@ -181,6 +181,10 @@ func TestClassifyCronRun(t *testing.T) {
 		{"应用退出", "cancelled", "", context.Canceled, nil, CronStatusCancelled, "应用退出"},
 		{"失败带错误文本", "error", "boom happened", nil, nil, CronStatusFailed, "boom happened"},
 		{"失败无文本回退状态", "error", "", nil, nil, CronStatusFailed, "error"},
+		// C3：被拦截的回合现在带明确的 blocked 状态，不能再按「完成」归档。
+		{"被拦截不再按完成归档", "blocked", "敏感词拦截", nil, nil, CronStatusFailed, "敏感词拦截"},
+		// C2：max_tokens 不再被取消覆盖成 cancelled，cron 侧如实归档失败。
+		{"max_tokens→failed", "max_tokens", "max_tokens: recovery limit reached", nil, nil, CronStatusFailed, "max_tokens"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

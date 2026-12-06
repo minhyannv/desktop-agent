@@ -13,12 +13,12 @@ import (
 	"desktop-agent/backend/session"
 )
 
-// 回合收尾 defer 的状态矩阵与端到端回归。C1/C2 已修复，这里断言的是
-// **修复后的期望行为**；C3（cron 回读上次摘要）仍按现状锁住，单独修时再改。
+// 回合收尾 defer 的状态矩阵与端到端回归。C1/C2/C3 已修复，这里断言的是
+// **修复后的期望行为**。
 //
 // C1 blocked + 取消：终态优先，被拦截的输入不再落档。
 // C2 error / max_tokens + 取消：状态不再被覆盖成 cancelled，错误文本保留。
-// C3 blocked 不落档 → LastTurnOutcome 回读上一次触发的摘要。
+// C3 blocked 不落档，但结局快照仍记录本回合，不再回读上一次触发的状态与回复。
 
 // TestFinishTurnStatusPrecedence 直接覆盖收尾 defer 的状态判定矩阵。
 // 每个用例用独立 Agent，避免会话摘要互相污染。
@@ -138,11 +138,10 @@ func TestRunErrorWithCancelledContextKeepsStatus(t *testing.T) {
 	}
 }
 
-// TestBlockedTurnReusesPreviousOutcome 复现 C3 的根因：
-// blocked 不落档，HistoryTurns 长度不变，LastTurnOutcome 于是回读到
-// 上一次触发的摘要。cron 执行器据此把「本次被拦截」归档成 completed，
-// 并携带上一次的最终回复。
-func TestBlockedTurnReusesPreviousOutcome(t *testing.T) {
+// TestBlockedTurnDoesNotReusePreviousOutcome 守住 C3 的修复：
+// blocked 不落档，但本回合结局快照仍记录 blocked 与拦截原因；
+// 最终回复必须是空串，绝不借用上一次触发的回复。
+func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	memSrv, _ := newMemoryCounter()
 	defer memSrv.Close()
 	firstSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,18 +161,27 @@ func TestBlockedTurnReusesPreviousOutcome(t *testing.T) {
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ag.Run(context.Background(), "第一次触发")
+	if got := ag.LastTurnFinalText(); got != "第一次的最终回复" {
+		t.Errorf("第一次回合的最终回复 = %q, want %q", got, "第一次的最终回复")
+	}
+
 	blocked.Store(true)
 	ag.Run(context.Background(), "第二次被拦")
 
 	turns := ag.HistoryTurns()
 	if len(turns) != 1 {
-		t.Fatalf("C3 现状：第二次不应新增摘要, got %d 条", len(turns))
+		t.Fatalf("第二次不应新增摘要, got %d 条", len(turns))
 	}
 	result, errText, ok := ag.LastTurnOutcome()
-	if !ok || result != turnDone || errText != "" {
-		t.Errorf("C3 现状：LastTurnOutcome 应回读第一次的 done, got (%q,%q,%v)", result, errText, ok)
+	if !ok || result != turnBlocked || errText != "敏感词拦截" {
+		t.Errorf("本回合结局应为 (%q,%q,true), got (%q,%q,%v)",
+			turnBlocked, "敏感词拦截", result, errText, ok)
 	}
+	if got := ag.LastTurnFinalText(); got != "" {
+		t.Errorf("被拦截回合不应有最终回复, got %q", got)
+	}
+	// 历史本身仍保留第一次的回复（UI 回显用），只是下游不再借它当本回合结果。
 	if got := ag.LastAssistantText(); got != "第一次的最终回复" {
-		t.Errorf("C3 现状：FinalText 应为上一次回复 %q, got %q", "第一次的最终回复", got)
+		t.Errorf("历史最近回复 = %q, want %q", got, "第一次的最终回复")
 	}
 }
