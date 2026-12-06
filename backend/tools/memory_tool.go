@@ -74,36 +74,32 @@ func (t *MemoryWriteTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "memory_write",
-		Description: openai.String(memoryWriteToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"action": map[string]any{
-					"type":        "string",
-					"enum":        []string{"upsert", "delete"},
-					"description": "'upsert' to create or update, 'delete' to remove. Defaults to upsert when omitted.",
-				},
-				"name": map[string]any{
-					"type":        "string",
-					"description": "Stable kebab-case id, e.g. 'user-preference-indentation'. Reuse the exact same name when updating so it overwrites in place.",
-				},
-				"description": map[string]any{
-					"type":        "string",
-					"description": "One-line summary shown in the memory index. Required for upsert.",
-				},
-				"body": map[string]any{
-					"type":        "string",
-					"description": "Full detail in markdown. Required for upsert.",
-				},
-				"filename": map[string]any{
-					"type":        "string",
-					"description": "Optional existing filename from the index, e.g. 'user-preference-indentation.md'. Pass when renaming a memory, or to delete by exact filename.",
-				},
+	return functionTool("memory_write", memoryWriteToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"upsert", "delete"},
+				"description": "'upsert' to create or update, 'delete' to remove. Defaults to upsert when omitted.",
 			},
-			"required": []string{"name"},
+			"name": map[string]any{
+				"type":        "string",
+				"description": "Stable kebab-case id, e.g. 'user-preference-indentation'. Reuse the exact same name when updating so it overwrites in place.",
+			},
+			"description": map[string]any{
+				"type":        "string",
+				"description": "One-line summary shown in the memory index. Required for upsert.",
+			},
+			"body": map[string]any{
+				"type":        "string",
+				"description": "Full detail in markdown. Required for upsert.",
+			},
+			"filename": map[string]any{
+				"type":        "string",
+				"description": "Optional existing filename from the index, e.g. 'user-preference-indentation.md'. Pass when renaming a memory, or to delete by exact filename.",
+			},
 		},
+		"required": []string{"name"},
 	})
 }
 

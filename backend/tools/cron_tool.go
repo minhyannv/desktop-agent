@@ -46,21 +46,17 @@ func (t *ScheduleCronTool) Description() string {
 
 // Definition 返回工具的 JSON Schema 定义。
 func (t *ScheduleCronTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "schedule_cron",
-		Description: openai.String(scheduleCronToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"cron":         map[string]string{"type": "string", "description": "5-field cron expression (minute hour day month weekday)"},
-				"prompt":       map[string]string{"type": "string", "description": "Prompt to inject when the job fires"},
-				"recurring":    map[string]string{"type": "boolean", "description": "Optional, defaults to true. Set false only for one-shot reminders: the job stops scheduling after firing once and its definition is kept as a record. Recurring jobs must be cancelled explicitly."},
-				"timeout_sec":  map[string]string{"type": "integer", "description": "Optional, per-run timeout in seconds (0 = default 600 seconds)."},
-				"notify":       map[string]string{"type": "boolean", "description": "Optional, defaults to false. When true, email the run result to notify_email after each run (requires SMTP configured in Settings)."},
-				"notify_email": map[string]string{"type": "string", "description": "Recipient email address for notifications. Required when notify is true."},
-			},
-			"required": []string{"cron", "prompt"},
+	return functionTool("schedule_cron", scheduleCronToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"cron":         map[string]string{"type": "string", "description": "5-field cron expression (minute hour day month weekday)"},
+			"prompt":       map[string]string{"type": "string", "description": "Prompt to inject when the job fires"},
+			"recurring":    map[string]string{"type": "boolean", "description": "Optional, defaults to true. Set false only for one-shot reminders: the job stops scheduling after firing once and its definition is kept as a record. Recurring jobs must be cancelled explicitly."},
+			"timeout_sec":  map[string]string{"type": "integer", "description": "Optional, per-run timeout in seconds (0 = default 600 seconds)."},
+			"notify":       map[string]string{"type": "boolean", "description": "Optional, defaults to false. When true, email the run result to notify_email after each run (requires SMTP configured in Settings)."},
+			"notify_email": map[string]string{"type": "string", "description": "Recipient email address for notifications. Required when notify is true."},
 		},
+		"required": []string{"cron", "prompt"},
 	})
 }
 
@@ -123,14 +119,10 @@ func (t *ListCronsTool) Description() string {
 
 // Definition 返回工具的 JSON Schema 定义。
 func (t *ListCronsTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "list_crons",
-		Description: openai.String(listCronsToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type":       "object",
-			"properties": map[string]any{},
-			"required":   []string{},
-		},
+	return functionTool("list_crons", listCronsToolDescription, shared.FunctionParameters{
+		"type":       "object",
+		"properties": map[string]any{},
+		"required":   []string{},
 	})
 }
 
@@ -167,16 +159,12 @@ func (t *CancelCronTool) Description() string {
 
 // Definition 返回工具的 JSON Schema 定义。
 func (t *CancelCronTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "cancel_cron",
-		Description: openai.String(cancelCronToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"job_id": map[string]string{"type": "string", "description": "The cron job ID to cancel"},
-			},
-			"required": []string{"job_id"},
+	return functionTool("cancel_cron", cancelCronToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"job_id": map[string]string{"type": "string", "description": "The cron job ID to cancel"},
 		},
+		"required": []string{"job_id"},
 	})
 }
 

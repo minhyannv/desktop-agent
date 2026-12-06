@@ -45,27 +45,23 @@ func (e *EditFileTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (e *EditFileTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "edit_file",
-		Description: openai.String(editFileToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"path": map[string]any{
-					"type":        "string",
-					"description": "File path relative to the workspace directory.",
-				},
-				"old_text": map[string]any{
-					"type":        "string",
-					"description": "Exact text to find in the file. Must appear exactly once; include enough context to make it unique.",
-				},
-				"new_text": map[string]any{
-					"type":        "string",
-					"description": "Replacement text to substitute in place of old_text.",
-				},
+	return functionTool("edit_file", editFileToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{
+				"type":        "string",
+				"description": "File path relative to the workspace directory.",
 			},
-			"required": []string{"path", "old_text", "new_text"},
+			"old_text": map[string]any{
+				"type":        "string",
+				"description": "Exact text to find in the file. Must appear exactly once; include enough context to make it unique.",
+			},
+			"new_text": map[string]any{
+				"type":        "string",
+				"description": "Replacement text to substitute in place of old_text.",
+			},
 		},
+		"required": []string{"path", "old_text", "new_text"},
 	})
 }
 

@@ -56,19 +56,15 @@ func (b *BashTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (b *BashTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "bash",
-		Description: openai.String(bashToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"command": map[string]any{
-					"type":        "string",
-					"description": "Shell command to execute in the current working directory.",
-				},
+	return functionTool("bash", bashToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"command": map[string]any{
+				"type":        "string",
+				"description": "Shell command to execute in the current working directory.",
 			},
-			"required": []string{"command"},
 		},
+		"required": []string{"command"},
 	})
 }
 

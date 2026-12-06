@@ -44,23 +44,19 @@ func (w *WriteFileTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (w *WriteFileTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "write_file",
-		Description: openai.String(writeFileToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"path": map[string]any{
-					"type":        "string",
-					"description": "File path relative to the workspace directory.",
-				},
-				"content": map[string]any{
-					"type":        "string",
-					"description": "Content to write to the file.",
-				},
+	return functionTool("write_file", writeFileToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{
+				"type":        "string",
+				"description": "File path relative to the workspace directory.",
 			},
-			"required": []string{"path", "content"},
+			"content": map[string]any{
+				"type":        "string",
+				"description": "Content to write to the file.",
+			},
 		},
+		"required": []string{"path", "content"},
 	})
 }
 

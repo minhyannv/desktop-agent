@@ -49,19 +49,15 @@ func (t *LoadSkillTool) Description() string { return loadSkillToolDescription }
 
 // Definition 返回工具的 JSON schema 定义。
 func (t *LoadSkillTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "load_skill",
-		Description: openai.String(loadSkillToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"name": map[string]any{
-					"type":        "string",
-					"description": "The name of the skill to load.",
-				},
+	return functionTool("load_skill", loadSkillToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"name": map[string]any{
+				"type":        "string",
+				"description": "The name of the skill to load.",
 			},
-			"required": []string{"name"},
 		},
+		"required": []string{"name"},
 	})
 }
 
@@ -107,13 +103,9 @@ func (t *ListSkillsTool) Description() string { return listSkillsToolDescription
 
 // Definition 返回工具的 JSON schema 定义。
 func (t *ListSkillsTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "list_skills",
-		Description: openai.String(listSkillsToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
+	return functionTool("list_skills", listSkillsToolDescription, shared.FunctionParameters{
+		"type":       "object",
+		"properties": map[string]any{},
 	})
 }
 
@@ -151,23 +143,19 @@ func (t *LoadSkillResourceTool) Description() string { return loadSkillResourceT
 
 // Definition 返回工具的 JSON schema 定义。
 func (t *LoadSkillResourceTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "load_skill_resource",
-		Description: openai.String(loadSkillResourceToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"skill": map[string]any{
-					"type":        "string",
-					"description": "The name of the skill that owns the resource.",
-				},
-				"path": map[string]any{
-					"type":        "string",
-					"description": "Resource path relative to the skill directory, e.g. references/example.md.",
-				},
+	return functionTool("load_skill_resource", loadSkillResourceToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"skill": map[string]any{
+				"type":        "string",
+				"description": "The name of the skill that owns the resource.",
 			},
-			"required": []string{"skill", "path"},
+			"path": map[string]any{
+				"type":        "string",
+				"description": "Resource path relative to the skill directory, e.g. references/example.md.",
+			},
 		},
+		"required": []string{"skill", "path"},
 	})
 }
 

@@ -42,19 +42,15 @@ func (t *TaskTool) Description() string {
 
 // Definition 返回工具的 JSON schema 定义。
 func (t *TaskTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "task",
-		Description: openai.String(taskToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"description": map[string]any{
-					"type":        "string",
-					"description": "A description of the subtask to delegate to the subagent.",
-				},
+	return functionTool("task", taskToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"description": map[string]any{
+				"type":        "string",
+				"description": "A description of the subtask to delegate to the subagent.",
 			},
-			"required": []string{"description"},
 		},
+		"required": []string{"description"},
 	})
 }
 

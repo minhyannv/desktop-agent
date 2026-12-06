@@ -49,34 +49,30 @@ func (t *TodoWriteTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (t *TodoWriteTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "todo_write",
-		Description: openai.String(todoWriteToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"todos": map[string]any{
-					"type": "array",
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"content": map[string]any{
-								"type":        "string",
-								"description": "The task description.",
-							},
-							"status": map[string]any{
-								"type":        "string",
-								"enum":        []string{"pending", "in_progress", "completed"},
-								"description": "tasks.Task status: pending, in_progress, or completed.",
-							},
+	return functionTool("todo_write", todoWriteToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"todos": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"content": map[string]any{
+							"type":        "string",
+							"description": "The task description.",
 						},
-						"required": []string{"content", "status"},
+						"status": map[string]any{
+							"type":        "string",
+							"enum":        []string{"pending", "in_progress", "completed"},
+							"description": "tasks.Task status: pending, in_progress, or completed.",
+						},
 					},
-					"description": todoTodosParamDescription,
+					"required": []string{"content", "status"},
 				},
+				"description": todoTodosParamDescription,
 			},
-			"required": []string{"todos"},
 		},
+		"required": []string{"todos"},
 	})
 }
 

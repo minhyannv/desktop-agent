@@ -33,13 +33,9 @@ func (t *CompactTool) Description() string {
 // 不声明任何参数：compact 在 Agent.Run 中特殊处理，整段历史统一压缩，
 // 不支持 focus 等定向摘要——承诺了却不生效的参数只会误导模型。
 func (t *CompactTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "compact",
-		Description: openai.String(compactToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
+	return functionTool("compact", compactToolDescription, shared.FunctionParameters{
+		"type":       "object",
+		"properties": map[string]any{},
 	})
 }
 

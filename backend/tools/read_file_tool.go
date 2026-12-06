@@ -49,23 +49,19 @@ func (r *ReadFileTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (r *ReadFileTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "read_file",
-		Description: openai.String(readFileToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"path": map[string]any{
-					"type":        "string",
-					"description": "File path relative to the workspace directory.",
-				},
-				"limit": map[string]any{
-					"type":        "integer",
-					"description": "Maximum number of lines to read. 0 means no limit.",
-				},
+	return functionTool("read_file", readFileToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{
+				"type":        "string",
+				"description": "File path relative to the workspace directory.",
 			},
-			"required": []string{"path"},
+			"limit": map[string]any{
+				"type":        "integer",
+				"description": "Maximum number of lines to read. 0 means no limit.",
+			},
 		},
+		"required": []string{"path"},
 	})
 }
 

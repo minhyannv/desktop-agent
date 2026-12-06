@@ -52,19 +52,15 @@ func (g *GlobTool) Description() string {
 
 // Definition 返回 OpenAI function tool 定义。
 func (g *GlobTool) Definition() openai.ChatCompletionToolUnionParam {
-	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-		Name:        "glob",
-		Description: openai.String(globToolDescription),
-		Parameters: shared.FunctionParameters{
-			"type": "object",
-			"properties": map[string]any{
-				"pattern": map[string]any{
-					"type":        "string",
-					"description": "Glob pattern to match files, e.g. \"**/*.go\" (recursive) or \"src/*.ts\".",
-				},
+	return functionTool("glob", globToolDescription, shared.FunctionParameters{
+		"type": "object",
+		"properties": map[string]any{
+			"pattern": map[string]any{
+				"type":        "string",
+				"description": "Glob pattern to match files, e.g. \"**/*.go\" (recursive) or \"src/*.ts\".",
 			},
-			"required": []string{"pattern"},
 		},
+		"required": []string{"pattern"},
 	})
 }
 
