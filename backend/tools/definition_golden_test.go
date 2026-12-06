@@ -13,6 +13,7 @@ import (
 )
 
 var definitionGolden = map[string]string{
+	"ask_user":            "{\"function\":{\"name\":\"ask_user\",\"description\":\"Ask the user to pick one option when you cannot decide safely on your own. Provide 2 to 4 short, mutually exclusive options; the user can only choose one of them or dismiss the question. Do not use this tool for permission requests. If it reports that asking is unavailable (unattended run), continue using the information you already have instead of retrying.\",\"parameters\":{\"properties\":{\"options\":{\"description\":\"2 to 4 short, mutually exclusive choices. The user cannot type a free-form answer.\",\"items\":{\"type\":\"string\"},\"maxItems\":4,\"minItems\":2,\"type\":\"array\"},\"question\":{\"description\":\"The question to show the user. Keep it short and concrete.\",\"type\":\"string\"}},\"required\":[\"question\",\"options\"],\"type\":\"object\"}},\"type\":\"function\"}",
 	"bash":                "{\"function\":{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"properties\":{\"command\":{\"description\":\"Shell command to execute in the current working directory.\",\"type\":\"string\"}},\"required\":[\"command\"],\"type\":\"object\"}},\"type\":\"function\"}",
 	"cancel_cron":         "{\"function\":{\"name\":\"cancel_cron\",\"description\":\"Permanently delete a cron job by ID (definition is removed, not kept; a run in progress is aborted). Pausing without deleting is only available in the UI panel.\",\"parameters\":{\"properties\":{\"job_id\":{\"description\":\"The cron job ID to cancel\",\"type\":\"string\"}},\"required\":[\"job_id\"],\"type\":\"object\"}},\"type\":\"function\"}",
 	"compact":             "{\"function\":{\"name\":\"compact\",\"description\":\"Summarize earlier conversation to free context space.\",\"parameters\":{\"properties\":{},\"type\":\"object\"}},\"type\":\"function\"}",
@@ -49,6 +50,7 @@ func TestDefinitionsMatchGoldenSchema(t *testing.T) {
 		NewLoadSkillResourceTool(nil),
 		NewTaskTool(nil),
 		NewWebFetchTool(),
+		NewAskUserTool(nil),
 	}
 	if len(list) != len(definitionGolden) {
 		t.Errorf("工具数=%d, golden 登记数=%d：新增/删除工具要同步更新基线", len(list), len(definitionGolden))

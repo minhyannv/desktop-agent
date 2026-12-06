@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -43,7 +44,7 @@ func TestExecuteToolPassesOutsideApproval(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{"path": outside, "content": "hello"})
 
 	// 未获许可：工具自己的 SafePath 拒绝越界
-	if out, _ := ExecuteTool(NewWriteFileTool(root), string(args), false); !strings.Contains(out, "escapes workspace") {
+	if out, _ := ExecuteTool(context.Background(), NewWriteFileTool(root), string(args), false); !strings.Contains(out, "escapes workspace") {
 		t.Fatalf("未获许可应拒绝越界路径，got %q", out)
 	}
 	if _, err := os.Stat(outside); !os.IsNotExist(err) {
@@ -51,7 +52,7 @@ func TestExecuteToolPassesOutsideApproval(t *testing.T) {
 	}
 
 	// 获许可：写入工作区外
-	if _, st := ExecuteTool(NewWriteFileTool(root), string(args), true); st == ToolStatusError {
+	if _, st := ExecuteTool(context.Background(), NewWriteFileTool(root), string(args), true); st == ToolStatusError {
 		t.Fatal("获许可后应能写入工作区外")
 	}
 	if b, err := os.ReadFile(outside); err != nil || string(b) != "hello" {
@@ -59,7 +60,7 @@ func TestExecuteToolPassesOutsideApproval(t *testing.T) {
 	}
 
 	// 普通工具：许可参数不改变行为
-	if out, _ := ExecuteTool(stubTool{name: "plain"}, "{}", true); out != "plain" {
+	if out, _ := ExecuteTool(context.Background(), stubTool{name: "plain"}, "{}", true); out != "plain" {
 		t.Errorf("普通工具应照常执行，got %q", out)
 	}
 }

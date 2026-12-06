@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -100,6 +101,7 @@ func (f *fakeBackend) WriteMemory(filename, name, description, body string) (str
 func (f *fakeBackend) DeleteMemory(filename string) error            { return nil }
 func (f *fakeBackend) SetOnEvent(fn func(backend.AgentEvent))        {}
 func (f *fakeBackend) SetPermissionAsker(fn backend.PermissionAsker) {}
+func (f *fakeBackend) SetUserAsker(fn backend.UserAsker)             {}
 func (f *fakeBackend) Config() backend.ConfigInfo                    { return f.cfg }
 func (f *fakeBackend) ExportLogs() string                            { return "logs.zip" }
 
@@ -930,6 +932,57 @@ func TestResolvePermissionClearsPending(t *testing.T) {
 	}
 	if app.perm.pending != nil || app.perm.open {
 		t.Error("决策后应清理待决状态")
+	}
+}
+
+// 选择题结算：点按钮回传选中项并清理待决状态。
+func TestResolveUserQuestionReturnsChoice(t *testing.T) {
+	app, _ := newTestApp("chat")
+	ch := make(chan backend.UserAnswer, 1)
+	app.askUser.pending = &backend.UserQuestion{Question: "选哪个？", Options: []string{"甲", "乙"}}
+	app.askUser.result = ch
+	app.askUser.open = true
+
+	app.resolveUserQuestion(backend.UserAnswer{Choice: "乙"})
+	ans := <-ch
+	if ans.Cancelled || ans.Choice != "乙" {
+		t.Fatalf("答复 = %+v, want 选择乙", ans)
+	}
+	if app.askUser.pending != nil || app.askUser.result != nil || app.askUser.open {
+		t.Error("结算后应清理选择题待决状态")
+	}
+}
+
+// Stop / Shutdown：ctx 取消时撤回弹窗并按未作答结算，绝不悬挂回合 goroutine。
+func TestAskUserQuestionCancelClearsPending(t *testing.T) {
+	app, _ := newTestApp("chat")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	ans := app.askUserQuestion(ctx, backend.UserQuestion{Question: "选哪个？", Options: []string{"甲", "乙"}})
+	if !ans.Cancelled {
+		t.Fatalf("取消后应按未作答结算，got %+v", ans)
+	}
+	if app.askUser.pending != nil || app.askUser.result != nil || app.askUser.open {
+		t.Error("取消后应撤回选择题弹窗状态")
+	}
+}
+
+// 弹窗按钮必须真的把选项回传给回合 goroutine（不是只画了个样子）。
+func TestUserQuestionDialogButtonAnswers(t *testing.T) {
+	app, _ := newTestApp("chat")
+	ch := make(chan backend.UserAnswer, 1)
+	app.askUser.pending = &backend.UserQuestion{Question: "选哪个？", Options: []string{"甲", "乙"}}
+	app.askUser.result = ch
+	app.askUser.open = true
+
+	tt := ui.NewTester(app.view, 800, 600)
+	if err := tt.Click("乙"); err != nil {
+		t.Fatalf("点击选项按钮: %v", err)
+	}
+	ans := <-ch
+	if ans.Cancelled || ans.Choice != "乙" {
+		t.Fatalf("按钮答复 = %+v, want 选择乙", ans)
 	}
 }
 

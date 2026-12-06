@@ -170,6 +170,8 @@ func toolReason(tool string) string {
 		return "永久删除定时任务（不可恢复）"
 	case "web_fetch":
 		return "访问外部网页（仅公网地址）"
+	case "ask_user":
+		return "向用户提出选择题"
 	}
 	if strings.HasPrefix(tool, "mcp__") {
 		return "调用 MCP 工具 " + tool

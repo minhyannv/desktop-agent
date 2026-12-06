@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"sort"
 
 	"github.com/openai/openai-go/v3"
@@ -38,9 +39,22 @@ type WorkspacePathTool interface {
 	ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus)
 }
 
-// ExecuteTool 执行一次工具调用：路径类工具带上本次调用的工作区外访问许可，
-// 其余工具走 Execute。
-func ExecuteTool(tool Tool, args string, allowOutside bool) (string, ToolStatus) {
+// ContextTool 是可选接口：需要回合 ctx 的工具（如等待用户点选的 ask_user）
+// 实现它，ExecuteTool 改走带 ctx 的分支。其余工具不必改动接口签名。
+// 没有 ctx 就无法在 Stop / Shutdown 时解除阻塞等待，所以这条分支不能省。
+type ContextTool interface {
+	Tool
+	ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus)
+}
+
+// ExecuteTool 执行一次工具调用：
+//   - ContextTool 带回合 ctx（等待用户点选的工具据此在取消时立即返回）；
+//   - 路径类工具带上本次调用的工作区外访问许可；
+//   - 其余工具走原来的 Execute。
+func ExecuteTool(ctx context.Context, tool Tool, args string, allowOutside bool) (string, ToolStatus) {
+	if ct, ok := tool.(ContextTool); ok {
+		return ct.ExecuteWithContext(ctx, args)
+	}
 	if pt, ok := tool.(WorkspacePathTool); ok {
 		return pt.ExecuteWithOutside(args, allowOutside)
 	}

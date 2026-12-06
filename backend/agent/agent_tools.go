@@ -102,7 +102,7 @@ func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, a
 	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (string, tools.ToolStatus) {
 	if tool := a.tools.Get(tcc.Name); tool != nil {
 		// 路径类工具带上权限 hook 写入的工作区外访问许可（本次调用内有效）
-		return tools.ExecuteTool(tool, argsJSON, tcc.OutsideApproved)
+		return tools.ExecuteTool(ctx, tool, argsJSON, tcc.OutsideApproved)
 	}
 	if h, ok := mcpHandlers[tcc.Name]; ok {
 		// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用
@@ -162,3 +162,6 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 // RegisterTool 向本 Agent 的克隆工具表追加工具（如 task 工具）。
 // 不影响创建它的共享注册表，也不影响其他 Agent。
 func (a *Agent) RegisterTool(t tools.Tool) { a.tools.Register(t) }
+
+// HasTool 报告本 Agent 的工具表里是否有指定工具（含主 Agent 专属工具）。
+func (a *Agent) HasTool(name string) bool { return a.tools.Get(name) != nil }

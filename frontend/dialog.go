@@ -1,13 +1,14 @@
 package frontend
 
-// dialog.go：全局模态浮层（权限确认 / 危险操作二次确认）。
+// dialog.go：全局模态浮层（权限确认 / 模型选择题 / 危险操作二次确认）。
 //
 // 交接协议：
-//   - askPermission 由回合 goroutine 阻塞调用（SetPermissionAsker 注册），
-//     决策经 channel 回传；Esc / 遮罩点击按拒绝结算，回合 goroutine 绝不悬挂
+//   - askPermission / askUserQuestion 由回合 goroutine 阻塞调用（后端注入），
+//     决策经 channel 回传；Esc / 遮罩点击 / Stop 都按拒绝或未作答结算，
+//     回合 goroutine 绝不悬挂
 //   - askConfirm / resolveConfirm 在 UI 主线程成对使用（危险操作点按后弹层）
 //
-// 两者渲染经 frameDialog 共用一套遮罩 + 居中面板样式。
+// 三者渲染经 frameDialog 共用一套遮罩 + 居中面板样式。
 // 技能/记忆编辑浮层在 view_capabilities.go，此处只管确认类。
 
 import (
@@ -67,6 +68,65 @@ func (a *chatApp) resolvePermission(dec backend.PermissionDecision) {
 	a.perm.open = false
 
 	ch <- dec
+}
+
+// askUserQuestion 处理一次模型选择题（回合 goroutine 调用，阻塞直至用户点选）。
+// 与权限确认分开：这里没有「本会话允许」语义，关闭弹窗只表示未作答。
+// win 为 nil 仅出现在单测/窗口未就绪时，直接置位不走 UI 线程。
+func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) backend.UserAnswer {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch := make(chan backend.UserAnswer, 1)
+	setPending := func() {
+		if a.askUser.pending != nil {
+			ch <- backend.UserAnswer{Cancelled: true}
+			return
+		}
+		copied := q
+		copied.Options = append([]string(nil), q.Options...)
+		a.askUser.pending = &copied
+		a.askUser.result = ch
+		a.askUser.open = true
+	}
+	if a.win != nil {
+		a.win.Update(setPending)
+	} else {
+		setPending()
+	}
+
+	select {
+	case ans := <-ch:
+		return ans
+	case <-ctx.Done():
+		// Stop/Shutdown：撤回弹窗并唤醒回合 goroutine。比对通道身份，
+		// 避免误撤后来新回合刚弹出的选择题。
+		clear := func() {
+			if a.askUser.result == ch {
+				a.askUser.pending = nil
+				a.askUser.result = nil
+				a.askUser.open = false
+			}
+		}
+		if a.win != nil {
+			a.win.Update(clear)
+		} else {
+			clear()
+		}
+		return backend.UserAnswer{Cancelled: true}
+	}
+}
+
+// resolveUserQuestion 结算当前选择题（主线程）：清待决状态并把答复回传回合 goroutine。
+func (a *chatApp) resolveUserQuestion(ans backend.UserAnswer) {
+	if a.askUser.pending == nil || a.askUser.result == nil {
+		return
+	}
+	ch := a.askUser.result
+	a.askUser.pending = nil
+	a.askUser.result = nil
+	a.askUser.open = false
+	ch <- ans
 }
 
 // confirmRequest 是一次危险操作的二次确认请求。
@@ -191,6 +251,36 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）
 	if !a.perm.open && a.perm.pending != nil {
 		a.resolvePermission(backend.PermissionDeny)
+	}
+}
+
+// userQuestionDialog 渲染模型发起的选择题（全局浮层，仅 2~4 个按钮，无输入框）。
+// Esc / 背景点击视为未作答，避免回合 goroutine 悬挂等待。
+func (a *chatApp) userQuestionDialog(c *ui.Context) {
+	q := a.askUser.pending
+	if q == nil {
+		return
+	}
+	t := c.Theme()
+	frameDialog(c, &a.askUser.open, 440, func() {
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			components.Text(c, "请选择").FontSize(15).Bold()
+			components.Text(c, q.Question).FontSize(13).TextColor(t.Text).Selectable()
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				for _, opt := range q.Options {
+					label := opt
+					if components.Button(c, label, components.ButtonSecondary).Clicked() {
+						a.resolveUserQuestion(backend.UserAnswer{Choice: label})
+						return
+					}
+				}
+			})
+			components.Text(c, "只能选择一项；关闭弹窗或按 Stop 视为未作答。").
+				FontSize(12).TextColor(t.TextMuted)
+		})
+	})
+	if !a.askUser.open && a.askUser.pending != nil {
+		a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 	}
 }
 

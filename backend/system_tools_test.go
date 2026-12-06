@@ -36,14 +36,45 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 		Sessions: session.NewStore(filepath.Join(dir, "sessions")),
 	})
 
-	registerMainOnlyTools(toolReg, ag, memSys)
+	registerMainOnlyTools(toolReg, ag, memSys, nil)
 
 	// task 必须进共享表：cron Agent 从它克隆，定时任务才能派发子代理。
 	if toolReg.Get("task") == nil {
 		t.Error("task 未注册进共享工具表，cron 子 Agent 将拿不到它")
 	}
-	// memory_write 只挂主 Agent 的克隆表，共享表里必须不存在。
+	// memory_write / ask_user 只挂主 Agent 的克隆表，共享表里必须不存在。
 	if toolReg.Get("memory_write") != nil {
 		t.Error("memory_write 泄漏进共享工具表，cron/子代理也会写长期记忆")
+	}
+	if toolReg.Get("ask_user") != nil {
+		t.Error("ask_user 泄漏进共享工具表，无人值守任务也会尝试弹窗")
+	}
+}
+
+// ask_user 必须能挂到主 Agent 且拿不到通道时自动降级，绝不阻塞。
+func TestRegisterMainOnlyToolsAttachesAskUser(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
+	toolReg := tools.NewToolRegistry()
+	memSys := memory.NewMemorySystem(
+		filepath.Join(dir, ".memory"),
+		filepath.Join(dir, ".memory", "MEMORY.md"),
+		agent.NewLLMClient("", ""), "",
+	)
+	ag := agent.NewAgent(agent.Params{
+		Cfg:      cfg,
+		Tools:    toolReg,
+		Catalog:  skill.NewSkillCatalog(filepath.Join(dir, "skills")),
+		Memory:   memSys,
+		WorkDir:  dir,
+		DataDir:  dir,
+		Todos:    plan.NewStore(),
+		Sessions: session.NewStore(filepath.Join(dir, "sessions")),
+	})
+
+	registerMainOnlyTools(toolReg, ag, memSys, nil)
+
+	if !ag.HasTool("ask_user") {
+		t.Fatal("ask_user 未挂到主 Agent，模型无法向用户征询")
 	}
 }

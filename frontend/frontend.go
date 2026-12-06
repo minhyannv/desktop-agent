@@ -67,6 +67,7 @@ type Backend interface {
 	ListTodos() []backend.Todo                     // agent 计划快照（todo_write 写入，按会话隔离）
 	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
 	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
+	SetUserAsker(fn backend.UserAsker)             // 注册选择题询问通道（未注册时 ask_user 自动降级）
 
 	// ---- 定时任务 ----
 	ListCronJobs() []backend.CronJob                                                     // cron 任务快照
@@ -248,6 +249,13 @@ type permDialogState struct {
 	pending *backend.PermissionRequest      // 待确认的权限请求（nil = 无；回合 goroutine 经 askPermission 置位）
 	open    bool                            // 对话框 open 状态（DialogBase 用）
 	result  chan backend.PermissionDecision // 决策通道（asker 阻塞等待；按钮/Esc 结算）
+}
+
+// askUserDialogState：选择题对话框状态（回合 goroutine 与主线程的交接点）。
+type askUserDialogState struct {
+	pending *backend.UserQuestion   // 待作答的选择题（nil = 无）
+	open    bool                    // 对话框 open 状态（DialogBase 用）
+	result  chan backend.UserAnswer // 答复通道（按钮/Esc/Stop 结算）
 }
 
 // toggleState：工具/技能/MCP 开关图（applyStateSnapshots 统一重建；
@@ -433,13 +441,14 @@ type chatApp struct {
 
 	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
 
-	session   sessionState    // 会话列表、当前会话与历史抽屉
-	notice    noticeState     // 全局提示条
-	model     modelState      // 模型选择器
-	snapshots snapshotsState  // 后台数据快照（applyStateSnapshots 落地）
-	confirm   confirmState    // 危险操作二次确认
-	lists     listStates      // 各面板列表滚动与搜索过滤
-	perm      permDialogState // 权限确认对话框状态
+	session   sessionState       // 会话列表、当前会话与历史抽屉
+	notice    noticeState        // 全局提示条
+	model     modelState         // 模型选择器
+	snapshots snapshotsState     // 后台数据快照（applyStateSnapshots 落地）
+	confirm   confirmState       // 危险操作二次确认
+	lists     listStates         // 各面板列表滚动与搜索过滤
+	perm      permDialogState    // 权限确认对话框状态
+	askUser   askUserDialogState // 选择题对话框状态
 	cron      cronPanelState
 	toolPanel toolsPanelState
 	settings  settingsState
@@ -655,6 +664,7 @@ func Run(bk Backend) error {
 		})
 		// 权限确认走 UI 弹窗：回合 goroutine 阻塞等待用户决策（见 askPermission）
 		bk.SetPermissionAsker(app.askPermission)
+		bk.SetUserAsker(app.askUserQuestion)
 		go app.statePoller()
 		app.pollSnapshotsAsync() // 启动即拉一次首屏快照，不等第一个 2 秒 tick
 	})

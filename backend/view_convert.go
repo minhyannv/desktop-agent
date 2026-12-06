@@ -91,6 +91,19 @@ func fromPermissionAsker(fn PermissionAsker) hooks.PermissionAsker {
 	}
 }
 
+func fromUserAsker(fn UserAsker) hooks.UserAsker {
+	if fn == nil {
+		return nil
+	}
+	return func(ctx context.Context, q hooks.UserQuestion) hooks.UserAnswer {
+		ans := fn(ctx, UserQuestion{
+			Question: q.Question,
+			Options:  append([]string(nil), q.Options...),
+		})
+		return hooks.UserAnswer{Choice: ans.Choice, Cancelled: ans.Cancelled}
+	}
+}
+
 // ── 权限：审批策略端口 ─────────────────────────────────────
 
 // permissionPolicy 把配置中心适配为 hooks 的审批策略端口。
@@ -109,6 +122,11 @@ func toPermissionMode(mode string) hooks.PermissionMode {
 }
 
 func (p permissionPolicy) ToolMode(tool string) hooks.PermissionMode {
+	// ask_user 的弹窗本身就是用户决策，再叠一层权限确认只会问两次。
+	// 不想让模型提问请在设置页禁用该工具，而不是把它改成需审批。
+	if tool == "ask_user" {
+		return hooks.ModeAllow
+	}
 	return toPermissionMode(p.cfg.ToolPermission(tool))
 }
 

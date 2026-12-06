@@ -43,8 +43,9 @@ func (a *chatApp) view(c *ui.Context) {
 			a.chatView(c)
 		}
 	})
-	// 全局浮层在所有导航页之上渲染：权限确认、危险操作确认与技能/记忆编辑
+	// 全局浮层在所有导航页之上渲染：权限确认、模型选择题、危险操作确认与技能/记忆编辑
 	a.permissionDialog(c)
+	a.userQuestionDialog(c)
 	a.confirmDialog(c)
 	a.skillDialog(c)
 	a.memDialog(c)

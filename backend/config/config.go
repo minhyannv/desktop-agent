@@ -89,6 +89,7 @@ func defaultPermissions() PermissionsConfig {
 			"list_crons":          PermissionAllow,
 			"todo_write":          PermissionAllow,
 			"compact":             PermissionAllow,
+			"ask_user":            PermissionAllow, // 弹窗本身就是用户决策，不再叠一层权限确认
 			"write_file":          PermissionSession,
 			"edit_file":           PermissionSession,
 			"web_fetch":           PermissionSession, // 每会话确认一次：URL 可能来自网页里的提示词注入

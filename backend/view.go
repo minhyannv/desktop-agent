@@ -109,6 +109,22 @@ func (d PermissionDecision) Allowed() bool { return d >= PermissionAllowOnce }
 // PermissionAsker 是 UI 注入的权限询问通道。
 type PermissionAsker func(ctx context.Context, req PermissionRequest) PermissionDecision
 
+// UserQuestion 是模型向用户征询的一次选择题（2~4 个选项，无自由文本）。
+type UserQuestion struct {
+	Question string
+	Options  []string
+}
+
+// UserAnswer 是选择题的答复；Cancelled 表示用户关闭弹窗或回合被中断。
+type UserAnswer struct {
+	Choice    string
+	Cancelled bool
+}
+
+// UserAsker 是 UI 注入的选择题询问通道；由回合 goroutine 阻塞调用，
+// ctx 取消（Stop / Shutdown）时必须立即返回。
+type UserAsker func(ctx context.Context, q UserQuestion) UserAnswer
+
 // 工具审批模式（与 config.json 的 permissions 段取值一致）。
 const (
 	PermissionModeAsk     = "ask"     // 每次审批

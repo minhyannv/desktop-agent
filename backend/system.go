@@ -136,7 +136,16 @@ func Setup(rootCtx context.Context) *System {
 		Sessions: sessions,
 	})
 
-	registerMainOnlyTools(toolReg, mainAgent, memSys)
+	// ask_user 只挂主 Agent：cron / 子代理没有 UI 通道，问了也只会降级。
+	// 工具包不反向依赖 hooks，这里把通道适配成纯函数端口后注入。
+	askUser := func(ctx context.Context, question string, options []string) (string, bool, bool) {
+		ans, ok := hookSys.AskUser(ctx, hooks.UserQuestion{
+			Question: question,
+			Options:  append([]string(nil), options...),
+		})
+		return ans.Choice, ans.Cancelled, ok
+	}
+	registerMainOnlyTools(toolReg, mainAgent, memSys, askUser)
 
 	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
 	// 会话新建/切换/删除入口同步（见 facade.go）
@@ -195,17 +204,18 @@ func Setup(rootCtx context.Context) *System {
 	return sys
 }
 
-// registerMainOnlyTools 注册两个「只有主 Agent 能用」的工具。
+// registerMainOnlyTools 注册「只有主 Agent 能用」的工具。
 //
 // 顺序契约（改动前先读）：task 必须在 mainAgent 创建之后、cron Agent 从共享表
 // 克隆之前注册，否则 cron 拿不到它；memory_write 只能挂主 Agent 的克隆表，
 // 绝不进共享 toolReg —— cron 与子代理都不该写记忆（后台提取已在构造期关闭，
-// 这里补齐显式写入通道的隔离）。
-func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem) {
+// 这里补齐显式写入通道的隔离）。ask_user 同理只挂主 Agent：只有它有 UI 通道。
+func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
 	taskTool := tools.NewTaskTool(mainAgent)
 	toolReg.Register(taskTool)
 	mainAgent.RegisterTool(taskTool)
 	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
+	mainAgent.RegisterTool(tools.NewAskUserTool(askUser))
 }
 
 // startMCPReconnect 按持久化的启用状态恢复 MCP 连接：stdio 子进程随进程退出

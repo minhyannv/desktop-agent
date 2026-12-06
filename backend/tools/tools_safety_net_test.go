@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -131,7 +132,7 @@ func TestWorkspacePathToolsRejectEscapes(t *testing.T) {
 	}
 	for _, c := range tools {
 		t.Run(c.name, func(t *testing.T) {
-			out, status := ExecuteTool(c.tool, c.args, false)
+			out, status := ExecuteTool(context.Background(), c.tool, c.args, false)
 			if status != ToolStatusError {
 				t.Errorf("越界路径未被拒绝: status=%s out=%q", status, out)
 			}
@@ -153,11 +154,11 @@ func TestReadWriteRoundTrip(t *testing.T) {
 	read := NewReadFileTool(dir)
 
 	args := `{"path":"sub/note.txt","content":"a\r\nb\r\nc\r\n"}`
-	if out, st := ExecuteTool(write, args, false); st != ToolStatusSuccess {
+	if out, st := ExecuteTool(context.Background(), write, args, false); st != ToolStatusSuccess {
 		t.Fatalf("写入失败: %s %q", st, out)
 	}
 
-	out, st := ExecuteTool(read, `{"path":"sub/note.txt"}`, false)
+	out, st := ExecuteTool(context.Background(), read, `{"path":"sub/note.txt"}`, false)
 	if st != ToolStatusSuccess {
 		t.Fatalf("读取失败: %s %q", st, out)
 	}
@@ -170,7 +171,7 @@ func TestReadWriteRoundTrip(t *testing.T) {
 		}
 	}
 
-	limited, st := ExecuteTool(read, `{"path":"sub/note.txt","limit":2}`, false)
+	limited, st := ExecuteTool(context.Background(), read, `{"path":"sub/note.txt","limit":2}`, false)
 	if st != ToolStatusSuccess || !strings.Contains(limited, "1 more lines") {
 		t.Errorf("limit 未生效: %s %q", st, limited)
 	}

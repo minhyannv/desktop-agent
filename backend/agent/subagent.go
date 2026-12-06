@@ -179,7 +179,7 @@ func (a *Agent) runSubagentToolCall(
 	var status tools.ToolStatus
 	if tool != nil {
 		// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
-		output, status = tools.ExecuteTool(tool, tc.Function.Arguments, tcc.OutsideApproved)
+		output, status = tools.ExecuteTool(subCtx, tool, tc.Function.Arguments, tcc.OutsideApproved)
 	} else {
 		output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 	}
