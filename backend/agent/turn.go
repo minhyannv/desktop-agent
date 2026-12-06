@@ -112,7 +112,7 @@ func (a *Agent) clearTurnLLM() {
 func (a *Agent) finishTurn(ctx context.Context, st *turnState, userInput string) {
 	a.endTool(st, toolEndCancelled, "回合中断，工具未执行完")
 	if st.cancellationReclassifies(ctx.Err()) {
-		st.status = turnCancelled // 取消优先于已记录的错误态：error / max_tokens / blocked 均被覆盖
+		st.status = turnCancelled // 仅默认的 done 态改判；error / max_tokens / blocked 等终态保留
 	}
 	a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
 	if st.shouldPersist() {

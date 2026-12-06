@@ -27,8 +27,10 @@ type turnState struct {
 // why: 最终答案已入历史后记忆提取仍可能持续数秒，此时 CancelRun / RemoveJob /
 // 退出发出的取消不得把完成回合记成 cancelled，否则 cron 被误记「已手动取消」、
 // 输出清空、结果邮件不发。finalized 是并发契约，只能封装不能删。
+// 只有默认的 turnDone 会被改判：error / max_tokens / blocked 是回合内已经
+// 明确的终态，取消不该把它们抹掉（否则拦截输入反而落档、错误态丢失）。
 func (s *turnState) cancellationReclassifies(ctxErr error) bool {
-	return ctxErr != nil && !s.finalized
+	return ctxErr != nil && !s.finalized && s.status == turnDone
 }
 
 // shouldPersist 判断本回合是否落盘：提交被拦截的输入当作不存在。
