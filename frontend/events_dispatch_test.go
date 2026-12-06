@@ -72,14 +72,17 @@ func TestHandleEventNoticeKindsProduceSystemLines(t *testing.T) {
 	}
 }
 
-// TestHandleEventUnknownKindIsSilent 锁住修复前的现状：未知事件被 default
-// 塞给 handleNoticeEvent，后者的 switch 没有匹配分支，于是静默消失。
-// 修分派表时翻转为「必须产生带 kind 的 warn」。
-func TestHandleEventUnknownKindIsSilent(t *testing.T) {
+// TestHandleEventUnknownKindWarns 覆盖修复后的期望：未知事件必须留下带
+// kind / tool 的告警，便于定位「新增事件忘记接线」或协议串号。
+func TestHandleEventUnknownKindWarns(t *testing.T) {
 	buf := captureWarnings(t)
 	app, _ := newTestApp("chat")
 	app.handleEvent(backend.AgentEvent{Kind: "future_event", Tool: "some_tool"})
-	if strings.Contains(buf.String(), "unhandled") {
-		t.Errorf("现状：未知事件应静默丢弃, got %q", buf.String())
+	logs := buf.String()
+	if !strings.Contains(logs, "unhandled agent event") {
+		t.Fatalf("未知事件必须告警, got %q", logs)
+	}
+	if !strings.Contains(logs, "future_event") || !strings.Contains(logs, "some_tool") {
+		t.Errorf("告警应带 kind 与 tool 便于定位, got %q", logs)
 	}
 }

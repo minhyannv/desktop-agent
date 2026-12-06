@@ -2,10 +2,11 @@ package frontend
 
 // events.go：后端事件处理（UI 主线程）。
 //
-// 事件从 SetOnEvent 单通道进入 handleEvent，按类型分派到三个处理器：
+// 事件从 SetOnEvent 单通道进入 handleEvent，按类型分派到四个处理器：
 //   - handleTurnEvent：主对话回合（回合状态/工具步骤/流式文本/收尾）
 //   - handleSubEvent：子代理进度（归到父 task 工具卡下）
-//   - handleCronEvent / handleNoticeEvent：跨回合活动与系统提示行
+//   - handleCronEvent：定时任务触发/结束（运行态与快照刷新）
+//   - handleNoticeEvent：压缩与记忆提取的系统提示行
 //
 // 回合数据模型（turnRecord/toolCall/subStep）定义在 frontend.go；
 // 渲染在 view_chat.go。本文件只做状态更新，不做 IO。
@@ -13,6 +14,7 @@ package frontend
 import (
 	"desktop-agent/backend"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/oneo-me/onevra/source/components/chat"
@@ -64,7 +66,9 @@ func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 }
 
 // handleEvent 处理一个后端事件（主线程）：按事件类型路由到
-// 回合事件 / 定时任务事件 / 系统提示事件三个处理器，自身只做一次分派。
+// 回合 / 定时任务 / 子代理 / 系统提示四个处理器，自身只做一次分派。
+// 所有已知类型都显式列在 case 里，新增事件必须在这里接线；
+// 落到 default 的未知类型记 warn，绝不静默丢弃整个事件流。
 func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventTurnStart, backend.EventToolStart, backend.EventToolEnd,
@@ -76,8 +80,11 @@ func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	case backend.EventSubStart, backend.EventSubTurn, backend.EventSubToolStart,
 		backend.EventSubToolEnd, backend.EventSubEnd:
 		a.handleSubEvent(ev)
-	default: // EventCompactStart / EventCompactEnd / EventMemoryStart / EventMemoryEnd
+	case backend.EventCompactStart, backend.EventCompactEnd,
+		backend.EventMemoryStart, backend.EventMemoryEnd:
 		a.handleNoticeEvent(ev)
+	default:
+		slog.Warn("frontend: unhandled agent event", "kind", ev.Kind, "tool", ev.Tool)
 	}
 }
 
