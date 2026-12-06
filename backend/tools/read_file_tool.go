@@ -4,6 +4,7 @@ package tools
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -65,6 +66,42 @@ func (r *ReadFileTool) Definition() openai.ChatCompletionToolUnionParam {
 	})
 }
 
+// readFileBytes 读取文件全文并施加体积上限。
+// 关键：只 Open 一次，Stat 与 Read 都走同一个打开的文件句柄（fd），而不是
+// 「os.Stat(path) → os.ReadFile(path)」两步——后者在两步之间路径若被替换
+// （符号链接改指、rename 换 inode），检查的是小文件、读的却是另一个文件。
+// fd 一旦打开就绑定当时那个 inode，后续路径怎么变都不影响读取对象。
+// 读取用 LimitReader 卡在 limit+1 字节：即使 Stat 之后文件内容真的变大，
+// 也只多读 1 字节即可判定超限，不会把整个大文件载入内存。
+// limit 是字节上限；swapAfterStat 仅供测试在 Stat 与读取之间替换路径，复现 TOCTOU；生产恒 nil。
+func readFileBytes(abs string, limit int64, swapAfterStat func()) ([]byte, error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > limit {
+		return nil, fmt.Errorf("file too large (%d bytes > %d limit); use bash with head/tail to read it in chunks",
+			st.Size(), limit)
+	}
+	if swapAfterStat != nil {
+		swapAfterStat()
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file too large (>%d limit); use bash with head/tail to read it in chunks", limit)
+	}
+	return data, nil
+}
+
 // Execute 解析参数并读取文件内容，返回结果字符串与执行状态。
 func (r *ReadFileTool) Execute(args string) (string, ToolStatus) {
 	return r.ExecuteWithOutside(args, false)
@@ -83,12 +120,7 @@ func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		return toolError(err)
 	}
 
-	if st, err := os.Stat(abs); err == nil && st.Size() > maxReadFileSize {
-		return fmt.Sprintf("Error: file too large (%d bytes > %d limit); use bash with head/tail to read it in chunks",
-			st.Size(), maxReadFileSize), ToolStatusError
-	}
-
-	data, err := os.ReadFile(abs)
+	data, err := readFileBytes(abs, maxReadFileSize, nil)
 	if err != nil {
 		return toolError(err)
 	}
