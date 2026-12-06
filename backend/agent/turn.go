@@ -9,37 +9,6 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// maxTodoFinishNags 是「回合末仍有未完成 todo」时最多强制模型继续的轮数。
-// todo 设计为回合内完成：模型给出最终文本但 todo 未收尾时注入提醒要求继续，
-// 超过上限则放行，防止模型反复无视提醒导致回合无法结束。
-const maxTodoFinishNags = 3
-
-// turnState 是单回合内 Run 与其拆分方法共享的可变状态。
-// 全部字段仅回合 goroutine 读写，无需加锁；跨 goroutine 的回合级计数
-// （roundsSinceTodo、turnActive、streamDisabled）放在 Agent 的原子字段上。
-type turnState struct {
-	status          string // 回合结束状态（turnDone / turnError / turnCancelled / turnMaxTokens / turnBlocked）
-	errText         string // 错误文本（成功为空）
-	reactiveRetries int    // prompt 超长应急压缩已重试次数（上限 maxReactiveRetries）
-	cancelReported  bool   // EventTurnCancel 是否已上报（取消检查点多个，事件只发一次）
-	pendingTool     string // 已发 ToolStart 但尚未发 ToolEnd 的工具名
-	pendingDetail   string // 该工具的参数预览（落档回合步骤用）
-	todoFinishNags  int    // 回合末因 todo 未完成而强制继续的次数（上限 maxTodoFinishNags）
-	finalized       bool   // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
-	memoryWritten   bool   // 本回合 memory_write 已成功落盘：回合末跳过后台提取，避免旧快照覆盖/复活
-}
-
-// cancellationReclassifies 判断收尾窗口内到达的取消信号是否改判回合状态。
-// why: 最终答案已入历史后记忆提取仍可能持续数秒，此时 CancelRun / RemoveJob /
-// 退出发出的取消不得把完成回合记成 cancelled，否则 cron 被误记「已手动取消」、
-// 输出清空、结果邮件不发。finalized 是并发契约，只能封装不能删。
-func (s *turnState) cancellationReclassifies(ctxErr error) bool {
-	return ctxErr != nil && !s.finalized
-}
-
-// shouldPersist 判断本回合是否落盘：提交被拦截的输入当作不存在。
-func (s *turnState) shouldPersist() bool { return s.status != turnBlocked }
-
 // turnInputs 是回合起点算一次、整个回合固定不变的请求上下文。
 // 压缩流水线可能移动历史，所以记忆注入位置每轮动态定位，不存索引。
 type turnInputs struct {
