@@ -29,6 +29,24 @@ type Tool interface {
 	Execute(args string) (string, ToolStatus)
 }
 
+// WorkspacePathTool 由按路径访问文件系统的工作区工具实现（read/write/edit）。
+// allowOutside 是本次调用的「工作区外访问已获用户批准」许可：由权限 hook 写入
+// 调用上下文、经 Agent 按次传入（见 ExecuteTool），不存放在工具单例上 ——
+// 工具被并发共享。未获许可时按 SafePath 硬性拒绝越界路径。
+type WorkspacePathTool interface {
+	Tool
+	ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus)
+}
+
+// ExecuteTool 执行一次工具调用：路径类工具带上本次调用的工作区外访问许可，
+// 其余工具走 Execute。
+func ExecuteTool(tool Tool, args string, allowOutside bool) (string, ToolStatus) {
+	if pt, ok := tool.(WorkspacePathTool); ok {
+		return pt.ExecuteWithOutside(args, allowOutside)
+	}
+	return tool.Execute(args)
+}
+
 // ToolRegistry 管理已注册的工具，提供按名称查找和批量导出定义的能力。
 type ToolRegistry struct {
 	tools map[string]Tool // 已注册工具的名称到实例映射

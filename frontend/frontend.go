@@ -102,6 +102,8 @@ type Backend interface {
 	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 SMTP 邮件通知配置
 	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
 	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
+	Permissions() backend.PermissionSettings                                                                // 工具审批配置快照（默认/越过工作区/按工具）
+	SetPermissionMode(target, mode string) error                                                            // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）
 	SetSkillEnabled(name string, enabled bool) error                                                        // 技能开关
 	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关
 	SetMCPServerEnabled(name string, enabled bool) error                                                    // MCP 服务器开关
@@ -210,6 +212,10 @@ type settingsState struct {
 	swDraft       bool   // 敏感词检测开关草稿（用户输入命中即拦截）
 	swStatus      string // 敏感词开关保存回执
 	swStatusOK    bool
+	perm          backend.PermissionSettings // 工具审批配置快照（每 2 秒刷新；变化时重建下拉绑定）
+	permSel       selectSet                  // 审批模式下拉绑定（key：default / outside_workspace / 工具名）
+	permStatus    string                     // 审批模式保存回执
+	permStatusOK  bool
 	cfg           *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
 }
 
@@ -288,6 +294,53 @@ func (t *toggleSet) commit(key string, set func(bool)) {
 func (t *toggleSet) replace(on map[string]*bool) {
 	t.on = on
 	t.sent = ptrBoolMap(on)
+}
+
+// selectSet 是一组「键 → 下拉选项值」的即时绑定状态（NativeSelect 绑定稳定指针，
+// 跨帧复用），与 toggleSet 同构：on 为渲染用的指针，sent 为已提交值，两者差异即一次用户操作。
+type selectSet struct {
+	on   map[string]*string
+	sent map[string]string
+}
+
+// ptr 返回 key 对应的稳定指针（缺失时按默认值创建）。
+func (s *selectSet) ptr(key, def string) *string {
+	if s.on == nil {
+		s.on, s.sent = make(map[string]*string), make(map[string]string)
+	}
+	if p, ok := s.on[key]; ok && p != nil {
+		return p
+	}
+	v := def
+	s.on[key] = &v
+	s.sent[key] = def
+	return &v
+}
+
+// commit 检测选项相对已提交值的变化并提交，changed 报告本次是否有变化；
+// 提交失败时把指针拨回已提交值，界面不停留在未生效的选项上。
+func (s *selectSet) commit(key string, set func(string) error) (changed bool, err error) {
+	p, ok := s.on[key]
+	if !ok || p == nil || *p == s.sent[key] {
+		return false, nil
+	}
+	if err := set(*p); err != nil {
+		*p = s.sent[key]
+		return true, err
+	}
+	s.sent[key] = *p
+	return true, nil
+}
+
+// replace 用新快照整体替换选项图（on 重建、sent 同步）。
+func (s *selectSet) replace(on map[string]string) {
+	s.on = make(map[string]*string, len(on))
+	s.sent = make(map[string]string, len(on))
+	for k, v := range on {
+		v := v
+		s.on[k] = &v
+		s.sent[k] = v
+	}
 }
 
 // sessionState：会话状态 —— 会话列表、当前会话与历史抽屉（全部主线程

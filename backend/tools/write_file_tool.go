@@ -66,13 +66,18 @@ func (w *WriteFileTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 解析参数并写入文件，返回结果字符串与执行状态。
 func (w *WriteFileTool) Execute(args string) (string, ToolStatus) {
+	return w.ExecuteWithOutside(args, false)
+}
+
+// ExecuteWithOutside 在给定工作区外访问许可下执行（见 WorkspacePathTool）。
+func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争
 	params, errMsg, errSt := parseToolArgs[writeFileParams](args)
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
 
-	abs, err := workspace.SafePath(w.workDir, params.Path)
+	abs, err := workspace.ResolvePath(w.workDir, params.Path, allowOutside)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err), ToolStatusError
 	}

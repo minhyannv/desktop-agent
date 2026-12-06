@@ -215,8 +215,10 @@ func (r *Runner) beginExecution() bool {
 }
 
 // Wait 关闭执行入口并等待所有在飞执行结束（带超时兜底）。
-// 应在 CronScheduler.Stop 之后调用：Stop 阻止新的到点触发，Wait 负责
-// 收尾已经开始的执行，避免关闭 MCP/日志时截断正在进行的任务。
+// 与 CronScheduler.Stop 并行调用是安全的：admission 门保证「关门 + 计数」
+// 与「Stop 停止派发」的原子交错——关门后 beginExecution 一律拒绝，不存在
+// Add-vs-Wait 竞态；关门瞬间已计入的执行由已取消的 ctx 快速收尾。
+// Wait 负责收尾已经开始的执行，避免关闭 MCP/日志时截断正在进行的任务。
 func (r *Runner) Wait(timeout time.Duration) {
 	r.admission.Lock()
 	r.closed = true

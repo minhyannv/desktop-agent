@@ -324,6 +324,8 @@ type turnState struct {
 	pendingTool     string // 已发 ToolStart 但尚未发 ToolEnd 的工具名
 	pendingDetail   string // 该工具的参数预览（落档回合步骤用）
 	todoFinishNags  int    // 回合末因 todo 未完成而强制继续的次数（上限 maxTodoFinishNags）
+	finalized       bool   // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
+	memoryWritten   bool   // 本回合 memory_write 已成功落盘：回合末跳过后台提取，避免旧快照覆盖/复活
 }
 
 // Run 执行 agent 循环。
@@ -346,7 +348,11 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	// 随后持久化会话（跨重启恢复）。
 	defer func() {
 		a.endTool(st, "cancelled", "回合中断，工具未执行完")
-		if ctx.Err() != nil {
+		// 取消只在回合未实质完成时改判状态：最终答案已入历史后（收尾窗口内的
+		// 记忆提取可能持续数秒），CancelRun/RemoveJob/退出发出的取消信号不得
+		// 把完成回合记成 cancelled——否则 cron 任务被误记「已手动取消」，
+		// 输出清空、结果邮件不发（runner 按 turnStatus 分类归档）。
+		if ctx.Err() != nil && !st.finalized {
 			st.status = "cancelled"
 		}
 		a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
@@ -460,8 +466,11 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 				a.turnNotices = append(a.turnNotices, "待办未完成，已提醒继续")
 				continue
 			}
+			// 回合实质完成：最终答案已入历史（上文 append）。置位于回合末收尾
+			// （记忆提取等）之前，此后到达的取消信号不改判回合状态。
+			st.finalized = true
 			// 回合末 —— 从压缩前快照提取记忆（按间隔门控，控制 LLM 成本）
-			a.maybeExtractMemories(ctx, preCompress)
+			a.maybeExtractMemories(ctx, st, preCompress)
 			// 更新 sysCtx
 			a.setSysCtx()
 			// 回合正常结束的审计锚点（工具调用数）
@@ -709,7 +718,12 @@ func (a *Agent) failTurn(st *turnState, errText string) {
 // 每次提取消耗一次 LLM 调用，逐回合执行成本过高。
 // ctx 已取消（用户 Stop / 超时）时跳过：取消的回合内容不完整，不值得提取。
 // 静默的回合末 LLM 调用是感知盲区：发事件让前端落「正在提取记忆」系统行。
-func (a *Agent) maybeExtractMemories(ctx context.Context, preCompress []openai.ChatCompletionMessageParamUnion) {
+//
+// 本回合 memory_write 已成功落盘时跳过提取：主模型当场做过判断，后台再
+// 基于压缩前旧快照重抽同一件事，只会同名覆盖权威内容、异名产生重复记忆，
+// 或把刚删除的记忆复活。门控倒计时仍照常消耗（不留给下一回合立刻重试），
+// 否则下一回合就会拿仍含旧文本的对话历史重新抽一遍。
+func (a *Agent) maybeExtractMemories(ctx context.Context, st *turnState, preCompress []openai.ChatCompletionMessageParamUnion) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -718,6 +732,10 @@ func (a *Agent) maybeExtractMemories(ctx context.Context, preCompress []openai.C
 		return
 	}
 	a.memExtractTurns = memExtractIntervalTurns
+	if st.memoryWritten {
+		slog.Debug("memory: skip background extraction after explicit memory_write")
+		return
+	}
 	a.Emit(AgentEvent{Kind: EventMemoryStart})
 	a.memory.ExtractMemories(ctx, preCompress)
 	a.memory.ConsolidateMemories(ctx)

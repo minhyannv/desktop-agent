@@ -270,7 +270,7 @@ func (cs *CronScheduler) Reschedule(jobID, cronExpr, prompt string, opts JobOpti
 
 // Delete 删除 cron 任务（定义删除，活跃调度一并注销），返回是否找到。
 // 任务删除后经 onCancel 通知执行器：终止该任务正在执行的运行
-// （排队中的触发在获得锁后复查任务存在性时自行放弃），
+// （已派发但尚未拿锁的迟到触发，在 fire 拿锁复查任务存在性时自行丢弃），
 // 防止已删任务继续执行并发送结果邮件。
 func (cs *CronScheduler) Delete(jobID string) bool {
 	cs.lock.Lock()
@@ -368,6 +368,8 @@ func (cs *CronScheduler) Start() {
 
 // Stop 停止调度器（优雅退出；幂等，重复调用安全）。
 // 已在执行中的任务由 Runner 的 ctx 生命周期管理，此处只停调度。
+// 最坏耗时 ≈ 12s（gocron 内部 stopTimeout 10s + 2s）；可与 Runner.Wait
+// 并行调用（迟到触发拿已取消的 ctx 立即返回，admission 门防计数竞态）。
 func (cs *CronScheduler) Stop() {
 	if err := cs.sched.Shutdown(); err != nil {
 		slog.Warn("cron: scheduler shutdown", "error", err)

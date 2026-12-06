@@ -88,7 +88,7 @@ func (a *chatApp) settingsView(c *ui.Context) {
 	ui.Column(c).Fill().AlignItems(ui.Center).Children(func() {
 		components.ScrollView(c, components.ScrollViewOptions{}).
 			MaxWidth(pageWidth).Fill().Padding(28, 0, 24, 0).Gap(24).Children(func() {
-			pageHeader(c, "设置", "模型、邮件、敏感词与快捷键", nil)
+			pageHeader(c, "设置", "模型、邮件、敏感词、权限审批与快捷键", nil)
 
 			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）
 			if a.runningNow() {
@@ -99,6 +99,7 @@ func (a *chatApp) settingsView(c *ui.Context) {
 			a.modelsPanel(c)
 			a.smtpPanel(c)
 			a.sensitiveWordPanel(c)
+			a.permissionsPanel(c)
 			a.envPanel(c, cfg)
 			a.shortcutsPanel(c)
 		})
@@ -244,6 +245,86 @@ func (a *chatApp) saveSensitiveWord() {
 		return
 	}
 	a.settings.swStatus, a.settings.swStatusOK = "已保存（即时生效）", true
+}
+
+// permissionsPanel 渲染权限审批面板：默认审批模式、越过工作区审批模式，
+// 以及按工具的审批模式（未单独设置的工具跟随默认）。修改即时保存，
+// 下一次工具调用即按新值判定。可单独配置的工具 = 内置工具 + 工具池内的 MCP 工具。
+func (a *chatApp) permissionsPanel(c *ui.Context) {
+	t := c.Theme()
+	sel := &a.settings.permSel
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+		components.Text(c, "权限审批").FontSize(14).Bold()
+		components.Text(c, "每次审批：每次调用都确认；本会话审批：当前会话内同一操作确认一次；无需审批：直接放行。").
+			FontSize(12).TextColor(t.TextMuted)
+		components.Text(c, "定时任务无人值守，无法弹窗确认，只能执行「无需审批」的工具。").
+			FontSize(12).TextColor(t.TextMuted)
+
+		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "默认审批").FontSize(13).TextColor(t.TextMuted).Width(110)
+			permissionSelect(c, sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default), false).
+				Trigger.Label("默认审批")
+			components.Text(c, "未单独设置的工具").FontSize(12).TextColor(t.TextMuted)
+		})
+		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "越过工作区").FontSize(13).TextColor(t.TextMuted).Width(110)
+			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
+				Trigger.Label("越过工作区")
+			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(12).TextColor(t.TextMuted)
+		})
+		a.commitPermission(backend.PermissionTargetDefault)
+		a.commitPermission(backend.PermissionTargetOutsideWorkspace)
+
+		components.Text(c, "按工具").FontSize(13).Bold()
+		for _, name := range a.settings.perm.ToolNames {
+			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+				components.Text(c, name).FontSize(13).Grow(1)
+				permissionSelect(c, sel.ptr(name, a.settings.perm.Tools[name]), true).
+					Trigger.Label(name + " 审批")
+			})
+			a.commitPermission(name)
+		}
+		statusLine(c, a.settings.permStatus, a.settings.permStatusOK, false)
+	})
+}
+
+// permissionSelect 渲染审批模式下拉：inherit 为 true 时多一项「跟随默认」（值为空）。
+func permissionSelect(c *ui.Context, value *string, inherit bool) *components.NativeSelectParts {
+	options := []components.NativeSelectOption[string]{}
+	if inherit {
+		options = append(options, components.NativeSelectOption[string]{Value: "", Label: "跟随默认"})
+	}
+	options = append(options,
+		components.NativeSelectOption[string]{Value: backend.PermissionModeAsk, Label: "每次审批"},
+		components.NativeSelectOption[string]{Value: backend.PermissionModeSession, Label: "本会话审批"},
+		components.NativeSelectOption[string]{Value: backend.PermissionModeAllow, Label: "无需审批"},
+	)
+	return components.NativeSelect(c, value, options)
+}
+
+// commitPermission 提交一个审批对象的模式变化，失败时就地给出回执。
+func (a *chatApp) commitPermission(target string) {
+	changed, err := a.settings.permSel.commit(target, func(mode string) error {
+		return a.backend.SetPermissionMode(target, mode)
+	})
+	switch {
+	case err != nil:
+		a.settings.permStatus, a.settings.permStatusOK = "保存失败："+err.Error(), false
+	case changed:
+		a.settings.permStatus, a.settings.permStatusOK = "已保存并写入配置文件，下一次工具调用生效", true
+	}
+}
+
+// permSelectValues 把审批配置快照转成下拉绑定值：两个全局对象 + 每个可配置工具
+// （未单独配置的工具值为空，即跟随默认）。
+func permSelectValues(p backend.PermissionSettings) map[string]string {
+	on := make(map[string]string, len(p.ToolNames)+2)
+	on[backend.PermissionTargetDefault] = p.Default
+	on[backend.PermissionTargetOutsideWorkspace] = p.OutsideWorkspace
+	for _, name := range p.ToolNames {
+		on[name] = p.Tools[name]
+	}
+	return on
 }
 
 // envPanel 渲染环境信息与日志导出面板。

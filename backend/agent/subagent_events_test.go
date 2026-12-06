@@ -85,6 +85,53 @@ func TestSpawnSubagentEmitsProgressEvents(t *testing.T) {
 	}
 }
 
+// 子代理工具失败不得伪装成 completed：ToolStatusError 必须以 error 状态直达
+// sub_tool_end 事件（与主循环 toolEventStatus 同口径），Unknown 工具同理。
+func TestSpawnSubagentToolFailureStatus(t *testing.T) {
+	call := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call++
+		w.Header().Set("Content-Type", "application/json")
+		if call == 1 {
+			// 第 1 次请求：调用会失败的内置工具（write_file 越界路径 → ToolStatusError）
+			fmt.Fprintf(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"tc1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"../evil.txt\",\"content\":\"x\"}"}}]}}],"usage":{}}`)
+		} else if call == 2 {
+			// 第 2 次请求：调用不存在的工具（Unknown → error）
+			fmt.Fprintf(w, `{"id":"c2","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"tc2","type":"function","function":{"name":"no_such_tool","arguments":"{}"}}]}}],"usage":{}}`)
+		} else {
+			fmt.Fprintf(w, `{"id":"c3","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}],"usage":{}}`)
+		}
+	}))
+	defer srv.Close()
+
+	client := openai.NewClient(
+		option.WithBaseURL(srv.URL),
+		option.WithAPIKey("test"),
+		option.WithUnsafeAllowHTTP(),
+	)
+	ag := &Agent{
+		client:   client,
+		model:    "m",
+		hooks:    hooks.NewHookSystem(),
+		subTools: tools.NewToolRegistry(),
+	}
+	// 注册一个真实内置工具，让 write_file 走真实执行失败路径
+	ag.subTools.Register(tools.NewWriteFileTool(t.TempDir()))
+
+	var failed int
+	ag.SetOnEvent(func(ev AgentEvent) {
+		if ev.Kind == EventSubToolEnd && ev.Status == "error" {
+			failed++
+		}
+	})
+
+	ag.spawnSubagent("制造失败")
+
+	if failed != 2 {
+		t.Errorf("应有 2 次 sub_tool_end status=error（工具失败 + Unknown），got %d", failed)
+	}
+}
+
 // 取消检查点：循环顶部与工具间隙检查 ctx，Stop 后不得继续下一轮 LLM。
 func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 	calls := 0

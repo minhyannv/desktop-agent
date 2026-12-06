@@ -230,30 +230,117 @@ func TestSetMCPServerValidation(t *testing.T) {
 	}
 }
 
-// 永久允许清单必须随配置加载，并在后续保存后仍然保留。
-func TestAlwaysAllowPersistsAcrossLoadAndSave(t *testing.T) {
+// 审批配置：整段缺失时取内置默认值；显式配置（含按工具覆盖）随配置加载、
+// 后续保存不丢失；非法取值回退为每次审批。
+func TestPermissionsPersistAcrossLoadAndSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	raw := `{
   "model": {
     "active": "m1",
     "models": [{"name":"m1","baseUrl":"https://m1/v1","apiKey":"sk-1"}]
   },
-  "alwaysAllow": ["bash:rm", "bash:git clean"]
+  "permissions": {
+    "default": "allow",
+    "outsideWorkspace": "session",
+    "tools": {"bash": "ask", "mcp__lark__send_message": "bogus"}
+  }
 }`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := loadConfigFrom(path)
-	if !c.IsAlwaysAllowed("bash:rm") || !c.IsAlwaysAllowed("bash:git clean") {
-		t.Fatalf("加载后永久允许丢失: rm=%v clean=%v",
-			c.IsAlwaysAllowed("bash:rm"), c.IsAlwaysAllowed("bash:git clean"))
+	p := c.Permissions()
+	if p.Default != PermissionAllow || p.OutsideWorkspace != PermissionSession {
+		t.Fatalf("加载后审批模式不一致: %+v", p)
 	}
-	// 任意一次保存都不应把 alwaysAllow 清空
+	if got := c.ToolPermission("bash"); got != PermissionAsk {
+		t.Errorf("bash 应为显式配置的 ask，got %q", got)
+	}
+	// 非法的工具条目被丢弃，跟随默认
+	if _, ok := p.Tools["mcp__lark__send_message"]; ok {
+		t.Error("非法模式的工具条目应被丢弃")
+	}
+	if got := c.ToolPermission("mcp__lark__send_message"); got != PermissionAllow {
+		t.Errorf("未配置的工具应跟随默认模式，got %q", got)
+	}
+	// 任意一次保存都不应把审批配置清空
 	if err := c.SetActiveModel("m1"); err != nil {
 		t.Fatal(err)
 	}
 	reloaded := loadConfigFrom(path)
-	if !reloaded.IsAlwaysAllowed("bash:rm") || !reloaded.IsAlwaysAllowed("bash:git clean") {
-		t.Errorf("保存后重载永久允许丢失")
+	if got := reloaded.ToolPermission("bash"); got != PermissionAsk {
+		t.Errorf("保存后重载按工具的审批配置丢失，got %q", got)
+	}
+	if got := reloaded.Permissions().OutsideWorkspace; got != PermissionSession {
+		t.Errorf("保存后重载越过工作区审批模式丢失，got %q", got)
+	}
+}
+
+// 配置文件未写 permissions 段（旧版本配置）时取内置默认值：
+// 只读工具免审批、工作区内文件写入按会话审批、其余每次审批。
+func TestPermissionsDefaultWhenSectionMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"model": {"active": "m1", "models": [{"name":"m1","baseUrl":"https://m1/v1","apiKey":"sk-1"}]}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := loadConfigFrom(path)
+	want := map[string]string{
+		"read_file":     PermissionAllow,
+		"glob":          PermissionAllow,
+		"write_file":    PermissionSession,
+		"edit_file":     PermissionSession,
+		"bash":          PermissionAsk,
+		"list_crons":    PermissionAllow,
+		"schedule_cron": PermissionAsk,
+	}
+	for tool, mode := range want {
+		if got := c.ToolPermission(tool); got != mode {
+			t.Errorf("%s 审批模式 = %q, want %q", tool, got, mode)
+		}
+	}
+	if got := c.Permissions().OutsideWorkspace; got != PermissionAsk {
+		t.Errorf("越过工作区默认应为每次审批，got %q", got)
+	}
+}
+
+// SetPermission 更新默认/越过工作区/单个工具的模式并落盘；工具传空模式即删除覆盖。
+func TestSetPermission(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := loadConfigFrom(path)
+
+	if err := c.SetPermission(PermissionTargetDefault, PermissionSession); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPermission(PermissionTargetOutsideWorkspace, PermissionAllow); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPermission("bash", PermissionAllow); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPermission("read_file", ""); err != nil { // 删除覆盖：改回跟随默认
+		t.Fatal(err)
+	}
+	reloaded := loadConfigFrom(path)
+	p := reloaded.Permissions()
+	if p.Default != PermissionSession || p.OutsideWorkspace != PermissionAllow {
+		t.Errorf("重载后全局审批模式不一致: %+v", p)
+	}
+	if reloaded.ToolPermission("bash") != PermissionAllow {
+		t.Error("重载后 bash 应为 allow")
+	}
+	if reloaded.ToolPermission("read_file") != PermissionSession {
+		t.Errorf("删除覆盖后 read_file 应跟随默认，got %q", reloaded.ToolPermission("read_file"))
+	}
+
+	for _, tc := range []struct{ target, mode string }{
+		{"", PermissionAllow},
+		{"bash", "bogus"},
+		{PermissionTargetDefault, ""},
+		{PermissionTargetOutsideWorkspace, ""},
+	} {
+		if err := c.SetPermission(tc.target, tc.mode); err == nil {
+			t.Errorf("SetPermission(%q, %q) 应报错", tc.target, tc.mode)
+		}
 	}
 }

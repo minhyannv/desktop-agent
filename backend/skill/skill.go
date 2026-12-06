@@ -6,6 +6,7 @@ package skill
 
 import (
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/workspace"
 	"fmt"
 	"html"
 	"log/slog"
@@ -16,6 +17,10 @@ import (
 	"strings"
 	"sync"
 )
+
+// maxResourceSize 是单个技能资源文件的大小上限（与 read_file 工具的 50MB 一致）：
+// 资源内容会整体读入内存并返回给模型，不设上限时一个大文件即可撑爆内存与上下文。
+const maxResourceSize = 50 << 20
 
 // Skill 对应 skills/ 目录下一个技能的元数据和内容。
 type Skill struct {
@@ -172,7 +177,9 @@ func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 }
 
 // LoadResource 读取技能目录内的资源文件（references/、assets/、scripts/）。
-// resourcePath 是相对技能目录的路径；防路径穿越，只允许三个白名单子目录。
+// resourcePath 是相对技能目录的路径；只允许三个白名单子目录，
+// 且在技能目录根上做词法 + 物理路径校验（挡住 .. 穿越与指向目录外的链接），
+// 文件大小不得超过 maxResourceSize。
 func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	c.mu.RLock()
 	_, ok := c.registry[name]
@@ -190,7 +197,32 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 		!strings.HasPrefix(cleanPath, "scripts/") {
 		return nil, fmt.Errorf("resource path %q must be within 'references/', 'assets/', or 'scripts/'", resourcePath)
 	}
-	return os.ReadFile(filepath.Join(c.skillsDir, name, filepath.FromSlash(cleanPath)))
+
+	// 词法前缀检查挡不住链接：技能目录内的符号链接 / junction 可以把白名单子目录
+	// 下的路径指到技能目录外（第三方技能包里带一个链接即可读取主机任意文件）。
+	// 两道检查：逐段检查链接（不依赖 EvalSymlinks —— 它对 junction 不可靠），
+	// 再用 SafePath 在技能目录根上做词法与物理校验兜底
+	//（根按真实路径解析，所以技能目录本身是用户放置的链接时仍然可用）。
+	skillRoot := filepath.Join(c.skillsDir, name)
+	relPath := filepath.FromSlash(cleanPath)
+	if workspace.HasLinkComponent(skillRoot, filepath.Join(skillRoot, relPath)) {
+		return nil, fmt.Errorf("resource path %q must not pass through a link", resourcePath)
+	}
+	abs, err := workspace.SafePath(skillRoot, relPath)
+	if err != nil {
+		return nil, fmt.Errorf("resource path %q escapes the skill directory", resourcePath)
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("resource path %q is a directory", resourcePath)
+	}
+	if st.Size() > maxResourceSize {
+		return nil, fmt.Errorf("resource %q is %d bytes, exceeds the %d MB limit", resourcePath, st.Size(), maxResourceSize>>20)
+	}
+	return os.ReadFile(abs)
 }
 
 // ListResources 列出技能目录内的全部资源文件（相对技能目录的路径，

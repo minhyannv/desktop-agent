@@ -146,7 +146,8 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 
 // permissionDialog 渲染权限确认对话框（全局浮层）。
 // Esc / 点击背景关闭（perm.open 被置 false）视为拒绝，避免回合 goroutine 悬挂。
-// 决策三档：允许一次 / 本回合总是（同 Scope 不再询问）/ 永久允许（落盘 config）。
+// 决策两档：允许一次 / 本会话允许（当前会话内同一审批对象不再询问）。
+// 「本会话允许」仅在存在会话级审批的闸门时提供：审批模式为「每次审批」的对象只允许允许一次。
 func (a *chatApp) permissionDialog(c *ui.Context) {
 	req := a.perm.pending
 	if req == nil {
@@ -174,15 +175,17 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				if components.Button(c, "允许一次", components.ButtonSecondary).Clicked() {
 					a.resolvePermission(backend.PermissionAllowOnce)
 				}
-				if components.Button(c, "本回合总是", components.ButtonSecondary).Clicked() {
-					a.resolvePermission(backend.PermissionAllowTurn)
-				}
-				if components.Button(c, "永久允许", components.ButtonPrimary).Clicked() {
-					a.resolvePermission(backend.PermissionAllowAlways)
+				if req.SessionAllowed {
+					if components.Button(c, "本会话允许", components.ButtonPrimary).Clicked() {
+						a.resolvePermission(backend.PermissionAllowSession)
+					}
 				}
 			})
-			components.Text(c, "「本回合总是」仅当前回合内同类别不再询问；「永久允许」写入配置，重启后仍生效。").
-				FontSize(12).TextColor(t.TextMuted)
+			hint := "该操作的审批模式为「每次审批」，每次调用都需要确认（可在设置的权限审批中调整）。"
+			if req.SessionAllowed {
+				hint = "「本会话允许」：当前会话内同一审批对象不再询问；新建或切换会话后重新确认。"
+			}
+			components.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
 		})
 	})
 	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）

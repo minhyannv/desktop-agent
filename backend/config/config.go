@@ -2,7 +2,7 @@ package config
 
 // 配置中心（Config）
 // 文件为主（~/.desktop-agent/config.json），不读环境变量。
-// 持久化：模型列表 / MCP 服务器 / 工具开关 / 技能开关 / 权限永久允许清单 / SMTP 配置。
+// 持久化：模型列表 / MCP 服务器 / 工具开关 / 技能开关 / 工具审批配置 / SMTP 配置。
 // 含 API Key，统一走 fileutil 的 0600 + 原子写；所有 Set* 方法
 // 更新内存状态后立即落盘并返回写盘错误。
 
@@ -49,6 +49,78 @@ func (c SMTPConfig) FromAddress() string {
 // SensitiveWordConfig 敏感词检测配置。
 type SensitiveWordConfig struct {
 	Enabled bool `json:"enabled"` // 开启后：用户输入命中敏感词即拦截返回
+}
+
+// 工具审批模式的取值（permissions 段）。
+const (
+	PermissionAsk     = "ask"     // 每次审批：每次调用都弹窗确认，仅可「允许一次」
+	PermissionSession = "session" // 本会话审批：当前会话内同一审批对象确认一次，之后免确认
+	PermissionAllow   = "allow"   // 无需审批：直接放行
+)
+
+// 审批配置的全局对象键（SetPermission 的 target 取值）。
+// 按工具的审批用工具名作 target（MCP 工具为 mcp__服务器__工具 完整名）。
+const (
+	PermissionTargetDefault          = "default"           // 默认审批模式（未单独配置的工具）
+	PermissionTargetOutsideWorkspace = "outside_workspace" // 越过工作区（文件工具路径、bash 的 cp/mv/重定向目标）
+)
+
+// PermissionsConfig 是工具审批配置（持久化于 config.json 的 permissions 段）。
+// 每次工具调用按「工具名 → Tools 覆盖，否则 Default」取审批模式；
+// 调用触及工作区外路径时，额外按 OutsideWorkspace 单独审批。
+type PermissionsConfig struct {
+	Default          string            `json:"default"`          // 默认审批模式
+	Tools            map[string]string `json:"tools,omitempty"`  // 按工具名的审批模式覆盖（未列出的跟随 Default）
+	OutsideWorkspace string            `json:"outsideWorkspace"` // 越过工作区的审批模式
+}
+
+// defaultPermissions 返回内置默认审批配置：只读与无外部副作用的工具免审批，
+// 工作区内文件写入按会话审批一次，其余（bash / MCP / 定时任务 / 子代理等）每次审批。
+func defaultPermissions() PermissionsConfig {
+	return PermissionsConfig{
+		Default:          PermissionAsk,
+		OutsideWorkspace: PermissionAsk,
+		Tools: map[string]string{
+			"read_file":           PermissionAllow,
+			"glob":                PermissionAllow,
+			"list_skills":         PermissionAllow,
+			"load_skill":          PermissionAllow,
+			"load_skill_resource": PermissionAllow,
+			"list_crons":          PermissionAllow,
+			"todo_write":          PermissionAllow,
+			"compact":             PermissionAllow,
+			"write_file":          PermissionSession,
+			"edit_file":           PermissionSession,
+		},
+	}
+}
+
+// validPermission 报告 mode 是否为合法审批模式取值。
+func validPermission(mode string) bool {
+	return mode == PermissionAsk || mode == PermissionSession || mode == PermissionAllow
+}
+
+// normalizePermissions 规范化审批配置：整段缺失（配置文件未写）时取内置默认值；
+// 非法的模式取值回退为最严格的每次审批，非法的工具条目直接丢弃。
+func normalizePermissions(p PermissionsConfig) PermissionsConfig {
+	if p.Default == "" && p.OutsideWorkspace == "" && len(p.Tools) == 0 {
+		return defaultPermissions()
+	}
+	if !validPermission(p.Default) {
+		p.Default = PermissionAsk
+	}
+	if !validPermission(p.OutsideWorkspace) {
+		p.OutsideWorkspace = PermissionAsk
+	}
+	tools := make(map[string]string, len(p.Tools))
+	for name, mode := range p.Tools {
+		name = strings.TrimSpace(name)
+		if name != "" && validPermission(mode) {
+			tools[name] = mode
+		}
+	}
+	p.Tools = tools
+	return p
 }
 
 // MCP 传输类型常量。
@@ -104,7 +176,7 @@ type fileConfig struct {
 	MCPServers     map[string]MCPServerConfig `json:"mcpServers"`
 	DisabledTools  []string                   `json:"disabledTools"`
 	DisabledSkills []string                   `json:"disabledSkills"`
-	AlwaysAllow    []string                   `json:"alwaysAllow,omitempty"`   // 权限永久允许清单（Scope 键，如 bash:rm）
+	Permissions    PermissionsConfig          `json:"permissions"`             // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
 	SMTP           SMTPConfig                 `json:"smtp"`                    // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
 	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
 }
@@ -123,7 +195,7 @@ type Config struct {
 	mcpServers     map[string]*MCPServerConfig // MCP 服务器配置（按名称索引）
 	disabledTools  map[string]bool             // 被禁用的内置工具
 	disabledSkills map[string]bool             // 被禁用的技能
-	alwaysAllow    map[string]bool             // 权限永久允许清单（Scope 键）
+	permissions    PermissionsConfig           // 工具审批配置（读写走锁；Tools 为独立副本）
 	smtp           SMTPConfig                  // SMTP 邮件通知配置（含明文密码，读写走锁）
 	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
 }
@@ -173,14 +245,19 @@ func configPath() string {
 // defaultFileConfig 返回首次运行时写入的默认配置：不预置任何模型，
 // 用户首次启动经设置页补齐连接信息（OpenAI API 兼容格式）。
 // 不预置任何 MCP 服务器：用户需要什么自己在面板里添加。
+// 工具审批配置取内置默认值（见 defaultPermissions）。
 func defaultFileConfig() fileConfig {
-	return fileConfig{}
+	return fileConfig{Permissions: defaultPermissions()}
 }
 
 // LoadConfig 加载配置：以 ~/.desktop-agent/config.json 文件为准（用户全部通过界面配置）。
 // 配置文件不存在时写入默认配置；文件损坏时将原文件备份为 config.json.corrupt
 // 并以默认配置继续（避免下次落盘用默认值静默覆盖用户配置）；为空的字段回退内置默认值。
 func LoadConfig() *Config { return loadConfigFrom(configPath()) }
+
+// LoadConfigFrom 从指定路径加载配置（路径不存在时写入默认配置）。
+// 供需要隔离配置文件的调用方使用（测试、多实例）。
+func LoadConfigFrom(path string) *Config { return loadConfigFrom(path) }
 
 // loadConfigFrom 从指定路径加载（拆出路径参数便于测试）。
 func loadConfigFrom(path string) *Config {
@@ -205,7 +282,9 @@ func loadConfigFrom(path string) *Config {
 			}
 			f.DisabledTools = disk.DisabledTools
 			f.DisabledSkills = disk.DisabledSkills
-			f.AlwaysAllow = disk.AlwaysAllow
+			// permissions 段：整段缺失时取内置默认值，非法取值逐项回退。
+			// 旧的 alwaysAllow 清单不再读取：永久免审批统一由本段的 allow 模式表达。
+			f.Permissions = normalizePermissions(disk.Permissions)
 			// SMTP 段：磁盘上存在即采用；未设置端口时给 465 默认值。
 			f.SMTP = disk.SMTP
 			if f.SMTP.Port == 0 {
@@ -238,7 +317,7 @@ func loadConfigFrom(path string) *Config {
 		mcpServers:     make(map[string]*MCPServerConfig, len(f.MCPServers)),
 		disabledTools:  make(map[string]bool, len(f.DisabledTools)),
 		disabledSkills: make(map[string]bool, len(f.DisabledSkills)),
-		alwaysAllow:    make(map[string]bool, len(f.AlwaysAllow)),
+		permissions:    copyPermissions(f.Permissions),
 	}
 	for name, sc := range f.MCPServers {
 		copyCfg := sc
@@ -249,11 +328,6 @@ func loadConfigFrom(path string) *Config {
 	}
 	for _, n := range f.DisabledSkills {
 		cfg.disabledSkills[n] = true
-	}
-	for _, s := range f.AlwaysAllow {
-		if s = strings.TrimSpace(s); s != "" {
-			cfg.alwaysAllow[s] = true
-		}
 	}
 	cfg.smtp = f.SMTP
 	if cfg.smtp.Port == 0 {
@@ -292,10 +366,7 @@ func (c *Config) save() error {
 		f.DisabledSkills = append(f.DisabledSkills, n)
 	}
 	sort.Strings(f.DisabledSkills)
-	for s := range c.alwaysAllow {
-		f.AlwaysAllow = append(f.AlwaysAllow, s)
-	}
-	sort.Strings(f.AlwaysAllow)
+	f.Permissions = copyPermissions(c.permissions)
 	f.SMTP = c.smtp
 	f.SensitiveWord = c.sensitiveWord
 
@@ -470,28 +541,71 @@ func (c *Config) SetSkillEnabled(name string, enabled bool) error {
 }
 
 // ---------------------------------------------------------------------------
-// 权限永久允许清单
+// 工具审批配置
 // ---------------------------------------------------------------------------
 
-// IsAlwaysAllowed 查询某权限 Scope 是否已永久允许（用户在权限弹窗选过「永久允许」）。
-func (c *Config) IsAlwaysAllowed(scope string) bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.alwaysAllow[scope]
+// copyPermissions 返回审批配置的深拷贝（Tools 为独立副本）。
+func copyPermissions(p PermissionsConfig) PermissionsConfig {
+	out := p
+	out.Tools = make(map[string]string, len(p.Tools))
+	for name, mode := range p.Tools {
+		out.Tools[name] = mode
+	}
+	return out
 }
 
-// AllowAlways 记录一条永久允许并落盘；重复记录不重复写盘。
-func (c *Config) AllowAlways(scope string) error {
-	scope = strings.TrimSpace(scope)
-	if scope == "" {
-		return fmt.Errorf("权限 Scope 不能为空")
+// Permissions 返回工具审批配置的线程安全副本。
+func (c *Config) Permissions() PermissionsConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return copyPermissions(c.permissions)
+}
+
+// ToolPermission 返回工具的审批模式：优先按工具名的显式配置，未配置时跟随默认模式。
+// 权限 hook 对每次工具调用查询此值决定是否弹窗确认。
+func (c *Config) ToolPermission(tool string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if mode, ok := c.permissions.Tools[tool]; ok {
+		return mode
+	}
+	return c.permissions.Default
+}
+
+// SetPermission 更新一个审批对象的模式并落盘，下一回合的工具调用即时按新值判定。
+// target 为 PermissionTargetDefault / PermissionTargetOutsideWorkspace 或工具名；
+// mode 必须是合法审批模式；工具名 target 传空 mode 表示删除该工具的覆盖（改回跟随默认）。
+func (c *Config) SetPermission(target, mode string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return fmt.Errorf("审批对象不能为空")
+	}
+	if mode != "" && !validPermission(mode) {
+		return fmt.Errorf("非法的审批模式：%q", mode)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.alwaysAllow[scope] {
-		return nil
+	switch target {
+	case PermissionTargetDefault:
+		if mode == "" {
+			return fmt.Errorf("默认审批模式不能为空")
+		}
+		c.permissions.Default = mode
+	case PermissionTargetOutsideWorkspace:
+		if mode == "" {
+			return fmt.Errorf("越过工作区的审批模式不能为空")
+		}
+		c.permissions.OutsideWorkspace = mode
+	default:
+		tools := copyPermissions(c.permissions).Tools
+		if mode == "" {
+			delete(tools, target)
+		} else {
+			tools[target] = mode
+		}
+		// 新建 map 而非原地改：Permissions() 的副本可能仍引用旧 map
+		c.permissions.Tools = tools
 	}
-	c.alwaysAllow[scope] = true
 	return c.save()
 }
 

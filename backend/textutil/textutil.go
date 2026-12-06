@@ -28,11 +28,18 @@ var (
 	inlineSecretRe = regexp.MustCompile(`(?i)(api[_-]?key|token|password|passwd|secret|authorization)\s*[:=]\s*["']?([^\s"',}&]+)`)
 )
 
-// RedactSecrets 遮蔽字符串中的常见凭据形态并限制长度。
-func RedactSecrets(s string) string {
+// RedactSecretPatterns 只做凭据形态遮蔽，不截断文本：供记忆正文、
+// 会话内容等必须保留全文的场景使用。日志等有长度预算的场景走 RedactSecrets。
+func RedactSecretPatterns(s string) string {
 	s = bearerRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = skKeyRe.ReplaceAllString(s, "sk-[REDACTED]")
 	s = inlineSecretRe.ReplaceAllString(s, "${1}=[REDACTED]")
+	return s
+}
+
+// RedactSecrets 遮蔽字符串中的常见凭据形态并限制长度。
+func RedactSecrets(s string) string {
+	s = RedactSecretPatterns(s)
 	if len(s) > 512 {
 		return TruncateStr(s, 512) + "…[截断]"
 	}

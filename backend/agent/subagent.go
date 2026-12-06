@@ -8,6 +8,7 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
+	"desktop-agent/backend/tools"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -153,10 +154,12 @@ func (a *Agent) spawnSubagent(description string) string {
 
 			tool := a.subTools.Get(tcc.Name)
 			var output string
+			var status tools.ToolStatus
 			if tool != nil {
-				output, _ = tool.Execute(tc.Function.Arguments)
+				// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
+				output, status = tools.ExecuteTool(tool, tc.Function.Arguments, tcc.OutsideApproved)
 			} else {
-				output = fmt.Sprintf("Unknown: %s", tcc.Name)
+				output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 			}
 
 			// PostToolUse 观察者通知（日志/统计等，不改写输出）
@@ -165,8 +168,9 @@ func (a *Agent) spawnSubagent(description string) string {
 			// 输出预览：日志与事件共用同一份截断，避免 UI 与日志口径不一致。
 			preview := textutil.TruncateStr(output, 160)
 			slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
+			// 工具状态直达 sub_tool_end 事件：失败不再伪装成 completed（与主循环 toolEventStatus 同口径）
 			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
-				Status: "completed", Text: preview})
+				Status: toolEventStatus(status), Text: preview})
 
 			subMessages = append(subMessages, openai.ToolMessage(output, tc.ID))
 		}

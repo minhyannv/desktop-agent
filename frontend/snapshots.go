@@ -68,8 +68,9 @@ type stateSnapshots struct {
 	ctxUsage    backend.ContextUsage
 	sessions    []backend.SessionMeta
 	sessionID   string
-	models      []backend.ModelEntry // 可切换模型列表（来自 Config()）
-	activeModel string               // 当前选中模型名（来自 Config()）
+	models      []backend.ModelEntry       // 可切换模型列表（来自 Config()）
+	activeModel string                     // 当前选中模型名（来自 Config()）
+	perm        backend.PermissionSettings // 工具审批配置
 }
 
 // fetchStateSnapshots 拉取后端状态（不触碰 UI 状态，可在任意 goroutine 调用）。
@@ -92,6 +93,7 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		sessionID:   a.backend.SessionID(),
 		models:      cfg.Models,
 		activeModel: cfg.ActiveModel,
+		perm:        a.backend.Permissions(),
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
 		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
@@ -157,6 +159,10 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	}
 	if sn.activeModel != "" {
 		a.model.activeModel = sn.activeModel
+	}
+	if !reflect.DeepEqual(a.settings.perm, sn.perm) {
+		a.settings.perm = sn.perm
+		a.settings.permSel.replace(permSelectValues(sn.perm))
 	}
 	a.applySessions(sn.sessions)
 	a.syncSessionID(sn.sessionID)

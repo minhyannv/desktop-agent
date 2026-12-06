@@ -63,7 +63,7 @@ func cronStatusBadge(kind cronJobStatusKind, j backend.CronJob) (string, compone
 type cronJobActionsSet struct {
 	cancelRun bool // 「取消运行」：运行中
 	runNow    bool // 「立即运行」：空闲且未停用
-	enable    bool // 「启用」：已停用（含熔断：后端恢复时清零计数）
+	enable    bool // 「启用」：已停用（后端 SetPaused(false) 即恢复调度）
 	pause     bool // 「停用」：未停用（运行中也可停：只影响后续调度）
 }
 
@@ -724,7 +724,7 @@ func sameDay(a, b time.Time) bool {
 
 // fmtNextRun 格式化下次触发时刻（定时任务卡片次行）：
 // 今天/明天用相对说法，7 天内带星期，更远回退绝对时间。
-// 零值（停用/熔断）返回空串，由调用方决定占位文案。
+// 零值（已停用）返回空串，由调用方决定占位文案。
 func fmtNextRun(t time.Time) string {
 	if t.IsZero() {
 		return ""

@@ -73,6 +73,13 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 
 		// 工具在回合内同步执行：一切围绕单回合完成任务目标
 		output, status := a.runForegroundTool(ctx, tcc, tc.Function.Arguments, args, mcpHandlers)
+		// 显式写入优先：主模型本回合已通过 memory_write 落盘/删除记忆，
+		// 回合末后台提取不能再基于压缩前旧快照重抽同一件事（同名覆盖精确
+		// 内容、异名产生重复、刚删的记忆被复活）。仅成功时置位——工具失败
+		// 或被权限钩子拒绝时仍保留后台流水线兜底。
+		if name == "memory_write" && status == tools.ToolStatusSuccess {
+			st.memoryWritten = true
+		}
 		// PostToolUse 观察者通知（日志/统计等，不改写输出）
 		a.hooks.TriggerPostToolUse(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
@@ -97,7 +104,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, argsJSON string,
 	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (string, tools.ToolStatus) {
 	if tool := a.tools.Get(tcc.Name); tool != nil {
-		return tool.Execute(argsJSON)
+		// 路径类工具带上权限 hook 写入的工作区外访问许可（本次调用内有效）
+		return tools.ExecuteTool(tool, argsJSON, tcc.OutsideApproved)
 	}
 	if h, ok := mcpHandlers[tcc.Name]; ok {
 		// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用

@@ -39,8 +39,20 @@ const todoSection = "Use the todo_write tool to plan multi-step work: create the
 	"Each todo_write call REPLACES the entire list, so always pass ALL items, including ones already marked completed. " +
 	"Never drop completed items to clean up the list; keep every item until the turn ends."
 
-// memorySection 是记忆注入说明的静态提示词片段。
-const memorySection = "Relevant memories are injected below. Respect user preferences from memory.\nWhen the user says 'remember' or expresses a clear preference, extract it as a memory."
+// memorySection 是记忆索引的通用说明，对所有 Agent 都成立。
+const memorySection = "Cross-session memory: when present, the index above lists stored memories " +
+	"as [name](filename) — description. Respect user preferences from memory."
+
+// memoryWriteSection 只在 memory_write 工具确实注册时才注入。
+// 早期版本无条件写着「extract it as a memory」，但当时模型没有任何写入
+// 工具，属于悬空指令；cron Agent 与子代理不注册该工具，更不能看到这段。
+const memoryWriteSection = "When the user says 'remember', 'forget', or corrects a previously stated preference, " +
+	"call memory_write immediately — do not wait for the background extraction pipeline. " +
+	"Reuse the SAME name to update an existing memory so it overwrites in place instead of leaving two conflicting copies; " +
+	"use action 'delete' when the user retracts something. " +
+	"Do not store anything derivable from the code or git history, transient debugging state, " +
+	"one-off task details, or any credential, API key, token, or password. " +
+	"Do not call memory_write every turn."
 
 // assembleSystemPrompt 按 context 里提供的真实状态，选择并拼接提示词片段。
 //
@@ -76,6 +88,14 @@ func assembleSystemPrompt(ctx map[string]any) string {
 	memoryPrompt := memorySection
 	if memories, _ := ctx["memories"].(string); memories != "" {
 		memoryPrompt = "Memories available:\n" + memories + "\n\n" + memoryPrompt
+	}
+	// 写入规范只在工具可用时注入：不向没有 memory_write 的 Agent
+	// （cron / 子代理 / 用户在设置页禁用该工具）下达无法执行的指令。
+	for _, name := range enabledTools {
+		if name == "memory_write" {
+			memoryPrompt += "\n\n" + memoryWriteSection
+			break
+		}
 	}
 	sections = append(sections, memoryPrompt)
 

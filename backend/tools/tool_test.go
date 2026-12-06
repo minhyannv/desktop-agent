@@ -1,6 +1,10 @@
 package tools
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openai/openai-go/v3"
@@ -28,5 +32,34 @@ func TestToolRegistryCloneIsolatesRegistration(t *testing.T) {
 	}
 	if clone.Get("shared") == nil || clone.Get("local") == nil {
 		t.Error("克隆注册表应保留原工具并可追加本地工具")
+	}
+}
+
+// 工作区外访问许可是按次传递的：ExecuteTool 把它带给路径类工具，
+// 未获许可时工具自身仍硬性拒绝越界路径；普通工具不受影响。
+func TestExecuteToolPassesOutsideApproval(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(filepath.Dir(root), "outside-approval.txt")
+	args, _ := json.Marshal(map[string]any{"path": outside, "content": "hello"})
+
+	// 未获许可：工具自己的 SafePath 拒绝越界
+	if out, _ := ExecuteTool(NewWriteFileTool(root), string(args), false); !strings.Contains(out, "escapes workspace") {
+		t.Fatalf("未获许可应拒绝越界路径，got %q", out)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("未获许可不应产生文件，stat err=%v", err)
+	}
+
+	// 获许可：写入工作区外
+	if _, st := ExecuteTool(NewWriteFileTool(root), string(args), true); st == ToolStatusError {
+		t.Fatal("获许可后应能写入工作区外")
+	}
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "hello" {
+		t.Fatalf("工作区外文件内容不符: %q err=%v", b, err)
+	}
+
+	// 普通工具：许可参数不改变行为
+	if out, _ := ExecuteTool(stubTool{name: "plain"}, "{}", true); out != "plain" {
+		t.Errorf("普通工具应照常执行，got %q", out)
 	}
 }

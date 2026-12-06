@@ -5,10 +5,13 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"desktop-agent/backend/safeenv"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -86,6 +89,11 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	// 剥离主机凭据后再交给子进程：默认继承的 os.Environ() 含
+	// AWS_SECRET_ACCESS_KEY / GH_TOKEN 等主机秘密，一条 `env` 命令
+	// 即可取走并经输出持久化落入日志。PATH/HOME 等系统变量不受影响。
+	env, _ := safeenv.Filter(os.Environ())
+	cmd.Env = env
 
 	out := newBoundedOutput(maxCombinedOutput)
 	cmd.Stdout = out

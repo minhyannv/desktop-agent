@@ -8,6 +8,7 @@ package mcp
 import (
 	"context"
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/safeenv"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"fmt"
@@ -34,7 +35,7 @@ type MCPToolDef struct {
 }
 
 // mcpToolTimeout 是单次 MCP 工具调用的默认超时：服务器挂起时回合不至被永久拖死。
-// 超时值取 60s——覆盖常见 MCP 工具（文件/搜索/浏览器类）的合理耗时上限；
+// 超时值取 120s——覆盖常见 MCP 工具（文件/搜索/浏览器类）的合理耗时上限；
 // 用户 Stop 走回合 ctx 即时中断，与本超时互不依赖。
 const (
 	mcpToolTimeout = 120 * time.Second
@@ -58,7 +59,7 @@ type MCPClient struct {
 
 // CallTool 通过 SDK 调用 MCP 工具，返回文本结果。
 // 取消语义：ctx 为回合 ctx（用户 Stop 即时中断），再叠加 mcpToolTimeout 兜底
-// —— 服务器挂起时最迟 60s 返回错误，回合不被永久卡死。
+// —— 服务器挂起时最迟 120s 返回错误，回合不被永久卡死。
 func (c *MCPClient) CallTool(ctx context.Context, toolName string, args map[string]any) string {
 	c.mu.Lock()
 	if c.closed {
@@ -187,17 +188,36 @@ type MCPManager struct {
 	clients    map[string]*MCPClient
 	connecting map[string]bool   // 连接进行中的服务器：串行化同服务器的并发 Connect
 	lastErr    map[string]string // 每个服务器最近一次连接失败的错误（连接成功后清除）
-	closed     bool              // CloseAll 已执行：放弃后续连接登记
+	closed     bool              // CloseAll 已执行：拒绝新连接、放弃后续连接登记
+	connWg     sync.WaitGroup    // 在飞的 Connect：CloseAll 等其收尾后 Shutdown 才返回
 	mu         sync.Mutex
+
+	// root 是管理器的生命周期 ctx（由进程根 ctx 派生）：Connect 的握手 ctx 由它派生，
+	// stdio 子进程挂在它上面 —— 根 ctx 取消（Shutdown）或 CloseAll 即时中止在飞连接
+	// 并回收子进程，连接不再脱离退出流程管控。
+	root context.Context
+	stop context.CancelFunc
 }
 
+// closeAllWait 是 CloseAll 等待在飞连接收尾的兜底时长。
+// ctx 取消后连接通常立即返回；但对端「接受连接却永不应答」时，SDK 的取消路径
+// 实测约 5s 才返回，故兜底取 10s（与 Shutdown 里回合/cron 的兜底一致）以覆盖该情形。
+const closeAllWait = 10 * time.Second
+
 // NewMCPManager 创建 MCPManager，从配置中心读取 MCP 服务器配置。
-func NewMCPManager(cfg *config.Config) *MCPManager {
+// root 为进程生命周期根 ctx（nil 时退化为 Background，仅测试使用）。
+func NewMCPManager(cfg *config.Config, root context.Context) *MCPManager {
+	if root == nil {
+		root = context.Background()
+	}
+	root, stop := context.WithCancel(root)
 	return &MCPManager{
 		cfg:        cfg,
 		clients:    make(map[string]*MCPClient),
 		connecting: make(map[string]bool),
 		lastErr:    make(map[string]string),
+		root:       root,
+		stop:       stop,
 	}
 }
 
@@ -225,7 +245,10 @@ func normalizeMCPName(name string) string {
 // 环境变量；sse / http 分支把配置的 Headers 注入每个 HTTP 请求
 // （go-sdk 未暴露 Header 字段，经 RoundTripper 包装实现），
 // 无 stderr，返回 nil。
-func buildTransport(cfg config.MCPServerConfig, name string) (mcp.Transport, *stderrBuf, error) {
+// ctx 为管理器的生命周期 ctx（不是单次握手的 30s 超时 ctx —— 连接成功后
+// session 会超出 Connect 的生命周期，绑到握手超时上会把在线子进程杀掉）：
+// ctx 结束（Shutdown、CloseAll）时 stdio 子进程即被回收，不会在父进程退出后成为孤儿。
+func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string) (mcp.Transport, *stderrBuf, error) {
 	switch cfg.NormalizedTransport() {
 	case config.TransportSSE:
 		if cfg.URL == "" {
@@ -247,12 +270,20 @@ func buildTransport(cfg config.MCPServerConfig, name string) (mcp.Transport, *st
 		if cfg.Command == "" {
 			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
 		}
-		cmd := exec.Command(cfg.Command, cfg.Args...)
+		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
 		if len(cfg.Env) > 0 {
 			// 父环境打底、用户配置覆盖同名项：
 			// cmd.Env 非 nil 即整体替换，若只写 cfg.Env 会丢 PATH/HOME/SystemRoot，
 			// npx 拉起 node、npm 缓存等全部失效。
-			cmd.Env = append(os.Environ(), cfg.Env...)
+			// 打底前先剥离主机凭据（AWS_SECRET_ACCESS_KEY / GH_TOKEN 等），
+			// MCP 服务器进程不应默认获得主机秘密；用户为该服务器显式配置的
+			// cfg.Env 属于有意授意（常含该服务器自己的 API key），不做过滤。
+			base, stripped := safeenv.Filter(os.Environ())
+			if len(stripped) > 0 {
+				slog.Debug("mcp: stripped sensitive env vars for stdio server",
+					"server", name, "keys", stripped)
+			}
+			cmd.Env = append(base, cfg.Env...)
 		}
 		stderr := &stderrBuf{}
 		cmd.Stderr = stderr
@@ -309,6 +340,10 @@ func (m *MCPManager) failLocked(name, msg string) string {
 func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		// 退出后不再发起新连接：自动重连循环等调用方据此逐个停下
+		return nil, fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
+	}
 	if _, ok := m.clients[name]; ok {
 		return nil, fmt.Sprintf("MCP server '%s' already connected", name)
 	}
@@ -324,6 +359,7 @@ func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string)
 		return nil, m.failLocked(name, fmt.Sprintf("MCP server '%s' is disabled. Enable it in the settings first.", name))
 	}
 	m.connecting[name] = true
+	m.connWg.Add(1) // 计入在飞连接：CloseAll 等它收尾
 	return cfg, ""
 }
 
@@ -390,11 +426,17 @@ func (m *MCPManager) registerLocked(name string, mcpClient *MCPClient, session *
 // （registerLocked）两个短临界区持锁，网络连接与工具发现（最长 30s）
 // 在锁外进行——不阻塞工具池组装、状态查询、断开与退出清理；
 // 同服务器的并发 Connect 由 connecting 标记串行化。
+//
+// 退出管控：握手 ctx 由管理器生命周期 ctx 派生（CloseAll 取消即中止），
+// 在飞连接计入 connWg（CloseAll 等其收尾）——本函数的全部调用方
+// （启动自动重连、启用服务器、UI 连接按钮）因此都在 Shutdown 管控之内。
 func (m *MCPManager) Connect(name string) string {
 	cfg, msg := m.beginConnect(name)
 	if msg != "" {
 		return msg
 	}
+	// beginConnect 已在锁内把本次连接计入 connWg（与 closed 判定同处一个临界区）
+	defer m.connWg.Done()
 	defer func() {
 		m.mu.Lock()
 		delete(m.connecting, name)
@@ -402,7 +444,7 @@ func (m *MCPManager) Connect(name string) string {
 	}()
 
 	// 按传输类型构建 transport（锁外）
-	transport, stderr, err := buildTransport(*cfg, name)
+	transport, stderr, err := buildTransport(m.root, *cfg, name)
 	if err != nil {
 		m.mu.Lock()
 		msg := m.failLocked(name, err.Error())
@@ -416,7 +458,9 @@ func (m *MCPManager) Connect(name string) string {
 		Version: "v1.0.0",
 	}, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// 握手与工具发现共用一个 ctx：由管理器生命周期 ctx 派生（CloseAll 可即时中止），
+	// 叠加 30s 超时兜底
+	ctx, cancel := context.WithTimeout(m.root, 30*time.Second)
 	defer cancel()
 
 	session, err := client.Connect(ctx, transport, nil)
@@ -516,15 +560,94 @@ func (m *MCPManager) Disconnect(name string) bool {
 	return true
 }
 
-// CloseAll 关闭所有已连接的 MCP 客户端；此后完成中的连接将被放弃。
+// CloseAll 关闭所有已连接的 MCP 客户端，并收尾在飞的连接：
+// 取消连接 ctx（中止握手、回收其 stdio 子进程）后等待在飞 Connect 返回
+// （带兜底超时），此后不再接受新连接。Shutdown 末尾调用，返回时不留 MCP 子进程。
 func (m *MCPManager) CloseAll() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.closed = true
+	m.stop() // 中止在飞连接：握手立即失败，其 stdio 子进程随之被回收
 	for _, client := range m.clients {
 		_ = client.Close()
 	}
 	m.clients = make(map[string]*MCPClient)
+	m.mu.Unlock()
+
+	// 等在飞 Connect 收尾（失败分支要回锁记状态，不能在锁内等）。
+	// ctx 已取消，正常立即返回；超时仅防御传输层关闭阻塞。
+	done := make(chan struct{})
+	go func() {
+		m.connWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(closeAllWait):
+		slog.Warn("mcp: timed out waiting for in-flight connects on shutdown")
+	}
+}
+
+// poolTool 是工具池里的一个 MCP 工具：前缀名及其所属客户端与原始工具定义。
+type poolTool struct {
+	name   string     // 前缀名 mcp__{server}__{tool}（撞名时带确定性后缀）
+	client *MCPClient // 所属服务器的客户端
+	def    MCPToolDef // 服务器声明的原始工具定义
+}
+
+// poolTools 列出参与工具池的 MCP 工具并分配前缀名（调用方必须已持有 m.mu）。
+// 服务器按名称排序遍历：normalize 后的工具名撞名时，后缀分配与服务器集合
+// 一一对应、跨调用可复现。reserved 为内置工具占用的名字。
+func (m *MCPManager) poolTools(reserved map[string]bool) []poolTool {
+	serverNames := make([]string, 0, len(m.clients))
+	for serverName := range m.clients {
+		serverNames = append(serverNames, serverName)
+	}
+	sort.Strings(serverNames)
+
+	taken := make(map[string]bool, len(reserved))
+	for name := range reserved {
+		taken[name] = true
+	}
+
+	var out []poolTool
+	for _, serverName := range serverNames {
+		mcpClient := m.clients[serverName]
+		if !m.cfg.MCPServerEnabled(serverName) {
+			continue // 服务器已被禁用：整体退出工具池
+		}
+		disabledTools := m.cfg.MCPServerDisabledTools(serverName)
+		safeServer := normalizeMCPName(serverName)
+		for _, toolDef := range mcpClient.Tools {
+			if disabledTools[toolDef.Name] {
+				continue // 该工具已被禁用
+			}
+			prefixed := fmt.Sprintf("mcp__%s__%s", safeServer, normalizeMCPName(toolDef.Name))
+			// normalize 后撞名（跨服务器或同服务器重名工具）：
+			// 不覆盖既有 handler，追加确定性序号后缀，
+			// 保证工具名 → handler 映射单射且可复现
+			if taken[prefixed] {
+				slog.Warn("mcp tool name conflict, suffix appended",
+					"server", serverName, "tool", toolDef.Name, "name", prefixed)
+			}
+			prefixed = uniqueToolName(prefixed, taken)
+
+			out = append(out, poolTool{name: prefixed, client: mcpClient, def: toolDef})
+		}
+	}
+	return out
+}
+
+// ToolPoolNames 返回当前工具池中 MCP 工具的前缀名（与 AssembleToolPool 同一套命名）。
+// 供权限面板列出可单独配置审批的 MCP 工具。
+func (m *MCPManager) ToolPoolNames() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pool := m.poolTools(nil)
+	names := make([]string, 0, len(pool))
+	for _, t := range pool {
+		names = append(names, t.name)
+	}
+	return names
 }
 
 // AssembleToolPool 组装 builtin + MCP 工具为一个动态池。
@@ -539,54 +662,17 @@ func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUni
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// 服务器按名称排序遍历：normalize 后的工具名撞名时，
-	// 后缀分配与服务器集合一一对应、跨调用可复现
-	serverNames := make([]string, 0, len(m.clients))
-	for serverName := range m.clients {
-		serverNames = append(serverNames, serverName)
-	}
-	sort.Strings(serverNames)
+	for _, t := range m.poolTools(reserved) {
+		tools = append(tools, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+			Name:        t.name,
+			Description: openai.String(t.def.Description),
+			Parameters:  shared.FunctionParameters(t.def.InputSchema),
+		}))
 
-	taken := make(map[string]bool, len(reserved))
-	for name := range reserved {
-		taken[name] = true
-	}
-
-	for _, serverName := range serverNames {
-		mcpClient := m.clients[serverName]
-		if !m.cfg.MCPServerEnabled(serverName) {
-			continue // 服务器已被禁用：整体退出工具池
-		}
-		disabledTools := m.cfg.MCPServerDisabledTools(serverName)
-		safeServer := normalizeMCPName(serverName)
-		for _, toolDef := range mcpClient.Tools {
-			if disabledTools[toolDef.Name] {
-				continue // 该工具已被禁用
-			}
-			safeTool := normalizeMCPName(toolDef.Name)
-			prefixed := fmt.Sprintf("mcp__%s__%s", safeServer, safeTool)
-			// normalize 后撞名（跨服务器或同服务器重名工具）：
-			// 不覆盖既有 handler，追加确定性序号后缀，
-			// 保证工具名 → handler 映射单射且可复现
-			if taken[prefixed] {
-				slog.Warn("mcp tool name conflict, suffix appended",
-					"server", serverName, "tool", toolDef.Name, "name", prefixed)
-			}
-			prefixed = uniqueToolName(prefixed, taken)
-
-			// 工具定义
-			tools = append(tools, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
-				Name:        prefixed,
-				Description: openai.String(toolDef.Description),
-				Parameters:  shared.FunctionParameters(toolDef.InputSchema),
-			}))
-
-			// handler 闭包：捕获 mcpClient + 原始 tool 名
-			//（Go 1.22+ 循环变量每次迭代独立）；
-			// ctx 为回合 ctx，CallTool 内部叠加超时（取消/挂起均即时返回）
-			handlers[prefixed] = func(ctx context.Context, args map[string]any) string {
-				return mcpClient.CallTool(ctx, toolDef.Name, args)
-			}
+		// handler 闭包：捕获客户端 + 原始工具名；
+		// ctx 为回合 ctx，CallTool 内部叠加超时（取消/挂起均即时返回）
+		handlers[t.name] = func(ctx context.Context, args map[string]any) string {
+			return t.client.CallTool(ctx, t.def.Name, args)
 		}
 	}
 

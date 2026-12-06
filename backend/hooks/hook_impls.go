@@ -3,17 +3,20 @@ package hooks
 // Hook 实现：权限、日志、大输出告警、上下文注入、会话摘要。
 //
 // 权限确认经 HookSystem 的 UI 询问通道（SetAsker）完成：
-// 原生 UI 是唯一运行模式、无控制台可读，未接入通道时一律安全拒绝。
+// 原生 UI 是唯一运行模式、无控制台可读，未接入通道时一律安全拒绝
+// （无人值守的定时任务/子代理因此只能执行「无需审批」的工具）。
 //
-// 权限模型：
-//   - 文件工具（read/write/edit）在工作区根上做硬性路径校验（safePath 拒绝逃逸），
-//     用户确认无法解锁——越界写入直接说明限制，不提供假确认；
-//   - bash 是全权通道：命令词级 deny/确认 + 工作区外路径绊线。
-//     绊线（重定向目标、cp/mv 参数）是静态检查，不是沙箱——
-//     cd 后相对写入、解释器内联代码等无法覆盖，属已知且接受的边界。
+// 权限模型分三层：
+//   - 硬拒绝（不可配置）：bash 的 deny list 命令与 rm -rf 根目录/家目录，
+//     出现即拒绝，任何审批模式都不放行；
+//   - 工具审批（配置驱动）：每次工具调用按「工具名」查审批模式，
+//     每次审批 / 本会话审批一次 / 无需审批；
+//   - 越过工作区（单独审批）：调用触及工作区外路径时加一道独立闸门，
+//     按「越过工作区」配置的模式审批 —— 文件工具的 path、bash 的 cp/mv 参数
+//     与重定向目标。bash 侧是静态检查，不是沙箱：cd 后相对写入、解释器内联
+//     代码等无法覆盖，属已知且接受的边界。
 
 import (
-	"context"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/workspace"
@@ -27,34 +30,159 @@ import (
 	"unicode"
 )
 
-// NewPermissionHook 返回权限 PreToolUse hook：
-// bash 命令做命令词级 deny/确认与工作区外路径绊线；文件类做工作区硬校验。
-// 确认经 hookSys 的 UI 询问通道进行，未接入通道时拒绝执行。
-// deny 清单（sudo/shutdown/reboot/mkfs/dd/fdisk）与确认清单（rm/chmod 777）见 checkBashCommand。
-func NewPermissionHook(hookSys *HookSystem) PreToolUseHook {
+// PermissionMode 是一个审批对象的审批模式（取值与配置中心一致）。
+type PermissionMode string
+
+const (
+	ModeAsk     PermissionMode = "ask"     // 每次审批：每次调用都确认，仅可「允许一次」
+	ModeSession PermissionMode = "session" // 本会话审批：当前会话内确认一次
+	ModeAllow   PermissionMode = "allow"   // 无需审批：直接放行
+)
+
+// outsideScopeSuffix 拼在工具名后，构成「该工具越过工作区」的审批对象键。
+const outsideScopeSuffix = ":outside_workspace"
+
+// PermissionPolicy 是审批策略的查询端口，由组装根用配置中心适配。
+type PermissionPolicy interface {
+	ToolMode(tool string) PermissionMode  // 工具的审批模式（未单独配置时为默认模式）
+	OutsideWorkspaceMode() PermissionMode // 越过工作区的审批模式
+}
+
+// NewPermissionHook 返回权限 PreToolUse hook：全部工具调用统一过此检查点。
+// 先做硬拒绝，再按策略逐道闸门判定（工具审批 + 必要时的越过工作区审批）；
+// 同一次调用的多道待确认闸门合并为一次弹窗。
+func NewPermissionHook(hookSys *HookSystem, policy PermissionPolicy) PreToolUseHook {
 	return func(tc *ToolCallCtx) string {
-		// 基目录：工具调用上下文指定的 cwd（由 Agent 注入的工作区根）
 		base := tc.Cwd
 
-		if tc.Name == "bash" {
+		// 硬拒绝 + 越界检测
+		var outside []string
+		switch tc.Name {
+		case "bash":
 			cmd := textutil.GetString(tc.Input, "command")
-			if blocked := checkBashCommand(hookSys, tc.Ctx, cmd, base); blocked != "" {
+			if blocked := checkBashCommand(cmd); blocked != "" {
 				return blocked
+			}
+			outside = bashOutsideTargets(cmd, base)
+		case "read_file", "write_file", "edit_file":
+			if p := textutil.GetString(tc.Input, "path"); p != "" && !workspace.PathInWorkspace(base, p) {
+				outside = []string{p}
 			}
 		}
 
-		if tc.Name == "write_file" || tc.Name == "edit_file" {
-			p := textutil.GetString(tc.Input, "path")
-			if !workspace.PathInWorkspace(base, p) {
-				// 文件工具的 safePath 会硬性拒绝逃逸路径，用户确认也无法解锁：
-				// 直接说明限制，避免「确认后依然失败」的假确认流程
-				slog.Warn("file tool outside workspace", "tool", tc.Name, "path", p)
-				return "Blocked: path escapes workspace. File tools are workspace-locked; " +
-					"if writing there is intentional, use bash with explicit user approval."
+		gates := []approvalGate{{
+			scope: tc.Name, mode: toolMode(policy, tc.Name), reason: toolReason(tc.Name),
+		}}
+		if len(outside) > 0 {
+			gates = append(gates, approvalGate{
+				scope: tc.Name + outsideScopeSuffix, mode: outsideMode(policy),
+				reason: "访问工作区外路径：" + strings.Join(outside, ", "),
+			})
+		}
+
+		pending := pendingGates(hookSys, gates)
+		if len(pending) > 0 {
+			reason := make([]string, 0, len(pending))
+			for _, g := range pending {
+				reason = append(reason, g.reason)
 			}
+			dec := hookSys.askPermission(PermissionRequest{
+				Tool: tc.Name, Reason: strings.Join(reason, "；"), Scope: tc.Name,
+				Input: tc.Input, Ctx: tc.Ctx,
+			}, sessionScopes(pending))
+			if !dec.Allowed() {
+				slog.Warn("permission denied", "tool", tc.Name, "reason", strings.Join(reason, "；"))
+				return deniedMessage(hookSys)
+			}
+		}
+		if len(outside) > 0 {
+			tc.OutsideApproved = true
 		}
 		return ""
 	}
+}
+
+// approvalGate 是一次工具调用上的一道审批闸门。
+type approvalGate struct {
+	scope  string         // 审批对象键（工具名，或「工具名:outside_workspace」）
+	mode   PermissionMode // 该对象的审批模式
+	reason string         // 人类可读的确认原因
+}
+
+// toolMode 返回工具的审批模式；策略未注入时按最严格的每次审批处理。
+func toolMode(policy PermissionPolicy, tool string) PermissionMode {
+	if policy == nil {
+		return ModeAsk
+	}
+	return policy.ToolMode(tool)
+}
+
+// outsideMode 返回越过工作区的审批模式；策略未注入时按每次审批处理。
+func outsideMode(policy PermissionPolicy) PermissionMode {
+	if policy == nil {
+		return ModeAsk
+	}
+	return policy.OutsideWorkspaceMode()
+}
+
+// pendingGates 过滤出仍需用户确认的闸门：无需审批的直接放行，
+// 本会话审批且当前会话已批准过的放行，其余保留。
+func pendingGates(hookSys *HookSystem, gates []approvalGate) []approvalGate {
+	pending := make([]approvalGate, 0, len(gates))
+	for _, g := range gates {
+		switch g.mode {
+		case ModeAllow:
+			continue
+		case ModeSession:
+			if hookSys.IsSessionAllowed(g.scope) {
+				continue
+			}
+		}
+		pending = append(pending, g)
+	}
+	return pending
+}
+
+// sessionScopes 返回待确认闸门中会话级审批的对象键：
+// 用户选「本会话允许」后，这些对象在当前会话内不再询问。
+func sessionScopes(pending []approvalGate) []string {
+	var scopes []string
+	for _, g := range pending {
+		if g.mode == ModeSession {
+			scopes = append(scopes, g.scope)
+		}
+	}
+	return scopes
+}
+
+// toolReason 返回工具审批闸门的确认原因。
+func toolReason(tool string) string {
+	switch tool {
+	case "bash":
+		return "执行命令"
+	case "write_file":
+		return "写入文件"
+	case "edit_file":
+		return "修改文件"
+	case "schedule_cron":
+		return "创建定时任务（到点将无人值守自动执行）"
+	case "cancel_cron":
+		return "永久删除定时任务（不可恢复）"
+	}
+	if strings.HasPrefix(tool, "mcp__") {
+		return "调用 MCP 工具 " + tool
+	}
+	return "调用工具 " + tool
+}
+
+// deniedMessage 返回回填给模型的拒绝原因。无人值守执行没有确认通道，
+// 明确提示需在设置里把该工具改为无需审批，而不是让模型反复重试。
+func deniedMessage(hookSys *HookSystem) string {
+	if !hookSys.canAsk() {
+		return "Permission denied: unattended run has no approval channel; " +
+			"set this tool's approval mode to \"allow\" in Settings to permit it"
+	}
+	return "Permission denied by user"
 }
 
 var (
@@ -313,20 +441,9 @@ func outOfWorkspace(base, p string) bool {
 	return !workspace.PathInWorkspace(base, p)
 }
 
-// askFunc 是权限确认通道的窄接口：只关心「是否放行」，便于各规则复用。
-type askFunc func(scope, reason string) bool
-
-// checkBashCommand 对 bash 命令做权限检查，返回 "" 放行、非空为拒绝原因。
-// scope 是决策记忆键（如 "bash:rm"）：UI 可按「本次/本回合/永久」三级放宽。
-// 六种规则按命令词分派到 checkRm / checkChmod / checkCpMv / checkRedirect。
-func checkBashCommand(hookSys *HookSystem, ctx context.Context, cmd, base string) string {
-	ask := func(scope, reason string) bool {
-		return hookSys.askPermission(PermissionRequest{
-			Tool: "bash", Reason: reason, Scope: scope,
-			Input: map[string]any{"command": cmd}, Ctx: ctx,
-		}).Allowed()
-	}
-
+// checkBashCommand 对 bash 命令做硬拒绝检查，返回 "" 放行、非空为拒绝原因。
+// deny list 命令与 rm -rf 根目录/家目录出现即拒绝，不进入审批流程。
+func checkBashCommand(cmd string) string {
 	for _, seg := range bashSegments(cmd) {
 		fields := shellTokens(seg)
 		if len(fields) == 0 {
@@ -339,32 +456,18 @@ func checkBashCommand(hookSys *HookSystem, ctx context.Context, cmd, base string
 			slog.Warn("blocked: command on deny list", "command", fields[0])
 			return "Permission denied: command '" + denied + "' is on the deny list"
 		}
-		switch name {
-		case "rm":
-			if blocked := checkRm(ask, seg, fields); blocked != "" {
-				return blocked
-			}
-		case "chmod":
-			if blocked := checkChmod(ask, seg, fields); blocked != "" {
-				return blocked
-			}
-		case "cp", "mv":
-			if blocked := checkCpMv(ask, base, fields); blocked != "" {
-				return blocked
-			}
-		}
-
-		if blocked := checkRedirect(ask, base, fields); blocked != "" {
-			return blocked
+		if name == "rm" && rmForcesRootHome(fields[1:]) {
+			slog.Warn("blocked: rm -rf on root/home")
+			return "Permission denied: rm -rf on root or home directory is forbidden"
 		}
 	}
 	return ""
 }
 
-// checkRm 检查 rm 命令段：rm -rf 根目录/家目录直接拒绝，其余 rm 需确认。
-func checkRm(ask askFunc, seg string, fields []string) string {
+// rmForcesRootHome 判断 rm 的参数是否带递归+强制标志且目标为根目录/家目录。
+func rmForcesRootHome(args []string) bool {
 	hasRF, rootTarget := false, false
-	for _, f := range fields[1:] {
+	for _, f := range args {
 		if strings.HasPrefix(f, "-") && strings.ContainsAny(f, "rR") && strings.ContainsAny(f, "f") {
 			hasRF = true
 		}
@@ -372,68 +475,44 @@ func checkRm(ask askFunc, seg string, fields []string) string {
 			rootTarget = true
 		}
 	}
-	if hasRF && rootTarget {
-		slog.Warn("blocked: rm -rf on root/home")
-		return "Permission denied: rm -rf on root or home directory is forbidden"
-	}
-	slog.Warn("rm command needs confirmation", "command", seg)
-	if !ask("bash:rm", "删除命令，需要确认") {
-		return "Permission denied by user"
-	}
-	return ""
+	return hasRF && rootTarget
 }
 
-// checkChmod 检查 chmod 命令段：chmod 777 需确认。
-func checkChmod(ask askFunc, seg string, fields []string) string {
-	for _, f := range fields[1:] {
-		if strings.Contains(f, "777") {
-			slog.Warn("chmod 777 needs confirmation", "command", seg)
-			if !ask("bash:chmod-777", "宽松权限修改（chmod 777），需要确认") {
-				return "Permission denied by user"
-			}
-			break
-		}
-	}
-	return ""
-}
-
-// checkCpMv 检查 cp/mv 命令段：拷贝/移动涉及工作区外绝对路径需确认。
-func checkCpMv(ask askFunc, base string, fields []string) string {
-	for _, f := range fields[1:] {
-		if outOfWorkspace(base, f) {
-			slog.Warn("command touches path outside workspace", "command", fields[0], "path", f)
-			if !ask("bash:"+fields[0]+"-outside", fields[0]+" 涉及工作区外路径，需要确认") {
-				return "Permission denied by user"
-			}
-			break
-		}
-	}
-	return ""
-}
-
-// checkRedirect 检查重定向绊线：> / >> / 2> 的目标是工作区外绝对路径时需确认。
-func checkRedirect(ask askFunc, base string, fields []string) string {
-	for i, f := range fields {
-		if !strings.HasPrefix(f, ">") && !strings.HasPrefix(f, "2>") {
+// bashOutsideTargets 返回命令触及的工作区外绝对路径：cp/mv 的参数与重定向目标。
+// 静态检查而非沙箱 —— cd 后的相对路径、解释器内联代码等无法覆盖。
+func bashOutsideTargets(cmd, base string) []string {
+	var out []string
+	for _, seg := range bashSegments(cmd) {
+		fields := shellTokens(seg)
+		if len(fields) == 0 {
 			continue
 		}
-		target := strings.TrimLeft(strings.TrimPrefix(f, "2"), ">")
-		if target == "" && i+1 < len(fields) {
-			target = fields[i+1]
-		}
-		// 常用无害目标直接放行
-		if target == "/dev/null" || target == "NUL" || target == "&1" || target == "" {
-			continue
-		}
-		if outOfWorkspace(base, target) {
-			slog.Warn("redirect outside workspace", "target", target)
-			if !ask("bash:redirect-outside", "重定向目标在工作区外，需要确认") {
-				return "Permission denied by user"
+		switch path.Base(fields[0]) {
+		case "cp", "mv":
+			for _, f := range fields[1:] {
+				if outOfWorkspace(base, f) {
+					out = append(out, f)
+				}
 			}
-			break
+		}
+		for i, f := range fields {
+			if !strings.HasPrefix(f, ">") && !strings.HasPrefix(f, "2>") {
+				continue
+			}
+			target := strings.TrimLeft(strings.TrimPrefix(f, "2"), ">")
+			if target == "" && i+1 < len(fields) {
+				target = fields[i+1]
+			}
+			// 常用无害目标不算越界
+			if target == "/dev/null" || target == "NUL" || target == "&1" || target == "" {
+				continue
+			}
+			if outOfWorkspace(base, target) {
+				out = append(out, target)
+			}
 		}
 	}
-	return ""
+	return out
 }
 
 // NewLogHook 返回 PreToolUse 日志 hook：打印工具调用的简要日志。

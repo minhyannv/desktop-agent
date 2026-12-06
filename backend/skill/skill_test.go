@@ -3,7 +3,9 @@ package skill
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -235,6 +237,118 @@ func TestLoadResource(t *testing.T) {
 	}
 	if _, err := c.LoadResource("ghost", "references/guide.md"); err == nil {
 		t.Error("不存在技能应报错")
+	}
+}
+
+// dirLinkers 返回测试覆盖的目录链接创建方式：符号链接，以及 Windows 的 junction。
+// 两者在 Go 里都报告为符号链接类型，但解析行为不同（EvalSymlinks 穿过 junction
+// 会报错），必须分别验证。创建不了对应链接的子测试跳过。
+func dirLinkers() map[string]func(t *testing.T, link, target string) {
+	m := map[string]func(t *testing.T, link, target string){
+		"symlink": func(t *testing.T, link, target string) {
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("当前环境无法创建符号链接：%v", err)
+			}
+		},
+	}
+	if runtime.GOOS == "windows" {
+		// junction 不需要特权，是 Windows 上最常见的目录链接形态
+		m["junction"] = func(t *testing.T, link, target string) {
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+				t.Skipf("无法创建 junction：%v %s", err, out)
+			}
+		}
+	}
+	return m
+}
+
+// 技能目录内的链接可以把白名单子目录指到技能目录外：词法前缀检查放行，
+// 必须由物理路径校验拦住（第三方技能包带一个链接即可读取主机文件）。
+func TestLoadResourceRejectsLinkEscape(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("主机秘密"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for linkType, makeLink := range dirLinkers() {
+		t.Run(linkType, func(t *testing.T) {
+			dir := t.TempDir()
+			c := NewSkillCatalog(dir)
+			_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
+			skillDir := filepath.Join(dir, "demo")
+			res := filepath.Join(skillDir, "references")
+			if err := os.MkdirAll(res, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			// 目录链接：references/outdir → 技能目录外
+			makeLink(t, filepath.Join(res, "outdir"), outside)
+			if data, err := c.LoadResource("demo", "references/outdir/secret.txt"); err == nil {
+				t.Errorf("经目录链接读取技能目录外的文件应被拒绝，实际读到 %q", data)
+			}
+
+			// 技能目录内的正常资源不受影响
+			if err := os.WriteFile(filepath.Join(res, "guide.md"), []byte("指南"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := c.LoadResource("demo", "references/guide.md"); err != nil || string(data) != "指南" {
+				t.Errorf("技能目录内的正常资源应可读取: %v %q", err, data)
+			}
+		})
+	}
+}
+
+// 文件链接：references/evil.md → 技能目录外的文件（符号链接需要相应权限，没有则跳过）。
+func TestLoadResourceRejectsFileLinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+	_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
+	res := filepath.Join(dir, "demo", "references")
+	if err := os.MkdirAll(res, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("主机秘密"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(res, "evil.md")); err != nil {
+		t.Skipf("当前环境无法创建符号链接：%v", err)
+	}
+	if data, err := c.LoadResource("demo", "references/evil.md"); err == nil {
+		t.Errorf("经文件链接读取技能目录外的文件应被拒绝，实际读到 %q", data)
+	}
+}
+
+// 资源文件不得超过 maxResourceSize（内容整体进内存与模型上下文）；
+// 目录路径不得当作资源读取。
+func TestLoadResourceSizeLimit(t *testing.T) {
+	dir := t.TempDir()
+	c := NewSkillCatalog(dir)
+	_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
+	res := filepath.Join(dir, "demo", "references")
+	if err := os.MkdirAll(res, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 稀疏文件：只设长度不写内容，瞬时构造出超限文件
+	big := filepath.Join(res, "big.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxResourceSize + 1); err != nil {
+		f.Close()
+		t.Skipf("当前文件系统不支持稀疏文件：%v", err)
+	}
+	f.Close()
+	if data, err := c.LoadResource("demo", "references/big.bin"); err == nil {
+		t.Errorf("超限资源应被拒绝，实际读到 %d 字节", len(data))
+	}
+
+	if _, err := c.LoadResource("demo", "references"); err == nil {
+		t.Error("目录不应被当作资源读取")
+	}
+	if _, err := c.LoadResource("demo", "references/missing.md"); err == nil {
+		t.Error("不存在的资源应报错")
 	}
 }
 

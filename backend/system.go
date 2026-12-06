@@ -54,8 +54,9 @@ type System struct {
 
 // Shutdown 是优雅退出的统一清理入口（窗口关闭 / SIGINT / SIGTERM 时调用）。
 // 幂等：信号 goroutine 与主线程两条路径并发/重复调用时清理只跑一次。
-// 顺序：关门（拒绝新回合）→ 取消运行中工作 → 停调度循环 → 等待主回合与
-// cron 在飞任务收尾（各带 10s 兜底）→ 关闭 MCP 子进程。
+// 顺序：关门（拒绝新回合）→ 取消运行中工作 → 并行收尾三路（停调度循环、
+// 等主回合、等 cron 在飞任务，各自带兜底，最坏 ≈ 12s 由 gocron 的内部
+// 停机超时决定）→ 关闭 MCP 子进程 → 释放日志句柄。
 // 前端 poller goroutine 绑定进程生命周期，随进程退出自然终止，无需显式停止。
 func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
@@ -63,14 +64,18 @@ func (s *System) Shutdown() {
 		// 先关门再取消/等待：否则新回合可能在 Wait 归零与 inflight.Add 之间复活
 		s.engine.BeginShutdown()
 		s.cancel()
-		// 先停调度：阻止新的到点触发；已在执行的任务由 ctx 取消终止
-		s.cron.Stop()
-
-		// 主回合与 cron 在飞任务并行等待，避免串行叠加超时。
-		// Agent.Run / Runner.Execute 返回即完成落盘与事件收尾，
-		// 硬杀会让正在写文件/发请求的工具中途截断。
+		// 三路并行收尾，总耗时取最慢一路而非叠加：
+		// - cron.Stop 停调度循环（阻止新的到点触发；gocron 内部有 12s 超时兜底）。
+		//   已在执行的任务由上面的 ctx 取消终止，Stop 与 Wait 并行是安全的：
+		//   迟到触发的任务拿到已取消的 ctx 立即返回（见 Runner 的 admission 门）。
+		// - 主回合 / cron 在飞任务：Agent.Run / Runner.Execute 返回即完成落盘
+		//   与事件收尾，硬杀会让正在写文件/发请求的工具中途截断。
 		var wg sync.WaitGroup
-		wg.Add(2)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			s.cron.Stop()
+		}()
 		go func() {
 			defer wg.Done()
 			s.engine.Wait(10 * time.Second)
@@ -84,15 +89,10 @@ func (s *System) Shutdown() {
 		wg.Wait()
 
 		s.mcp.CloseAll()
+		// 最后关日志：之后的 slog 输出丢弃（进程即将退出），提前关会丢收尾日志
+		logger.Close()
 	})
 }
-
-// alwaysAllowStore 把配置中心适配为 hooks 的「永久允许」持久化存储。
-// 决策记录写入 config.json 的 alwaysAllow 段，重启后仍生效。
-type alwaysAllowStore struct{ cfg *config.Config }
-
-func (s alwaysAllowStore) IsAllowed(scope string) bool { return s.cfg.IsAlwaysAllowed(scope) }
-func (s alwaysAllowStore) Allow(scope string) error    { return s.cfg.AllowAlways(scope) }
 
 // Setup 初始化全部后端组件并返回组装好的 System。
 // rootCtx 是进程生命周期根 ctx（main 经 signal.NotifyContext 提供）：
@@ -102,8 +102,9 @@ func Setup(rootCtx context.Context) *System {
 	workDir := workspace.Cwd() // 当前工作区（文件工具根）
 	dataDir := userDataDir()   // 用户级数据根（~/.desktop-agent）
 	logPath := logger.Init(dataDir)
-	// 数据目录与文件整体收紧到 0700/0600
+	// 数据目录与文件整体收紧到 0700/0600，并清扫崩溃/退出残留的临时写入文件
 	fileutil.TightenTree(dataDir)
+	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
 	// 传播到 TurnEngine 回合 / cron runner 派生 ctx，中止运行中工作
 	ctx, cancel := context.WithCancel(rootCtx)
@@ -114,7 +115,7 @@ func Setup(rootCtx context.Context) *System {
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	toolReg := setupTools(workDir, todoStore, catalog)
 	cronScheduler := setupCron(dataDir, toolReg)
-	mcpManager := setupMCP(cfg)
+	mcpManager := setupMCP(cfg, rootCtx)
 	swSvc := setupSensitiveWord(dataDir, cfg)
 	hookSys := setupHooks(cfg, swSvc)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
@@ -142,6 +143,16 @@ func Setup(rootCtx context.Context) *System {
 	toolReg.Register(taskTool)
 	mainAgent.RegisterTool(taskTool)
 
+	// memory_write 只挂到主 Agent 的克隆工具表，故意不注册进共享 toolReg：
+	// cron Agent 随后从共享表克隆，无人值守的重复任务不应写记忆（后台提取
+	// 已由 DisableMemoryExtraction 关掉，这里补齐显式写入通道的隔离）。
+	// 子代理的工具表由 RegisterWorkspaceTools 独立构造，同样不含此工具。
+	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
+
+	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
+	// 会话新建/切换/删除入口同步（见 facade.go）
+	hookSys.SetSession(mainAgent.SessionID())
+
 	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属会话执行），
 	// 事件/邮件端口经 Options 注入；调度器与执行器在组装根会合，两个领域包
 	// 互不依赖。任务存在性经函数端口注入，Runner 不反向依赖调度器类型。
@@ -165,8 +176,9 @@ func Setup(rootCtx context.Context) *System {
 		}),
 	)
 	cronScheduler.SetOnFire(cronRunner.Execute)
-	// 任务删除通知执行器：终止运行中的执行，并退役执行槽唤醒所有排队触发。
-	// 仅靠 CancelRun 碰不到还在等锁的 goroutine，已删任务可能「复活」。
+	// 任务删除通知执行器：取消正在运行的执行（RemoveJob，运行态一并摘除）。
+	// 尚未开始的迟到触发由 fire 拿锁后复查任务存在性自行丢弃；
+	// 两层合起来保证已删任务不再执行、不发结果邮件。
 	cronScheduler.SetOnCancel(cronRunner.RemoveJob)
 
 	// 启动 cron 调度器
@@ -245,25 +257,26 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler 
 }
 
 // setupMCP 初始化 MCP 管理器（服务器配置来自配置中心，可持久化）。
-func setupMCP(cfg *config.Config) *mcp.MCPManager {
-	return mcp.NewMCPManager(cfg)
+// rootCtx 是进程生命周期根 ctx：在飞连接的握手与 stdio 子进程挂在它上面，
+// Shutdown 取消即中止并回收，CloseAll 等其收尾。
+func setupMCP(cfg *config.Config, rootCtx context.Context) *mcp.MCPManager {
+	return mcp.NewMCPManager(cfg, rootCtx)
 }
 
 // setupHooks 创建 Hook 系统并注册全部 hook
 // （类型化事件 + UI 权限询问通道）。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
 func setupHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSystem {
-	hookSys := newBaseHooks(sw)
-	hookSys.SetAlwaysStore(alwaysAllowStore{cfg: cfg})
+	hookSys := newBaseHooks(cfg, sw)
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook())
 	return hookSys
 }
 
 // newBaseHooks 创建主对话与 cron 共用的基础 hook 链：
-// 工具权限询问、调用日志、大输出观察、敏感词拦截。
-func newBaseHooks(sw *sensitiveword.Service) *hooks.HookSystem {
+// 工具审批（按配置中心的审批策略）、调用日志、大输出观察、敏感词拦截。
+func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSystem {
 	hookSys := hooks.NewHookSystem()
-	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys))
+	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
 	hookSys.RegisterPreToolUse(hooks.NewLogHook())
 	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook())
 	if sw != nil {

@@ -38,6 +38,10 @@ type fakeBackend struct {
 	existingSkills map[string]backend.Skill // GetSkill 背景数据（技能改名测试用）
 	skillCalls     []string                 // WriteSkill/DeleteSkill 调用顺序
 	writeSkillErr  error                    // WriteSkill 固定错误
+
+	perm      backend.PermissionSettings // 工具审批配置快照
+	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
+	permErr   error                      // SetPermissionMode 固定错误（写盘失败测试用）
 }
 
 func (f *fakeBackend) Submit(input string) bool {
@@ -155,8 +159,31 @@ func (f *fakeBackend) TestSMTP(cfg backend.SMTPConfig, to string) error {
 	f.smtpTestCalls++
 	return f.smtpTestErr
 }
-func (f *fakeBackend) Cancel()                                             {}
-func (f *fakeBackend) SetToolEnabled(name string, enabled bool) error      { return nil }
+func (f *fakeBackend) Cancel()                                        {}
+func (f *fakeBackend) SetToolEnabled(name string, enabled bool) error { return nil }
+func (f *fakeBackend) Permissions() backend.PermissionSettings        { return f.perm }
+func (f *fakeBackend) SetPermissionMode(target, mode string) error {
+	if f.permErr != nil {
+		return f.permErr
+	}
+	f.permCalls = append(f.permCalls, [2]string{target, mode})
+	if f.perm.Tools == nil {
+		f.perm.Tools = map[string]string{}
+	}
+	switch target {
+	case backend.PermissionTargetDefault:
+		f.perm.Default = mode
+	case backend.PermissionTargetOutsideWorkspace:
+		f.perm.OutsideWorkspace = mode
+	default:
+		if mode == "" {
+			delete(f.perm.Tools, target)
+		} else {
+			f.perm.Tools[target] = mode
+		}
+	}
+	return nil
+}
 func (f *fakeBackend) SetSkillEnabled(name string, enabled bool) error     { return nil }
 func (f *fakeBackend) SetSensitiveWordEnabled(enabled bool) error          { return nil }
 func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error { return nil }
@@ -643,7 +670,7 @@ func TestTodoRefreshesOnToolEnd(t *testing.T) {
 }
 
 // cron 触发/结束事件即时更新运行态（以前只靠 2 秒轮询，快任务完全看不见）。
-// 运行历史、运行次数与熔断状态经统一快照通道后台刷新（窗口未就绪时静默跳过），
+// 运行历史与运行次数经统一快照通道后台刷新（窗口未就绪时静默跳过），
 // 事件处理器只做纯内存更新 + 触发补拉，不在 UI 线程读磁盘。
 func TestCronEventsUpdateStateImmediately(t *testing.T) {
 	app, _ := newTestApp("chat")
@@ -903,6 +930,54 @@ func TestResolvePermissionClearsPending(t *testing.T) {
 	}
 	if app.perm.pending != nil || app.perm.open {
 		t.Error("决策后应清理待决状态")
+	}
+}
+
+// 审批模式下拉：用户改选即提交后端并给出成功回执；
+// 提交失败时下拉拨回已提交值，界面不停留在未生效的选项上。
+func TestPermissionSelectCommit(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.perm = backend.PermissionSettings{
+		Default:          backend.PermissionModeAsk,
+		OutsideWorkspace: backend.PermissionModeAsk,
+		Tools:            map[string]string{},
+		ToolNames:        []string{"bash"},
+	}
+	app.settings.permSel.replace(permSelectValues(fake.perm))
+
+	// 未变化的下拉不提交
+	app.commitPermission("bash")
+	if len(fake.permCalls) != 0 {
+		t.Fatalf("未变化不应提交，got %v", fake.permCalls)
+	}
+
+	// 工具改选「无需审批」：提交 target=工具名
+	*app.settings.permSel.ptr("bash", "") = backend.PermissionModeAllow
+	app.commitPermission("bash")
+	if len(fake.permCalls) != 1 || fake.permCalls[0] != [2]string{"bash", backend.PermissionModeAllow} {
+		t.Fatalf("应提交 bash=allow，got %v", fake.permCalls)
+	}
+	if !app.settings.permStatusOK || app.settings.permStatus == "" {
+		t.Errorf("保存成功应有回执: %q ok=%v", app.settings.permStatus, app.settings.permStatusOK)
+	}
+
+	// 工具改回「跟随默认」：提交空 mode
+	*app.settings.permSel.ptr("bash", "") = ""
+	app.commitPermission("bash")
+	if last := fake.permCalls[len(fake.permCalls)-1]; last != [2]string{"bash", ""} {
+		t.Fatalf("跟随默认应提交空 mode，got %v", last)
+	}
+
+	// 写盘失败：回执为失败，下拉拨回已提交值
+	fake.permErr = errors.New("写盘失败：配置文件只读")
+	defPtr := app.settings.permSel.ptr(backend.PermissionTargetDefault, backend.PermissionModeAsk)
+	*defPtr = backend.PermissionModeAllow
+	app.commitPermission(backend.PermissionTargetDefault)
+	if app.settings.permStatusOK || !strings.Contains(app.settings.permStatus, "保存失败") {
+		t.Errorf("保存失败应有失败回执: %q ok=%v", app.settings.permStatus, app.settings.permStatusOK)
+	}
+	if *defPtr != backend.PermissionModeAsk {
+		t.Errorf("失败后下拉应拨回已提交值，got %q", *defPtr)
 	}
 }
 

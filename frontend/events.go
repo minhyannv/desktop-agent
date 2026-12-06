@@ -294,7 +294,7 @@ func (a *chatApp) finishTurn() {
 }
 
 // handleCronEvent 处理定时任务事件（主线程）：只更新纯内存运行态，
-// 运行历史、任务列表与熔断状态经统一快照通道后台刷新（pollSnapshotsAsync），
+// 运行历史与任务列表经统一快照通道后台刷新（pollSnapshotsAsync），
 // 不在 UI 主线程做磁盘 IO；事件更新与轮询更新收敛到同一路径。
 func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 	switch ev.Kind {

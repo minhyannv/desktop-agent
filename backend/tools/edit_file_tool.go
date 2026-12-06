@@ -71,13 +71,18 @@ func (e *EditFileTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 解析参数并执行文件编辑，返回结果字符串与执行状态。
 func (e *EditFileTool) Execute(args string) (string, ToolStatus) {
+	return e.ExecuteWithOutside(args, false)
+}
+
+// ExecuteWithOutside 在给定工作区外访问许可下执行（见 WorkspacePathTool）。
+func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争
 	params, errMsg, errSt := parseToolArgs[editFileParams](args)
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
 
-	abs, err := workspace.SafePath(e.workDir, params.Path)
+	abs, err := workspace.ResolvePath(e.workDir, params.Path, allowOutside)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err), ToolStatusError
 	}

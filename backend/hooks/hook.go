@@ -8,9 +8,6 @@ package hooks
 
 import (
 	"context"
-	"errors"
-	"log/slog"
-
 	"sync"
 )
 
@@ -21,6 +18,11 @@ type ToolCallCtx struct {
 	Input map[string]any  // 工具参数
 	Cwd   string          // 执行基目录（空 = 主工作区）
 	Ctx   context.Context // 回合 ctx：权限弹窗在 Stop/Shutdown 时据此立即解除阻塞
+
+	// OutsideApproved 标记本次调用已获准访问工作区外路径：仅由权限 hook 在
+	// 用户批准（或越过工作区配置为免审批）后置位，Agent 按次传给路径类工具。
+	// 模型无法通过工具参数伪造 —— 它不在 Execute 的入参里。
+	OutsideApproved bool
 }
 
 // UserPromptSubmitHook 用户输入提交后的回调。
@@ -36,22 +38,24 @@ type PostToolUseHook func(tc *ToolCallCtx, output string)
 
 // PermissionRequest 是一次需要用户决策的权限确认请求。
 type PermissionRequest struct {
-	Tool   string          // 触发确认的工具名
-	Reason string          // 触发原因（人类可读，如"破坏性命令"/"工作区外写入"）
-	Scope  string          // 决策记忆键（机器可读，如 "bash:rm"；空 = 不支持记忆）
-	Input  map[string]any  // 工具调用参数（供 UI 展示细节）
-	Ctx    context.Context // 回合 ctx：取消时 UI 必须放弃等待并返回拒绝
+	Tool   string         // 触发确认的工具名
+	Reason string         // 触发原因（人类可读，如"执行命令"/"访问工作区外路径"）
+	Scope  string         // 审批对象键（展示用；记忆逻辑由 HookSystem 内部按闸门 scope 处理）
+	Input  map[string]any // 工具调用参数（供 UI 展示细节）
+	Ctx    context.Context
+
+	// SessionAllowed 报告本次确认是否提供「本会话允许」选项：
+	// 仅当待确认的闸门里有会话级审批模式时为 true（每次审批模式只允许「允许一次」）。
+	SessionAllowed bool
 }
 
-// PermissionDecision 是权限确认的显式决策语义。
-// 按「本次 → 本回合 → 永久」三级放宽；拒绝是安全默认值。
+// PermissionDecision 是权限确认的显式决策语义；拒绝是安全默认值。
 type PermissionDecision uint8
 
 const (
-	PermissionDeny        PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
-	PermissionAllowOnce                             // 仅允许本次调用
-	PermissionAllowTurn                             // 本回合内同 Scope 不再询问
-	PermissionAllowAlways                           // 永久允许（经配置中心落盘）
+	PermissionDeny         PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
+	PermissionAllowOnce                              // 仅允许本次调用
+	PermissionAllowSession                           // 本会话内同一审批对象不再询问
 )
 
 // Allowed 报告决策是否放行本次调用。
@@ -60,12 +64,6 @@ func (d PermissionDecision) Allowed() bool { return d >= PermissionAllowOnce }
 // PermissionAsker 是 UI 注入的权限询问通道：展示请求并阻塞等待用户决策。
 // 必须在任意 goroutine 安全调用。
 type PermissionAsker func(ctx context.Context, req PermissionRequest) PermissionDecision
-
-// PermissionAlwaysStore 是「永久允许」清单的持久化接口（由配置中心实现）。
-type PermissionAlwaysStore interface {
-	IsAllowed(scope string) bool // 查询是否已永久允许
-	Allow(scope string) error    // 记录永久允许并落盘
-}
 
 // HookSystem 管理事件钩子的注册和触发，以及权限询问通道。
 type HookSystem struct {
@@ -77,15 +75,58 @@ type HookSystem struct {
 	}
 	asker PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
 
-	// 权限决策记忆（按 Scope 键）：turn 级为内存态，回合开始时由引擎
-	// 清空（见 ClearTurnPermissions）；always 级经注入的存储落盘，重启仍生效。
-	allowedTurn map[string]bool
-	alwaysStore PermissionAlwaysStore
+	// 会话级审批记忆：会话 ID → 已批准的审批对象集合。按会话隔离，切换会话
+	// 互不影响、切回时仍有效；纯内存态，进程重启后清空。
+	allowedSession map[string]map[string]bool
+	sessionID      string // 当前会话 ID（SetSession 切换；空 = 匿名桶）
 }
 
 // NewHookSystem 创建一个空的 HookSystem。
 func NewHookSystem() *HookSystem {
-	return &HookSystem{allowedTurn: make(map[string]bool)}
+	return &HookSystem{allowedSession: make(map[string]map[string]bool)}
+}
+
+// SetSession 切换当前会话：此后的审批查询与记忆都落在该会话名下。
+// 由引擎在会话建立/切换时调用；会话 ID 为空时记忆落在匿名桶里（仅测试或未绑定会话时出现）。
+func (h *HookSystem) SetSession(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sessionID = id
+}
+
+// DropSession 丢弃一个会话的全部审批记忆（会话被删除时调用）。
+func (h *HookSystem) DropSession(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.allowedSession, id)
+}
+
+// IsSessionAllowed 查询当前会话是否已批准某审批对象。
+func (h *HookSystem) IsSessionAllowed(scope string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.allowedSession[h.sessionID][scope]
+}
+
+// AllowSession 在当前会话记下已批准的审批对象。
+func (h *HookSystem) AllowSession(scopes ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	allowed := h.allowedSession[h.sessionID]
+	if allowed == nil {
+		allowed = make(map[string]bool, len(scopes))
+		h.allowedSession[h.sessionID] = allowed
+	}
+	for _, s := range scopes {
+		allowed[s] = true
+	}
+}
+
+// canAsk 报告是否接入了权限询问通道（无人值守执行没有通道）。
+func (h *HookSystem) canAsk() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.asker != nil
 }
 
 // appendHook 在锁内把回调追加到列表（Register* 共用样板）。
@@ -125,70 +166,9 @@ func (h *HookSystem) SetAsker(fn PermissionAsker) {
 	h.asker = fn
 }
 
-// SetAlwaysStore 注入「永久允许」清单的持久化存储（配置中心）。
-func (h *HookSystem) SetAlwaysStore(store PermissionAlwaysStore) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.alwaysStore = store
-}
-
-// ClearTurnPermissions 清空本回合的回合级允许决策。
-// 由引擎在回合开始时调用：上一回合的「本回合内允许」不跨回合生效。
-func (h *HookSystem) ClearTurnPermissions() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.allowedTurn = make(map[string]bool)
-}
-
-// IsTurnAllowed 查询回合级允许决策。
-func (h *HookSystem) IsTurnAllowed(scope string) bool {
-	if scope == "" {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.allowedTurn[scope]
-}
-
-// AllowTurn 记录一条回合级允许决策。
-func (h *HookSystem) AllowTurn(scope string) {
-	if scope == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.allowedTurn[scope] = true
-}
-
-// IsAlwaysAllowed 查询永久允许决策（未注入存储时恒为 false）。
-func (h *HookSystem) IsAlwaysAllowed(scope string) bool {
-	if scope == "" {
-		return false
-	}
-	h.mu.Lock()
-	store := h.alwaysStore
-	h.mu.Unlock()
-	return store != nil && store.IsAllowed(scope)
-}
-
-// AllowAlways 记录一条永久允许决策并落盘（未注入存储时返回错误）。
-func (h *HookSystem) AllowAlways(scope string) error {
-	if scope == "" {
-		return errors.New("scope 为空，无法记录永久允许")
-	}
-	h.mu.Lock()
-	store := h.alwaysStore
-	h.mu.Unlock()
-	if store == nil {
-		return errors.New("永久允许存储未初始化")
-	}
-	return store.Allow(scope)
-}
-
-// askPermission 发起一次权限确认：按 Scope 查两级记忆，命中直接放行；
-// 未命中经 UI 通道询问，并按决策语义记录（session 记忆在内存、always 落盘）。
-// 未注册通道时安全拒绝。
-func (h *HookSystem) askPermission(req PermissionRequest) PermissionDecision {
+// askPermission 发起一次权限确认。未注册通道时安全拒绝（无人值守执行：
+// 需要确认即视为拒绝）。决策为「本会话允许」时，把 sessionScopes 全部记入当前会话。
+func (h *HookSystem) askPermission(req PermissionRequest, sessionScopes []string) PermissionDecision {
 	ctx := req.Ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -198,34 +178,19 @@ func (h *HookSystem) askPermission(req PermissionRequest) PermissionDecision {
 	}
 	h.mu.Lock()
 	fn := h.asker
-	turnOK := h.allowedTurn[req.Scope]
-	store := h.alwaysStore
 	h.mu.Unlock()
 
-	if turnOK {
-		return PermissionAllowTurn
-	}
-	if store != nil && store.IsAllowed(req.Scope) {
-		return PermissionAllowAlways
-	}
 	if fn == nil {
 		return PermissionDeny
 	}
+	req.SessionAllowed = len(sessionScopes) > 0
 	dec := fn(ctx, req)
 	// 用户可能已点 Stop 而弹窗仍返回了允许：以取消为准，绝不执行。
 	if ctx.Err() != nil && dec.Allowed() {
 		return PermissionDeny
 	}
-	switch dec {
-	case PermissionAllowTurn:
-		h.AllowTurn(req.Scope)
-	case PermissionAllowAlways:
-		// 永久允许落盘失败时降级为回合级：本回合内仍生效，并让用户看到原因
-		if err := h.AllowAlways(req.Scope); err != nil {
-			slog.Warn("always-allow persist failed; downgrade to turn", "scope", req.Scope, "error", err)
-			h.AllowTurn(req.Scope)
-			return PermissionAllowTurn
-		}
+	if dec == PermissionAllowSession {
+		h.AllowSession(sessionScopes...)
 	}
 	return dec
 }

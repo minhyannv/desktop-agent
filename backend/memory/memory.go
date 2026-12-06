@@ -516,13 +516,16 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 		existingDesc = strings.Join(lines, "\n")
 	}
 
-	dialogue = utf8Truncate(dialogue, 4000)
+	// 对话原文可能含用户贴出的 API Key / token：送进辅助 LLM 之前先遮蔽，
+	// 否则密钥会被写进记忆文件并永久保存在数据目录。
+	dialogue = textutil.RedactSecretPatterns(utf8Truncate(dialogue, 4000))
 
 	prompt := "Extract user preferences, constraints, or project facts from this dialogue.\n" +
 		"Return a JSON array. Each item: {name, description, body}.\n" +
 		"- name: short kebab-case identifier (e.g. 'user-preference-tabs')\n" +
 		"- description: one-line summary for index lookup\n" +
 		"- body: full detail in markdown\n" +
+		"Never store credentials, API keys, tokens, passwords, or transient debugging state.\n" +
 		"If nothing new or already covered by existing memories, return [].\n\n" +
 		"Existing memories:\n" + existingDesc + "\n\n" +
 		"Dialogue:\n" + dialogue
@@ -558,7 +561,11 @@ func (ms *MemorySystem) writeMemoryItems(items []MemoryItem) int {
 			name = fmt.Sprintf("memory_%d", time.Now().Unix())
 		}
 		if mem.Description != "" && mem.Body != "" {
-			ms.WriteMemoryFile(name, mem.Description, mem.Body)
+			// 生成内容二次遮蔽：模型可能在 JSON 里复述被要求忽略的凭据。
+			// ExtractMemories 与 ConsolidateMemories 都经此路径落盘。
+			ms.WriteMemoryFile(name,
+				textutil.RedactSecretPatterns(mem.Description),
+				textutil.RedactSecretPatterns(mem.Body))
 			count++
 		}
 	}

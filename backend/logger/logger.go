@@ -26,6 +26,9 @@ func logDir(dataDir string) string {
 	return filepath.Join(dataDir, "logs")
 }
 
+// defaultWriter 是全局 slog 底层的 lumberjack writer：Init 登记，Close 释放。
+var defaultWriter *lumberjack.Logger
+
 // Init 初始化全局 slog：经 lumberjack 写入日志文件并设为默认
 // logger，返回当前日志文件路径。失败时返回空串（slog 保持默认 stderr）。
 func Init(dataDir string) string {
@@ -34,15 +37,23 @@ func Init(dataDir string) string {
 	if err := fileutil.MkdirAll(dir); err != nil {
 		return ""
 	}
-	writer := &lumberjack.Logger{
+	defaultWriter = &lumberjack.Logger{
 		Filename:   filepath.Join(dir, logFileName),
 		MaxSize:    10, // 单文件超 10MB 滚动
 		MaxBackups: 7,  // 保留最多 7 个滚动文件
 		MaxAge:     7,  // 保留 7 天内日志（两条件任一满足即清理）
 		Compress:   true,
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(writer, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(defaultWriter, nil)))
 	return filepath.Join(dir, logFileName)
+}
+
+// Close 释放日志文件句柄（优雅退出路径的最后一步）。
+// lumberjack 直接写文件无缓冲，无需 flush；幂等，未初始化时为空操作。
+func Close() {
+	if defaultWriter != nil {
+		_ = defaultWriter.Close()
+	}
 }
 
 // Files 返回日志目录下全部日志文件（当前文件 + 滚动/压缩产物，按名排序）。

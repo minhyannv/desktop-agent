@@ -108,12 +108,27 @@ func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	// 物理校验：filepath.Glob 遍历目录时会跟随目录链接（符号链接 / Windows junction），
+	// 工作区内一个指向外部目录的链接即可枚举外部目录的文件名；词法上的
+	// WorkspaceRel 看不出来，必须逐段检查父目录路径上是否有链接。链接条目本身不检查
+	// —— 与 ** 分支（WalkDir 报告链接条目但不跟随）的结果口径一致。
+	// 按父目录缓存：同一目录下的多处匹配只检查一次。
 	var results []string
+	dirInside := make(map[string]bool)
 	for _, m := range matches {
 		// 模式含 .. 等逃逸段时结果可能落在工作区外，统一按口径过滤；
 		// 不用 HasPrefix(rel, "..")：会误杀 "..config" 这类合法文件名
 		rel, ok := workspace.WorkspaceRel(workDir, m)
 		if !ok {
+			continue
+		}
+		parent := filepath.Dir(m)
+		inside, seen := dirInside[parent]
+		if !seen {
+			inside = !workspace.HasLinkComponent(workDir, parent)
+			dirInside[parent] = inside
+		}
+		if !inside {
 			continue
 		}
 		results = append(results, rel)

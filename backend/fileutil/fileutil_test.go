@@ -65,3 +65,45 @@ func TestWriteFileReturnsErrorOnUnwritableTarget(t *testing.T) {
 		t.Error("目标是目录时应返回错误（供上层给真实回执）")
 	}
 }
+
+// CleanTempFiles 只按 AtomicWrite 的临时命名约定（前导 "." 且含 ".tmp-"）
+// 删除残留，其余文件一律保留。
+func TestCleanTempFiles(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "sessions", "abc")
+	if err := os.MkdirAll(nested, DirPerm); err != nil {
+		t.Fatal(err)
+	}
+
+	// 残留临时文件（含嵌套目录里的）应删除；正常文件与名字相近但不符合约定的应保留
+	residue := map[string]bool{
+		filepath.Join(root, ".config.json.tmp-1234567890"): true,
+		filepath.Join(nested, ".session.json.tmp-42"):      true,
+		filepath.Join(root, "config.json"):                 false,
+		filepath.Join(root, ".hidden"):                     false, // 前导点但无 .tmp-
+		filepath.Join(root, "notes.tmp-x"):                 false, // 有 .tmp- 但无前导点
+		filepath.Join(root, ".memory.tmp"):                 false, // 无 "-"
+		filepath.Join(root, "sub"):                         false, // 目录不删
+	}
+	for p := range residue {
+		if strings.HasSuffix(p, "sub") {
+			if err := os.MkdirAll(p, DirPerm); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.WriteFile(p, []byte("x"), FilePerm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	CleanTempFiles(root)
+
+	for p, wantGone := range residue {
+		_, err := os.Stat(p)
+		gone := os.IsNotExist(err)
+		if gone != wantGone {
+			t.Errorf("%s 存在=%v, want 残留被删=%v", p, !gone, wantGone)
+		}
+	}
+}

@@ -86,21 +86,21 @@ const (
 
 // PermissionRequest 是一次需要用户决策的权限确认请求。
 type PermissionRequest struct {
-	Tool   string
-	Reason string
-	Scope  string
-	Input  map[string]any
-	Ctx    context.Context
+	Tool           string
+	Reason         string
+	Scope          string
+	Input          map[string]any
+	Ctx            context.Context
+	SessionAllowed bool // 是否提供「本会话允许」选项（仅会话级审批的闸门存在时为 true）
 }
 
-// PermissionDecision 是权限确认的显式决策语义（本次 → 本回合 → 永久）。
+// PermissionDecision 是权限确认的显式决策语义（允许一次 / 本会话允许；拒绝为默认）。
 type PermissionDecision uint8
 
 const (
-	PermissionDeny        PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
-	PermissionAllowOnce                             // 仅允许本次调用
-	PermissionAllowTurn                             // 本回合内同 Scope 不再询问
-	PermissionAllowAlways                           // 永久允许
+	PermissionDeny         PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
+	PermissionAllowOnce                              // 仅允许本次调用
+	PermissionAllowSession                           // 本会话内同一审批对象不再询问
 )
 
 // Allowed 报告决策是否放行本次调用。
@@ -108,6 +108,27 @@ func (d PermissionDecision) Allowed() bool { return d >= PermissionAllowOnce }
 
 // PermissionAsker 是 UI 注入的权限询问通道。
 type PermissionAsker func(ctx context.Context, req PermissionRequest) PermissionDecision
+
+// 工具审批模式（与 config.json 的 permissions 段取值一致）。
+const (
+	PermissionModeAsk     = "ask"     // 每次审批
+	PermissionModeSession = "session" // 本会话审批一次
+	PermissionModeAllow   = "allow"   // 无需审批
+)
+
+// 审批配置的全局对象键（SetPermissionMode 的 target 取值；其余 target 为工具名）。
+const (
+	PermissionTargetDefault          = "default"
+	PermissionTargetOutsideWorkspace = "outside_workspace"
+)
+
+// PermissionSettings 是工具审批配置快照（设置页权限面板用）。
+type PermissionSettings struct {
+	Default          string            // 默认审批模式
+	OutsideWorkspace string            // 越过工作区的审批模式
+	Tools            map[string]string // 显式配置了审批模式的工具（未列出的跟随默认）
+	ToolNames        []string          // 可单独配置审批的工具名（内置 + 工具池内的 MCP 工具，排序）
+}
 
 // CronJob 定时任务视图。
 type CronJob struct {

@@ -6,6 +6,7 @@ import (
 	"desktop-agent/backend/mailer"
 	"log/slog"
 	"runtime"
+	"sort"
 )
 
 // 本文件是 System 对 UI 的门面层：前端（frontend.Backend 接口）只依赖
@@ -35,13 +36,35 @@ func (s *System) ListSessions() []SessionMeta { return toSessionMetas(s.agent.Li
 func (s *System) SessionID() string { return s.agent.SessionID() }
 
 // NewSession 新建一个空会话并切换过去（清空 agent 内存历史），返回新会话 ID。
-func (s *System) NewSession() string { return s.agent.NewSession() }
+// 会话级审批记忆随之切到新会话名下（新会话没有任何已批准项）。
+func (s *System) NewSession() string {
+	id := s.agent.NewSession()
+	if id != "" {
+		s.hooks.SetSession(id)
+	}
+	return id
+}
 
 // SwitchSession 切换当前会话：重置 agent 内部历史并加载目标会话；不存在返回 false。
-func (s *System) SwitchSession(id string) bool { return s.agent.SwitchSession(id) }
+// 会话级审批记忆按会话隔离：目标会话此前批准过的对象仍然有效。
+func (s *System) SwitchSession(id string) bool {
+	if !s.agent.SwitchSession(id) {
+		return false
+	}
+	s.hooks.SetSession(id)
+	return true
+}
 
 // DeleteSession 删除会话目录与索引记录；删除当前会话时自动切到最近会话。不存在返回 false。
-func (s *System) DeleteSession(id string) bool { return s.agent.DeleteSession(id) }
+// 被删会话的审批记忆一并丢弃。
+func (s *System) DeleteSession(id string) bool {
+	if !s.agent.DeleteSession(id) {
+		return false
+	}
+	s.hooks.DropSession(id)
+	s.hooks.SetSession(s.agent.SessionID())
+	return true
+}
 
 // ListTodos 返回 agent 当前计划快照（todo_write 写入的待办列表）。
 func (s *System) ListTodos() []Todo { return toTodos(s.todos.Snapshot()) }
@@ -271,6 +294,29 @@ func (s *System) SetToolEnabled(name string, enabled bool) error {
 	}
 	s.agent.RefreshContext()
 	return nil
+}
+
+// Permissions 返回工具审批配置快照：默认模式、越过工作区模式、按工具的显式配置，
+// 以及当前可单独配置审批的工具名（内置工具 + 工具池内的 MCP 工具，排序）。
+func (s *System) Permissions() PermissionSettings {
+	p := s.cfg.Permissions()
+	names := append([]string(nil), s.tools.Names()...)
+	names = append(names, s.mcp.ToolPoolNames()...)
+	sort.Strings(names)
+	return PermissionSettings{
+		Default:          p.Default,
+		OutsideWorkspace: p.OutsideWorkspace,
+		Tools:            p.Tools,
+		ToolNames:        names,
+	}
+}
+
+// SetPermissionMode 更新一个审批对象的模式并落盘，下一次工具调用即时按新值判定。
+// target 为 PermissionTargetDefault / PermissionTargetOutsideWorkspace 或工具名；
+// 工具名 target 传空 mode 表示删除该工具的覆盖（改回跟随默认）。
+func (s *System) SetPermissionMode(target, mode string) error {
+	slog.Info("config updated", "op", "setPermissionMode", "target", target, "mode", mode)
+	return s.cfg.SetPermission(target, mode)
 }
 
 // SetSkillEnabled 设置技能开关（下一回合的系统提示生效，load_skill 同步拦截）。

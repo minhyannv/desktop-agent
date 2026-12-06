@@ -81,13 +81,39 @@ func fromPermissionAsker(fn PermissionAsker) hooks.PermissionAsker {
 	}
 	return func(ctx context.Context, req hooks.PermissionRequest) hooks.PermissionDecision {
 		return hooks.PermissionDecision(fn(ctx, PermissionRequest{
-			Tool:   req.Tool,
-			Reason: req.Reason,
-			Scope:  req.Scope,
-			Input:  req.Input,
-			Ctx:    req.Ctx,
+			Tool:           req.Tool,
+			Reason:         req.Reason,
+			Scope:          req.Scope,
+			Input:          req.Input,
+			Ctx:            req.Ctx,
+			SessionAllowed: req.SessionAllowed,
 		}))
 	}
+}
+
+// ── 权限：审批策略端口 ─────────────────────────────────────
+
+// permissionPolicy 把配置中心适配为 hooks 的审批策略端口。
+// 配置里的非法模式值在加载时已被规范化；适配层再做一次兜底，未知值按每次审批。
+type permissionPolicy struct{ cfg *config.Config }
+
+func toPermissionMode(mode string) hooks.PermissionMode {
+	switch mode {
+	case config.PermissionSession:
+		return hooks.ModeSession
+	case config.PermissionAllow:
+		return hooks.ModeAllow
+	default:
+		return hooks.ModeAsk
+	}
+}
+
+func (p permissionPolicy) ToolMode(tool string) hooks.PermissionMode {
+	return toPermissionMode(p.cfg.ToolPermission(tool))
+}
+
+func (p permissionPolicy) OutsideWorkspaceMode() hooks.PermissionMode {
+	return toPermissionMode(p.cfg.Permissions().OutsideWorkspace)
 }
 
 // ── 定时任务 ───────────────────────────────────────────────

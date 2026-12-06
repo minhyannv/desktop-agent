@@ -3,7 +3,8 @@
 // 这些数据包含 API Key、完整对话、工具输出、记忆与定时任务结果，属于敏感内容：
 //   - 目录一律 0700，文件一律 0600（旧版本用 0755/0644，同机其他用户可读）；
 //   - 一律「同目录临时文件 → fsync → rename」原子替换，进程中途崩溃不会
-//     留下截断的半份数据，也不会出现读到写一半的窗口；
+//     留下截断的半份数据，也不会出现读到写一半的窗口（崩溃残留的临时文件
+//     由启动时的 CleanTempFiles 清扫）；
 //   - 用户工作区里的源码文件不属于应用数据，仍由文件工具按原权限写，
 //     不要走这里（否则会把项目文件改成 0600 或用 tmp 名干扰构建）。
 package fileutil
@@ -11,6 +12,7 @@ package fileutil
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
@@ -66,6 +68,9 @@ func WriteFile(path string, data []byte) error {
 // 按 perm 设权限 → 写入 → fsync → close → 原子替换目标。
 // 父目录须已存在（MkdirAll 由调用方按需处理）。
 // 是 WriteFile 与工作区文件工具原子写入的共享核心，权限策略由调用方传入。
+// 注意：defer 清理只覆盖函数正常返回；os.Exit / 崩溃 / 断电跳过 defer，
+// 残留的临时文件由启动时的 CleanTempFiles 统一清扫（目标文件本身因 rename
+// 语义总是完整的旧值或新值，残留只是垃圾不损数据）。
 func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -90,6 +95,24 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// CleanTempFiles 递归删除数据根下的残留临时文件：AtomicWrite 在 os.Exit /
+// 崩溃时跳过 defer 清理留下的 ".<name>.tmp-*"。
+// 按命名约定识别（前导 "." 且含 ".tmp-"，与 CreateTemp 的 pattern 对应），
+// 只删普通文件；调用时机为启动早期（写入者尚未创建），清扫与进行中的写入无竞态。
+// 工作区里的源码文件不走 AtomicWrite（见包注释），不在清扫范围。
+func CleanTempFiles(root string) {
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") && strings.Contains(name, ".tmp-") {
+			_ = os.Remove(p)
+		}
+		return nil
+	})
 }
 
 // WriteString 是 WriteFile 的字符串便捷入口。

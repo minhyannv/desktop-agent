@@ -32,6 +32,18 @@ func Cwd() string {
 // 返回解析后的真实绝对路径：后续 IO 不再经过原链接，避免检查与打开之间
 // 链接被替换（TOCTOU）。目标不存在时，不存在的尾段按原名拼接保留。
 func SafePath(workDir, p string) (string, error) {
+	return resolvePath(workDir, p, false)
+}
+
+// ResolvePath 解析路径为真实绝对路径，规则同 SafePath；allowOutside 为 true 时
+// 不限制在工作区内（用户已批准本次调用越过工作区），符号链接照常解析，
+// 后续 IO 仍直接走真实路径以规避 TOCTOU。
+func ResolvePath(workDir, p string, allowOutside bool) (string, error) {
+	return resolvePath(workDir, p, allowOutside)
+}
+
+// resolvePath 是 SafePath / ResolvePath 的共同实现（见 SafePath 的校验说明）。
+func resolvePath(workDir, p string, allowOutside bool) (string, error) {
 	base, err := filepath.Abs(workDir)
 	if err != nil {
 		return "", err
@@ -40,7 +52,7 @@ func SafePath(workDir, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !withinWorkspace(base, abs) {
+	if !allowOutside && !withinWorkspace(base, abs) {
 		return "", fmt.Errorf("path escapes workspace: %s", p)
 	}
 
@@ -52,7 +64,7 @@ func SafePath(workDir, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !withinWorkspace(realBase, real) {
+	if !allowOutside && !withinWorkspace(realBase, real) {
 		return "", fmt.Errorf("path escapes workspace via symlink: %s", p)
 	}
 	return real, nil
@@ -121,4 +133,29 @@ func WorkspaceRel(root, target string) (string, bool) {
 func PathInWorkspace(workDir, p string) bool {
 	_, err := SafePath(workDir, p)
 	return err == nil
+}
+
+// HasLinkComponent 报告 root 到 target 的路径上（含 target，不含 root）是否有
+// 路径段是链接：符号链接，或 Windows 的 junction 等可读出目标的目录链接。
+//
+// 逐段用 os.Readlink 判定，而不是 EvalSymlinks —— 后者对 junction 不可靠
+// （实测 Go 1.27 / Windows：对 junction 本身原样返回不解析，穿过 junction 的路径报错），
+// 两种结果都不能用来判断是否越界。Readlink 成功即该段是链接，语义在两类链接上一致。
+// target 在词法上不在 root 内时报告 true。
+func HasLinkComponent(root, target string) bool {
+	rel, ok := WorkspaceRel(root, target)
+	if !ok {
+		return true
+	}
+	if rel == "." {
+		return false // target 就是 root：不含任何路径段
+	}
+	dir := root
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		dir = filepath.Join(dir, seg)
+		if _, err := os.Readlink(dir); err == nil {
+			return true
+		}
+	}
+	return false
 }
