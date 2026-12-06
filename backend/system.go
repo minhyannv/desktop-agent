@@ -99,8 +99,8 @@ func (s *System) Shutdown() {
 // 取消即通知运行中的回合/调度器退出。
 func Setup(rootCtx context.Context) *System {
 	cfg := config.LoadConfig()
-	workDir := workspace.Cwd() // 当前工作区（文件工具根）
-	dataDir := userDataDir()   // 用户级数据根（~/.desktop-agent）
+	workDir := workspace.Cwd()      // 当前工作区（文件工具根）
+	dataDir := userDataDir(workDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
 	logPath := logger.Init(dataDir)
 	// 数据目录与文件整体收紧到 0700/0600，并清扫崩溃/退出残留的临时写入文件
 	fileutil.TightenTree(dataDir)
@@ -303,10 +303,30 @@ func setupSensitiveWord(dataDir string, cfg *config.Config) *sensitiveword.Servi
 	return svc
 }
 
-// userDataDir 返回用户级数据根目录 ~/.desktop-agent。
-func userDataDir() string {
+// userDataDir 返回用户级数据根目录 ~/.desktop-agent，并保证它不在工作区内。
+func userDataDir(workDir string) string {
 	home, err := os.UserHomeDir()
-	return resolveUserDataDir(home, err)
+	return dataDirOutsideWorkspace(resolveUserDataDir(home, err), workDir)
+}
+
+// dataDirOutsideWorkspace 把落在工作区内的数据根移到工作区外。
+// why: 文件工具对工作区内的相对路径默认放行，若 ~/.desktop-agent 恰好是
+// 工作区子目录（例如在 home 目录启动 exe），read_file(".desktop-agent/config.json")
+// 就能读出密钥、write_file 能改写配置。移到工作区外后，访问这些路径会被
+// PermissionHook 判为越界并触发确认。
+// 工作区是 home 的子目录时数据根本就在外面，原样返回，不搬迁用户数据。
+func dataDirOutsideWorkspace(dataDir, workDir string) string {
+	if _, inside := workspace.WorkspaceRel(workDir, dataDir); !inside {
+		return dataDir
+	}
+	fallback := filepath.Join(os.TempDir(), "desktop-agent")
+	if _, stillInside := workspace.WorkspaceRel(workDir, fallback); stillInside {
+		// workDir 是磁盘根时整盘都是白名单，没有可隔离的位置；保持回退目录
+		// 并告警，让运维至少知道数据根已偏离 home。
+		slog.Warn("startup: data dir cannot be isolated from workspace",
+			"workDir", workDir, "dataDir", fallback)
+	}
+	return fallback
 }
 
 // resolveUserDataDir 解析数据根目录。主目录不可用时回退到系统临时目录，
