@@ -35,9 +35,11 @@ const (
 	// 选择侧：注入最近几条用户消息、送给辅助 LLM 的字节预算
 	selectionUserWindow = 3
 	selectionBudget     = 2000
-	// 提取侧：取最后几条消息、送给辅助 LLM 的字节预算
-	extractionMsgWindow = 10
-	extractionBudget    = 4000
+	// 提取侧：取最后几条**有文本的对话行**、送给辅助 LLM 的字节预算。
+	// 按行而非按原始消息计数：工具密集的回合里 tool 消息会挤占窗口，
+	// 把真正含用户偏好的 user/assistant 行挤出提取 prompt。
+	extractionLineWindow = 10
+	extractionBudget     = 4000
 )
 
 // jsonArrayNonGreedy 非贪婪匹配 JSON 数组（用于 selectRelevantMemories）。
@@ -214,6 +216,24 @@ func utf8Truncate(s string, maxBytes int) string {
 			break // 末尾已是完整 rune
 		}
 		s = s[:len(s)-1] // 末尾是不完整序列：回退一字节
+	}
+	return s
+}
+
+// utf8Tail 保留字符串尾部最多 maxBytes 字节，并向前退到完整 rune 边界。
+// 与 utf8Truncate（保留头部）对称：提取侧预算不足时应丢最早的对话，
+// 而不是把刚发生的用户偏好截掉。
+func utf8Tail(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[len(s)-maxBytes:]
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		if r != utf8.RuneError || size != 1 {
+			break // 开头已是完整 rune
+		}
+		s = s[1:] // 开头是续字节：向后退一字节到完整边界
 	}
 	return s
 }
@@ -503,19 +523,11 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 	ms.opsMu.Lock()
 	defer ms.opsMu.Unlock()
 
-	start := 0
-	if len(messages) > extractionMsgWindow {
-		start = len(messages) - extractionMsgWindow
+	lines := dialogueLines(messages)
+	if len(lines) > extractionLineWindow {
+		lines = lines[len(lines)-extractionLineWindow:]
 	}
-	var dialogueParts []string
-	for _, m := range messages[start:] {
-		role := messageRole(m)
-		content := messageText(m)
-		if strings.TrimSpace(content) != "" {
-			dialogueParts = append(dialogueParts, role+": "+content)
-		}
-	}
-	dialogue := strings.Join(dialogueParts, "\n")
+	dialogue := strings.Join(lines, "\n")
 	if strings.TrimSpace(dialogue) == "" {
 		return
 	}
@@ -532,7 +544,9 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 
 	// 对话原文可能含用户贴出的 API Key / token：送进辅助 LLM 之前先遮蔽，
 	// 否则密钥会被写进记忆文件并永久保存在数据目录。
-	dialogue = textutil.RedactSecretPatterns(utf8Truncate(dialogue, extractionBudget))
+	// 预算不足时保留**最近**的对话：记忆提取看重刚发生的偏好，
+	// 用保留头部的截断会把它们先丢掉。截断可能从半行开始，LLM 可容忍。
+	dialogue = textutil.RedactSecretPatterns(utf8Tail(dialogue, extractionBudget))
 
 	prompt := "Extract user preferences, constraints, or project facts from this dialogue.\n" +
 		"Return a JSON array. Each item: {name, description, body}.\n" +
@@ -674,7 +688,22 @@ func messageRole(m openai.ChatCompletionMessageParamUnion) string {
 	return "?"
 }
 
-// messageText 只从 user/assistant 提取文本。
+// dialogueLines 把消息历史转成 "role: text" 对话行，跳过无文本的消息。
+// tool 消息刻意不送进辅助 LLM：工具输出可能很长且含主机信息，送进去
+// 只会挤兑预算；它们也不占用提取窗口配额——窗口按有效对话行计。
+func dialogueLines(messages []openai.ChatCompletionMessageParamUnion) []string {
+	var lines []string
+	for _, m := range messages {
+		content := messageText(m)
+		if strings.TrimSpace(content) == "" {
+			continue
+		}
+		lines = append(lines, messageRole(m)+": "+content)
+	}
+	return lines
+}
+
+// messageText 只从 user/assistant 提取文本（tool 内容不进辅助 LLM）。
 func messageText(m openai.ChatCompletionMessageParamUnion) string {
 	if m.OfUser != nil {
 		if s := m.OfUser.Content.OfString; s.Valid() {

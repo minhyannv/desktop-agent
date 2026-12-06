@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -67,11 +68,10 @@ func newExtractionTestSystem(t *testing.T, baseURL string) *MemorySystem {
 	return NewMemorySystem(memDir, filepath.Join(memDir, "MEMORY.md"), client, "m")
 }
 
-// TestExtractMemoriesWindowCountsRawMessages 锁住 C6 修复前的现状：
-// 提取窗口按「原始消息条数」取最后 10 条，工具密集的回合里 tool 消息
-// 会挤占窗口，较早的用户偏好因此滑出提取 prompt。
-// 修 C6 时断言翻转为「prompt 必须含 ALPHA」。
-func TestExtractMemoriesWindowCountsRawMessages(t *testing.T) {
+// TestExtractMemoriesWindowSkipsToolMessages 覆盖 C6 修复后的期望：
+// 窗口按「有文本的对话行」计数，工具密集的回合里 tool 消息不占配额，
+// 较早的用户偏好不会被挤出提取 prompt；工具输出本身仍不进 prompt。
+func TestExtractMemoriesWindowSkipsToolMessages(t *testing.T) {
 	var cap promptCapture
 	srv := capturePromptServer(t, &cap)
 	defer srv.Close()
@@ -96,18 +96,17 @@ func TestExtractMemoriesWindowCountsRawMessages(t *testing.T) {
 	if prompt == "" {
 		t.Fatal("辅助 LLM 端点未收到提取请求，断言会是假阳性")
 	}
-	if strings.Contains(prompt, "ALPHA") {
-		t.Error("C6 现状：窗口按原始消息条数计，ALPHA 被 12 条 tool 消息挤出，prompt 不应含 ALPHA")
+	if !strings.Contains(prompt, "ALPHA") {
+		t.Error("C6：tool 消息不应占用窗口配额，用户偏好 ALPHA 必须进入提取 prompt")
 	}
 	if strings.Contains(prompt, "TOOLONLY") {
 		t.Error("工具输出不应进入提取 prompt（大输出/敏感信息会挤兑预算）")
 	}
 }
 
-// TestExtractMemoriesBudgetKeepsHead 锁住 C6 配套现状：
-// utf8Truncate 保留对话前 4000 字节，超预算时丢掉的是**最近**的对话。
-// 修 C6 时断言翻转为「prompt 必须保留 OMEGA」。
-func TestExtractMemoriesBudgetKeepsHead(t *testing.T) {
+// TestExtractMemoriesBudgetKeepsRecentDialogue 覆盖 C6 修复后的期望：
+// 预算不足时保留尾部（最近的对话），最早的内容可以被丢掉。
+func TestExtractMemoriesBudgetKeepsRecentDialogue(t *testing.T) {
 	var cap promptCapture
 	srv := capturePromptServer(t, &cap)
 	defer srv.Close()
@@ -128,7 +127,39 @@ func TestExtractMemoriesBudgetKeepsHead(t *testing.T) {
 	if prompt == "" {
 		t.Fatal("辅助 LLM 端点未收到提取请求，断言会是假阳性")
 	}
-	if strings.Contains(prompt, "OMEGA") {
-		t.Error("C6 现状：预算截断保留头部，最近的 OMEGA 应被丢掉")
+	if !strings.Contains(prompt, "OMEGA") {
+		t.Error("C6：预算截断应保留最近对话，尾部 OMEGA 不得丢失")
+	}
+}
+
+// TestDialogueLinesSkipsToolMessages 直接锁住辅助函数的口径：
+// tool 消息既不产生对话行，也不占用提取窗口配额。
+func TestDialogueLinesSkipsToolMessages(t *testing.T) {
+	msgs := []openai.ChatCompletionMessageParamUnion{
+		openai.UserMessage("第一条偏好"),
+		openai.ToolMessage("工具输出 TOOLONLY", "call_1"),
+		openai.AssistantMessage("收到"),
+	}
+	lines := dialogueLines(msgs)
+	if len(lines) != 2 {
+		t.Fatalf("对话行数 = %d, want 2（tool 不计入）: %v", len(lines), lines)
+	}
+	if lines[0] != "user: 第一条偏好" || lines[1] != "assistant: 收到" {
+		t.Errorf("对话行 = %v", lines)
+	}
+}
+
+// TestUtf8Tail 校验尾部截断的 UTF-8 边界与短串原样返回。
+func TestUtf8Tail(t *testing.T) {
+	s := strings.Repeat("界", 100) // 每个字符 3 字节
+	got := utf8Tail(s, 10)
+	if !utf8.ValidString(got) {
+		t.Fatalf("截断结果不是合法 UTF-8: %q", got)
+	}
+	if want := strings.Repeat("界", 3); got != want {
+		t.Errorf("utf8Tail = %q, want %q", got, want)
+	}
+	if got := utf8Tail("短串", 100); got != "短串" {
+		t.Errorf("短串应原样返回, got %q", got)
 	}
 }
