@@ -91,6 +91,7 @@ func defaultPermissions() PermissionsConfig {
 			"compact":             PermissionAllow,
 			"write_file":          PermissionSession,
 			"edit_file":           PermissionSession,
+			"web_fetch":           PermissionSession, // 每会话确认一次：URL 可能来自网页里的提示词注入
 		},
 	}
 }

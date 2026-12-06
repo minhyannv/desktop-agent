@@ -249,6 +249,7 @@ func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatal
 	toolReg.Register(tools.NewListSkillsTool(catalog))
 	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
 	toolReg.Register(tools.NewCompactTool())
+	toolReg.Register(tools.NewWebFetchTool())
 	return toolReg
 }
 

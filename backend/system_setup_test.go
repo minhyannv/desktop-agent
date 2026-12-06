@@ -17,6 +17,7 @@ import (
 // TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools 锁住共享工具表的边界：
 // 内置工具必须齐全，而 task / memory_write 是主 Agent 专属，由
 // registerMainOnlyTools 后加，setupTools 阶段不得出现。
+// web_fetch 属共享表：cron 子代理无人值守时同样可以抓公开网页。
 func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
@@ -24,7 +25,7 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 
 	for _, name := range []string{
 		"bash", "read_file", "write_file", "edit_file", "glob",
-		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact",
+		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact", "web_fetch",
 	} {
 		if reg.Get(name) == nil {
 			t.Errorf("共享工具表缺少 %q", name)
@@ -35,8 +36,8 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
 		}
 	}
-	if got := len(reg.Names()); got != 10 {
-		t.Errorf("共享工具数 = %d, want 10；新增内置工具需同步更新本用例", got)
+	if got := len(reg.Names()); got != 11 {
+		t.Errorf("共享工具数 = %d, want 11；新增内置工具需同步更新本用例", got)
 	}
 }
 

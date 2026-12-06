@@ -19,7 +19,8 @@
 ## 特性
 
 - **原生 UI 流式对话** — 纯 Go 绘制（mygo + onevra，无 WebView、无 cgo）。模型输出逐块实时渲染，工具调用之间的多段文本全部保留；流式失败自动重试且不留半截文本，端点不支持流式时自动降级为普通请求。
-- **完整工具集** — bash、文件读/写/编辑、glob、grep、计划、子代理、上下文压缩、定时任务、skill 加载、MCP 工具。工具一律在回合内同步执行，结果即调即用。
+- **完整工具集** — bash、文件读/写/编辑、glob、`web_fetch`（公开网页抓取）、计划、子代理、上下文压缩、定时任务、skill 加载、MCP 工具。工具一律在回合内同步执行，结果即调即用。
+- **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限 2 万字符。
 - **多模型随时切换** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（必填、互不继承）；输入框旁点选即切换并落盘，主代理与记忆链路同步热切换。
 - **定时任务** — 周期性 / 一次性任务，支持单次超时、重叠触发自动跳过、运行历史、邮件通知。一次性任务触发后保留定义供查看；无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
 - **MCP 插件** — 启用即连接、启动自动重连，单次调用 120s 超时；服务器与工具均可逐个开关，连接错误就地展示。
@@ -138,7 +139,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_executor.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（重叠/超时/运行历史/通知） |
-| `backend/tools/` | 全部内置工具：Tool 接口 + ToolRegistry + bash/文件/glob/todo/task/compact/cron/skill/memory_write 工具 |
+| `backend/tools/` | 全部内置工具：Tool 接口 + ToolRegistry + bash/文件/glob/todo/task/compact/cron/skill/memory_write/web_fetch 工具 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/开关等类型与加载 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
 | `backend/memory/` | 跨会话记忆：索引、后台抽取合并、显式写入端口 |

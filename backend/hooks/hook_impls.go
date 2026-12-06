@@ -168,6 +168,8 @@ func toolReason(tool string) string {
 		return "创建定时任务（到点将无人值守自动执行）"
 	case "cancel_cron":
 		return "永久删除定时任务（不可恢复）"
+	case "web_fetch":
+		return "访问外部网页（仅公网地址）"
 	}
 	if strings.HasPrefix(tool, "mcp__") {
 		return "调用 MCP 工具 " + tool
