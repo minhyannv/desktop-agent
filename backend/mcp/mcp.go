@@ -291,18 +291,41 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 	}
 }
 
-// headerRoundTripper 在每个请求上补注入配置的 HTTP 头
+// headerRoundTripper 在请求上补注入配置的 HTTP 头
 // （Authorization、X-Api-Key 等，SSE 与 Streamable HTTP 通用）。
+// originHost 锁住首次请求的目标主机：跨主机重定向时不注入，并主动删除这些头。
+// why: 初始请求可能已由 SDK / 调用方带上同名头（此时 Client 的 header 快照里
+// 就有值，Go 只会剥离 Authorization/Cookie 等敏感头），仅「本次不注入」
+// 无法保证第二个请求里没有凭据；删除才是确定的保证。
 type headerRoundTripper struct {
-	base    http.RoundTripper
-	headers map[string]string
+	base       http.RoundTripper
+	headers    map[string]string
+	mu         sync.Mutex
+	originHost string
 }
 
 func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	for k, v := range t.headers {
-		req.Header.Set(k, v)
+	if t.sameOrigin(req.URL.Host) {
+		for k, v := range t.headers {
+			req.Header.Set(k, v)
+		}
+	} else {
+		for k := range t.headers {
+			req.Header.Del(k)
+		}
 	}
 	return t.base.RoundTrip(req)
+}
+
+// sameOrigin 以首次请求的主机为准；同主机换路径（或 http→https 升级）的
+// 重定向仍属合法场景，自定义头必须保留。
+func (t *headerRoundTripper) sameOrigin(host string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.originHost == "" {
+		t.originHost = host
+	}
+	return t.originHost == host
 }
 
 // httpClientWithHeaders 返回附加自定义头的 HTTP 客户端；

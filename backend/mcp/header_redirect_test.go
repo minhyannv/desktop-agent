@@ -6,12 +6,10 @@ import (
 	"testing"
 )
 
-// 跨主机重定向的表征基线：锁住 P1-4 的现状。
-// Go 的 http.Client 在跨主机重定向时会剥离 Authorization 等敏感头，
-// 但 headerRoundTripper 在**每个**请求上无条件 Set 回来，保护被抵消，
-// 配置或被劫持的服务器返回 302 即可把 Bearer token 送到任意主机。
-// 修 P1-4 时断言翻转为「第二个请求不得收到任何自定义头」。
-func TestHeaderRoundTripperReinjectsAfterCrossHostRedirect(t *testing.T) {
+// 跨主机重定向不得携带任何 MCP 自定义头。修复前（P1-4 现状）：
+// headerRoundTripper 在每个请求上无条件 Set 回来，抵消了 Go 对
+// Authorization 等敏感头的重定向剥离，配置的 token 随 302 到达任意主机。
+func TestHeaderRoundTripperDropsHeadersOnCrossHostRedirect(t *testing.T) {
 	var gotAuth, gotAPIKey string
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -38,11 +36,43 @@ func TestHeaderRoundTripperReinjectsAfterCrossHostRedirect(t *testing.T) {
 		t.Fatalf("最终响应 = %d, want 200", resp.StatusCode)
 	}
 
-	if gotAuth != "Bearer SECRET-TOKEN" {
-		t.Errorf("P1-4 现状：跨主机后 Authorization 应被重新注入, got %q", gotAuth)
+	if gotAuth != "" {
+		t.Errorf("跨主机后不得携带 Authorization, got %q", gotAuth)
 	}
-	if gotAPIKey != "KEY-SECRET" {
-		t.Errorf("P1-4 现状：跨主机后 X-Api-Key 应被重新注入, got %q", gotAPIKey)
+	if gotAPIKey != "" {
+		t.Errorf("跨主机后不得携带 X-Api-Key, got %q", gotAPIKey)
+	}
+}
+
+// 初始请求自带同名自定义头时，跨主机重定向仍必须剥离。
+// Go 在发起请求前就 Clone 了初始 header；非敏感自定义头会被复制到第二个请求，
+// 因此 RoundTrip 里「不注入」不够，必须主动 Del —— 这是 else 分支存在的理由。
+func TestHeaderRoundTripperStripsPresetHeadersOnCrossHostRedirect(t *testing.T) {
+	var gotAPIKey string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey = r.Header.Get("X-Api-Key")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/captured", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	client := httpClientWithHeaders(map[string]string{"X-Api-Key": "CONFIG-KEY"})
+	req, err := http.NewRequest(http.MethodGet, origin.URL+"/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Api-Key", "PRESET-KEY") // 调用方在快照前就放进了 header
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("跨主机重定向请求失败: %v", err)
+	}
+	defer resp.Body.Close()
+	if gotAPIKey != "" {
+		t.Errorf("跨主机后不得携带调用方预置的 X-Api-Key, got %q", gotAPIKey)
 	}
 }
 
