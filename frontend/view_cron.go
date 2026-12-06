@@ -592,8 +592,13 @@ func cronRunStatusText(status string) string {
 		return "超时"
 	case "cancelled":
 		return "已取消"
-	default: // skipped
-		return "跳过"
+	case "skipped":
+		return "跳过" // 兼容旧版本落盘记录；当前版本不再产出该状态
+	default:
+		if status == "" {
+			return "未知状态"
+		}
+		return status // 未知状态原样显示，不再伪装成「跳过」
 	}
 }
 
@@ -606,7 +611,9 @@ func cronRunTone(status string) components.BadgeTone {
 		return components.BadgeDanger
 	case "timeout":
 		return components.BadgeWarning
-	default: // skipped
+	case "cancelled", "skipped":
+		return components.BadgeNeutral
+	default: // 未知状态
 		return components.BadgeNeutral
 	}
 }

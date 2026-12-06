@@ -28,7 +28,10 @@ import (
 
 // RunResult 是一次任务执行的自然结果。
 type RunResult struct {
-	TurnStatus string // 回合结束状态（"" | "done" | "failed" | "cancelled" …）
+	// TurnStatus 是 agent 包写入的回合终态：done | error | cancelled |
+	// max_tokens | blocked。空串只表示执行器没记录结局（异常路径），
+	// 不等价于成功——classifyCronRun 会据此判失败。
+	TurnStatus string
 	TurnErr    string // 回合错误信息（失败时）
 	FinalText  string // 最终回复文本（completed 时落入运行记录 Output）
 }
@@ -328,14 +331,20 @@ type runTermination struct {
 // 而 Shutdown 取消 baseCtx 返回 Canceled（外部中断，不该算任务失败）。
 func classifyCronRun(t runTermination) (status, errText string) {
 	switch {
-	case t.turnStatus == "" || t.turnStatus == turnDone:
+	case t.turnStatus == turnDone:
 		return CronStatusCompleted, ""
+	// 取消 / 超时 / 应用退出必须排在「空状态」之前：原因来自 ctx，
+	// 即使执行器没记录结局也仍然有效，不能被一句 failed 盖掉。
 	case errors.Is(t.cause, errCronCancelled):
 		return CronStatusCancelled, "已手动取消"
 	case errors.Is(t.cause, context.DeadlineExceeded):
 		return CronStatusTimeout, "运行超时（" + t.timeout.String() + "）"
 	case t.ctxErr != nil:
 		return CronStatusCancelled, "应用退出或外部中断，运行已终止"
+	case t.turnStatus == "":
+		// 执行器没记录结局（异常路径）。旧实现把它当成 done：
+		// 会写入 Output 并发出结果邮件，把「没跑出结果」记成成功。
+		return CronStatusFailed, "回合未记录结局状态"
 	default:
 		errText = textutil.TruncateStr(t.turnErr, 500)
 		if errText == "" {

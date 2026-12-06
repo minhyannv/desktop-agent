@@ -175,10 +175,10 @@ func TestClassifyCronRun(t *testing.T) {
 		wantErrSub string // errText 应包含的子串；空串断言 errText 为空
 	}{
 		{"done→completed", "done", "", nil, nil, CronStatusCompleted, ""},
-		{"空turnStatus→completed", "", "", nil, nil, CronStatusCompleted, ""},
-		// C4 现状：空状态命中首个 case 直接判 completed，连手动取消 cause
-		// 都被吞掉。修 C4 后翻转为 cancelled /「已手动取消」。
-		{"空turnStatus吞掉手动取消原因", "", "", context.Canceled, errCronCancelled, CronStatusCompleted, ""},
+		// C4：空状态不再等于成功，按「未记录结局」归档失败。
+		{"空turnStatus→failed", "", "", nil, nil, CronStatusFailed, "未记录"},
+		// C4：取消原因排在空状态之前，即使执行器没记录结局也照常归档。
+		{"空turnStatus不吞手动取消原因", "", "", context.Canceled, errCronCancelled, CronStatusCancelled, "已手动取消"},
 		{"手动取消", "cancelled", "", context.Canceled, errCronCancelled, CronStatusCancelled, "已手动取消"},
 		{"真超时", "cancelled", "", context.DeadlineExceeded, context.DeadlineExceeded, CronStatusTimeout, "运行超时"},
 		{"应用退出", "cancelled", "", context.Canceled, nil, CronStatusCancelled, "应用退出"},

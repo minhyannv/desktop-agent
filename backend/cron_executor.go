@@ -38,6 +38,8 @@ func (e *agentCronExecutor) RunJob(ctx context.Context, job cron.CronJob) cron.R
 	// Run 无返回值：收尾时写入本回合结局快照，这里直接读它。
 	// 不能回读会话摘要或 LastAssistantText —— 提交被拦截的回合不落档，
 	// 回读会拿到上一次触发的状态与回复，把「被拦截」误记成完成。
+	// ok=false 表示 Run 未走到收尾（异常路径）：保留空 TurnStatus，
+	// 由 cron.classifyCronRun 按「未记录结局」判失败，不再伪装成 done。
 	if result, errText, ok := ag.LastTurnOutcome(); ok {
 		res.TurnStatus, res.TurnErr = result, errText
 	}

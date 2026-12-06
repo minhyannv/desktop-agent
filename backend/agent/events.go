@@ -12,7 +12,7 @@ type AgentEvent struct {
 	Text   string         // 人类可读描述（输入内容/结果预览/错误信息等；cron_end 为最终回复或错误原因）
 	Detail string         // 补充细节（参数预览/统计信息等，可为空；cron_end 为运行时长）
 	Status string         // 状态标记：tool_end 的 completed | denied | error | cancelled；
-	//                cron_end 的 completed | failed | timeout | cancelled | skipped；
+	//                cron_end 的 completed | failed | timeout | cancelled；
 	//                其余事件为空
 	StreamID string // 流式输出标识：一次 LLM 输出尝试一个 ID（重试必换），前端据此丢弃失败轮的半截文本
 	// RunID 是子代理运行标识：spawnSubagent 每次启动分配一个，sub_* 事件携带，

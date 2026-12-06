@@ -244,9 +244,8 @@ func TestCronJobsOrdered(t *testing.T) {
 	}
 }
 
-// TestCronRunStatusPresentation 锁住 C4 修复前的状态文案现状：
-// 未知状态（含空串）被 default 静默当成 skipped，显示成「跳过」。
-// 修 C4 时未知状态改为原样显示，skipped 只作为历史数据兼容保留。
+// TestCronRunStatusPresentation 覆盖 C4 修复后的状态文案：
+// 未知状态原样显示、空串显示「未知状态」，skipped 仅作为历史数据兼容保留。
 func TestCronRunStatusPresentation(t *testing.T) {
 	cases := []struct {
 		status string
@@ -257,8 +256,8 @@ func TestCronRunStatusPresentation(t *testing.T) {
 		{"timeout", "超时"},
 		{"cancelled", "已取消"},
 		{"skipped", "跳过"},
-		{"weird", "跳过"},
-		{"", "跳过"},
+		{"weird", "weird"},
+		{"", "未知状态"},
 	}
 	for _, tc := range cases {
 		if got := cronRunStatusText(tc.status); got != tc.want {
