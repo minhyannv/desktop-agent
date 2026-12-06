@@ -1,0 +1,89 @@
+package backend
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"desktop-agent/backend/config"
+	"desktop-agent/backend/plan"
+	"desktop-agent/backend/skill"
+)
+
+// 组装根的 setup* 函数都接受 dataDir / workDir / cfg 参数，不碰全局 logger
+// 与真实用户目录，因此可以直接在 TempDir 上验证装配契约。
+// 这里不测 Setup() 本体：它调 logger.Init → slog.SetDefault，是全局副作用。
+
+// TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools 锁住共享工具表的边界：
+// 内置工具必须齐全，而 task / memory_write 是主 Agent 专属，由
+// registerMainOnlyTools 后加，setupTools 阶段不得出现。
+func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
+	dir := t.TempDir()
+	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
+	reg := setupTools(dir, plan.NewStore(), catalog)
+
+	for _, name := range []string{
+		"bash", "read_file", "write_file", "edit_file", "glob",
+		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact",
+	} {
+		if reg.Get(name) == nil {
+			t.Errorf("共享工具表缺少 %q", name)
+		}
+	}
+	for _, name := range []string{"task", "memory_write"} {
+		if reg.Get(name) != nil {
+			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
+		}
+	}
+	if got := len(reg.Names()); got != 10 {
+		t.Errorf("共享工具数 = %d, want 10；新增内置工具需同步更新本用例", got)
+	}
+}
+
+// TestSetupMemoryAndSkillsUseDataDir 锁住用户级数据归属：记忆与技能目录
+// 必须落在传入的 dataDir 下，而不是当前工作区或进程 cwd。
+func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
+
+	mem := setupMemory(dir, cfg)
+	catalog := setupSkills(dir, cfg)
+
+	if _, err := os.Stat(filepath.Join(dir, ".memory", "MEMORY.md")); err != nil {
+		t.Errorf("记忆索引未落在 dataDir/.memory: %v", err)
+	}
+	if got := mem.ReadIndex(); got != "" {
+		t.Errorf("空记忆库索引应为空, got %q", got)
+	}
+	if got := catalog.Entries(); len(got) != 0 {
+		t.Errorf("空技能目录不应有条目, got %d", len(got))
+	}
+	// 技能目录是懒创建的，写入一条技能后才能确证它挂在 dataDir 下。
+	const probeSkill = "---\nname: probe\ndescription: 组装根路径探针\n---\n\n正文\n"
+	if err := catalog.WriteSkill("", probeSkill); err != nil {
+		t.Fatalf("写入探针技能失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "skills", "probe", "SKILL.md")); err != nil {
+		t.Errorf("技能文件未落在 dataDir/skills/probe: %v", err)
+	}
+}
+
+// TestSetupSensitiveWordLoadsCustomDictFromDataDir 验证自定义词库路径注入：
+// 预置在 dataDir 的词必须能被检测到，否则用户配置的敏感词会全部失效。
+func TestSetupSensitiveWordLoadsCustomDictFromDataDir(t *testing.T) {
+	dir := t.TempDir()
+	dict := filepath.Join(dir, "sensitive-words.txt")
+	if err := os.WriteFile(dict, []byte("组装根词库标记\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
+
+	svc := setupSensitiveWord(dir, cfg)
+	if svc == nil {
+		t.Fatal("setupSensitiveWord 返回 nil，检测功能会被整体禁用")
+	}
+	svc.SetEnabled(true) // 本用例只验证词库路径，开关由配置中心另行决定
+	if !svc.Check("这里出现组装根词库标记").Hit() {
+		t.Error("自定义词库未从 dataDir/sensitive-words.txt 载入")
+	}
+}
