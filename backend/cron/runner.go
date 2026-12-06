@@ -454,6 +454,7 @@ func (r *Runner) RunningJobs() map[string]bool {
 }
 
 // recordRun 追加一条运行记录并环形截断（保留最近 cronRunsKept 条）。
+// 读入旧行时过滤损坏 JSON，避免存量坏行占名额、挤掉有效记录。
 // 读-改-写整段持 recordMu：与正常结束路径可能并发落盘，
 // 无互斥会互相覆盖丢记录。
 func (r *Runner) recordRun(rec CronRunRecord) {
@@ -462,9 +463,18 @@ func (r *Runner) recordRun(rec CronRunRecord) {
 	path := filepath.Join(r.runsDir, textutil.SanitizeFilename(rec.JobID)+".jsonl")
 	var lines []string
 	if data, err := os.ReadFile(path); err == nil {
-		lines = strings.Split(strings.TrimSpace(string(data)), "\n")
-		if len(lines) == 1 && lines[0] == "" {
-			lines = nil
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			// 存量文件可能有老版本崩溃留下的半行 JSON：不让它占环形名额，
+			// 整体重写时一并清掉。截断按有效记录数算。
+			var old CronRunRecord
+			if json.Unmarshal([]byte(line), &old) != nil {
+				slog.Warn("cron: drop corrupt run record", "job", rec.JobID)
+				continue
+			}
+			lines = append(lines, line)
 		}
 	}
 	if b, err := json.Marshal(rec); err == nil {

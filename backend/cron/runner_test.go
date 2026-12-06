@@ -2,6 +2,9 @@ package cron
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -269,5 +272,56 @@ func TestRunnerExecuteFails(t *testing.T) {
 	runs := r.Runs(job.ID)
 	if len(runs) != 1 || runs[0].Status != CronStatusFailed || runs[0].Error != "boom" {
 		t.Fatalf("运行记录 = %+v", runs)
+	}
+}
+
+// 存量 jsonl 中的损坏行不得占环形名额：写入时过滤掉，读取时干净。
+// 坏行夹在中间而非头部/尾部，确保旧实现「按行数截断」会挤掉一条有效记录。
+func TestRecordRunDropsCorruptLines(t *testing.T) {
+	dir := t.TempDir()
+	runsDir := filepath.Join(dir, "cron-runs")
+	if err := os.MkdirAll(runsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const jobID = "job-corrupt"
+	path := filepath.Join(runsDir, jobID+".jsonl")
+
+	var lines []string
+	for i := 0; i < cronRunsKept-1; i++ {
+		b, err := json.Marshal(CronRunRecord{
+			JobID: jobID, StartedAt: time.Unix(int64(i), 0),
+			Status: CronStatusCompleted, Output: fmt.Sprintf("old-%d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == cronRunsKept/2 {
+			lines = append(lines, "{broken") // 老版本崩溃遗留的半行
+		}
+		lines = append(lines, string(b))
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(&fakeExecutor{}, context.Background(), runsDir)
+	r.recordRun(CronRunRecord{
+		JobID: jobID, StartedAt: time.Unix(1000, 0),
+		Status: CronStatusCompleted, Output: "new",
+	})
+
+	runs := r.Runs(jobID)
+	if len(runs) != cronRunsKept {
+		t.Fatalf("有效运行记录 = %d, want %d（坏行不应占名额）", len(runs), cronRunsKept)
+	}
+	if got := runs[len(runs)-1].Output; got != "old-0" { // Runs 最新在前
+		t.Errorf("最旧的有效记录被挤掉: 最后一条 = %q, want old-0", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "{broken") {
+		t.Error("损坏行应随整体重写被清理")
 	}
 }
