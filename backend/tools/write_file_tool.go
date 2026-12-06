@@ -75,15 +75,15 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 
 	abs, err := workspace.ResolvePath(w.workDir, params.Path, allowOutside)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	if err := writeFileAtomic(abs, []byte(params.Content), 0o644); err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	return fmt.Sprintf("Wrote %d bytes to %s", len(params.Content), params.Path), ToolStatusSuccess

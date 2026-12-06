@@ -74,7 +74,7 @@ func (g *GlobTool) Execute(args string) (string, ToolStatus) {
 
 	results, truncated, err := globWorkspace(g.workDir, params.Pattern)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	if len(results) == 0 {

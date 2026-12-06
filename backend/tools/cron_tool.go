@@ -91,7 +91,7 @@ func (t *ScheduleCronTool) Execute(args string) (string, ToolStatus) {
 	opts.NotifyEmail = a.NotifyEmail
 	job, err := t.scheduler.ScheduleWithOptions(a.Cron, a.Prompt, opts)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 	return fmt.Sprintf("Scheduled %s: '%s' -> %s", job.ID, a.Cron, a.Prompt), ToolStatusSuccess
 }

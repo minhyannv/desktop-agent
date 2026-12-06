@@ -80,18 +80,18 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 
 	abs, err := workspace.ResolvePath(e.workDir, params.Path, allowOutside)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	// 乐观锁基准：读取时的文件大小与修改时间，写前校验未变
 	st, err := os.Stat(abs)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	// 行尾统一规范化后匹配，落盘按原文件行尾还原：
@@ -127,7 +127,7 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 	}
 
 	if err := writeFileAtomic(abs, []byte(updated), 0o644); err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	return fmt.Sprintf("Edited %s", params.Path), ToolStatusSuccess

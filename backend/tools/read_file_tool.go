@@ -80,7 +80,7 @@ func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 
 	abs, err := workspace.ResolvePath(r.workDir, params.Path, allowOutside)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	if st, err := os.Stat(abs); err == nil && st.Size() > maxReadFileSize {
@@ -90,7 +90,7 @@ func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err), ToolStatusError
+		return toolError(err)
 	}
 
 	// 行尾规范化：CRLF 残留的 \r 不可见地混入 LLM 上下文，

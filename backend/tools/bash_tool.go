@@ -96,7 +96,7 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 	cmd.Stderr = out
 	cleanup, startErr := startTree(cmd) // 超时终止整棵子进程树，杜绝孤儿孙进程
 	if startErr != nil {
-		return fmt.Sprintf("Error: %v", startErr), ToolStatusError
+		return toolError(startErr)
 	}
 	defer cleanup()
 	runErr := cmd.Wait()
@@ -104,7 +104,7 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 		return fmt.Sprintf("Error: Timeout (%vs)", int(b.timeout.Seconds())), ToolStatusError
 	}
 	if runErr != nil && out.Len() == 0 {
-		return fmt.Sprintf("Error: %v", runErr), ToolStatusError
+		return toolError(runErr)
 	}
 
 	result := strings.TrimSpace(out.String())

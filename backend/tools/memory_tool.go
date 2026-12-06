@@ -136,7 +136,7 @@ func (t *MemoryWriteTool) Execute(args string) (string, ToolStatus) {
 		body = textutil.RedactSecretPatterns(body)
 		saved, err := t.mem.SaveMemory(filename, name, description, body)
 		if err != nil {
-			return fmt.Sprintf("Error: %v", err), ToolStatusError
+			return toolError(err)
 		}
 		return fmt.Sprintf("Saved memory %q as %s", name, saved), ToolStatusSuccess
 
@@ -151,7 +151,7 @@ func (t *MemoryWriteTool) Execute(args string) (string, ToolStatus) {
 			target = textutil.Slugify(name, "memory", 80) + ".md"
 		}
 		if err := t.mem.DeleteMemory(target); err != nil {
-			return fmt.Sprintf("Error: %v", err), ToolStatusError
+			return toolError(err)
 		}
 		return fmt.Sprintf("Deleted memory %s", target), ToolStatusSuccess
 
