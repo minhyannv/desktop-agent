@@ -5,15 +5,17 @@ package agent
 // 最多运行 30 轮，只返回最终摘要文本。
 
 import (
-	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/recovery"
-	"desktop-agent/backend/textutil"
-	"desktop-agent/backend/tools"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 
 	"github.com/openai/openai-go/v3"
+
+	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/recovery"
+	"desktop-agent/backend/textutil"
+	"desktop-agent/backend/tools"
 )
 
 // extractAssistantText 从消息中取助手纯文本。
@@ -122,48 +124,10 @@ func (a *Agent) spawnSubagent(description string) string {
 			if cancelled() {
 				return "Subagent cancelled by user."
 			}
-			if tc.Type != "function" {
-				continue
+			// handled=false 表示非 function 调用：没有 tool 结果可回填。
+			if output, handled := a.runSubagentToolCall(subCtx, runID, tc); handled {
+				subMessages = append(subMessages, openai.ToolMessage(output, tc.ID))
 			}
-
-			var args map[string]any
-			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-				subMessages = append(subMessages, openai.ToolMessage(
-					fmt.Sprintf("Error parsing arguments: %v", err), tc.ID))
-				continue
-			}
-
-			tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir, Ctx: subCtx}
-			a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "task", RunID: runID,
-				Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
-
-			if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
-				subMessages = append(subMessages, openai.ToolMessage(blocked, tc.ID))
-				a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
-					Status: toolEndDenied, Text: blocked})
-				continue
-			}
-
-			tool := a.subTools.Get(tcc.Name)
-			var output string
-			var status tools.ToolStatus
-			if tool != nil {
-				// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
-				output, status = tools.ExecuteTool(tool, tc.Function.Arguments, tcc.OutsideApproved)
-			} else {
-				output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
-			}
-
-			a.hooks.TriggerPostToolUse(tcc, output)
-
-			// 输出预览：日志与事件共用同一份截断，避免 UI 与日志口径不一致。
-			preview := textutil.TruncateStr(output, 160)
-			slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
-			// 工具状态直达 sub_tool_end 事件：失败不再伪装成 completed（与主循环 toolEventStatus 同口径）
-			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
-				Status: toolEventStatus(status), Text: preview})
-
-			subMessages = append(subMessages, openai.ToolMessage(output, tc.ID))
 		}
 	}
 
@@ -182,4 +146,51 @@ func (a *Agent) spawnSubagent(description string) string {
 	endText = textutil.TruncateStr(result, 160)
 
 	return result // 只返回摘要，整个子消息历史丢弃
+}
+
+// runSubagentToolCall 执行子代理的一次工具调用，返回要回填给模型的 tool 结果。
+// handled=false 表示非 function 调用：按协议不回填 ToolMessage。
+// subCtx 由调用方每轮取一次并传入，保证同一轮的 hook 与工具共用同一个 ctx。
+func (a *Agent) runSubagentToolCall(
+	subCtx context.Context,
+	runID string,
+	tc openai.ChatCompletionMessageToolCallUnion,
+) (output string, handled bool) {
+	if tc.Type != "function" {
+		return "", false
+	}
+
+	var args map[string]any
+	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+		return fmt.Sprintf("Error parsing arguments: %v", err), true
+	}
+
+	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir, Ctx: subCtx}
+	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "task", RunID: runID,
+		Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
+
+	if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
+			Status: toolEndDenied, Text: blocked})
+		return blocked, true
+	}
+
+	tool := a.subTools.Get(tcc.Name)
+	var status tools.ToolStatus
+	if tool != nil {
+		// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
+		output, status = tools.ExecuteTool(tool, tc.Function.Arguments, tcc.OutsideApproved)
+	} else {
+		output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
+	}
+
+	a.hooks.TriggerPostToolUse(tcc, output)
+
+	// 输出预览：日志与事件共用同一份截断，避免 UI 与日志口径不一致。
+	preview := textutil.TruncateStr(output, 160)
+	slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
+	// 工具状态直达 sub_tool_end 事件：失败不再伪装成 completed（与主循环 toolEventStatus 同口径）
+	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
+		Status: toolEventStatus(status), Text: preview})
+	return output, true
 }
