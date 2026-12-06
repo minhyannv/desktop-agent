@@ -23,7 +23,7 @@
 - **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限 2 万字符。
 - **模型征询** — 需要用户在几个明确方案间拍板时，主 Agent 可调用 `ask_user` 弹出 2~4 个选项（无自由文本）。关闭弹窗、按 Stop 或无人值守执行都按「未作答」返回，模型会基于已有信息继续；定时任务与子代理拿不到这个工具。
 - **多模型随时切换** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（必填、互不继承）；输入框旁点选即切换并落盘，主代理与记忆链路同步热切换。
-- **定时任务** — 周期性 / 一次性任务，支持单次超时、重叠触发自动跳过、运行历史、邮件通知。一次性任务触发后保留定义供查看；无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
+- **定时任务** — 周期性 / 一次性任务，支持单次超时、重叠触发自动跳过、运行历史、邮件通知。到点先申请执行准入，被拒绝（关机 / 重入）时定义原样保留、下次到点重试；一次性任务触发后保留定义供查看。无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
 - **MCP 插件** — 启用即连接、启动自动重连，单次调用 120s 超时；服务器与工具均可逐个开关，连接错误就地展示。
 - **Skill 系统** — SKILL.md 严格规范（agentskills.io spec），支持 references/、assets/、scripts/ 资源目录与 zip 导入。
 - **跨会话记忆** — 每轮注入相关记忆；用户说「记住 / 忘掉 / 改成…」时由 `memory_write` 当场落盘（同名覆盖，不留矛盾副本），该回合跳过后台提取；其余回合每 3 回合自动抽取、合并去重，全程遮蔽凭据。
@@ -50,6 +50,7 @@ go run .
 ```powershell
 go build -buildvcs=false -ldflags "-s -w -X desktop-agent/backend.Version=1.0.0" -o desktop-agent.exe .
 go test ./...
+go test -race ./...
 ```
 
 版本号构建时注入（`backend.Version`），未注入时显示 `dev`。
@@ -132,6 +133,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 
 - **端口与适配器** — cron 执行域通过 `JobExecutor` / `EventSink` / `Notifier` 三个端口接口反转依赖，agent 细节全部留在组装根的适配器里；cron 包零 agent 依赖，可独立测试。
 - **类型归域** — SMTP 配置类型 `config.SMTPConfig` 定义在配置域，发信器 mailer 只消费配置；技能/记忆共享的文本工具在 textutil，不跨领域借道。
+- **触发先准入，拒绝不记账** — 到点回调先向执行器申请准入，只有被接纳才更新 LastRun/RunCount、注销一次性调度并落盘；关机或重入导致拒绝时任务保持原样，下次到点重试，不会静默丢失。
 - **一次性任务不删定义** — 一次性任务触发后仅从调度注销，定义保留供查看，列表中标注 `[已触发，仅保留记录]`。
 
 | 目录 | 职责 |
@@ -139,7 +141,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `main.go` | 入口：信号处理 + `backend.Setup()` + `frontend.Run` |
 | `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_executor.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
-| `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（重叠/超时/运行历史/通知） |
+| `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史 / 通知） |
 | `backend/tools/` | 全部内置工具：Tool 接口 + ToolRegistry + bash/文件/glob/todo/task/compact/cron/skill/memory_write/web_fetch/ask_user 工具 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/开关等类型与加载 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
@@ -170,12 +172,12 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `skills/` | 技能目录（SKILL.md + references/ 等资源） |
 | `sensitive-words.txt` | 自定义敏感词词库（一行一词，# 注释，热加载） |
 | `.scheduled_tasks.json` | 定时任务定义（含一次性任务已触发的保留记录） |
-| `cron-runs/` | 定时任务运行历史（每任务环形 20 条） |
+| `cron-runs/` | 定时任务运行历史（每任务环形 20 条，损坏行写入时自动剔除） |
 | `.transcripts/` | 上下文压缩前的对话 transcript 快照 |
 | `.tool-results/` | 大工具结果落盘（对话历史留占位符引用 + 预览） |
 | `logs/` | 运行日志 `agent.log`（10MB 滚动，保留 7 份 / 7 天，gzip 压缩） |
 
-- 配置文件含明文 API Key 与 SMTP 密码，按 `0600` 落盘、目录 `0700`；全部应用数据（会话快照、cron 定义与运行记录、记忆、日志）走 `backend/fileutil` 原子替换（临时文件 + `fsync` + `rename`），崩溃不留半份数据，崩溃/退出残留的临时文件在启动时自动清扫。用户工作区源码文件不走此链路，仍按常规权限写入。
+- 配置文件含明文 API Key 与 SMTP 密码，按 `0600` 落盘、目录 `0700`；全部应用数据（会话快照、cron 定义与运行记录、记忆、日志）走 `backend/fileutil` 原子替换（临时文件 + `fsync` + `rename`），崩溃不留半份数据，崩溃/退出残留的临时文件在启动时自动清扫。用户工作区源码文件不走此链路，仍按常规权限写入。运行历史读入旧记录时逐行校验 JSON，存量半行不计入 20 条环形名额，下次写入时随整体重写清除。
 - 文件工具经 `safePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks`，确认真实路径仍在工作区内，阻止链接逃逸；`read_file` 只 Open 一次，Stat 与读取走同一 fd（路径在两次调用间被替换也读回原文件），读取上限 +1 字节兜底防止内容暴涨撑爆内存；glob 与技能资源读取额外做逐段链接检查（不依赖 `EvalSymlinks`，junction 同样拦截），技能资源另设 50MB 大小上限。
 - 子进程环境（bash、MCP stdio）经 `safeenv` 过滤：凭据类变量（secret/token/password/api_key 等）与带凭据的代理配置不继承到子进程，用户显式为 MCP 服务器配置的环境变量除外。
 - 来自 LLM 输出的文件名（记忆、工具结果落盘）一律白名单规整（仅字母/数字/下划线/连字符），杜绝 `..\..\evil` 任意路径写。
