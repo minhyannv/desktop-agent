@@ -192,6 +192,7 @@ type toolsPanelState struct {
 	draftName      string
 	draftCmd       string
 	draftArgs      string // 空格分隔的参数（stdio）
+	draftEnv       string // 环境变量（stdio）：每行一条 "KEY=VALUE"
 	draftURL       string // 远程服务器 URL（sse/http）
 	draftHeaders   string // 附加 HTTP 头（sse/http）：每行一条 "Key: Value"
 	draftTransport string // 传输类型：stdio（默认）/ sse / http

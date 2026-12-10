@@ -266,8 +266,27 @@ func parseMCPHeaders(s string) (map[string]string, error) {
 	return headers, nil
 }
 
-// mcpAddForm 渲染新增 MCP 服务器表单（stdio：本地命令；sse / http：远程 URL + 附加 HTTP 头）。
-// 布局：传输与名称一行；命令与参数一行（stdio）；URL 与 HTTP 头（sse/http，头为多行输入）。
+// parseMCPEnv 解析环境变量草稿（多行文本，每行一条 "KEY=VALUE"）：
+// 空行跳过；无等号或 KEY 为空的行返回错误（就地反馈给用户）。
+// 只切第一个等号：VALUE 里允许再出现 "="（如 base64 / URL 查询串）。
+func parseMCPEnv(s string) ([]string, error) {
+	var env []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		k, v, found := strings.Cut(line, "=")
+		if !found || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("环境变量格式应为 KEY=VALUE，当前为 %q", line)
+		}
+		env = append(env, strings.TrimSpace(k)+"="+strings.TrimSpace(v))
+	}
+	return env, nil
+}
+
+// mcpAddForm 渲染新增 MCP 服务器表单（stdio：本地命令 + 环境变量；sse / http：远程 URL + 附加 HTTP 头）。
+// 布局：传输与名称一行；命令与参数一行、环境变量一行（stdio）；URL 与 HTTP 头（sse/http，头为多行输入）。
 func (a *chatApp) mcpAddForm(c *ui.Context) {
 	t := c.Theme()
 	remote := a.toolPanel.draftTransport != "stdio"
@@ -301,26 +320,35 @@ func (a *chatApp) mcpAddForm(c *ui.Context) {
 				components.TextBox(c, &a.toolPanel.draftArgs, components.TextBoxOptions{}).
 					Placeholder("参数（引号可包裹含空格的参数，如 -y @modelcontextprotocol/server-filesystem /tmp）").Grow(1)
 			})
+			ui.Row(c).Gap(8).Children(func() {
+				components.TextBox(c, &a.toolPanel.draftEnv, components.TextBoxOptions{Multiline: true}).
+					Placeholder("环境变量（可选，每行一条 KEY=VALUE，如 GITHUB_TOKEN=ghp_xxx）").
+					Grow(1).Height(56)
+			})
 		}
 		ui.Row(c).Gap(8).Children(func() {
 			if btn := components.Button(c, "添加", components.ButtonPrimary); btn.Clicked() {
 				name := strings.TrimSpace(a.toolPanel.draftName)
 				headers, hErr := parseMCPHeaders(a.toolPanel.draftHeaders)
+				env, eErr := parseMCPEnv(a.toolPanel.draftEnv)
 				switch {
 				case name == "":
 					a.toolPanel.draftErr = "名称不能为空"
 				case hErr != nil:
 					a.toolPanel.draftErr = hErr.Error()
+				case eErr != nil:
+					a.toolPanel.draftErr = eErr.Error()
 				case !remote && strings.TrimSpace(a.toolPanel.draftCmd) == "":
 					a.toolPanel.draftErr = "stdio 模式需要填写命令"
 				case remote && strings.TrimSpace(a.toolPanel.draftURL) == "":
 					a.toolPanel.draftErr = "远程模式需要填写服务器 URL"
 				default:
 					if err := a.backend.AddMCPServer(name, a.toolPanel.draftTransport,
-						a.toolPanel.draftURL, a.toolPanel.draftCmd, splitArgs(a.toolPanel.draftArgs), nil, headers); err != nil {
+						a.toolPanel.draftURL, a.toolPanel.draftCmd, splitArgs(a.toolPanel.draftArgs), env, headers); err != nil {
 						a.toolPanel.draftErr = err.Error()
 					} else {
 						a.toolPanel.draftName, a.toolPanel.draftCmd, a.toolPanel.draftArgs = "", "", ""
+						a.toolPanel.draftEnv = ""
 						a.toolPanel.draftURL, a.toolPanel.draftHeaders = "", ""
 						a.toolPanel.draftErr = ""
 						a.pollSnapshotsAsync()
