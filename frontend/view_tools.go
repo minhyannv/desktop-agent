@@ -289,6 +289,10 @@ func parseMCPEnv(s string) ([]string, error) {
 // 布局：传输与名称一行；命令与参数一行、环境变量一行（stdio）；URL 与 HTTP 头（sse/http，头为多行输入）。
 func (a *chatApp) mcpAddForm(c *ui.Context) {
 	t := c.Theme()
+	// 草稿零值为空串，首次打开时归一为 stdio，避免误判为远程模式。
+	if a.toolPanel.draftTransport == "" {
+		a.toolPanel.draftTransport = "stdio"
+	}
 	remote := a.toolPanel.draftTransport != "stdio"
 	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(8).Children(func() {
 		components.Text(c, "新增 MCP 服务器").FontSize(14).Bold()
