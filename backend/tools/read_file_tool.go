@@ -81,7 +81,7 @@ func readFileBytesWithInfo(abs string, limit int64, swapAfterStat func()) ([]byt
 		return nil, nil, err
 	}
 	if st.Size() > limit {
-		return nil, nil, fmt.Errorf("file too large (%d bytes > %d limit); use bash with head/tail to read it in chunks",
+		return nil, nil, fmt.Errorf("file too large (%d bytes > %d limit); read a smaller part of the file",
 			st.Size(), limit)
 	}
 	if swapAfterStat != nil {
@@ -92,7 +92,7 @@ func readFileBytesWithInfo(abs string, limit int64, swapAfterStat func()) ([]byt
 		return nil, nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, nil, fmt.Errorf("file too large (>%d limit); use bash with head/tail to read it in chunks", limit)
+		return nil, nil, fmt.Errorf("file too large (>%d limit); read a smaller part of the file", limit)
 	}
 	return data, st, nil
 }

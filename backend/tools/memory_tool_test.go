@@ -51,7 +51,7 @@ func TestMemoryWriteToolNameAndDescription(t *testing.T) {
 	if tool.Name() != "memory_write" {
 		t.Fatalf("工具名不符: %q", tool.Name())
 	}
-	for _, want := range []string{"remember", "Reuse the SAME name", "memory_write"} {
+	for _, want := range []string{"remember", "Reuse the SAME name", "durable fact"} {
 		if !strings.Contains(tool.Description(), want) {
 			t.Errorf("描述缺少 %q，模型容易用错覆盖/纠正语义", want)
 		}

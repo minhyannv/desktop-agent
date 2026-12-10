@@ -24,7 +24,9 @@ import (
 // webSearchToolDescription 是工具的人类可读描述，Definition 与 Description 共用。
 // 只描述能力与使用时机：搜索后端（DuckDuckGo/Brave/Tavily）由用户在设置里选择，
 // 属于实现细节，对模型的调用决策没有帮助，不写进描述。
-const webSearchToolDescription = "Search the public web and return the top results as title, URL and snippet. Use it to find current information or pages when you have no URL yet; use web_fetch afterwards to read a result in full."
+// 描述只讲本工具能力与结果形态：结果里的 URL 可自行取用，不点名其他工具，
+// 避免用户未启用相应工具时给出无法执行的指引。
+const webSearchToolDescription = "Search the public web and return the top results as title, URL and snippet. Use it to find current information or pages when you have no URL yet."
 
 const (
 	webSearchDefaultResults = 5   // 未指定时返回的结果数

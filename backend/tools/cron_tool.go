@@ -166,7 +166,8 @@ func NewCancelTaskTool(cs *cron.CronScheduler) *CancelTaskTool {
 func (t *CancelTaskTool) Name() string { return "cancel_task" }
 
 // cancelTaskToolDescription 是 cancel_task 工具的人类可读描述。
-const cancelTaskToolDescription = "Permanently delete a scheduled task by ID; a run in progress is aborted. Use list_tasks to find the task ID."
+// 只说「ID 从任务列表获得」，不点名 list_tasks，避免该工具被关闭后无法执行。
+const cancelTaskToolDescription = "Permanently delete a scheduled task by its ID; a run in progress is aborted. If you do not know the ID, look it up in the scheduled task list first."
 
 // Description 返回工具的人类可读描述。
 func (t *CancelTaskTool) Description() string {

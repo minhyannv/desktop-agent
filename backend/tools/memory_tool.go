@@ -53,7 +53,8 @@ func NewMemoryWriteTool(mem MemoryWriter) *MemoryWriteTool {
 
 // memoryWriteToolDescription 与 Definition 共用，必须讲清「何时写、何时不写」
 // 以及同名覆盖语义，否则模型会在每回合都写、或纠正偏好时留下两条矛盾记忆。
-const memoryWriteToolDescription = "Persist a durable fact across sessions with the memory_write tool. " +
+// 描述里不复述自身工具名，也不点名其他工具。
+const memoryWriteToolDescription = "Persist a durable fact across sessions. " +
 	"Call it immediately when the user says 'remember', 'forget', or corrects a previously stated preference; " +
 	"also use it for stable preferences, project constraints, and feedback the user confirms. " +
 	"Reuse the SAME name to update an existing memory. " +
