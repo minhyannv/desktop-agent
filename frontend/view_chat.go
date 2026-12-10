@@ -233,8 +233,10 @@ func (a *chatApp) welcome(c *ui.Context) {
 		components.Text(c, "有什么可以帮你？").FontSize(22).Bold()
 		if len(a.model.models) == 0 {
 			components.Text(c, "尚未配置模型").FontSize(13).TextColor(t.TextMuted)
+			// 设置是全局弹窗，不占导航页：这里必须走 openSettings，
+			// 早期 setNav("settings") 已失效（view 无该分支，点了没反应）。
 			if btn := components.Button(c, "去设置", components.ButtonPrimary); btn.Clicked() {
-				a.setNav("settings")
+				a.openSettings()
 			}
 			return
 		}
@@ -453,7 +455,7 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 		Selected:    a.model.activeModel,
 		Width:       288,
 		SearchLabel: "搜索模型",
-		EmptyText:   "尚未配置模型，请到设置页添加",
+		EmptyText:   "尚未配置模型，请到设置中添加",
 	})
 	if res.Chosen != "" && res.Chosen != a.model.activeModel {
 		a.selectModel(res.Chosen)
