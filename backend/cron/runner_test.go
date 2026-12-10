@@ -74,7 +74,7 @@ func TestRunnerCancelRun(t *testing.T) {
 // 已删除的周期性任务不再发结果邮件/幽灵事件；一次性任务仍须播报。
 func TestShouldReportSkipsDeletedRecurringJob(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
-	job, err := cs.ScheduleWithOptions("@hourly", "检查", JobOptions{Recurring: true})
+	job, err := cs.Schedule(recurringSpec("@hourly", "检查"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,66 +86,42 @@ func TestShouldReportSkipsDeletedRecurringJob(t *testing.T) {
 	if r.shouldReport(job) {
 		t.Error("已删除的周期性任务不应再播报结果")
 	}
-	oneShot := CronJob{ID: "one-shot", Recurring: false}
+	oneShot := CronJob{ID: "one-shot", Kind: KindOnce}
 	if !r.shouldReport(oneShot) {
 		t.Error("一次性任务触发后仍应播报结果")
 	}
 }
 
 // fakeNotifier 是通知桩，记录调用次数与最后一封邮件内容。
+// 收件人由实现从配置解析，故桩不接收也不记录收件人。
 type fakeNotifier struct {
 	calls   int
-	to      string
 	subject string
 	body    string
 	err     error
 }
 
-func (f *fakeNotifier) NotifyResult(to, subject, body string) error {
+func (f *fakeNotifier) NotifyResult(subject, body string) error {
 	f.calls++
-	f.to, f.subject, f.body = to, subject, body
+	f.subject, f.body = subject, body
 	return f.err
 }
 
-// 邮件通知仅在 Notify 开启且收件人非空时发出，内容含任务提示与结果。
+// 邮件通知由注入的 Notifier 端口承载：注入则发信、内容含任务提示与结果；
+// 未注入则静默；发信失败仅记录不 panic。是否发信（SMTP 是否配置）由 Notifier 决定。
 func TestNotifyByEmail(t *testing.T) {
-	job := CronJob{ID: "cron_test", Prompt: "检查每日构建", Notify: true, NotifyEmail: "me@example.com"}
+	job := CronJob{ID: "cron_test", Prompt: "检查每日构建"}
 
-	t.Run("notify+收件人=发信", func(t *testing.T) {
+	t.Run("注入端口=发信", func(t *testing.T) {
 		fn := &fakeNotifier{}
 		r := &Runner{notifier: fn}
 		r.notifyByEmail(job, "构建成功", "耗时 3s")
 		if fn.calls != 1 {
 			t.Fatalf("发信次数 = %d, want 1", fn.calls)
 		}
-		if fn.to != "me@example.com" {
-			t.Errorf("收件人 = %q", fn.to)
-		}
 		if !strings.Contains(fn.subject, "cron_test") || !strings.Contains(fn.body, "构建成功") ||
 			!strings.Contains(fn.body, "检查每日构建") {
 			t.Errorf("邮件内容不符：subject=%q body=%q", fn.subject, fn.body)
-		}
-	})
-
-	t.Run("未开启notify=静默", func(t *testing.T) {
-		fn := &fakeNotifier{}
-		r := &Runner{notifier: fn}
-		j := job
-		j.Notify = false
-		r.notifyByEmail(j, "结果", "耗时 1s")
-		if fn.calls != 0 {
-			t.Errorf("未开启 notify 不应发信，calls=%d", fn.calls)
-		}
-	})
-
-	t.Run("无收件人=静默", func(t *testing.T) {
-		fn := &fakeNotifier{}
-		r := &Runner{notifier: fn}
-		j := job
-		j.NotifyEmail = "  "
-		r.notifyByEmail(j, "结果", "耗时 1s")
-		if fn.calls != 0 {
-			t.Errorf("无收件人不应发信，calls=%d", fn.calls)
 		}
 	})
 
@@ -232,7 +208,7 @@ func (f *fakeExecutor) RunJob(_ context.Context, job CronJob) RunResult {
 func TestRunnerExecuteCompletes(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("@hourly", "全流程", JobOptions{Recurring: true})
+	job, err := cs.Schedule(recurringSpec("@hourly", "全流程"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +236,7 @@ func TestRunnerExecuteCompletes(t *testing.T) {
 func TestRunnerExecuteFails(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("@hourly", "失败", JobOptions{Recurring: true})
+	job, err := cs.Schedule(recurringSpec("@hourly", "失败"))
 	if err != nil {
 		t.Fatal(err)
 	}

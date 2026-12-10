@@ -1,7 +1,7 @@
 package config
 
 // 配置中心（Config）
-// 文件为主（~/.desktop-agent/config.json），不读环境变量。
+// 文件为主（默认 ~/.desktop-agent/config.json，随数据根隔离），不读环境变量。
 // 持久化：模型列表 / MCP 服务器 / 工具开关 / 技能开关 / 工具审批配置 / SMTP 配置。
 // 含 API Key，统一走 fileutil 的 0600 + 原子写；所有 Set* 方法
 // 更新内存状态后立即落盘并返回写盘错误。
@@ -19,17 +19,19 @@ import (
 	"sync"
 
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/hooks"
 )
 
 // SMTPConfig 是 SMTP 发信配置（持久化于 config.json 的 smtp 段）。
 // 配置类型归配置域：发信器（mailer）消费此类型，而非配置持有发信包的类型。
 type SMTPConfig struct {
 	Enabled  bool   `json:"enabled"`
-	Host     string `json:"host"`     // SMTP 服务器，如 smtp.qq.com
-	Port     int    `json:"port"`     // 端口：465 走隐式 TLS，其余走 STARTTLS
-	User     string `json:"user"`     // 登录账号（通常是完整邮箱）
-	Password string `json:"password"` // 登录密码 / 授权码
-	From     string `json:"from"`     // 发件人邮箱（留空时回退到 User）
+	Host     string `json:"host"`               // SMTP 服务器，如 smtp.qq.com
+	Port     int    `json:"port"`               // 端口：465 走隐式 TLS，其余走 STARTTLS
+	User     string `json:"user"`               // 登录账号（通常是完整邮箱）
+	Password string `json:"password"`           // 登录密码 / 授权码
+	From     string `json:"from"`               // 发件人邮箱（留空时回退到 User）
+	NotifyTo string `json:"notifyTo,omitempty"` // 定时任务运行结果通知收件人（留空时回退到发件人）
 }
 
 // EnabledConfigured 报告配置是否可用于发信（显式启用 + 服务器/端口/账号/密码齐备）。
@@ -46,16 +48,73 @@ func (c SMTPConfig) FromAddress() string {
 	return strings.TrimSpace(c.User)
 }
 
+// NotifyAddress 返回定时任务运行结果通知的收件人：
+// 优先 NotifyTo，留空回退到发件人自己；两者都空时返回空串（视为未配置）。
+func (c SMTPConfig) NotifyAddress() string {
+	if to := strings.TrimSpace(c.NotifyTo); to != "" {
+		return to
+	}
+	return c.FromAddress()
+}
+
 // SensitiveWordConfig 敏感词检测配置。
 type SensitiveWordConfig struct {
 	Enabled bool `json:"enabled"` // 开启后：用户输入命中敏感词即拦截返回
 }
 
-// 工具审批模式的取值（permissions 段）。
+// 联网搜索后端的取值（webSearch 段的 provider）。
 const (
-	PermissionAsk     = "ask"     // 每次审批：每次调用都弹窗确认，仅可「允许一次」
-	PermissionSession = "session" // 本会话审批：当前会话内同一审批对象确认一次，之后免确认
-	PermissionAllow   = "allow"   // 无需审批：直接放行
+	WebSearchProviderDuckDuckGo = "duckduckgo" // 抓取 html.duckduckgo.com，无需 Key
+	WebSearchProviderBrave      = "brave"      // Brave Search API，需要 Subscription Token
+	WebSearchProviderTavily     = "tavily"     // Tavily Search API，需要 API Key
+)
+
+// 联网搜索的结果数默认值与上限（webSearch 段的 maxResults）。
+const (
+	defaultWebSearchResults = 5
+	maxWebSearchResults     = 10
+)
+
+// WebSearchConfig 是 web_search 工具的配置（持久化于 config.json 的 webSearch 段）。
+// Provider 决定走哪个后端；Brave/Tavily 的 Key 留空时该后端不可用。
+type WebSearchConfig struct {
+	Provider     string `json:"provider"`               // 后端：duckduckgo（默认）/ brave / tavily
+	BraveAPIKey  string `json:"braveApiKey,omitempty"`  // Brave Search 的 X-Subscription-Token
+	TavilyAPIKey string `json:"tavilyApiKey,omitempty"` // Tavily 的 API Key
+	MaxResults   int    `json:"maxResults"`             // 单次返回结果数（默认 5，上限 10）
+}
+
+// defaultWebSearchConfig 返回联网搜索的默认配置：DuckDuckGo 零配置可用。
+func defaultWebSearchConfig() WebSearchConfig {
+	return WebSearchConfig{Provider: WebSearchProviderDuckDuckGo, MaxResults: defaultWebSearchResults}
+}
+
+// normalizeWebSearch 规范化联网搜索配置：未知 provider 回退 DuckDuckGo，
+// Key 去首尾空白，结果数落在 [1, maxWebSearchResults] 区间。
+func normalizeWebSearch(c WebSearchConfig) WebSearchConfig {
+	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
+	switch c.Provider {
+	case WebSearchProviderBrave, WebSearchProviderTavily, WebSearchProviderDuckDuckGo:
+	default:
+		c.Provider = WebSearchProviderDuckDuckGo
+	}
+	c.BraveAPIKey = strings.TrimSpace(c.BraveAPIKey)
+	c.TavilyAPIKey = strings.TrimSpace(c.TavilyAPIKey)
+	if c.MaxResults <= 0 {
+		c.MaxResults = defaultWebSearchResults
+	}
+	if c.MaxResults > maxWebSearchResults {
+		c.MaxResults = maxWebSearchResults
+	}
+	return c
+}
+
+// 工具审批模式的取值（permissions 段）。
+// 直接复用 hooks 的审批模式常量，避免同一套取值在配置与执行两处各写一份。
+const (
+	PermissionAsk     = string(hooks.ModeAsk)     // 每次审批：每次调用都弹窗确认，仅可「允许一次」
+	PermissionSession = string(hooks.ModeSession) // 本会话审批：当前会话内同一审批对象确认一次，之后免确认
+	PermissionAllow   = string(hooks.ModeAllow)   // 无需审批：直接放行
 )
 
 // 审批配置的全局对象键（SetPermission 的 target 取值）。
@@ -86,13 +145,14 @@ func defaultPermissions() PermissionsConfig {
 			"list_skills":         PermissionAllow,
 			"load_skill":          PermissionAllow,
 			"load_skill_resource": PermissionAllow,
-			"list_crons":          PermissionAllow,
+			"list_tasks":          PermissionAllow,
 			"todo_write":          PermissionAllow,
 			"compact":             PermissionAllow,
 			"ask_user":            PermissionAllow, // 弹窗本身就是用户决策，不再叠一层权限确认
 			"write_file":          PermissionSession,
 			"edit_file":           PermissionSession,
 			"web_fetch":           PermissionSession, // 每会话确认一次：URL 可能来自网页里的提示词注入
+			"web_search":          PermissionSession, // 与 web_fetch 同属外发，会话确认一次
 		},
 	}
 }
@@ -178,6 +238,7 @@ type fileConfig struct {
 	Permissions    PermissionsConfig          `json:"permissions"`             // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
 	SMTP           SMTPConfig                 `json:"smtp"`                    // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
 	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
+	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -197,6 +258,7 @@ type Config struct {
 	permissions    PermissionsConfig           // 工具审批配置（读写走锁；Tools 为独立副本）
 	smtp           SMTPConfig                  // SMTP 邮件通知配置（含明文密码，读写走锁）
 	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
+	webSearch      WebSearchConfig             // 联网搜索配置（读写走锁）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -232,13 +294,11 @@ func (c *Config) llmInfoLocked() LLMInfo {
 	return info
 }
 
-// configPath 返回用户级配置文件路径（~/.desktop-agent/config.json）。
-func configPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
-	}
-	return filepath.Join(home, ".desktop-agent", "config.json")
+// ConfigPath 返回用户级数据根下的配置文件路径（通常为 ~/.desktop-agent/config.json）。
+// 配置属于用户数据，跟随 dataDir 走：dataDir 被移出工作区时配置一并搬离，
+// 否则文件工具仍可经工作区相对路径读到其中的 API Key。
+func ConfigPath(dataDir string) string {
+	return filepath.Join(dataDir, "config.json")
 }
 
 // defaultFileConfig 返回首次运行时写入的默认配置：不预置任何模型，
@@ -246,16 +306,14 @@ func configPath() string {
 // 不预置任何 MCP 服务器：用户需要什么自己在面板里添加。
 // 工具审批配置取内置默认值（见 defaultPermissions）。
 func defaultFileConfig() fileConfig {
-	return fileConfig{Permissions: defaultPermissions()}
+	return fileConfig{Permissions: defaultPermissions(), WebSearch: defaultWebSearchConfig()}
 }
 
-// LoadConfig 加载配置：以 ~/.desktop-agent/config.json 文件为准（用户全部通过界面配置）。
-// 配置文件不存在时写入默认配置；文件损坏时将原文件备份为 config.json.corrupt
-// 并以默认配置继续（避免下次落盘用默认值静默覆盖用户配置）；审批配置取值非法时按最严格处理。
-func LoadConfig() *Config { return loadConfigFrom(configPath()) }
-
-// LoadConfigFrom 从指定路径加载配置（路径不存在时写入默认配置）。
-// 供需要隔离配置文件的调用方使用（测试、多实例）。
+// LoadConfigFrom 加载配置：以 path 指向的文件为准（用户全部通过界面配置）。
+// 生产入口传 ConfigPath(dataDir)，从而配置与其他用户数据同源、同隔离边界；
+// 测试/多实例可直接传临时路径。配置文件不存在时写入默认配置；文件损坏时将
+// 原文件备份为 config.json.corrupt 并以默认配置继续（避免下次落盘用默认值
+// 静默覆盖用户配置）；审批配置取值非法时按最严格处理。
 func LoadConfigFrom(path string) *Config { return loadConfigFrom(path) }
 
 // loadConfigFrom 从指定路径加载（拆出路径参数便于测试）。
@@ -283,12 +341,10 @@ func loadConfigFrom(path string) *Config {
 			f.DisabledSkills = disk.DisabledSkills
 			// permissions 段：逐项校验，非法取值回退为每次审批。
 			f.Permissions = normalizePermissions(disk.Permissions)
-			// SMTP 段：磁盘上存在即采用；未设置端口时给 465 默认值。
+			// SMTP 段：磁盘上存在即采用；端口默认值统一在构造 Config 后归一化一次。
 			f.SMTP = disk.SMTP
-			if f.SMTP.Port == 0 {
-				f.SMTP.Port = 465
-			}
 			f.SensitiveWord = disk.SensitiveWord
+			f.WebSearch = disk.WebSearch
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -332,6 +388,7 @@ func loadConfigFrom(path string) *Config {
 		cfg.smtp.Port = 465 // 默认隐式 TLS 端口
 	}
 	cfg.sensitiveWord = f.SensitiveWord
+	cfg.webSearch = normalizeWebSearch(f.WebSearch)
 	if fixedActive {
 		if err := cfg.save(); err != nil {
 			slog.Warn("config: fixed active model persist failed", "error", err)
@@ -367,6 +424,7 @@ func (c *Config) save() error {
 	f.Permissions = copyPermissions(c.permissions)
 	f.SMTP = c.smtp
 	f.SensitiveWord = c.sensitiveWord
+	f.WebSearch = c.webSearch
 
 	buf, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -470,6 +528,7 @@ func (c *Config) SetSMTP(cfg SMTPConfig) error {
 	cfg.User = strings.TrimSpace(cfg.User)
 	cfg.Password = strings.TrimSpace(cfg.Password)
 	cfg.From = strings.TrimSpace(cfg.From)
+	cfg.NotifyTo = strings.TrimSpace(cfg.NotifyTo)
 	if cfg.Port <= 0 || cfg.Port > 65535 {
 		cfg.Port = 465
 	}
@@ -489,6 +548,22 @@ func (c *Config) SetSensitiveWordEnabled(enabled bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sensitiveWord.Enabled = enabled
+	return c.save()
+}
+
+// WebSearchInfo 返回联网搜索配置的线程安全副本。
+func (c *Config) WebSearchInfo() WebSearchConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.webSearch
+}
+
+// SetWebSearch 更新联网搜索配置并落盘；方向非法时回退 DuckDuckGo，
+// 结果数收敛到允许区间（避免把无约束的数值直接透给后端）。
+func (c *Config) SetWebSearch(cfg WebSearchConfig) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.webSearch = normalizeWebSearch(cfg)
 	return c.save()
 }
 

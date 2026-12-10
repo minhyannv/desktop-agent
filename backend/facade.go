@@ -6,6 +6,7 @@ import (
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/safego"
 	"log/slog"
+	"path/filepath"
 	"runtime"
 	"sort"
 )
@@ -30,7 +31,7 @@ func (s *System) SetUserAsker(fn UserAsker) { s.hooks.SetUserAsker(fromUserAsker
 func (s *System) LastAssistantText() string { return s.agent.LastAssistantText() }
 
 // ContextUsage 返回当前上下文占用快照（token 估算 + 压缩状态）。
-func (s *System) ContextUsage() ContextUsage { return toContextUsage(s.agent.ContextUsage()) }
+func (s *System) ContextUsage() ContextUsage { return s.agent.ContextUsage() }
 
 // HistoryTurns 返回跨重启持久化的回合摘要（时间正序，最新在后）。
 func (s *System) HistoryTurns() []TurnSummary { return toTurnSummaries(s.agent.HistoryTurns()) }
@@ -78,27 +79,27 @@ func (s *System) ListTodos() []Todo { return toTodos(s.todos.Snapshot()) }
 // ListCronJobs 返回全部 cron 任务（按 ID 排序）。
 func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
 
-// CreateCronJob 手动创建一个定时任务（cron 表达式非法时返回错误）。
-// opts 覆盖周期性 / 超时 / 重叠策略 / 完成通知，面板与 LLM 工具共用同一套语义。
-func (s *System) CreateCronJob(expr, prompt string, opts JobOptions) (CronJob, error) {
-	job, err := s.cron.ScheduleWithOptions(expr, prompt, fromJobOptions(opts))
+// CreateCronJob 手动创建一个定时任务（调度定义非法时返回错误）。
+// 面板与 LLM 工具共用同一套语义。
+func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
+	job, err := s.cron.Schedule(fromJobSpec(spec))
 	if err != nil {
-		slog.Warn("cron create failed", "expr", expr, "error", err)
+		slog.Warn("cron create failed", "kind", spec.Kind, "error", err)
 		return CronJob{}, err
 	}
-	slog.Info("cron created", "id", job.ID, "expr", expr)
+	slog.Info("cron created", "id", job.ID, "kind", job.Kind)
 	return toCronJob(job), nil
 }
 
-// UpdateCronJob 修改已有定时任务的表达式、内容与可选行为
-// （保任务 ID 与运行状态；落盘持久化）。
-// 表达式非法或任务不存在返回错误。
-func (s *System) UpdateCronJob(id, expr, prompt string, opts JobOptions) error {
-	if _, err := s.cron.Reschedule(id, expr, prompt, fromJobOptions(opts)); err != nil {
-		slog.Warn("cron update failed", "id", id, "expr", expr, "error", err)
+// UpdateCronJob 修改已有定时任务的调度定义与内容
+// （保任务 ID 与运行统计；落盘持久化）。
+// 定义非法或任务不存在返回错误。
+func (s *System) UpdateCronJob(id string, spec JobSpec) error {
+	if _, err := s.cron.Reschedule(id, fromJobSpec(spec)); err != nil {
+		slog.Warn("cron update failed", "id", id, "kind", spec.Kind, "error", err)
 		return err
 	}
-	slog.Info("cron updated", "id", id, "expr", expr)
+	slog.Info("cron updated", "id", id, "kind", spec.Kind)
 	return nil
 }
 
@@ -219,9 +220,11 @@ type ConfigInfo struct {
 	Version              string       // 应用版本（构建时注入，缺省 dev）
 	GoVersion            string       // Go 运行时版本
 	WorkDir              string
-	ConfigPath           string     // 配置文件路径
-	SMTP                 SMTPConfig // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
-	SensitiveWordEnabled bool       // 敏感词检测开关（用户输入命中即拦截）
+	ConfigPath           string          // 配置文件路径
+	SensitiveWordPath    string          // 自定义敏感词库路径（真实绝对路径）
+	SMTP                 SMTPConfig      // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
+	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
 }
 
 // Config 返回 UI 展示用的配置快照。
@@ -238,8 +241,10 @@ func (s *System) Config() ConfigInfo {
 		GoVersion:            runtime.Version(),
 		WorkDir:              s.workDir,
 		ConfigPath:           s.cfg.Path(),
+		SensitiveWordPath:    filepath.Join(s.dataDir, "sensitive-words.txt"),
 		SMTP:                 toSMTP(s.cfg.SMTPInfo()),
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
+		WebSearch:            toWebSearch(s.cfg.WebSearchInfo()),
 	}
 }
 
@@ -260,9 +265,11 @@ func (s *System) applyLLMConfig() {
 // SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
 func (s *System) SetActiveModel(name string) error {
 	slog.Info("config updated", "op", "setActiveModel", "model", name)
-	err := s.cfg.SetActiveModel(name)
+	if err := s.cfg.SetActiveModel(name); err != nil {
+		return err
+	}
 	s.applyLLMConfig()
-	return err
+	return nil
 }
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
@@ -272,15 +279,25 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 		list = append(list, config.ModelConfig{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
 	}
 	slog.Info("config updated", "op", "saveModels", "count", len(list), "active", active)
-	err := s.cfg.SetModels(list, active)
+	if err := s.cfg.SetModels(list, active); err != nil {
+		return err
+	}
 	s.applyLLMConfig()
-	return err
+	return nil
 }
 
 // SetSMTP 更新 SMTP 邮件通知配置并落盘。Runner 每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg SMTPConfig) error {
 	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
 	return s.cfg.SetSMTP(fromSMTP(cfg))
+}
+
+// SetWebSearch 更新联网搜索配置并落盘。web_search 工具在启动时用配置快照构造，
+// 已运行进程内不会热切换——保存后重启生效（设置页回执已明示）。
+// 规范化（provider 回退、Key 去空白、结果数收敛）由 config.SetWebSearch 负责。
+func (s *System) SetWebSearch(cfg WebSearchConfig) error {
+	slog.Info("config updated", "op", "setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
+	return s.cfg.SetWebSearch(fromWebSearch(cfg))
 }
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页「发送测试邮件」验证连通性。

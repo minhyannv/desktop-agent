@@ -24,6 +24,15 @@ func testConfig(t *testing.T) *Config {
 	}
 }
 
+// 配置路径必须跟随数据根：dataDir 被隔离移出工作区时，
+// config.json 不能留在 home 里被文件工具按工作区相对路径读到。
+func TestConfigPathFollowsDataDir(t *testing.T) {
+	dir := t.TempDir()
+	if got, want := ConfigPath(dir), filepath.Join(dir, "config.json"); got != want {
+		t.Fatalf("ConfigPath() = %q, want %q", got, want)
+	}
+}
+
 // 写盘失败必须由 setter 返回 error（内存值仍会更新，但不能谎报已保存）。
 // 把配置文件路径指向一个已存在的目录，让原子 rename 必定失败。
 func TestSetActiveModelReturnsPersistError(t *testing.T) {
@@ -148,6 +157,57 @@ func TestSetSMTPPersists(t *testing.T) {
 	reloaded := loadConfigFrom(c.path)
 	if r := reloaded.SMTPInfo(); r.Host != "smtp.qq.com" || r.Port != 465 || !r.Enabled {
 		t.Errorf("重载后 SMTP 丢失: %+v", r)
+	}
+}
+
+// 联网搜索配置写盘 + 重载保留：provider 非法回退 DuckDuckGo，
+// Key strip，结果数落到 [1,10]，默认配置本身可直接用于搜索。
+func TestSetWebSearchPersists(t *testing.T) {
+	c := testConfig(t)
+	if err := c.SetWebSearch(WebSearchConfig{
+		Provider:     " BRAVE ",
+		BraveAPIKey:  " brave-secret ",
+		TavilyAPIKey: " tavily-secret ",
+		MaxResults:   0, // 非法：应回退默认 5
+	}); err != nil {
+		t.Fatalf("SetWebSearch 写盘应成功: %v", err)
+	}
+
+	data, err := os.ReadFile(c.path)
+	if err != nil {
+		t.Fatalf("配置文件应存在: %v", err)
+	}
+	if !strings.Contains(string(data), `"webSearch"`) || !strings.Contains(string(data), "brave-secret") {
+		t.Errorf("落盘内容不含 webSearch 段: %s", data)
+	}
+
+	got := c.WebSearchInfo()
+	if got.Provider != WebSearchProviderBrave {
+		t.Errorf("provider 未规范化，= %q", got.Provider)
+	}
+	if got.BraveAPIKey != "brave-secret" || got.TavilyAPIKey != "tavily-secret" {
+		t.Errorf("Key 未 strip: %+v", got)
+	}
+	if got.MaxResults != defaultWebSearchResults {
+		t.Errorf("非法结果数应回退 %d，= %d", defaultWebSearchResults, got.MaxResults)
+	}
+
+	reloaded := loadConfigFrom(c.path)
+	if r := reloaded.WebSearchInfo(); r != got {
+		t.Errorf("重载后联网搜索配置不一致: got %+v, want %+v", r, got)
+	}
+
+	// 非法 provider 回退 DuckDuckGo；超大结果数收到上限。
+	if err := c.SetWebSearch(WebSearchConfig{Provider: "bogus", MaxResults: 999}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.WebSearchInfo(); r.Provider != WebSearchProviderDuckDuckGo || r.MaxResults != maxWebSearchResults {
+		t.Errorf("非法取值未收敛: %+v", r)
+	}
+
+	// 首次运行的默认配置应零配置可用（DuckDuckGo + 默认结果数）。
+	if d := loadConfigFrom(filepath.Join(t.TempDir(), "fresh.json")).WebSearchInfo(); d.Provider != WebSearchProviderDuckDuckGo || d.MaxResults != defaultWebSearchResults {
+		t.Errorf("默认联网搜索配置不符: %+v", d)
 	}
 }
 
@@ -286,7 +346,7 @@ func TestPermissionsMissingSectionIsStrictest(t *testing.T) {
 	c := loadConfigFrom(path)
 	for _, tool := range []string{
 		"read_file", "glob", "write_file", "edit_file",
-		"bash", "list_crons", "schedule_cron",
+		"bash", "list_tasks", "schedule_task",
 	} {
 		if got := c.ToolPermission(tool); got != PermissionAsk {
 			t.Errorf("%s 审批模式 = %q, want %q", tool, got, PermissionAsk)

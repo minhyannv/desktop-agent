@@ -71,15 +71,15 @@ type Backend interface {
 	SetUserAsker(fn backend.UserAsker)             // 注册选择题询问通道（未注册时 ask_user 自动降级）
 
 	// ---- 定时任务 ----
-	ListCronJobs() []backend.CronJob                                                     // cron 任务快照
-	CreateCronJob(expr, prompt string, opts backend.JobOptions) (backend.CronJob, error) // 创建定时任务（含可选行为）
-	UpdateCronJob(id, expr, prompt string, opts backend.JobOptions) error                // 修改定时任务（保 ID；表达式/内容/可选行为）
-	DeleteCronJob(id string) bool                                                        // 删除定时任务（不存在返回 false）
-	CronRuns(jobID string) []backend.CronRunRecord                                       // 定时任务运行历史（新的在前；独立会话执行的落盘记录）
-	CronRunning() map[string]bool                                                        // 正在执行的定时任务 ID 集合（运行态权威来源）
-	RunCronNow(jobID string) bool                                                        // 手动触发一次定时任务（与到点触发同路径）
-	PauseCronJob(id string, paused bool) bool                                            // 停用/启用定时任务（落盘持久化）
-	CancelCronRun(jobID string) bool                                                     // 取消任务正在执行中的运行
+	ListCronJobs() []backend.CronJob                             // cron 任务快照
+	CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) // 创建定时任务
+	UpdateCronJob(id string, spec backend.JobSpec) error         // 修改定时任务（保 ID；调度定义/内容）
+	DeleteCronJob(id string) bool                                // 删除定时任务（不存在返回 false）
+	CronRuns(jobID string) []backend.CronRunRecord               // 定时任务运行历史（新的在前；独立会话执行的落盘记录）
+	CronRunning() map[string]bool                                // 正在执行的定时任务 ID 集合（运行态权威来源）
+	RunCronNow(jobID string) bool                                // 手动触发一次定时任务（与到点触发同路径）
+	PauseCronJob(id string, paused bool) bool                    // 停用/启用定时任务（落盘持久化）
+	CancelCronRun(jobID string) bool                             // 取消任务正在执行中的运行
 
 	// ---- 能力：工具 / MCP / 技能 / 记忆 ----
 	ListTools() []backend.ToolInfo                                        // 内置工具快照
@@ -103,6 +103,7 @@ type Backend interface {
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
 	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 SMTP 邮件通知配置
 	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
+	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
 	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
 	Permissions() backend.PermissionSettings                                                                // 工具审批配置快照（默认/越过工作区/按工具）
 	SetPermissionMode(target, mode string) error                                                            // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）
@@ -166,20 +167,20 @@ type cronPanelState struct {
 	runningSeq  uint64                             // 最近一次运行态事件的快照序号；更早快照不覆盖运行态
 	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
 	editing     map[string]bool                    // 编辑展开态（jobID → 展开）
-	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 表达式/内容/选项）
+	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 类型/表达式/内容）
 	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
 	createOpen  bool                               // 新建面板是否展开（默认折叠）
-	draftExpr   string                             // 新建：cron 表达式
+	draftExpr   string                             // 新建：cron 表达式或执行时刻
 	draftPrompt string                             // 新建：触发内容
-	draftOpts   cronOptionsDraft                   // 新建：可选行为草稿
+	draftOpts   cronKindDraft                      // 新建：任务类型草稿
 	err         string                             // 创建失败原因（成功后清空）
 }
 
-// cronEditDraft 是编辑已有任务的完整草稿：表达式、内容与可选行为。
+// cronEditDraft 是编辑已有任务的完整草稿：类型、表达式/时刻与内容。
 type cronEditDraft struct {
-	expr   string // cron 表达式（一次性任务允许时刻输入，保存时规范化）
+	expr   string // cron 表达式（一次性任务为执行时刻）
 	prompt string // 触发内容
-	opts   cronOptionsDraft
+	opts   cronKindDraft
 }
 
 // toolsPanelState：工具面板状态（子标签、MCP 连接态与新增服务器草稿）。
@@ -199,26 +200,31 @@ type toolsPanelState struct {
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
-	loaded        bool     // 草稿已从后端配置初始化（保存/重置后置 false 重建）
-	draft         cfgDraft // 模型列表编辑草稿（BaseURL/APIKey 每模型独立必填）
-	status        string   // 保存/重置结果提示
-	statusOK      bool     // true = 成功（强调色），false = 失败（危险色）
-	diagPath      string   // 最近一次日志导出的文件路径（设置页展示）
-	exporting     bool     // 日志导出进行中（按钮禁用与「导出中…」态）
-	smtpDraft     backend.SMTPConfig
-	smtpPortDraft string // 端口输入框绑定值（保存时校验并转 int）
-	smtpTestTo    string // 「发送测试邮件」的收件人
-	smtpTesting   bool   // 测试发信进行中（按钮禁用）
-	smtpStatus    string
-	smtpStatusOK  bool
-	swDraft       bool   // 敏感词检测开关草稿（用户输入命中即拦截）
-	swStatus      string // 敏感词开关保存回执
-	swStatusOK    bool
-	perm          backend.PermissionSettings // 工具审批配置快照（每 2 秒刷新；变化时重建下拉绑定）
-	permSel       selectSet                  // 审批模式下拉绑定（key：default / outside_workspace / 工具名）
-	permStatus    string                     // 审批模式保存回执
-	permStatusOK  bool
-	cfg           *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
+	loaded                bool     // 草稿已从后端配置初始化（保存/重置后置 false 重建）
+	draft                 cfgDraft // 模型列表编辑草稿（BaseURL/APIKey 每模型独立必填）
+	status                string   // 保存/重置结果提示
+	statusOK              bool     // true = 成功（强调色），false = 失败（危险色）
+	diagPath              string   // 最近一次日志导出的文件路径（设置页展示）
+	exporting             bool     // 日志导出进行中（按钮禁用与「导出中…」态）
+	smtpDraft             backend.SMTPConfig
+	smtpPortDraft         string // 端口输入框绑定值（保存时校验并转 int）
+	smtpTestTo            string // 「发送测试邮件」的收件人
+	smtpTesting           bool   // 测试发信进行中（按钮禁用）
+	smtpStatus            string
+	smtpStatusOK          bool
+	swDraft               bool   // 敏感词检测开关草稿（用户输入命中即拦截）
+	swStatus              string // 敏感词开关保存回执
+	swStatusOK            bool
+	webSearchDraft        backend.WebSearchConfig // 联网搜索草稿（provider/两把 Key/结果数）
+	webSearchResultsDraft string                  // 结果数输入框绑定值（保存时校验并转 int）
+	wsStatus              string                  // 联网搜索保存回执
+	wsStatusOK            bool
+	perm                  backend.PermissionSettings // 工具审批配置快照（每 2 秒刷新；变化时重建下拉绑定）
+	permSel               selectSet                  // 审批模式下拉绑定（key：default / outside_workspace / 工具名）
+	permStatus            string                     // 审批模式保存回执
+	permStatusOK          bool
+	cfg                   *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
+	open                  bool                // 设置弹窗是否打开（全局浮层）
 }
 
 // skillEditState：技能新建/编辑对话框状态。
@@ -285,6 +291,10 @@ func newToggleSet(on map[string]*bool) toggleSet {
 func (t *toggleSet) ptr(key string, def bool) *bool {
 	if p, ok := t.on[key]; ok && p != nil {
 		return p
+	}
+	// 零值 toggleSet 的 on 为 nil：写入前必须初始化，否则赋值触发 panic。
+	if t.on == nil {
+		t.on = make(map[string]*bool)
 	}
 	v := def
 	t.on[key] = &v
@@ -493,6 +503,8 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo) {
 	a.settings.smtpDraft = cfg.SMTP
 	a.settings.smtpPortDraft = fmt.Sprint(cfg.SMTP.Port)
 	a.settings.swDraft = cfg.SensitiveWordEnabled
+	a.settings.webSearchDraft = cfg.WebSearch
+	a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
 	a.settings.loaded = true
 }
 
@@ -550,10 +562,10 @@ func (a *chatApp) setCurrentRow(i int) {
 	}
 }
 
-// noticeTTL 是全局提示的显示时长：成功短一些，失败更长（错误需要读完）。
+// 全局提示的显示时长：成功短一些，失败更长（错误需要读完）。
 const (
-	noticeTTLok  = 5 * time.Second
-	noticeTTLerr = 9 * time.Second
+	noticeSuccessTTL = 5 * time.Second
+	noticeErrorTTL   = 9 * time.Second
 )
 
 // showNotice 设置一条全局提示（主线程调用；视图层按 TTL 自动收起）。
@@ -561,12 +573,12 @@ func (a *chatApp) showNotice(text string, ok bool) {
 	a.notice.notice, a.notice.noticeAt, a.notice.noticeOK = text, time.Now(), ok
 }
 
-// noticeTTL 返回当前提示的剩余显示时长。
+// noticeTTL 返回当前提示的显示时长。
 func (a *chatApp) noticeTTL() time.Duration {
 	if a.notice.noticeOK {
-		return noticeTTLok
+		return noticeSuccessTTL
 	}
-	return noticeTTLerr
+	return noticeErrorTTL
 }
 
 // clipText 按 rune 截断长文本，用于活动记录与列表预览。
@@ -619,7 +631,7 @@ func newChatApp(bk Backend) *chatApp {
 			editing:   map[string]bool{},
 			editDraft: map[string]*cronEditDraft{},
 			editErr:   map[string]string{},
-			draftOpts: defaultCronOptionsDraft(),
+			draftOpts: defaultCronKindDraft(),
 		},
 		toolPanel: toolsPanelState{
 			tab:        "builtin",

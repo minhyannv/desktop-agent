@@ -38,7 +38,7 @@ func NewGlobTool(workDir string) *GlobTool {
 }
 
 // globToolDescription 是 glob 工具的人类可读描述，Definition 与 Description 共用。
-const globToolDescription = "Find files matching a glob pattern."
+const globToolDescription = "Find files matching a glob pattern. Patterns are relative to the workspace root; at most 2000 matches are returned."
 
 // Name 返回工具名称。
 func (g *GlobTool) Name() string {
@@ -98,7 +98,8 @@ func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		return limitGlobResults(results)
+		limited, truncated := limitGlobResults(results)
+		return limited, truncated, nil
 	}
 	matches, err := filepath.Glob(filepath.Join(workDir, filepath.FromSlash(pattern)))
 	if err != nil {
@@ -129,11 +130,12 @@ func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 		}
 		results = append(results, rel)
 	}
-	return limitGlobResults(results)
+	limited, truncated := limitGlobResults(results)
+	return limited, truncated, nil
 }
 
 // limitGlobResults 同时限制条数与拼接后的总字节数，返回是否发生截断。
-func limitGlobResults(results []string) ([]string, bool, error) {
+func limitGlobResults(results []string) ([]string, bool) {
 	truncated := false
 	if len(results) > globMaxResults {
 		results = results[:globMaxResults]
@@ -148,7 +150,7 @@ func limitGlobResults(results []string) ([]string, bool, error) {
 			break
 		}
 	}
-	return results, truncated, nil
+	return results, truncated
 }
 
 // globRecursive 用 WalkDir 实现 ** 模式：** 匹配任意深度目录段，

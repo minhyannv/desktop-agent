@@ -15,7 +15,7 @@ import (
 // 工具描述常量：Definition 与 Description 共用。
 const (
 	listSkillsToolDescription        = "Lists all available skills with their names and descriptions."
-	loadSkillToolDescription         = "Loads the SKILL.md instructions for a given skill."
+	loadSkillToolDescription         = "Loads the SKILL.md instructions for a given skill, including its frontmatter."
 	loadSkillResourceToolDescription = "Loads a resource file (references/, assets/, scripts/) within a skill directory."
 )
 

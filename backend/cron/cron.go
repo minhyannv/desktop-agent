@@ -3,8 +3,12 @@ package cron
 // Cron 调度器：定时任务注册、匹配、持久化。
 // CronJob 是任务定义（唯一事实源，持久化到 .scheduled_tasks.json）；
 // CronScheduler 在定义之上维护活跃调度（gocron v2）：
-// 停用/已触发的一次性任务只保留定义、不再计时，
+// 只有 State=active 的任务参与调度，其余状态只保留定义、不再计时，
 // 恢复或重启时按定义现值重新推导活跃集。
+//
+// 调度语义分两类，由 Kind 显式区分：
+//   - Kind=once：绝对时刻触发一次，触发后置 completed；时刻已过且未执行为 missed。
+//   - Kind=recurring：按 cron 表达式周期触发，直到被停用或删除。
 
 import (
 	"desktop-agent/backend/fileutil"
@@ -22,34 +26,50 @@ import (
 	"github.com/go-co-op/gocron/v2"
 )
 
+// Kind 是任务的调度类型。
+type Kind string
+
+const (
+	KindOnce      Kind = "once"      // 一次性：绝对时刻触发一次
+	KindRecurring Kind = "recurring" // 周期性：按 cron 表达式重复触发
+)
+
+// State 是任务的调度生命周期状态（显式表达，不再靠字段推断）。
+type State string
+
+const (
+	StateActive    State = "active"    // 正常参与调度
+	StatePaused    State = "paused"    // 手动停用：定义保留，可恢复
+	StateCompleted State = "completed" // 一次性任务已触发
+	StateMissed    State = "missed"    // 一次性任务到点未执行（如启动时已过期），不补跑
+)
+
 // CronJob 表示一个定时调度任务。
 type CronJob struct {
-	ID          string `json:"id"`                    // 任务唯一标识
-	Cron        string `json:"cron"`                  // cron 表达式（5 字段）
-	Prompt      string `json:"prompt"`                // 触发时注入的提示
-	Recurring   bool   `json:"recurring"`             // 一次性 vs 周期性：false = 触发一次后停止调度（定义保留供查看）
-	Paused      bool   `json:"paused"`                // 停用：不参与调度（定义保留，SetPaused(false) 恢复）
-	TimeoutSec  int    `json:"timeoutSec"`            // 单次运行超时（秒），0 = 默认 600 秒
-	Notify      bool   `json:"notify"`                // 完成后是否发送邮件通知（默认关闭）
-	NotifyEmail string `json:"notifyEmail,omitempty"` // 邮件通知收件人（Notify 开启时必填）
+	ID     string     `json:"id"`               // 任务唯一标识
+	Kind   Kind       `json:"kind"`             // 调度类型：once / recurring
+	Cron   string     `json:"cron,omitempty"`   // 周期任务的 cron 表达式（5 字段）
+	OnceAt *time.Time `json:"onceAt,omitempty"` // 一次性任务的绝对执行时刻
+	Prompt string     `json:"prompt"`           // 触发时注入的提示
+	State  State      `json:"state"`            // 调度生命周期状态
 
-	// —— 运行状态（由 Runner 维护；随任务定义一起持久化）——
-	LastRun  time.Time `json:"lastRun,omitempty"` // 最近一次触发时间；一次性任务非零 = 已触发，不再调度
+	// —— 运行统计（随任务定义一起持久化，不参与状态判定）——
+	LastRun  time.Time `json:"lastRun,omitempty"` // 最近一次触发时间
 	RunCount int       `json:"runCount"`          // 累计触发次数
 
 	// NextRun 是下次触发时刻，仅快照时计算、不落盘
-	// （表达式随时可改，落盘值只会在改表达式后变陈旧）。
-	// 停用/已触发的一次性任务为零值。
+	// （计划随时可改，落盘值只会在改动后变陈旧）。
+	// 非 active 任务为零值。
 	NextRun time.Time `json:"-"`
 }
 
-// JobOptions 是定时任务可选行为（新建与编辑共用）。
-// 面板与 schedule_cron 工具都通过它设置，避免只有后端字段、没有任何入口。
-type JobOptions struct {
-	Recurring   bool   // true = 周期性；false = 触发一次后停止调度（定义保留）
-	TimeoutSec  int    // 单次运行超时（秒），0 = 默认 600 秒
-	Notify      bool   // 运行结束后是否发送邮件通知
-	NotifyEmail string // 邮件通知收件人（Notify 开启时必填）
+// JobSpec 是创建/编辑任务的输入（面板与 schedule_task 工具共用）。
+// 执行策略（通知、超时）不在此列：它们属于全局配置。
+type JobSpec struct {
+	Kind   Kind      // 调度类型
+	Cron   string    // Kind=recurring 时的 cron 表达式
+	OnceAt time.Time // Kind=once 时的绝对执行时刻
+	Prompt string    // 触发时注入的提示
 }
 
 // FireHandle 是调度器向执行器申请一次触发的回执。
@@ -118,22 +138,27 @@ func nextFireTime(cronExpr string, from time.Time) time.Time {
 }
 
 // registerLocked 把任务注册进活跃调度（调用方须持 cs.lock）。
-// 只注册「应该触发」的任务：
-//   - 停用（手动）：不注册 —— 定义保留，SetPaused(false) 恢复时再注册
-//   - 已触发的一次性任务（LastRun 非零）：不注册 —— 定义保留供查看运行统计
+// 只注册 State=active 的任务：
+//   - paused / completed / missed：不注册 —— 定义保留供查看
 //
 // 注册失败返回错误，由调用方决定回滚（Reschedule）或仅记录日志（loadJobs）。
 func (cs *CronScheduler) registerLocked(job CronJob) error {
-	if job.Paused {
-		return nil
-	}
-	if !job.Recurring && !job.LastRun.IsZero() {
+	if job.State != StateActive {
 		return nil
 	}
 	if cs.sched == nil {
 		return fmt.Errorf("cron: scheduler unavailable")
 	}
-	def := gocron.CronJob(job.Cron, false) // 5 字段表达式，本地时区
+	var def gocron.JobDefinition
+	if job.Kind == KindOnce {
+		if job.OnceAt == nil {
+			return fmt.Errorf("cron: once job %s missing schedule time", job.ID)
+		}
+		// 一次性任务用绝对时刻注册，错过不会像 cron 表达式那样顺延到明年。
+		def = gocron.OneTimeJob(gocron.OneTimeJobStartDateTime(*job.OnceAt))
+	} else {
+		def = gocron.CronJob(job.Cron, false) // 5 字段表达式，本地时区
+	}
 	opts := []gocron.JobOption{
 		gocron.WithName(job.ID),
 		// 上次未结束时跳过本次触发（gocron 内置，不产生 skipped 记录）
@@ -186,7 +211,8 @@ func (cs *CronScheduler) saveJobsLocked() {
 }
 
 // loadJobs 启动时从磁盘加载持久化任务：定义全量恢复，
-// 活跃集按定义现值推导（停用/已触发的一次性任务不注册调度）。
+// 活跃集按定义现值推导（非 active 任务不注册调度）。
+// 一次性任务若在停机期间已过执行时刻，置为 missed（不补跑）。
 func (cs *CronScheduler) loadJobs() {
 	data, err := os.ReadFile(cs.jobsPath)
 	if err != nil {
@@ -200,34 +226,66 @@ func (cs *CronScheduler) loadJobs() {
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
 
+	now := time.Now()
+	missed := 0
 	loaded := 0
 	for _, job := range jobs {
+		if job.Kind == KindOnce && job.State == StateActive &&
+			job.OnceAt != nil && !job.OnceAt.After(now) {
+			job.State = StateMissed
+			missed++
+		}
 		cs.jobs[job.ID] = job
 		if err := cs.registerLocked(job); err != nil {
 			slog.Warn("cron: register on load failed", "job", job.ID, "error", err)
 		}
 		loaded++
 	}
+	if missed > 0 {
+		cs.saveJobsLocked()
+		slog.Info("cron: one-shot jobs marked missed", "count", missed)
+	}
 	if loaded > 0 {
 		slog.Info("cron: jobs loaded", "total", loaded, "active", len(cs.gjobs))
 	}
 }
 
-// applyJobOptions 把表达式、内容与可选行为写入任务定义（新建与编辑共用）。
-// ID 与运行状态（LastRun/RunCount）不在其列：
-// 新建时 ID 由 ScheduleWithOptions 生成，编辑时调用方保留原值。
-func applyJobOptions(job *CronJob, cronExpr, prompt string, opts JobOptions) {
-	job.Cron = cronExpr
-	job.Prompt = prompt
-	job.Recurring = opts.Recurring
-	job.TimeoutSec = opts.TimeoutSec
-	job.Notify = opts.Notify
-	job.NotifyEmail = strings.TrimSpace(opts.NotifyEmail)
+// validateSpec 校验调度定义：一次性要求未来时刻，周期性要求合法表达式。
+func validateSpec(spec JobSpec) error {
+	switch spec.Kind {
+	case KindOnce:
+		if spec.OnceAt.IsZero() {
+			return fmt.Errorf("一次性任务必须指定执行时刻")
+		}
+		if !spec.OnceAt.After(time.Now()) {
+			return fmt.Errorf("执行时刻必须晚于当前时间")
+		}
+	case KindRecurring:
+		return validateExpr(spec.Cron)
+	default:
+		return fmt.Errorf("未知任务类型 %q", spec.Kind)
+	}
+	return nil
 }
 
-// ScheduleWithOptions 注册带有完整可选行为的任务（面板与 schedule_cron 工具的注册入口）。
-func (cs *CronScheduler) ScheduleWithOptions(cronExpr, prompt string, opts JobOptions) (CronJob, error) {
-	if err := validateExpr(cronExpr); err != nil {
+// applySpec 把调度定义与内容写入任务定义（新建与编辑共用）。
+// ID 与运行统计（LastRun/RunCount）不在其列。
+func applySpec(job *CronJob, spec JobSpec) {
+	job.Kind = spec.Kind
+	job.Prompt = spec.Prompt
+	job.Cron = ""
+	job.OnceAt = nil
+	if spec.Kind == KindOnce {
+		at := spec.OnceAt
+		job.OnceAt = &at
+	} else {
+		job.Cron = spec.Cron
+	}
+}
+
+// Schedule 注册一个新任务（面板与 schedule_task 工具的注册入口）。
+func (cs *CronScheduler) Schedule(spec JobSpec) (CronJob, error) {
+	if err := validateSpec(spec); err != nil {
 		return CronJob{}, err
 	}
 
@@ -235,11 +293,12 @@ func (cs *CronScheduler) ScheduleWithOptions(cronExpr, prompt string, opts JobOp
 	defer cs.lock.Unlock()
 
 	var job CronJob
-	applyJobOptions(&job, cronExpr, prompt, opts)
+	applySpec(&job, spec)
+	job.State = StateActive
 	cs.idSeq++
 	job.ID = fmt.Sprintf("cron_%d_%04d", time.Now().Unix(), cs.idSeq)
 
-	// 表达式已通过 validateExpr；注册失败直接返回错误，不保存定义，
+	// 定义已通过校验；注册失败直接返回错误，不保存定义，
 	// 避免列表里出现一个永远不会触发的任务。
 	if err := cs.registerLocked(job); err != nil {
 		return CronJob{}, err
@@ -247,17 +306,16 @@ func (cs *CronScheduler) ScheduleWithOptions(cronExpr, prompt string, opts JobOp
 
 	cs.jobs[job.ID] = job
 	cs.saveJobsLocked()
-	slog.Info("cron: registered", "job", job.ID, "cron", cronExpr, "prompt", textutil.TruncateStr(prompt, 40))
+	slog.Info("cron: registered", "job", job.ID, "kind", job.Kind, "prompt", textutil.TruncateStr(spec.Prompt, 40))
 	return job, nil
 }
 
-// Reschedule 原地更新任务的表达式、内容与可选行为：
-// 任务 ID 不变（运行历史、邮件配置与 UI 状态都跟 ID 走），
-// 运行状态（LastRun/RunCount）保留。
-// 旧调度计划随表达式作废，按新定义重新注册。
-// 表达式非法或任务不存在返回错误。
-func (cs *CronScheduler) Reschedule(jobID, cronExpr, prompt string, opts JobOptions) (CronJob, error) {
-	if err := validateExpr(cronExpr); err != nil {
+// Reschedule 原地更新任务的调度定义与内容：
+// 任务 ID 不变（运行历史与 UI 状态都跟 ID 走），运行统计（LastRun/RunCount）保留。
+// 旧调度计划作废，任务回到 active 并按新定义重新注册。
+// 定义非法或任务不存在返回错误。
+func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error) {
+	if err := validateSpec(spec); err != nil {
 		return CronJob{}, err
 	}
 
@@ -268,7 +326,8 @@ func (cs *CronScheduler) Reschedule(jobID, cronExpr, prompt string, opts JobOpti
 		return CronJob{}, fmt.Errorf("job %s not found", jobID)
 	}
 	j := old
-	applyJobOptions(&j, cronExpr, prompt, opts)
+	applySpec(&j, spec)
+	j.State = StateActive
 	cs.unregisterLocked(jobID)
 	if err := cs.registerLocked(j); err != nil {
 		// 新定义注册失败：恢复旧定义并重新挂回调度。否则调度已被注销、
@@ -281,7 +340,7 @@ func (cs *CronScheduler) Reschedule(jobID, cronExpr, prompt string, opts JobOpti
 	}
 	cs.jobs[jobID] = j
 	cs.saveJobsLocked()
-	slog.Info("cron: rescheduled", "job", jobID, "cron", cronExpr)
+	slog.Info("cron: rescheduled", "job", jobID, "kind", j.Kind)
 	return j, nil
 }
 
@@ -323,7 +382,7 @@ func (cs *CronScheduler) sortedJobIDsLocked() []string {
 }
 
 // Jobs 返回全部 cron 任务的副本，按 ID 排序（供前端 UI 展示）。
-// 每个副本带 NextRun（下次触发时刻）：停用/已触发的一次性任务为零值。
+// 每个副本带 NextRun（下次触发时刻）：非活跃任务为零值。
 func (cs *CronScheduler) Jobs() []CronJob {
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
@@ -337,8 +396,12 @@ func (cs *CronScheduler) Jobs() []CronJob {
 		j := cs.jobs[id]
 		// 活跃任务（在 gocron 调度中）才有下次触发时刻
 		if _, active := cs.gjobs[id]; active {
-			if next := nextFireTime(j.Cron, now); !next.IsZero() {
-				j.NextRun = next
+			if j.Kind == KindOnce && j.OnceAt != nil {
+				j.NextRun = *j.OnceAt
+			} else if j.Kind == KindRecurring {
+				if next := nextFireTime(j.Cron, now); !next.IsZero() {
+					j.NextRun = next
+				}
 			}
 		}
 		jobs = append(jobs, j)
@@ -352,27 +415,31 @@ func (cs *CronScheduler) List() string {
 	defer cs.lock.Unlock()
 
 	if len(cs.jobs) == 0 {
-		return "No cron jobs. Use schedule_cron to add one."
+		return "No scheduled tasks. Use schedule_task to add one."
 	}
 
 	var lines []string
 	for _, id := range cs.sortedJobIDsLocked() {
 		j := cs.jobs[id]
-		tag := "recurring"
-		if !j.Recurring {
-			tag = "one-shot"
+		schedule := j.Cron
+		if j.Kind == KindOnce && j.OnceAt != nil {
+			schedule = j.OnceAt.Format("2006-01-02 15:04")
 		}
 		state := ""
-		switch {
-		case j.Paused:
+		switch j.State {
+		case StatePaused:
 			state = " [已停用]"
-		case !j.Recurring && !j.LastRun.IsZero():
-			state = " [已触发，仅保留记录]"
-		case j.RunCount > 0:
-			state = fmt.Sprintf(" [已运行 %d 次]", j.RunCount)
+		case StateCompleted:
+			state = " [已完成]"
+		case StateMissed:
+			state = " [已错过，未执行]"
+		case StateActive:
+			if j.RunCount > 0 {
+				state = fmt.Sprintf(" [已运行 %d 次]", j.RunCount)
+			}
 		}
 		lines = append(lines, fmt.Sprintf("  %s: '%s' -> %s [%s]%s",
-			j.ID, j.Cron, textutil.TruncateStr(j.Prompt, 40), tag, state))
+			j.ID, schedule, textutil.TruncateStr(j.Prompt, 40), j.Kind, state))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -401,8 +468,8 @@ func (cs *CronScheduler) Stop() {
 func (cs *CronScheduler) fire(jobID string) {
 	cs.lock.Lock()
 	j, ok := cs.jobs[jobID]
-	if !ok || j.Paused || (!j.Recurring && !j.LastRun.IsZero()) {
-		// 已删除、已停用，或一次性任务已记账（注销 gocron job 前的迟到触发）
+	if !ok || j.State != StateActive {
+		// 已删除、已停用，或一次性任务已完成（注销 gocron job 前的迟到触发）
 		cs.lock.Unlock()
 		return
 	}
@@ -419,10 +486,12 @@ func (cs *CronScheduler) fire(jobID string) {
 
 	j.LastRun = time.Now()
 	j.RunCount++
-	cs.jobs[jobID] = j
-	if !j.Recurring {
+	if j.Kind == KindOnce {
+		// 一次性任务接纳即完成，退出调度；定义与运行统计保留。
+		j.State = StateCompleted
 		cs.unregisterLocked(jobID)
 	}
+	cs.jobs[jobID] = j
 	cs.saveJobsLocked()
 	cs.lock.Unlock()
 
@@ -431,8 +500,9 @@ func (cs *CronScheduler) fire(jobID string) {
 }
 
 // SetPaused 设置任务的手动启停状态（面板「停用/启用」按钮）。
-// 停用即从活跃调度注销（定义保留）；启用时按定义重新注册
-// （已触发的一次性任务不会复活，registerLocked 内部跳过）。
+// 停用：active → paused，从活跃调度注销；启用：paused → active，按定义重新注册。
+// completed / missed 是终态，不参与启停（启用操作对其无效果）。
+// 一次性任务若在停用期间已过执行时刻，恢复时直接置为 missed（不补跑）。
 // 任务不存在返回 false。落盘持久化，重启保留。
 func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 	cs.lock.Lock()
@@ -441,11 +511,20 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 	if !ok {
 		return false
 	}
-	job.Paused = paused
 	if paused {
+		if job.State != StateActive {
+			return true
+		}
+		job.State = StatePaused
 		cs.unregisterLocked(jobID)
 	} else {
-		if err := cs.registerLocked(job); err != nil {
+		if job.State != StatePaused {
+			return true
+		}
+		job.State = StateActive
+		if job.Kind == KindOnce && job.OnceAt != nil && !job.OnceAt.After(time.Now()) {
+			job.State = StateMissed
+		} else if err := cs.registerLocked(job); err != nil {
 			slog.Warn("cron: re-register failed on resume", "job", jobID, "error", err)
 		}
 	}

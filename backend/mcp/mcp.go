@@ -272,20 +272,20 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
-		if len(cfg.Env) > 0 {
-			// 父环境打底、用户配置覆盖同名项：
-			// cmd.Env 非 nil 即整体替换，若只写 cfg.Env 会丢 PATH/HOME/SystemRoot，
-			// npx 拉起 node、npm 缓存等全部失效。
-			// 打底前先剥离主机凭据（AWS_SECRET_ACCESS_KEY / GH_TOKEN 等），
-			// MCP 服务器进程不应默认获得主机秘密；用户为该服务器显式配置的
-			// cfg.Env 属于有意授意（常含该服务器自己的 API key），不做过滤。
-			base, stripped := safeenv.Filter(os.Environ())
-			if len(stripped) > 0 {
-				slog.Debug("mcp: stripped sensitive env vars for stdio server",
-					"server", name, "keys", stripped)
-			}
-			cmd.Env = append(base, cfg.Env...)
+		// 父环境打底、用户配置覆盖同名项：
+		// cmd.Env 非 nil 即整体替换，若只写 cfg.Env 会丢 PATH/HOME/SystemRoot，
+		// npx 拉起 node、npm 缓存等全部失效。
+		// 打底前统一剥离主机凭据（AWS_SECRET_ACCESS_KEY / GH_TOKEN 等），
+		// MCP 服务器进程不应默认获得主机秘密；无论 cfg.Env 是否为空都执行，
+		// 否则 cfg.Env 空时 cmd.Env 保持 nil、子进程直接继承父进程全部秘密。
+		// 用户为该服务器显式配置的 cfg.Env 属于有意授意（常含该服务器自己的
+		// API key），不做过滤。
+		base, stripped := safeenv.Filter(os.Environ())
+		if len(stripped) > 0 {
+			slog.Debug("mcp: stripped sensitive env vars for stdio server",
+				"server", name, "keys", stripped)
 		}
+		cmd.Env = append(base, cfg.Env...)
 		stderr := &stderrBuf{}
 		cmd.Stderr = stderr
 		return &mcp.CommandTransport{Command: cmd}, stderr, nil
@@ -478,7 +478,7 @@ func (m *MCPManager) Connect(name string) string {
 
 	// 创建 MCP 客户端（锁外）
 	client := mcp.NewClient(&mcp.Implementation{
-		Name:    "harness-c19",
+		Name:    "desktop-agent",
 		Version: "v1.0.0",
 	}, nil)
 

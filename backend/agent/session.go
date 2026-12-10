@@ -79,7 +79,8 @@ func (a *Agent) ensureSession(id, title string) bool {
 	}
 	for _, m := range a.sessions.LoadIndex() {
 		if m.ID == id {
-			return a.SwitchSession(id)
+			a.loadSession(id)
+			return true
 		}
 	}
 	a.bindSession(id, nil, nil)
@@ -154,6 +155,15 @@ func (a *Agent) LastTurnFinalText() string {
 	a.lastTurnMu.RLock()
 	defer a.lastTurnMu.RUnlock()
 	return a.lastTurn.final
+}
+
+// LastTurnSnapshot 一次性返回本回合结局快照（status/errText/final/ok 同源）。
+// 供收尾读结果使用，避免分别调用 LastTurnOutcome / LastTurnFinalText 多取一次
+// 锁、并保证几段状态来自同一次快照。
+func (a *Agent) LastTurnSnapshot() (result, errText, final string, ok bool) {
+	a.lastTurnMu.RLock()
+	defer a.lastTurnMu.RUnlock()
+	return a.lastTurn.status, a.lastTurn.errText, a.lastTurn.final, a.lastTurn.ok
 }
 
 // HistoryTurns 返回当前会话的回合摘要副本（时间正序）。

@@ -26,13 +26,14 @@ type fakeBackend struct {
 	jobs          []backend.CronJob
 	cronRunsCalls int
 	todos         []backend.Todo
-	createdOpts   backend.JobOptions
-	updatedOpts   map[string]backend.JobOptions
-	updatedJob    backend.CronJob      // UpdateCronJob 最近一次调用快照
-	submitBusy    bool                 // true = 模拟引擎忙（Submit 返回 false）
-	smtpSet       []backend.SMTPConfig // SetSMTP 调用记录
-	smtpTestErr   error                // TestSMTP 返回值（模拟发送失败）
-	smtpTestCalls int                  // TestSMTP 调用次数
+	createdSpec   backend.JobSpec
+	updatedSpec   backend.JobSpec
+	updatedJob    backend.CronJob           // UpdateCronJob 最近一次调用快照
+	submitBusy    bool                      // true = 模拟引擎忙（Submit 返回 false）
+	smtpSet       []backend.SMTPConfig      // SetSMTP 调用记录
+	smtpTestErr   error                     // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls int                       // TestSMTP 调用次数
+	webSearchSet  []backend.WebSearchConfig // SetWebSearch 调用记录
 
 	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
 	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
@@ -43,6 +44,18 @@ type fakeBackend struct {
 	perm      backend.PermissionSettings // 工具审批配置快照
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
 	permErr   error                      // SetPermissionMode 固定错误（写盘失败测试用）
+}
+
+// cronJobFromSpec 把 JobSpec 映射为 fakeBackend 返回的 CronJob 快照。
+func cronJobFromSpec(id string, spec backend.JobSpec) backend.CronJob {
+	return backend.CronJob{
+		ID:     id,
+		Kind:   spec.Kind,
+		Cron:   spec.Cron,
+		OnceAt: spec.OnceAt,
+		Prompt: spec.Prompt,
+		State:  backend.CronStateActive,
+	}
 }
 
 func (f *fakeBackend) Submit(input string) bool {
@@ -63,16 +76,13 @@ func (f *fakeBackend) HistoryTurns() []backend.TurnSummary { return f.history }
 func (f *fakeBackend) ListTodos() []backend.Todo           { return f.todos }
 func (f *fakeBackend) ListTools() []backend.ToolInfo       { return f.tools }
 func (f *fakeBackend) ListCronJobs() []backend.CronJob     { return f.jobs }
-func (f *fakeBackend) CreateCronJob(expr, prompt string, opts backend.JobOptions) (backend.CronJob, error) {
-	f.createdOpts = opts
-	return backend.CronJob{ID: "new-job", Cron: expr, Prompt: prompt}, nil
+func (f *fakeBackend) CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) {
+	f.createdSpec = spec
+	return cronJobFromSpec("new-job", spec), nil
 }
-func (f *fakeBackend) UpdateCronJob(id, expr, prompt string, opts backend.JobOptions) error {
-	if f.updatedOpts == nil {
-		f.updatedOpts = map[string]backend.JobOptions{}
-	}
-	f.updatedOpts[id] = opts
-	f.updatedJob = backend.CronJob{ID: id, Cron: expr, Prompt: prompt}
+func (f *fakeBackend) UpdateCronJob(id string, spec backend.JobSpec) error {
+	f.updatedSpec = spec
+	f.updatedJob = cronJobFromSpec(id, spec)
 	return nil
 }
 func (f *fakeBackend) DeleteCronJob(id string) bool { return true }
@@ -161,6 +171,14 @@ func (f *fakeBackend) TestSMTP(cfg backend.SMTPConfig, to string) error {
 	f.smtpTestCalls++
 	return f.smtpTestErr
 }
+func (f *fakeBackend) SetWebSearch(cfg backend.WebSearchConfig) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.webSearchSet = append(f.webSearchSet, cfg)
+	f.cfg.WebSearch = cfg
+	return nil
+}
 func (f *fakeBackend) Cancel()                                        {}
 func (f *fakeBackend) SetToolEnabled(name string, enabled bool) error { return nil }
 func (f *fakeBackend) Permissions() backend.PermissionSettings        { return f.perm }
@@ -197,7 +215,7 @@ func (f *fakeBackend) GetSkill(name string) (backend.Skill, bool) {
 	return s, ok
 }
 func (f *fakeBackend) WriteSkill(srcName, content string) error {
-	fm, _, err := backend.ParseSkillMD([]byte(content))
+	fm, err := backend.ParseSkillMD([]byte(content))
 	if err != nil {
 		return err
 	}
@@ -833,9 +851,10 @@ func TestModelPickerClickSwitches(t *testing.T) {
 
 // 设置页渲染多模型列表，且「添加模型」按钮可用（不触碰切片遍历中的增删）。
 func TestSettingsRendersModelList(t *testing.T) {
-	app, fake := newTestApp("settings")
+	app, fake := newTestApp("chat")
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2", BaseURL: "https://alt"}}
 	fake.cfg.ActiveModel = "m1"
+	app.openSettings() // 设置是模态弹窗：先打开，默认「常规」分类展示模型列表
 	tt := ui.NewTester(app.view, 900, 640)
 	if !tt.HasText("可切换模型（2）") {
 		t.Errorf("设置页应展示模型数量，texts=%v", tt.Texts())
@@ -893,27 +912,29 @@ func TestSubmitBusyShowsNotice(t *testing.T) {
 	}
 }
 
-// cron 可选行为草稿转换为后端选项（合法值）。
-func TestCronOptionsDraftConversion(t *testing.T) {
-	notify := true
-	d := cronOptionsDraft{recurring: "once", timeout: "25", notify: &notify,
-		notifyEmail: " me@example.com "}
-	opts, err := d.toJobOptions()
+// cron 类型草稿转换为后端 JobSpec：周期性保留表达式，一次性解析绝对时刻。
+func TestCronKindDraftConversion(t *testing.T) {
+	d := cronKindDraft{kind: backend.CronKindOnce}
+	spec, err := d.toJobSpec("2026-11-25 22:00", "提醒")
 	if err != nil {
 		t.Fatalf("合法草稿不应报错: %v", err)
 	}
-	if opts.Recurring || opts.TimeoutSec != 25 || !opts.Notify {
-		t.Errorf("选项转换 = %+v", opts)
+	if spec.Kind != backend.CronKindOnce || spec.OnceAt.IsZero() || spec.Prompt != "提醒" {
+		t.Errorf("一次性 JobSpec = %+v", spec)
 	}
-	if opts.NotifyEmail != "me@example.com" {
-		t.Errorf("收件人应 strip，= %q", opts.NotifyEmail)
-	}
-	def, err := defaultCronOptionsDraft().toJobOptions()
+	def := defaultCronKindDraft()
+	spec, err = def.toJobSpec("0 9 * * *", "早上好")
 	if err != nil {
 		t.Fatalf("默认草稿不应报错: %v", err)
 	}
-	if !def.Recurring || def.TimeoutSec != 0 || def.Notify {
-		t.Errorf("新建默认值 = %+v", def)
+	if spec.Kind != backend.CronKindRecurring || spec.Cron != "0 9 * * *" {
+		t.Errorf("周期性 JobSpec = %+v", spec)
+	}
+	if _, err := def.toJobSpec("0 9 * * *", " "); err == nil {
+		t.Error("空内容应报错")
+	}
+	if _, err := d.toJobSpec("不是时刻", "提醒"); err == nil {
+		t.Error("非法时刻应报错")
 	}
 }
 
@@ -1101,6 +1122,48 @@ func TestSMTPSaveValidation(t *testing.T) {
 	app.saveSMTP()
 	if app.settings.smtpStatusOK || len(fake.smtpSet) != 0 {
 		t.Errorf("缺必填项应被拦截: status=%q set=%d", app.settings.smtpStatus, len(fake.smtpSet))
+	}
+}
+
+// 联网搜索设置保存：结果数校验、字段落盘、回读回执与写盘失败。
+func TestWebSearchSettings(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:      []backend.ModelEntry{{Name: "m"}},
+		ActiveModel: "m",
+		WebSearch:   backend.WebSearchConfig{Provider: "duckduckgo", MaxResults: 5},
+	}
+	app.initCfgDraft(fake.cfg)
+	if app.settings.webSearchDraft.Provider != "duckduckgo" || app.settings.webSearchResultsDraft != "5" {
+		t.Errorf("草稿未从配置回填: %+v %q", app.settings.webSearchDraft, app.settings.webSearchResultsDraft)
+	}
+
+	// 正常保存：provider + Key + 结果数落到后端并回读成功
+	app.settings.webSearchDraft = backend.WebSearchConfig{Provider: "brave", BraveAPIKey: "bk"}
+	app.settings.webSearchResultsDraft = "8"
+	app.saveWebSearch()
+	if !app.settings.wsStatusOK || app.settings.wsStatus == "" {
+		t.Errorf("保存应有成功回执: status=%q ok=%v", app.settings.wsStatus, app.settings.wsStatusOK)
+	}
+	if len(fake.webSearchSet) != 1 || fake.webSearchSet[0].MaxResults != 8 || fake.webSearchSet[0].Provider != "brave" {
+		t.Errorf("联网搜索未正确下发: %+v", fake.webSearchSet)
+	}
+
+	// 非法结果数就地报错并阻止保存
+	for _, bad := range []string{"0", "11", "abc"} {
+		app.settings.webSearchResultsDraft = bad
+		app.saveWebSearch()
+		if app.settings.wsStatusOK || len(fake.webSearchSet) != 1 {
+			t.Errorf("非法结果数 %q 应报错且不落盘: status=%q set=%d", bad, app.settings.wsStatus, len(fake.webSearchSet))
+		}
+	}
+
+	// 写盘失败：失败回执
+	fake.cfgReadOnly = true
+	app.settings.webSearchResultsDraft = "5"
+	app.saveWebSearch()
+	if app.settings.wsStatusOK || len(fake.webSearchSet) != 1 {
+		t.Errorf("写盘失败应有失败回执: status=%q set=%d", app.settings.wsStatus, len(fake.webSearchSet))
 	}
 }
 

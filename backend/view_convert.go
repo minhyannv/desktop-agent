@@ -17,10 +17,6 @@ import (
 
 // ── 对话与会话 ──────────────────────────────────────────────
 
-func toContextUsage(u agent.ContextUsage) ContextUsage {
-	return ContextUsage{Tokens: u.Tokens, Percent: u.Percent, NearLimit: u.NearLimit, Compacting: u.Compacting}
-}
-
 func toTodos(ts []plan.Todo) []Todo {
 	out := make([]Todo, len(ts))
 	for i, t := range ts {
@@ -110,15 +106,11 @@ func fromUserAsker(fn UserAsker) hooks.UserAsker {
 // 配置里的非法模式值在加载时已被规范化；适配层再做一次兜底，未知值按每次审批。
 type permissionPolicy struct{ cfg *config.Config }
 
+// toPermissionMode 把配置中的审批模式字符串转为 hooks 的枚举。
+// 取值已由 config 复用 hooks 常量保证一致，未知值在 pendingGates 中
+// 自然按「每次审批」处理，无需在此再兜底。
 func toPermissionMode(mode string) hooks.PermissionMode {
-	switch mode {
-	case config.PermissionSession:
-		return hooks.ModeSession
-	case config.PermissionAllow:
-		return hooks.ModeAllow
-	default:
-		return hooks.ModeAsk
-	}
+	return hooks.PermissionMode(mode)
 }
 
 func (p permissionPolicy) ToolMode(tool string) hooks.PermissionMode {
@@ -137,19 +129,20 @@ func (p permissionPolicy) OutsideWorkspaceMode() hooks.PermissionMode {
 // ── 定时任务 ───────────────────────────────────────────────
 
 func toCronJob(j cron.CronJob) CronJob {
-	return CronJob{
-		ID:          j.ID,
-		Cron:        j.Cron,
-		Prompt:      j.Prompt,
-		Recurring:   j.Recurring,
-		Paused:      j.Paused,
-		TimeoutSec:  j.TimeoutSec,
-		Notify:      j.Notify,
-		NotifyEmail: j.NotifyEmail,
-		LastRun:     j.LastRun,
-		RunCount:    j.RunCount,
-		NextRun:     j.NextRun,
+	view := CronJob{
+		ID:       j.ID,
+		Kind:     string(j.Kind),
+		Cron:     j.Cron,
+		Prompt:   j.Prompt,
+		State:    string(j.State),
+		LastRun:  j.LastRun,
+		RunCount: j.RunCount,
+		NextRun:  j.NextRun,
 	}
+	if j.OnceAt != nil {
+		view.OnceAt = *j.OnceAt
+	}
+	return view
 }
 
 func toCronJobs(js []cron.CronJob) []CronJob {
@@ -160,12 +153,12 @@ func toCronJobs(js []cron.CronJob) []CronJob {
 	return out
 }
 
-func fromJobOptions(o JobOptions) cron.JobOptions {
-	return cron.JobOptions{
-		Recurring:   o.Recurring,
-		TimeoutSec:  o.TimeoutSec,
-		Notify:      o.Notify,
-		NotifyEmail: o.NotifyEmail,
+func fromJobSpec(spec JobSpec) cron.JobSpec {
+	return cron.JobSpec{
+		Kind:   cron.Kind(spec.Kind),
+		Cron:   spec.Cron,
+		OnceAt: spec.OnceAt,
+		Prompt: spec.Prompt,
 	}
 }
 
@@ -256,6 +249,7 @@ func toSMTP(c config.SMTPConfig) SMTPConfig {
 		User:     c.User,
 		Password: c.Password,
 		From:     c.From,
+		NotifyTo: c.NotifyTo,
 	}
 }
 
@@ -267,5 +261,24 @@ func fromSMTP(c SMTPConfig) config.SMTPConfig {
 		User:     c.User,
 		Password: c.Password,
 		From:     c.From,
+		NotifyTo: c.NotifyTo,
+	}
+}
+
+func toWebSearch(c config.WebSearchConfig) WebSearchConfig {
+	return WebSearchConfig{
+		Provider:     c.Provider,
+		BraveAPIKey:  c.BraveAPIKey,
+		TavilyAPIKey: c.TavilyAPIKey,
+		MaxResults:   c.MaxResults,
+	}
+}
+
+func fromWebSearch(c WebSearchConfig) config.WebSearchConfig {
+	return config.WebSearchConfig{
+		Provider:     c.Provider,
+		BraveAPIKey:  c.BraveAPIKey,
+		TavilyAPIKey: c.TavilyAPIKey,
+		MaxResults:   c.MaxResults,
 	}
 }

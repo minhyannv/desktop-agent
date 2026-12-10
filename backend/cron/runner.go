@@ -52,18 +52,19 @@ type EventSink interface {
 	CronEnded(jobID, status, result, detail string)
 }
 
-// Notifier 发送运行结果邮件通知；实现自行处理 SMTP 配置读取与就绪检查。
+// Notifier 发送运行结果邮件通知；实现自行处理 SMTP 配置读取、收件人解析
+// 与就绪检查（收件人属于配置域，Runner 不持有配置）。
 type Notifier interface {
-	NotifyResult(to, subject, body string) error
+	NotifyResult(subject, body string) error
 }
 
 // Runner：定时任务执行器。每个任务由 JobExecutor 执行（与主对话隔离）：
 //   - 并发控制：gocron 的 singleton mode 处理到点触发的重叠跳过
 //     （上次未跑完又到点 → 本次触发由 gocron 直接跳过，不产生记录）；
 //     手动触发（上层 RunCronNow）同样走 Execute，由 Runner 检查运行态拦截；
-//   - 超时：job.TimeoutSec（默认 600 秒），超时经 ctx 检查点终止回合；
+//   - 超时：全局默认 600 秒，超时经 ctx 检查点终止回合；
 //   - 结果播报：经 EventSink 播报供 UI 即时更新运行态与活动详情；
-//     任务开启 Notify 且配好收件人时经 Notifier 发邮件。
+//     通知属于全局策略，由 Notifier 实现按 SMTP 配置决定是否发信。
 //
 // errCronCancelled 是手动取消运行的 cause 标记（区别于超时 DeadlineExceeded）。
 var errCronCancelled = errors.New("cron run cancelled by user")
@@ -190,10 +191,8 @@ func (r *Runner) admit(job CronJob) (*cronRun, string) {
 	r.inflight.Add(1)
 	r.admission.Unlock()
 
+	// 单次超时是全局执行策略，不再按任务配置。
 	timeout := cronRunTimeoutDefault
-	if job.TimeoutSec > 0 {
-		timeout = time.Duration(job.TimeoutSec) * time.Second
-	}
 	// WithCancelCause 区分三种终止：超时（DeadlineExceeded）、手动取消
 	//（errCronCancelled cause）、正常完成（cancel(nil)）
 	inner, cancelTimeout := context.WithTimeout(r.baseCtx, timeout)
@@ -275,10 +274,10 @@ func (r *Runner) Wait(timeout time.Duration) {
 }
 
 // shouldReport 过滤「用户已删除的周期性任务」的迟到结果：
-// 一次性任务触发后仅退役调度，仍须播报结果与发通知；
+// 一次性任务触发后仅退出调度（定义保留），仍须播报结果与发通知；
 // 周期性任务被用户删除时，被取消的那次运行不应再产生邮件/幽灵事件。
 func (r *Runner) shouldReport(job CronJob) bool {
-	if r.jobAlive == nil || !job.Recurring {
+	if r.jobAlive == nil || job.Kind == KindOnce {
 		return true
 	}
 	return r.jobAlive(job.ID)
@@ -303,27 +302,22 @@ func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context,
 	return rec
 }
 
-// notificationConfigured 把「开关 / 收件人 / 端口注入」三个互不相关的
-// 前置条件收成一个具名判定，notifyByEmail 主体只关心发送。
-func (r *Runner) notificationConfigured(job CronJob) bool {
-	return job.Notify && strings.TrimSpace(job.NotifyEmail) != "" && r.notifier != nil
-}
-
-// notifyByEmail 在任务开启 Notify 且配好收件人时把运行结果发一封邮件。
-// 任何缺配置（未开启 / 无收件人 / 未注入 Notifier）都静默跳过；发送失败
-// 只记 warn，绝不影响任务本体的执行。
+// notifyByEmail 把运行结果发一封邮件。
+// 通知属于全局策略：是否发信由 Notifier 实现按 SMTP 配置判定，
+// 未配置或未注入 Notifier 时静默跳过（实现返回错误仅记 warn），
+// 绝不影响任务本体的执行。
 func (r *Runner) notifyByEmail(job CronJob, result, detail string) {
-	if !r.notificationConfigured(job) {
+	if r.notifier == nil {
 		return
 	}
 	subject := fmt.Sprintf("[定时任务] %s — %s", job.ID, textutil.TruncateStr(job.Prompt, 40))
 	body := fmt.Sprintf("任务：%s\n\n%s\n\n%s\n\n—— 由 desktop-agent 自动发送",
 		job.Prompt, result, detail)
-	if err := r.notifier.NotifyResult(job.NotifyEmail, subject, body); err != nil {
-		slog.Warn("cron: notify email failed", "job", job.ID, "to", job.NotifyEmail, "error", err)
+	if err := r.notifier.NotifyResult(subject, body); err != nil {
+		slog.Warn("cron: notify email failed", "job", job.ID, "error", err)
 		return
 	}
-	slog.Info("cron: notify email sent", "job", job.ID, "to", job.NotifyEmail)
+	slog.Info("cron: notify email sent", "job", job.ID)
 }
 
 // emitFired 播报任务开始（事件端口未注入时静默）。
@@ -407,6 +401,17 @@ func (r *Runner) RemoveJob(jobID string) {
 func (r *Runner) Runs(jobID string) []CronRunRecord {
 	r.recordMu.Lock()
 	defer r.recordMu.Unlock()
+	recs := r.readRunRecords(jobID)
+	// 倒序：最新在前
+	for i, j := 0, len(recs)-1; i < j; i, j = i+1, j-1 {
+		recs[i], recs[j] = recs[j], recs[i]
+	}
+	return recs
+}
+
+// readRunRecords 读取并解析运行记录文件（文件顺序）：跳过空行与损坏的
+// 半行 JSON；文件不存在返回 nil。调用方需持有 recordMu。
+func (r *Runner) readRunRecords(jobID string) []CronRunRecord {
 	data, err := os.ReadFile(filepath.Join(r.runsDir, textutil.SanitizeFilename(jobID)+".jsonl"))
 	if err != nil {
 		return nil
@@ -420,10 +425,6 @@ func (r *Runner) Runs(jobID string) []CronRunRecord {
 		if json.Unmarshal([]byte(line), &rec) == nil {
 			recs = append(recs, rec)
 		}
-	}
-	// 倒序：最新在前
-	for i, j := 0, len(recs)-1; i < j; i, j = i+1, j-1 {
-		recs[i], recs[j] = recs[j], recs[i]
 	}
 	return recs
 }
@@ -461,27 +462,16 @@ func (r *Runner) recordRun(rec CronRunRecord) {
 	r.recordMu.Lock()
 	defer r.recordMu.Unlock()
 	path := filepath.Join(r.runsDir, textutil.SanitizeFilename(rec.JobID)+".jsonl")
-	var lines []string
-	if data, err := os.ReadFile(path); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-			if line == "" {
-				continue
-			}
-			// 存量文件可能有老版本崩溃留下的半行 JSON：不让它占环形名额，
-			// 整体重写时一并清掉。截断按有效记录数算。
-			var old CronRunRecord
-			if json.Unmarshal([]byte(line), &old) != nil {
-				slog.Warn("cron: drop corrupt run record", "job", rec.JobID)
-				continue
-			}
-			lines = append(lines, line)
+	// 读入旧记录时过滤损坏 JSON（readRunRecords 已跳过半行），按有效记录数做环形截断。
+	records := append(r.readRunRecords(rec.JobID), rec)
+	if len(records) > cronRunsKept {
+		records = records[len(records)-cronRunsKept:]
+	}
+	lines := make([]string, 0, len(records))
+	for _, rr := range records {
+		if b, err := json.Marshal(rr); err == nil {
+			lines = append(lines, string(b))
 		}
-	}
-	if b, err := json.Marshal(rec); err == nil {
-		lines = append(lines, string(b))
-	}
-	if len(lines) > cronRunsKept {
-		lines = lines[len(lines)-cronRunsKept:]
 	}
 	// 运行记录含任务最终回复，按 0600 原子写；整体重写（已环形截断）而非追加，
 	// 避免半行 JSON 污染历史文件。

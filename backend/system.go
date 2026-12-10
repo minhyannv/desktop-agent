@@ -99,9 +99,11 @@ func (s *System) Shutdown() {
 // rootCtx 是进程生命周期根 ctx（main 经 signal.NotifyContext 提供）：
 // 取消即通知运行中的回合/调度器退出。
 func Setup(rootCtx context.Context) *System {
-	cfg := config.LoadConfig()
 	workDir := workspace.Cwd()      // 当前工作区（文件工具根）
 	dataDir := userDataDir(workDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
+	// 配置必须挂在隔离后的 dataDir 下：数据根被移出工作区时，
+	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
+	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir))
 	logPath := logger.Init(dataDir)
 	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）
 	fileutil.CleanTempFiles(dataDir)
@@ -113,7 +115,7 @@ func Setup(rootCtx context.Context) *System {
 	catalog := setupSkills(dataDir, cfg)
 	memSys := setupMemory(dataDir, cfg)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
-	toolReg := setupTools(workDir, todoStore, catalog)
+	toolReg := setupTools(workDir, todoStore, catalog, cfg)
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := setupMCP(cfg, rootCtx)
 	swSvc := setupSensitiveWord(dataDir, cfg)
@@ -251,8 +253,8 @@ func setupMemory(dataDir string, cfg *config.Config) *memory.MemorySystem {
 	return memory.NewMemorySystem(memoryDir, memIndexPath, memClient, llm.Model)
 }
 
-// setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact）。
-func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatalog) *tools.ToolRegistry {
+// setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/web）。
+func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore))
@@ -261,15 +263,22 @@ func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatal
 	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
 	toolReg.Register(tools.NewCompactTool())
 	toolReg.Register(tools.NewWebFetchTool())
+	webSearch := cfg.WebSearchInfo()
+	toolReg.Register(tools.NewWebSearchTool(tools.WebSearchOptions{
+		Provider:     webSearch.Provider,
+		BraveAPIKey:  webSearch.BraveAPIKey,
+		TavilyAPIKey: webSearch.TavilyAPIKey,
+		MaxResults:   webSearch.MaxResults,
+	}))
 	return toolReg
 }
 
 // setupCron 初始化 cron 调度器，并注册 cron 工具。
 func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler {
 	cronScheduler := cron.NewCronScheduler(dataDir)
-	toolReg.Register(tools.NewScheduleCronTool(cronScheduler))
-	toolReg.Register(tools.NewListCronsTool(cronScheduler))
-	toolReg.Register(tools.NewCancelCronTool(cronScheduler))
+	toolReg.Register(tools.NewScheduleTaskTool(cronScheduler))
+	toolReg.Register(tools.NewListTasksTool(cronScheduler))
+	toolReg.Register(tools.NewCancelTaskTool(cronScheduler))
 	return cronScheduler
 }
 

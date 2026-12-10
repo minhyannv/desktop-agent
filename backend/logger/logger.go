@@ -37,6 +37,10 @@ func Init(dataDir string) string {
 	if err := fileutil.MkdirAll(dir); err != nil {
 		return ""
 	}
+	// 重复 Init（测试/热重载）先释放旧句柄，避免 lumberjack 文件句柄泄漏。
+	if defaultWriter != nil {
+		_ = defaultWriter.Close()
+	}
 	defaultWriter = &lumberjack.Logger{
 		Filename:   filepath.Join(dir, logFileName),
 		MaxSize:    10, // 单文件超 10MB 滚动
@@ -53,6 +57,7 @@ func Init(dataDir string) string {
 func Close() {
 	if defaultWriter != nil {
 		_ = defaultWriter.Close()
+		defaultWriter = nil
 	}
 }
 

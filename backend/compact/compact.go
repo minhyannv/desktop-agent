@@ -179,7 +179,9 @@ func PersistLargeOutput(dir, toolUseID, output string) string {
 	return fmt.Sprintf("<persisted-output>\nFull output: %s\nPreview:\n%s\n</persisted-output>", path, preview)
 }
 
-// ToolResultBudget L3: 按大小排序持久化工具结果，直到总大小在预算内。
+// ToolResultBudget L3: 针对「最新一批连续的工具结果」（消息尾部连续的 tool 消息）
+// 按大小排序持久化，直到该批次总大小回到预算内。更早历史上工具结果由 Micro
+// 层做占位符替换，不在此处预算范围内。
 func ToolResultBudget(dir string, messages []openai.ChatCompletionMessageParamUnion, maxBytes int) []openai.ChatCompletionMessageParamUnion {
 	start := len(messages)
 	for i := len(messages) - 1; i >= 0; i-- {

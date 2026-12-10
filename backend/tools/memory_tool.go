@@ -56,7 +56,7 @@ func NewMemoryWriteTool(mem MemoryWriter) *MemoryWriteTool {
 const memoryWriteToolDescription = "Persist a durable fact across sessions with the memory_write tool. " +
 	"Call it immediately when the user says 'remember', 'forget', or corrects a previously stated preference; " +
 	"also use it for stable preferences, project constraints, and feedback the user confirms. " +
-	"Reuse the SAME name to update an existing memory: it overwrites the file instead of creating a conflicting copy. " +
+	"Reuse the SAME name to update an existing memory. " +
 	"Use action 'delete' when the user retracts something. " +
 	"Do NOT store what can be derived from the code or git history, transient debugging state, " +
 	"one-off task details, or any credential, API key, token, or password. " +
@@ -84,7 +84,7 @@ func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"name": map[string]any{
 				"type":        "string",
-				"description": "Stable kebab-case id, e.g. 'user-preference-indentation'. Reuse the exact same name when updating so it overwrites in place.",
+				"description": "Stable kebab-case id, e.g. 'user-preference-indentation'. Required for upsert. Reuse the exact same name when updating so it overwrites in place.",
 			},
 			"description": map[string]any{
 				"type":        "string",
@@ -96,10 +96,12 @@ func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"filename": map[string]any{
 				"type":        "string",
-				"description": "Optional existing filename from the index, e.g. 'user-preference-indentation.md'. Pass when renaming a memory, or to delete by exact filename.",
+				"description": "Optional existing filename from the index, e.g. 'user-preference-indentation.md'. Pass when renaming a memory, or as the only argument for delete to remove by exact filename.",
 			},
 		},
-		"required": []string{"name"},
+		// 无必填项：upsert 需要 name/description/body，delete 只需 name 或 filename，
+		// 条件式必填由 Execute 运行时校验（JSON Schema 无法表达 if/then）。
+		"required": []string{},
 	})
 }
 

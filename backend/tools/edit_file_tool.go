@@ -83,13 +83,10 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		return toolError(err)
 	}
 
-	// 乐观锁基准：读取时的文件大小与修改时间，写前校验未变
-	st, err := os.Stat(abs)
-	if err != nil {
-		return toolError(err)
-	}
-
-	data, err := os.ReadFile(abs)
+	// 读取内容与乐观锁基准（大小/修改时间）来自同一次打开的文件句柄：
+	// 避免「os.Stat → os.ReadFile」两步之间路径被替换的 TOCTOU，
+	// 并复用 read_file 的 50MB 体积上限，防止大文件整块入内存。
+	data, st, err := readFileBytesWithInfo(abs, maxReadFileSize, nil)
 	if err != nil {
 		return toolError(err)
 	}
@@ -120,9 +117,13 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		updated = strings.ReplaceAll(updated, "\n", "\r\n")
 	}
 
-	// 写前乐观锁校验：读取后被其他回合/进程修改时拒绝覆盖，让模型重读重试
-	if st2, err := os.Stat(abs); err == nil &&
-		(st2.Size() != st.Size() || !st2.ModTime().Equal(st.ModTime())) {
+	// 写前乐观锁校验：读取后被其他回合/进程修改时拒绝覆盖，让模型重读重试。
+	// Stat 失败（文件被删除/不可访问）显式拒绝，避免静默跳过校验后重建文件。
+	st2, err := os.Stat(abs)
+	if err != nil {
+		return fmt.Sprintf("Error: %s unavailable before write; re-read and retry", params.Path), ToolStatusError
+	}
+	if st2.Size() != st.Size() || !st2.ModTime().Equal(st.ModTime()) {
 		return fmt.Sprintf("Error: %s changed since read; re-read and retry", params.Path), ToolStatusError
 	}
 

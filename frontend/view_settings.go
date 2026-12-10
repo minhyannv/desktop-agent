@@ -1,4 +1,4 @@
-// view_settings.go：设置面板 —— 多模型列表 / SMTP 邮件通知 / 日志导出。
+// view_settings.go：设置面板 —— 多模型列表 / SMTP 邮件通知 / 联网搜索 / 日志导出。
 package frontend
 
 import (
@@ -19,10 +19,11 @@ func maskKey(key string) string {
 	if key == "" {
 		return "未配置"
 	}
-	if len(key) <= 10 {
+	r := []rune(key)
+	if len(r) <= 10 {
 		return "••••••"
 	}
-	return key[:4] + " •••••• " + key[len(key)-4:]
+	return string(r[:4]) + " •••••• " + string(r[len(r)-4:])
 }
 
 // settingsField 渲染设置面板一行「标签 + 输入框」：
@@ -68,41 +69,57 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 	}
 }
 
-// settingsView 渲染设置：可增删改的模型列表（BaseURL / APIKey 每模型独立必填）、
-// SMTP 邮件通知、环境信息与日志导出。
-// 模型列表一次性提交并回读校验；输入框左下角的选择器负责即时切换。
-// 三个面板各自独立成函数（modelsPanel / smtpPanel / envPanel），此处只做装配。
-func (a *chatApp) settingsView(c *ui.Context) {
+// openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥等），并置 open。
+func (a *chatApp) openSettings() {
+	a.settings.loaded = false
+	a.settings.open = true
+}
+
+// settingsDialog 渲染设置弹窗（全局模态浮层）：所有配置项各自成卡片，
+// 在一个滚动列表里依次平铺，不分类、不切换。
+// 各面板独立成函数，此处只负责装配。
+func (a *chatApp) settingsDialog(c *ui.Context) {
+	if !a.settings.open {
+		return
+	}
 	t := c.Theme()
-	// 配置快照缓存：设置页常驻时避免每帧重建大快照；保存/切模型后失效重建
+	// 配置快照缓存：弹窗常驻时避免每帧重建大快照；保存/切模型后失效重建
 	if a.settings.cfg == nil {
 		cfg := a.backend.Config()
 		a.settings.cfg = &cfg
 	}
 	cfg := *a.settings.cfg
-
-	// 首次进入或保存后：从后端配置初始化编辑草稿（含完整密钥，界面掩码显示）
+	// 首次打开或保存后：从后端配置初始化编辑草稿（含完整密钥，界面掩码显示）
 	if !a.settings.loaded {
 		a.initCfgDraft(cfg)
 	}
 
-	ui.Column(c).Fill().AlignItems(ui.Center).Children(func() {
-		components.ScrollView(c, components.ScrollViewOptions{}).
-			MaxWidth(pageWidth).Fill().Padding(28, 0, 24, 0).Gap(24).Children(func() {
-			pageHeader(c, "设置", "模型、邮件、敏感词、权限审批与快捷键", nil)
-
+	frameDialog(c, &a.settings.open, 820, func() {
+		ui.Column(c).FillWidth().Gap(14).Children(func() {
+			// 标题行：标题 + 关闭按钮
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				components.Text(c, "设置").FontSize(16).Bold()
+				ui.Box(c).Grow(1)
+				if components.Button(c, "关闭", components.ButtonGhost).Clicked() {
+					a.settings.open = false
+				}
+			})
 			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）
 			if a.runningNow() {
 				components.Text(c, "回合进行中：保存的配置下一回合生效").
 					FontSize(12).TextColor(t.Warning)
 			}
-
-			a.modelsPanel(c)
-			a.smtpPanel(c)
-			a.sensitiveWordPanel(c)
-			a.permissionsPanel(c)
-			a.envPanel(c, cfg)
-			a.shortcutsPanel(c)
+			// 所有配置项平铺在一个可滚动列表里（每项一张卡片）
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				Height(560).Gap(16).Children(func() {
+				a.modelsPanel(c)
+				a.webSearchPanel(c)
+				a.smtpPanel(c)
+				a.permissionsPanel(c)
+				a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
+				a.envPanel(c, cfg)
+				a.shortcutsPanel(c)
+			})
 		})
 	})
 }
@@ -195,6 +212,9 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 			"当前："+maskKey(a.settings.smtpDraft.Password)+"（框内即最终值）", true,
 			"QQ / 163 等邮箱通常用「授权码」而非登录密码")
 		settingsField(c, "发件人", &a.settings.smtpDraft.From, "留空则使用账号作为发件人", false, "")
+		settingsField(c, "通知收件人", &a.settings.smtpDraft.NotifyTo,
+			"留空则发给自己（发件人地址）", false,
+			"定时任务开启「邮件通知」后，运行结果发送到该地址")
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "保存邮件配置", components.ButtonPrimary); btn.Clicked() {
 				a.saveSMTP()
@@ -217,7 +237,8 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 
 // sensitiveWordPanel 渲染敏感词检测面板：开关（用户输入命中即拦截）
 // + 词库说明 + 保存回执。开关即时生效，无需重启。
-func (a *chatApp) sensitiveWordPanel(c *ui.Context) {
+// dictPath 为自定义词库的真实绝对路径（由后端数据根决定，可能已迁出工作区）。
+func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 	t := c.Theme()
 	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "敏感词检测").FontSize(14).Bold()
@@ -227,7 +248,7 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context) {
 				components.SwitchOptions{HideLabel: true, Compact: true})
 		})
 		settingsRow(c, "内置词库", "约 1.6 万条分类敏感词（go-swd，含色情低俗/涉政/暴恐/违禁等）")
-		settingsRow(c, "自定义词库", "~/.desktop-agent/sensitive-words.txt")
+		settingsRow(c, "自定义词库", dictPath)
 		components.Text(c, "自定义词库一行一词（# 开头为注释），修改保存后自动热加载；"+
 			"开启后用户输入命中敏感词即拦截返回，不会发送给模型。").
 			FontSize(12).TextColor(t.TextMuted)
@@ -248,9 +269,116 @@ func (a *chatApp) saveSensitiveWord() {
 	a.settings.swStatus, a.settings.swStatusOK = "已保存（即时生效）", true
 }
 
-// permissionsPanel 渲染权限审批面板：默认审批模式、越过工作区审批模式，
-// 以及按工具的审批模式（未单独设置的工具跟随默认）。修改即时保存，
-// 下一次工具调用即按新值判定。可单独配置的工具 = 内置工具 + 工具池内的 MCP 工具。
+// webSearchPanel 渲染联网搜索面板：后端选择、当前后端所需的 API Key、
+// 结果数与保存回执。只展示所选后端的配置：DuckDuckGo 无 Key 输入，
+// Brave / Tavily 只显示各自的 Key。保存后重启生效
+// （web_search 工具在启动时用配置快照构造）。
+func (a *chatApp) webSearchPanel(c *ui.Context) {
+	t := c.Theme()
+	draft := &a.settings.webSearchDraft
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+		components.Text(c, "联网搜索").FontSize(14).Bold()
+		components.Text(c, "web_search 工具使用的搜索后端；DuckDuckGo 无需 Key，Brave/Tavily 需填写对应 API Key。").
+			FontSize(12).TextColor(t.TextMuted)
+		components.Text(c, "保存后重启应用生效。").
+			FontSize(12).TextColor(t.TextMuted)
+
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "后端").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.NativeSelect(c, &draft.Provider, []components.NativeSelectOption[string]{
+				{Value: "duckduckgo", Label: "DuckDuckGo（无需 Key）"},
+				{Value: "brave", Label: "Brave"},
+				{Value: "tavily", Label: "Tavily"},
+			}).Trigger.Label("搜索后端")
+		})
+		// 只渲染当前后端需要的 Key；切回其它后端时草稿里的旧 Key 仍保留。
+		switch draft.Provider {
+		case "brave":
+			settingsField(c, "Brave Key", &draft.BraveAPIKey,
+				"当前："+maskKey(draft.BraveAPIKey), true,
+				"Brave Search 的 X-Subscription-Token")
+		case "tavily":
+			settingsField(c, "Tavily Key", &draft.TavilyAPIKey,
+				"当前："+maskKey(draft.TavilyAPIKey), true,
+				"Tavily 的 API Key")
+		default:
+			components.Text(c, "DuckDuckGo 无需 API Key。").
+				FontSize(12).TextColor(t.TextMuted)
+		}
+		settingsField(c, "结果数", &a.settings.webSearchResultsDraft, "默认 5，范围 1-10", false,
+			"单次返回的结果条数（上限 10）")
+		if btn := components.Button(c, "保存联网搜索配置", components.ButtonPrimary); btn.Clicked() {
+			a.saveWebSearch()
+		}
+		statusLine(c, a.settings.wsStatus, a.settings.wsStatusOK, false)
+	})
+}
+
+// webSearchResults 校验结果数草稿：空 = 默认 5，非数字或不在 1-10 就地报错，
+// 避免后端 normalizeWebSearch 静默钳制后用户以为原值已保存。
+func (a *chatApp) webSearchResults() (int, error) {
+	s := strings.TrimSpace(a.settings.webSearchResultsDraft)
+	if s == "" {
+		return 5, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > 10 {
+		return 0, fmt.Errorf("结果数必须是 1-10 的数字，当前为 %q", a.settings.webSearchResultsDraft)
+	}
+	return n, nil
+}
+
+// saveWebSearch 校验并保存联网搜索配置，回读比对给出成功/失败回执。
+// 选择 Brave/Tavily 但未填 Key 时允许保存（后端工具缺 Key 时才报错），仅追加提示。
+func (a *chatApp) saveWebSearch() {
+	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
+	results, err := a.webSearchResults()
+	if err != nil {
+		a.settings.wsStatus, a.settings.wsStatusOK = "保存失败："+err.Error(), false
+		return
+	}
+	cfg := a.settings.webSearchDraft
+	cfg.BraveAPIKey = strings.TrimSpace(cfg.BraveAPIKey)   // 与后端 normalize 对齐，避免回读比对误判
+	cfg.TavilyAPIKey = strings.TrimSpace(cfg.TavilyAPIKey) // 同上
+	cfg.MaxResults = results
+	if err := a.backend.SetWebSearch(cfg); err != nil {
+		a.settings.wsStatus, a.settings.wsStatusOK = "保存失败："+err.Error(), false
+		return
+	}
+	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较
+	if after := a.backend.Config().WebSearch; after != cfg {
+		a.settings.wsStatus, a.settings.wsStatusOK = "保存未生效：请检查配置文件是否可写", false
+		return
+	}
+	msg := "已保存联网搜索配置（重启后生效）"
+	if !webSearchKeyPresent(cfg) {
+		msg += "；当前后端未填对应 API Key，搜索时会报错"
+	}
+	a.settings.wsStatus, a.settings.wsStatusOK = msg, true
+	a.settings.loaded = false // 下一帧从后端重建草稿（回显规范化后的值）
+}
+
+// webSearchKeyPresent 判断当前后端所需的 API Key 是否已填写：
+// DuckDuckGo 无需 Key，Brave/Tavily 各自检查对应字段。
+func webSearchKeyPresent(c backend.WebSearchConfig) bool {
+	switch c.Provider {
+	case "brave":
+		return strings.TrimSpace(c.BraveAPIKey) != ""
+	case "tavily":
+		return strings.TrimSpace(c.TavilyAPIKey) != ""
+	default:
+		return true
+	}
+}
+
+// permissionsPanel 渲染权限审批面板，分两组：
+//   - 工具调用审批：默认审批模式 + 按工具的审批模式（未单独设置跟随默认），
+//     决定「调用该工具本身」是否要确认；
+//   - 工作区边界审批：越界访问工作区外路径时，额外叠加的一道闸门。
+//
+// 两组相互独立且可叠加：工具设为「无需审批」时，越界访问仍按本组模式确认。
+// 修改即时保存，下一次工具调用即按新值判定。
+// 可单独配置的工具 = 内置工具 + 工具池内的 MCP 工具。
 func (a *chatApp) permissionsPanel(c *ui.Context) {
 	t := c.Theme()
 	sel := &a.settings.permSel
@@ -261,22 +389,15 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 		components.Text(c, "定时任务无人值守，无法弹窗确认，只能执行「无需审批」的工具。").
 			FontSize(12).TextColor(t.TextMuted)
 
+		components.Text(c, "工具调用审批").FontSize(12).Bold()
+		components.Text(c, "决定调用某个工具本身是否需要确认。").
+			FontSize(12).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "默认审批").FontSize(13).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default), false).
 				Trigger.Label("默认审批")
 			components.Text(c, "未单独设置的工具").FontSize(12).TextColor(t.TextMuted)
 		})
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "越过工作区").FontSize(13).TextColor(t.TextMuted).Width(110)
-			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
-				Trigger.Label("越过工作区")
-			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(12).TextColor(t.TextMuted)
-		})
-		a.commitPermission(backend.PermissionTargetDefault)
-		a.commitPermission(backend.PermissionTargetOutsideWorkspace)
-
-		components.Text(c, "按工具").FontSize(13).Bold()
 		for _, name := range a.settings.perm.ToolNames {
 			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 				components.Text(c, name).FontSize(13).Grow(1)
@@ -285,6 +406,19 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 			})
 			a.commitPermission(name)
 		}
+		a.commitPermission(backend.PermissionTargetDefault)
+
+		components.Text(c, "工作区边界审批").FontSize(12).Bold()
+		components.Text(c, "访问工作区外路径时叠加的一道闸门，与上面的工具审批叠加：工具即使「无需审批」，越界访问仍按此模式确认。").
+			FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "越过工作区").FontSize(13).TextColor(t.TextMuted).Width(110)
+			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
+				Trigger.Label("越过工作区")
+			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(12).TextColor(t.TextMuted)
+		})
+		a.commitPermission(backend.PermissionTargetOutsideWorkspace)
+
 		statusLine(c, a.settings.permStatus, a.settings.permStatusOK, false)
 	})
 }
@@ -446,6 +580,8 @@ func (a *chatApp) saveConfig() {
 // 把 587 敲成 5877 这类笔误应当被指出，而不是悄悄发往错误端口。
 func (a *chatApp) smtpDraftConfig() (backend.SMTPConfig, error) {
 	cfg := a.settings.smtpDraft
+	// 与后端 SetSMTP 的规范化对齐：不去空白会让保存后的回读比对误报「未生效」。
+	cfg.NotifyTo = strings.TrimSpace(cfg.NotifyTo)
 	s := strings.TrimSpace(a.settings.smtpPortDraft)
 	if s == "" {
 		cfg.Port = 465

@@ -82,13 +82,16 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewCompactTool(),
 		NewTodoWriteToolWithStore(plan.NewStore()),
 		NewMemoryWriteTool(nil),
-		NewScheduleCronTool(nil),
-		NewListCronsTool(nil),
-		NewCancelCronTool(nil),
+		NewScheduleTaskTool(nil),
+		NewListTasksTool(nil),
+		NewCancelTaskTool(nil),
 		NewLoadSkillTool(nil),
 		NewListSkillsTool(nil),
 		NewLoadSkillResourceTool(nil),
 		NewTaskTool(nil),
+		NewWebFetchTool(),
+		NewWebSearchTool(WebSearchOptions{}),
+		NewAskUserTool(nil),
 	}
 	for _, tool := range cases {
 		t.Run(tool.Name(), func(t *testing.T) {

@@ -189,7 +189,8 @@ func fetchWebPage(client *http.Client, rawURL string) (string, error) {
 	}
 	byteTruncated := len(body) > webFetchMaxBytes
 	if byteTruncated {
-		body = body[:webFetchMaxBytes]
+		// 按字节上限截断并回退到 UTF-8 边界，避免半个字符进入上下文
+		body = textutil.TruncateBytesUTF8(body, webFetchMaxBytes)
 	}
 
 	text := string(body)

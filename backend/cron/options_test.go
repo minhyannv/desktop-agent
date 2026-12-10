@@ -1,15 +1,16 @@
 package cron
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-// 面板/工具创建任务时可选行为都要真正落盘，且可以再次编辑。
-func TestScheduleWithOptionsAndReschedule(t *testing.T) {
+// 面板/工具创建任务后，定义、运行统计与编辑都真正落盘。
+func TestScheduleAndReschedule(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
 
-	job, err := cs.ScheduleWithOptions("0 9 * * *", "检查项目", JobOptions{
-		Recurring: false, TimeoutSec: 25, Notify: true,
-	})
+	job, err := cs.Schedule(recurringSpec("0 9 * * *", "检查项目"))
 	if err != nil {
 		t.Fatalf("创建任务失败: %v", err)
 	}
@@ -17,13 +18,13 @@ func TestScheduleWithOptionsAndReschedule(t *testing.T) {
 	if !ok {
 		t.Fatal("创建后查不到任务")
 	}
-	if got.Recurring || got.TimeoutSec != 25 || !got.Notify {
-		t.Errorf("可选行为未保存 = %+v", got)
+	if got.Kind != KindRecurring || got.Cron != "0 9 * * *" || got.Prompt != "检查项目" {
+		t.Errorf("定义未正确保存 = %+v", got)
 	}
 
-	// 改表达式/内容只更新定义，不清运行状态（这里 RunCount 仍为 0）
+	// 改表达式/内容只更新定义，不清运行状态（这里 RunCount 记到 1）
 	cs.fire(job.ID) // 模拟一次触发：RunCount → 1
-	updated, err := cs.Reschedule(job.ID, "0 18 * * *", "检查进度", JobOptions{Recurring: true})
+	updated, err := cs.Reschedule(job.ID, recurringSpec("0 18 * * *", "检查进度"))
 	if err != nil {
 		t.Fatalf("Reschedule 失败: %v", err)
 	}
@@ -31,24 +32,23 @@ func TestScheduleWithOptionsAndReschedule(t *testing.T) {
 		t.Errorf("Reschedule 应保 ID: %s != %s", updated.ID, job.ID)
 	}
 	got, _ = cs.GetJob(job.ID)
-	if got.Cron != "0 18 * * *" || got.Prompt != "检查进度" || !got.Recurring ||
-		got.TimeoutSec != 0 || got.Notify {
+	if got.Cron != "0 18 * * *" || got.Prompt != "检查进度" || got.Kind != KindRecurring {
 		t.Errorf("编辑后 = %+v", got)
 	}
 	if got.RunCount != 1 {
 		t.Errorf("编辑不应清掉运行统计，RunCount = %d", got.RunCount)
 	}
-	if _, err := cs.Reschedule("not-exist", "* * * * *", "x", JobOptions{}); err == nil {
+	if _, err := cs.Reschedule("not-exist", recurringSpec("* * * * *", "x")); err == nil {
 		t.Error("编辑不存在的任务应返回错误")
 	}
-	if _, err := cs.Reschedule(job.ID, "bad-expr", "x", JobOptions{}); err == nil {
+	if _, err := cs.Reschedule(job.ID, recurringSpec("bad-expr", "x")); err == nil {
 		t.Error("非法表达式应返回错误")
 	}
 
 	// 重新加载：编辑后的定义随任务持久化
 	reloaded := NewCronScheduler(dir)
 	rj, ok := reloaded.GetJob(job.ID)
-	if !ok || rj.Cron != "0 18 * * *" || !rj.Recurring || rj.TimeoutSec != 0 || rj.Notify {
+	if !ok || rj.Cron != "0 18 * * *" || rj.Kind != KindRecurring {
 		t.Errorf("重启后 = %+v ok=%v", rj, ok)
 	}
 }
@@ -56,7 +56,7 @@ func TestScheduleWithOptionsAndReschedule(t *testing.T) {
 // Jobs() 快照为活跃任务填充下次触发时刻；停用任务为零值。
 func TestJobsNextRun(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
-	job, err := cs.ScheduleWithOptions("0 9 * * *", "每天", JobOptions{Recurring: true})
+	job, err := cs.Schedule(recurringSpec("0 9 * * *", "每天"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,17 +81,19 @@ func TestJobsNextRun(t *testing.T) {
 	}
 }
 
-// 默认语义：周期性任务、无超时、不通知。
-func TestScheduleDefaults(t *testing.T) {
+// 调度定义校验：非法表达式、过去的时刻、缺失时刻都被拒绝。
+func TestScheduleValidation(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
-	j, err := cs.ScheduleWithOptions("* * * * *", "每分钟", JobOptions{Recurring: true})
-	if err != nil {
-		t.Fatalf("创建失败: %v", err)
-	}
-	if !j.Recurring || j.TimeoutSec != 0 || j.Notify {
-		t.Errorf("默认选项 = %+v", j)
-	}
-	if _, err := cs.ScheduleWithOptions("bad-expr", "x", JobOptions{Recurring: true}); err == nil {
+	if _, err := cs.Schedule(recurringSpec("bad-expr", "x")); err == nil {
 		t.Error("非法 cron 表达式应返回错误")
+	}
+	if _, err := cs.Schedule(JobSpec{Kind: KindOnce, OnceAt: time.Now().Add(-time.Hour), Prompt: "过去"}); err == nil {
+		t.Error("过去的执行时刻应返回错误")
+	}
+	if _, err := cs.Schedule(JobSpec{Kind: KindOnce, Prompt: "没时刻"}); err == nil {
+		t.Error("一次性任务缺少执行时刻应返回错误")
+	}
+	if _, err := cs.Schedule(JobSpec{Kind: "unknown", Prompt: "x"}); err == nil {
+		t.Error("未知任务类型应返回错误")
 	}
 }

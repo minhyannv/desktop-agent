@@ -64,7 +64,7 @@ func (t *TodoWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 						"status": map[string]any{
 							"type":        "string",
 							"enum":        []string{"pending", "in_progress", "completed"},
-							"description": "tasks.Task status: pending, in_progress, or completed.",
+							"description": "Status: pending, in_progress, or completed.",
 						},
 					},
 					"required": []string{"content", "status"},
@@ -87,6 +87,11 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	// 验证
 	if errMsg := validateTodos(params.Todos); errMsg != "" {
 		return errMsg, ToolStatusError
+	}
+
+	// 存储端口缺失时直接报错，避免对 nil Store 调用 Set 触发 panic
+	if t.store == nil {
+		return "Error: todo store unavailable", ToolStatusError
 	}
 
 	// 写入外部可读存储（跨回合留存，UI 计划面板轮询读取）

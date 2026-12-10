@@ -25,7 +25,7 @@ func (e *blockingExecutor) RunJob(ctx context.Context, _ CronJob) RunResult {
 func TestRunnerWaitBlocksForInFlight(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("@hourly", "等待测试", JobOptions{Recurring: true})
+	job, err := cs.Schedule(JobSpec{Kind: KindRecurring, Cron: "@hourly", Prompt: "等待测试"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRunnerWaitBlocksForInFlight(t *testing.T) {
 func TestRunnerWaitRejectsNewExecution(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("@hourly", "关门测试", JobOptions{Recurring: true})
+	job, err := cs.Schedule(JobSpec{Kind: KindRecurring, Cron: "@hourly", Prompt: "关门测试"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,7 +72,7 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 	defer func() { _ = client.Quit() }()
 
 	// 465 之外的端口走 STARTTLS（服务器声明支持才升级）；PlainAuth 要求加密通道。
-	if c.Port != 465 {
+	if !implicitTLSPort(c.Port) {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(&tls.Config{ServerName: strings.TrimSpace(c.Host), MinVersion: tls.VersionTLS12}); err != nil {
 				return fmt.Errorf("STARTTLS 升级失败：%w", err)
@@ -115,7 +115,7 @@ func (m *SMTPMailer) dial(addr string) (*smtp.Client, error) {
 		return nil, err
 	}
 	_ = raw.SetDeadline(time.Now().Add(sendTimeout))
-	if m.cfg.Port == 465 {
+	if implicitTLSPort(m.cfg.Port) {
 		conn := tls.Client(raw, &tls.Config{
 			ServerName: host,
 			MinVersion: tls.VersionTLS12,
@@ -127,6 +127,11 @@ func (m *SMTPMailer) dial(addr string) (*smtp.Client, error) {
 		return smtp.NewClient(conn, host)
 	}
 	return smtp.NewClient(raw, host)
+}
+
+// implicitTLSPort 判定端口是否走隐式 TLS（465 = SMTPS）；其余端口先明文再 STARTTLS。
+func implicitTLSPort(port int) bool {
+	return port == 465
 }
 
 // validateAddr 拒绝包含回车/换行的地址：地址直接拼进邮件头
@@ -150,6 +155,8 @@ func buildMessage(from, to, subject, body string) string {
 	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 	b.WriteString("Content-Transfer-Encoding: 8bit\r\n")
 	b.WriteString("\r\n")
+	// 先把已有的 CRLF 归一为 LF，再整体转 CRLF，避免出现 "\r\r\n"。
+	body = strings.ReplaceAll(body, "\r\n", "\n")
 	b.WriteString(strings.ReplaceAll(body, "\n", "\r\n"))
 	b.WriteString("\r\n")
 	return b.String()

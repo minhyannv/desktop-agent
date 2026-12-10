@@ -21,11 +21,12 @@ import (
 func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
-	reg := setupTools(dir, plan.NewStore(), catalog)
+	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
+	reg := setupTools(dir, plan.NewStore(), catalog, cfg)
 
 	for _, name := range []string{
 		"bash", "read_file", "write_file", "edit_file", "glob",
-		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact", "web_fetch",
+		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact", "web_fetch", "web_search",
 	} {
 		if reg.Get(name) == nil {
 			t.Errorf("共享工具表缺少 %q", name)
@@ -36,8 +37,8 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
 		}
 	}
-	if got := len(reg.Names()); got != 11 {
-		t.Errorf("共享工具数 = %d, want 11；新增内置工具需同步更新本用例", got)
+	if got := len(reg.Names()); got != 12 {
+		t.Errorf("共享工具数 = %d, want 12；新增内置工具需同步更新本用例", got)
 	}
 }
 

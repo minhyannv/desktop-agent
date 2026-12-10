@@ -66,6 +66,37 @@ func (r *ReadFileTool) Definition() openai.ChatCompletionToolUnionParam {
 	})
 }
 
+// readFileBytesWithInfo 与 readFileBytes 相同（单 fd 读取 + 体积上限），
+// 额外返回读取时的文件信息，供 edit_file 作为写前乐观锁基准，从而在两处
+// 都避免「os.Stat → os.ReadFile」两步访问同一路径的 TOCTOU。
+func readFileBytesWithInfo(abs string, limit int64, swapAfterStat func()) ([]byte, os.FileInfo, error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if st.Size() > limit {
+		return nil, nil, fmt.Errorf("file too large (%d bytes > %d limit); use bash with head/tail to read it in chunks",
+			st.Size(), limit)
+	}
+	if swapAfterStat != nil {
+		swapAfterStat()
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, nil, fmt.Errorf("file too large (>%d limit); use bash with head/tail to read it in chunks", limit)
+	}
+	return data, st, nil
+}
+
 // readFileBytes 读取文件全文并施加体积上限。
 // 关键：只 Open 一次，Stat 与 Read 都走同一个打开的文件句柄（fd），而不是
 // 「os.Stat(path) → os.ReadFile(path)」两步——后者在两步之间路径若被替换
@@ -75,31 +106,8 @@ func (r *ReadFileTool) Definition() openai.ChatCompletionToolUnionParam {
 // 也只多读 1 字节即可判定超限，不会把整个大文件载入内存。
 // limit 是字节上限；swapAfterStat 仅供测试在 Stat 与读取之间替换路径，复现 TOCTOU；生产恒 nil。
 func readFileBytes(abs string, limit int64, swapAfterStat func()) ([]byte, error) {
-	f, err := os.Open(abs)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() > limit {
-		return nil, fmt.Errorf("file too large (%d bytes > %d limit); use bash with head/tail to read it in chunks",
-			st.Size(), limit)
-	}
-	if swapAfterStat != nil {
-		swapAfterStat()
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("file too large (>%d limit); use bash with head/tail to read it in chunks", limit)
-	}
-	return data, nil
+	data, _, err := readFileBytesWithInfo(abs, limit, swapAfterStat)
+	return data, err
 }
 
 // Execute 解析参数并读取文件内容，返回结果字符串与执行状态。

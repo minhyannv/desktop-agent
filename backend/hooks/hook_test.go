@@ -182,7 +182,7 @@ func TestPermissionHookModes(t *testing.T) {
 
 	t.Run("拒绝时短路并回填原因", func(t *testing.T) {
 		h, _ := recordingHook(PermissionDeny)
-		if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "schedule_cron", ask); out != "Permission denied by user" {
+		if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "schedule_task", ask); out != "Permission denied by user" {
 			t.Fatalf("拒绝应短路，got %q", out)
 		}
 	})

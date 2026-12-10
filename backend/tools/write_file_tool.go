@@ -30,7 +30,7 @@ func NewWriteFileTool(workDir string) *WriteFileTool {
 }
 
 // writeFileToolDescription 是 write_file 工具的人类可读描述，Definition 与 Description 共用。
-const writeFileToolDescription = "Write content to a file."
+const writeFileToolDescription = "Write content to a file, overwriting it if it already exists. Parent directories are created as needed."
 
 // Name 返回工具名称。
 func (w *WriteFileTool) Name() string {

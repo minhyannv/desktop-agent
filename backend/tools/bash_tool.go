@@ -42,7 +42,7 @@ func NewBashTool() *BashTool {
 }
 
 // bashToolDescription 是 bash 工具的人类可读描述，Definition 与 Description 共用。
-const bashToolDescription = "Run a shell command."
+const bashToolDescription = "Run a shell command in the workspace. Commands time out after 120 seconds; for very large output only the tail is kept."
 
 // Name 返回工具名称。
 func (b *BashTool) Name() string {

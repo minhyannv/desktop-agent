@@ -11,7 +11,7 @@ import (
 )
 
 // webFetchToolDescription 是工具的人类可读描述，Definition 与 Description 共用。
-const webFetchToolDescription = "Fetch a public web page and return its readable text. Use it to read documentation or a page the user gives you. Only absolute http/https URLs on port 80/443 are accepted; private, loopback and cloud-metadata addresses are rejected, redirects are limited to 5 hops, and the response is capped at 512KB."
+const webFetchToolDescription = "Fetch a public web page and return its readable text. Use it to read documentation or a page the user gives you. Only public http/https URLs are accepted; private, loopback and cloud-metadata addresses are rejected. The returned text is capped at about 20000 characters."
 
 type webFetchParams struct {
 	URL string `json:"url"`

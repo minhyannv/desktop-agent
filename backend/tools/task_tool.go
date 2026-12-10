@@ -33,7 +33,7 @@ func (t *TaskTool) Name() string {
 }
 
 // taskToolDescription 是 task 工具的人类可读描述，Definition 与 Description 共用。
-const taskToolDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion."
+const taskToolDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns."
 
 // Description 返回工具的人类可读描述。
 func (t *TaskTool) Description() string {

@@ -75,10 +75,6 @@ func (e *TurnEngine) Submit(input string) bool {
 	if !e.tryLockOpen() {
 		return false
 	}
-	// todo 按回合：用户主动发起的新回合从空清单开始，上一回合完成的
-	// 计划不再留在侧栏。cron 子代理持有独立 store，也不受影响。
-	e.sys.todos.Set(nil)
-	slog.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
 	if !e.dispatchLocked(input) {
 		e.mu.Unlock()
 		return false
@@ -113,7 +109,7 @@ func (e *TurnEngine) BeginShutdown() {
 }
 
 // dispatchLocked 派发一次异步回合（调用方已持有 mu）。
-// 返回 false 表示 Shutdown 已关门，调用方负责释放 mu。
+// 返回 false 表示 Shutdown 已关门，未派发；此时 mu 仍由调用方持有并负责释放。
 func (e *TurnEngine) dispatchLocked(input string) bool {
 	e.gate.Lock()
 	if e.shuttingDown {
@@ -124,6 +120,12 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 	// Add 之前返回，回合在清理后「复活」
 	e.inflight.Add(1)
 	e.gate.Unlock()
+
+	// todo 按回合：用户主动发起的新回合从空清单开始，上一回合完成的
+	// 计划不再留在侧栏。cron 子代理持有独立 store，也不受影响。
+	// 仅在确认派发成功后清空与记日志，避免关门失败时误清用户计划、谎报提交。
+	e.sys.todos.Set(nil)
+	slog.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
 
 	ctx, cancel := context.WithCancel(e.sys.ctx)
 	e.setCancel(cancel)

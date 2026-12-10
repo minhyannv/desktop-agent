@@ -26,6 +26,9 @@ import (
 // 状态置位经 win.Update 切到主线程渲染对话框，随后等待 perm.result 的决策；
 // 已有未决请求时直接拒绝（回合内工具串行执行，此处仅防御并发路径）。
 func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionRequest) backend.PermissionDecision {
+	if a.win == nil {
+		return backend.PermissionDeny
+	}
 	ch := make(chan backend.PermissionDecision, 1)
 	a.win.Update(func() {
 		if a.perm.pending != nil {

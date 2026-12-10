@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // TruncateStr 截断字符串到指定长度（按 rune 计）。
@@ -17,6 +18,22 @@ func TruncateStr(s string, n int) string {
 		return s
 	}
 	return string(runes[:n])
+}
+
+// TruncateBytesUTF8 把字节切片截到不超过 maxBytes，并回退到 UTF-8 rune 边界，
+// 避免截断点落在多字节字符中间、产生半个字符（非法 UTF-8）进入 LLM 上下文。
+func TruncateBytesUTF8(b []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return b[:0]
+	}
+	if len(b) <= maxBytes {
+		return b
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return b[:cut]
 }
 
 // 日志脱敏：工具参数会被原样写入按天滚动的日志，且可能被「导出日志」
@@ -38,9 +55,11 @@ func RedactSecretPatterns(s string) string {
 }
 
 // RedactSecrets 遮蔽字符串中的常见凭据形态并限制长度。
+// 判定与截断统一按 rune 计，避免「字节判定超限、按 rune 截断」导致
+// 中文等多字节内容的长度预算实际未生效。
 func RedactSecrets(s string) string {
 	s = RedactSecretPatterns(s)
-	if len(s) > 512 {
+	if utf8.RuneCountInString(s) > 512 {
 		return TruncateStr(s, 512) + "…[截断]"
 	}
 	return s
@@ -132,7 +151,7 @@ func Slugify(name, fallback string, maxLen int) string {
 	if len(runes) == 0 {
 		return fallback
 	}
-	if len(runes) > maxLen {
+	if maxLen > 0 && len(runes) > maxLen {
 		runes = runes[:maxLen]
 	}
 	return string(runes)

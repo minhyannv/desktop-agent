@@ -34,9 +34,10 @@ type Skill struct {
 // 支持外部注入「启用判定」回调（config.Config.IsSkillEnabled），
 // 被禁用的技能不出现在清单中，也无法通过 load_skill 加载。
 type SkillCatalog struct {
-	skillsDir string            // skills/ 目录路径
-	registry  map[string]Skill  // 技能注册表（按名称索引，名称即目录名）
-	enabledFn func(string) bool // 启用判定（nil 表示全部启用）
+	skillsDir   string                 // skills/ 目录路径
+	registry    map[string]Skill       // 技能注册表（按名称索引，名称即目录名）
+	frontmatter map[string]Frontmatter // 各技能已解析的 SKILL.md frontmatter（scan 时缓存，避免 LoadSkill 重复解析）
+	enabledFn   func(string) bool      // 启用判定（nil 表示全部启用）
 
 	// mu 保护 registry/enabledFn：UI 写技能与回合/cron 并发读取
 	// 会触发 map 并发读写 fatal panic（Go map 非并发安全）。
@@ -46,8 +47,9 @@ type SkillCatalog struct {
 // NewSkillCatalog 创建 SkillCatalog 并扫描 skills/ 目录。
 func NewSkillCatalog(skillsDir string) *SkillCatalog {
 	c := &SkillCatalog{
-		skillsDir: skillsDir,
-		registry:  map[string]Skill{},
+		skillsDir:   skillsDir,
+		registry:    map[string]Skill{},
+		frontmatter: map[string]Frontmatter{},
 	}
 	c.mu.Lock()
 	c.scan()
@@ -73,6 +75,7 @@ func (c *SkillCatalog) isDisabled(name string) bool {
 // 与 adk-go fileSystemSource 的行为一致。
 func (c *SkillCatalog) scan() {
 	c.registry = map[string]Skill{}
+	c.frontmatter = map[string]Frontmatter{}
 	if _, err := os.Stat(c.skillsDir); os.IsNotExist(err) {
 		return
 	}
@@ -88,7 +91,7 @@ func (c *SkillCatalog) scan() {
 			continue
 		}
 		dirName := e.Name()
-		s, err := readSkillDir(filepath.Join(c.skillsDir, dirName))
+		s, fm, err := readSkillDir(filepath.Join(c.skillsDir, dirName))
 		if err != nil {
 			slog.Warn("skill: skip invalid skill directory", "dir", dirName, "error", err)
 			continue
@@ -99,25 +102,26 @@ func (c *SkillCatalog) scan() {
 			continue
 		}
 		c.registry[s.Name] = s
+		c.frontmatter[s.Name] = fm
 	}
 }
 
-// readSkillDir 读取并严格解析一个技能目录的 SKILL.md。
-func readSkillDir(dirPath string) (Skill, error) {
+// readSkillDir 读取并严格解析一个技能目录的 SKILL.md，连同已解析的 frontmatter 返回。
+func readSkillDir(dirPath string) (Skill, Frontmatter, error) {
 	data, err := os.ReadFile(filepath.Join(dirPath, "SKILL.md"))
 	if err != nil {
-		return Skill{}, err
+		return Skill{}, Frontmatter{}, err
 	}
 	fm, instructions, err := ParseSKILLMD(data)
 	if err != nil {
-		return Skill{}, fmt.Errorf("SKILL.md: %w", err)
+		return Skill{}, Frontmatter{}, fmt.Errorf("SKILL.md: %w", err)
 	}
 	return Skill{
 		Name:         fm.Name,
 		Description:  fm.Description,
 		Content:      string(data),
 		Instructions: instructions,
-	}, nil
+	}, *fm, nil
 }
 
 // ListXML 返回启用中技能的 <available_skills> XML（系统提示注入用）。
@@ -169,11 +173,8 @@ func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 	if c.isDisabled(name) {
 		return nil, "", fmt.Errorf("skill '%s' is disabled", name)
 	}
-	fm, _, err := ParseSKILLMD([]byte(s.Content))
-	if err != nil {
-		return nil, "", fmt.Errorf("parse SKILL.md: %w", err)
-	}
-	return fm, s.Instructions, nil
+	fm := c.frontmatter[name]
+	return &fm, s.Instructions, nil
 }
 
 // LoadResource 读取技能目录内的资源文件（references/、assets/、scripts/）。

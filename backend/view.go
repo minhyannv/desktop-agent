@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"desktop-agent/backend/agent"
 	"desktop-agent/backend/skill"
 )
 
@@ -12,12 +13,8 @@ import (
 // 领域的演进通过本文件的显式转换对 UI 屏蔽。
 
 // ContextUsage 是一次上下文占用的只读快照。
-type ContextUsage struct {
-	Tokens     int  // 估算 token 数（JSON 序列化字节数 / 4）
-	Percent    int  // 相对自动压缩阈值的百分比（0-100+）
-	NearLimit  bool // 是否接近压缩阈值（阈值 80% 以上）
-	Compacting bool // 是否正在执行上下文压缩
-}
+// 直接复用领域类型，避免在每个字段上维护一份镜像结构。
+type ContextUsage = agent.ContextUsage
 
 // Todo 是计划面板展示的一条待办。
 type Todo struct {
@@ -148,18 +145,27 @@ type PermissionSettings struct {
 
 // CronJob 定时任务视图。
 type CronJob struct {
-	ID          string
-	Cron        string
-	Prompt      string
-	Recurring   bool
-	Paused      bool
-	TimeoutSec  int
-	Notify      bool
-	NotifyEmail string
-	LastRun     time.Time
-	RunCount    int
-	NextRun     time.Time
+	ID       string
+	Kind     string    // once | recurring
+	Cron     string    // 周期任务的 cron 表达式
+	OnceAt   time.Time // 一次性任务的绝对执行时刻
+	Prompt   string
+	State    string // active | paused | completed | missed
+	LastRun  time.Time
+	RunCount int
+	NextRun  time.Time
 }
+
+// 定时任务调度类型与生命周期状态（镜像 cron 包常量，供 UI 判定）。
+const (
+	CronKindOnce      = "once"
+	CronKindRecurring = "recurring"
+
+	CronStateActive    = "active"
+	CronStatePaused    = "paused"
+	CronStateCompleted = "completed"
+	CronStateMissed    = "missed"
+)
 
 // 定时任务运行结束状态。
 const (
@@ -169,12 +175,12 @@ const (
 	CronStatusCancelled = "cancelled"
 )
 
-// JobOptions 是定时任务可选行为（新建与编辑共用）。
-type JobOptions struct {
-	Recurring   bool
-	TimeoutSec  int
-	Notify      bool
-	NotifyEmail string
+// JobSpec 是创建/编辑定时任务的输入。
+type JobSpec struct {
+	Kind   string    // once | recurring
+	Cron   string    // Kind=recurring 时的 cron 表达式
+	OnceAt time.Time // Kind=once 时的绝对执行时刻
+	Prompt string
 }
 
 // CronRunRecord 单次定时任务运行记录。
@@ -222,18 +228,18 @@ type Skill struct {
 	Instructions string
 }
 
-// ParseSkillMD 解析 SKILL.md，返回技能视图与指令正文。
-func ParseSkillMD(content []byte) (Skill, string, error) {
+// ParseSkillMD 解析 SKILL.md，返回技能视图（指令正文在 Instructions 字段）。
+func ParseSkillMD(content []byte) (Skill, error) {
 	fm, body, err := skill.ParseSKILLMD(content)
 	if err != nil {
-		return Skill{}, "", err
+		return Skill{}, err
 	}
 	return Skill{
 		Name:         fm.Name,
 		Description:  fm.Description,
 		Content:      string(content),
 		Instructions: body,
-	}, body, nil
+	}, nil
 }
 
 // MemoryFile 对应一个记忆文件的元数据和内容。
@@ -252,4 +258,14 @@ type SMTPConfig struct {
 	User     string
 	Password string
 	From     string
+	NotifyTo string // 定时任务通知收件人（留空回退发件人）
+}
+
+// WebSearchConfig 是联网搜索配置（设置页编辑用）。
+// 全字段为标量，保证该快照整体可用 == 比对（保存后回读校验）。
+type WebSearchConfig struct {
+	Provider     string // 后端：duckduckgo（默认）/ brave / tavily
+	BraveAPIKey  string // Brave Search 的 X-Subscription-Token
+	TavilyAPIKey string // Tavily 的 API Key
+	MaxResults   int    // 单次返回结果数（默认 5，上限 10）
 }

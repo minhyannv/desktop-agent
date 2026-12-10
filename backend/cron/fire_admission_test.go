@@ -7,13 +7,27 @@ import (
 	"time"
 )
 
+// onceSpec 构造一个未来时刻的一次性任务定义。
+func onceSpec(prompt string) JobSpec {
+	return JobSpec{Kind: KindOnce, OnceAt: time.Now().Add(time.Hour), Prompt: prompt}
+}
+
+// recurringSpec 构造周期性任务定义。
+func recurringSpec(expr, prompt string) JobSpec {
+	return JobSpec{Kind: KindRecurring, Cron: expr, Prompt: prompt}
+}
+
 // 执行器拒绝接纳时不得记账：周期任务保持活跃、计数不变；一次性任务
 // 也不该被这次「到点」耗掉——否则下次到点（或重启）永远不会再跑。
 func TestRejectedFireKeepsJobConsumable(t *testing.T) {
 	for _, recurring := range []bool{false, true} {
 		dir := t.TempDir()
 		cs := NewCronScheduler(dir)
-		job, err := cs.ScheduleWithOptions("0 9 * * *", "拒绝接纳", JobOptions{Recurring: recurring})
+		spec := onceSpec("拒绝接纳")
+		if recurring {
+			spec = recurringSpec("0 9 * * *", "拒绝接纳")
+		}
+		job, err := cs.Schedule(spec)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +62,7 @@ func TestRejectedFireKeepsJobConsumable(t *testing.T) {
 // 这一条锁住「不能再用 gocron.WithLimitedRuns(1)」——那会让拒绝也耗掉唯一额度。
 func TestRejectedOneShotCanFireAgain(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
-	job, err := cs.ScheduleWithOptions("0 9 * * *", "重试", JobOptions{Recurring: false})
+	job, err := cs.Schedule(onceSpec("重试"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +94,7 @@ func TestRejectedOneShotCanFireAgain(t *testing.T) {
 // 注销 gocron job 前的迟到触发不得二次消费一次性任务。
 func TestConsumedOneShotFireIgnored(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
-	job, err := cs.ScheduleWithOptions("0 9 * * *", "迟到", JobOptions{Recurring: false})
+	job, err := cs.Schedule(onceSpec("迟到"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +112,7 @@ func TestConsumedOneShotFireIgnored(t *testing.T) {
 func TestClosedRunnerKeepsOneShotJob(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("0 9 * * *", "关门保留", JobOptions{Recurring: false})
+	job, err := cs.Schedule(onceSpec("关门保留"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +138,7 @@ func TestClosedRunnerKeepsOneShotJob(t *testing.T) {
 func TestReentryFireKeepsJobConsumable(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("@hourly", "重入", JobOptions{Recurring: false})
+	job, err := cs.Schedule(onceSpec("重入"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +178,7 @@ func TestReentryFireKeepsJobConsumable(t *testing.T) {
 func TestAcceptedFireRunsAndConsumesOneShot(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
-	job, err := cs.ScheduleWithOptions("@hourly", "接纳", JobOptions{Recurring: false})
+	job, err := cs.Schedule(onceSpec("接纳"))
 	if err != nil {
 		t.Fatal(err)
 	}

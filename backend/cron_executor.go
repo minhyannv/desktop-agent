@@ -35,15 +35,14 @@ func (e *agentCronExecutor) RunJob(ctx context.Context, job cron.CronJob) cron.R
 	ag := e.newAgent(job)
 	ag.Run(ctx, job.Prompt)
 	res := cron.RunResult{}
-	// Run 无返回值：收尾时写入本回合结局快照，这里直接读它。
+	// Run 无返回值：收尾时写入本回合结局快照，这里一次读同源快照。
 	// 不能回读会话摘要或 LastAssistantText —— 提交被拦截的回合不落档，
 	// 回读会拿到上一次触发的状态与回复，把「被拦截」误记成完成。
 	// ok=false 表示 Run 未走到收尾（异常路径）：保留空 TurnStatus，
 	// 由 cron.classifyCronRun 按「未记录结局」判失败，不再伪装成 done。
-	if result, errText, ok := ag.LastTurnOutcome(); ok {
-		res.TurnStatus, res.TurnErr = result, errText
+	if result, errText, final, ok := ag.LastTurnSnapshot(); ok {
+		res.TurnStatus, res.TurnErr, res.FinalText = result, errText, final
 	}
-	res.FinalText = ag.LastTurnFinalText()
 	return res
 }
 
@@ -93,14 +92,19 @@ func (s cronEventSink) CronEnded(jobID, status, result, detail string) {
 }
 
 // smtpNotifier 实现 cron.Notifier：每次发信现取最新 SMTP 配置（支持
-// 设置页热更新）；SMTP 未配置完整时返回错误由调用方静默降级。
+// 设置页热更新），收件人取全局通知地址（留空回退发件人）；未配置完整时
+// 返回错误由调用方静默降级。
 type smtpNotifier struct{ cfg *config.Config }
 
 // NotifyResult 发送一封运行结果邮件。
-func (n smtpNotifier) NotifyResult(to, subject, body string) error {
+func (n smtpNotifier) NotifyResult(subject, body string) error {
 	smtpCfg := n.cfg.SMTPInfo()
 	if !smtpCfg.EnabledConfigured() {
 		return fmt.Errorf("SMTP 未配置")
+	}
+	to := smtpCfg.NotifyAddress()
+	if to == "" {
+		return fmt.Errorf("未配置通知收件人")
 	}
 	return mailer.New(smtpCfg).Send(to, subject, body)
 }

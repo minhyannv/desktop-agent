@@ -11,7 +11,7 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 	dir := t.TempDir()
 	cs := NewCronScheduler(dir)
 
-	job, err := cs.ScheduleWithOptions("0 9 * * *", "一次性提醒", JobOptions{Recurring: false})
+	job, err := cs.Schedule(onceSpec("一次性提醒"))
 	if err != nil {
 		t.Fatalf("创建失败: %v", err)
 	}
@@ -53,9 +53,9 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 	if _, active := reloaded.gjobs[job.ID]; active {
 		t.Error("已触发的一次性任务重启后不应重新注册调度")
 	}
-	// List 应标注已触发状态，模型能看到它为何不再运行
+	// List 应标注已完成状态，模型能看到它为何不再运行
 	listed := reloaded.List()
-	if !strings.Contains(listed, "已触发") {
+	if !strings.Contains(listed, "已完成") {
 		t.Errorf("List 应标注已触发: %s", listed)
 	}
 }
@@ -63,7 +63,7 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 // 停用即从活跃调度注销；启用时按定义重新注册。
 func TestSetPausedUnregistersSchedule(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
-	job, err := cs.ScheduleWithOptions("* * * * *", "每分钟", JobOptions{Recurring: true})
+	job, err := cs.Schedule(recurringSpec("* * * * *", "每分钟"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,8 @@ func TestSetPausedUnregistersSchedule(t *testing.T) {
 		t.Error("停用后应从活跃调度注销")
 	}
 	got, _ := cs.GetJob(job.ID)
-	if !got.Paused {
-		t.Error("停用后定义应保留且 Paused=true")
+	if got.State != StatePaused {
+		t.Error("停用后定义应保留且 State=paused")
 	}
 
 	if !cs.SetPaused(job.ID, false) {

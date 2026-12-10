@@ -30,30 +30,41 @@ import (
 type cronJobStatusKind int
 
 const (
-	cronStatusActive  cronJobStatusKind = iota // 正常调度
-	cronStatusRunning                          // 正在执行
-	cronStatusPaused                           // 手动停用
+	cronStatusActive    cronJobStatusKind = iota // 正常调度
+	cronStatusRunning                            // 正在执行
+	cronStatusPaused                             // 手动停用
+	cronStatusCompleted                          // 一次性任务已触发
+	cronStatusMissed                             // 一次性任务到点未执行
 )
 
 // cronJobStatus 从任务快照与运行态推导单一状态。
 func cronJobStatus(j backend.CronJob, running bool) cronJobStatusKind {
-	switch {
-	case running:
+	if running {
 		return cronStatusRunning
-	case j.Paused:
+	}
+	switch j.State {
+	case backend.CronStatePaused:
 		return cronStatusPaused
+	case backend.CronStateCompleted:
+		return cronStatusCompleted
+	case backend.CronStateMissed:
+		return cronStatusMissed
 	default:
 		return cronStatusActive
 	}
 }
 
 // cronStatusBadge 返回状态徽标的文案与色调（空文案 = 不渲染徽标）。
-func cronStatusBadge(kind cronJobStatusKind, j backend.CronJob) (string, components.BadgeTone) {
+func cronStatusBadge(kind cronJobStatusKind) (string, components.BadgeTone) {
 	switch kind {
 	case cronStatusRunning:
 		return "运行中", components.BadgeWarning
 	case cronStatusPaused:
 		return "已停用", components.BadgeNeutral
+	case cronStatusCompleted:
+		return "已完成", components.BadgeSuccess
+	case cronStatusMissed:
+		return "已错过", components.BadgeDanger
 	default:
 		return "", components.BadgeNeutral
 	}
@@ -73,12 +84,13 @@ func cronJobActions(j backend.CronJob, running bool) cronJobActionsSet {
 	acts := cronJobActionsSet{}
 	if running {
 		acts.cancelRun = true
-	} else if !j.Paused {
+	} else if j.State == backend.CronStateActive {
 		acts.runNow = true
 	}
-	if j.Paused {
+	switch j.State {
+	case backend.CronStatePaused:
 		acts.enable = true
-	} else {
+	case backend.CronStateActive:
 		acts.pause = true
 	}
 	return acts
@@ -178,17 +190,17 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 
 // cronTypeSelect 渲染类型下拉（新建与编辑共用）：
 // 类型决定输入形态：周期性填 cron 表达式，一次性填执行时刻。
-func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronOptionsDraft) {
+func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		components.Text(c, "类型").FontSize(12).TextColor(t.TextMuted)
-		sel := components.NativeSelect(c, &d.recurring, []components.NativeSelectOption[string]{
-			{Value: "recurring", Label: "周期性"},
-			{Value: "once", Label: "一次性"},
+		sel := components.NativeSelect(c, &d.kind, []components.NativeSelectOption[string]{
+			{Value: backend.CronKindRecurring, Label: "周期性"},
+			{Value: backend.CronKindOnce, Label: "一次性"},
 		})
 		sel.Trigger.Label("任务类型")
-		if d.recurring == "once" {
-			components.Text(c, "到点执行一次后自动删除").
+		if d.kind == backend.CronKindOnce {
+			components.Text(c, "到点执行一次后停止调度，保留记录").
 				FontSize(12).TextColor(t.TextMuted)
 		}
 	})
@@ -200,7 +212,7 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronOptionsDraft) {
 // 内容 → 可选行为。
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
-	once := a.cron.draftOpts.recurring == "once"
+	once := a.cron.draftOpts.kind == backend.CronKindOnce
 	ui.Box(c).FillWidth().Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "新建定时任务").FontSize(14).Bold()
 
@@ -219,8 +231,6 @@ func (a *chatApp) cronCreatePanel(c *ui.Context) {
 		components.TextBox(c, &a.cron.draftPrompt, components.TextBoxOptions{}).
 			Placeholder("触发时执行的内容，如 总结昨天的任务进展").FillWidth()
 
-		a.cronOptionsForm(c, &a.cron.draftOpts)
-
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "创建任务", components.ButtonPrimary); btn.Clicked() {
 				a.createCronJob()
@@ -237,34 +247,36 @@ func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	})
 }
 
-// createCronJob 校验并创建定时任务：空字段与非法超时就地报错并阻止提交，
-// 一次性任务的时刻输入先规范化为 cron 表达式；
+// createCronJob 校验并创建定时任务：空字段与非法时刻就地报错并阻止提交；
 // 成功后清空草稿、收起面板并经快照通道刷新列表。
 func (a *chatApp) createCronJob() {
-	expr := strings.TrimSpace(a.cron.draftExpr)
-	prompt := strings.TrimSpace(a.cron.draftPrompt)
-	if expr == "" || prompt == "" {
-		a.cron.err = "表达式和内容都不能为空"
-		return
-	}
-	opts, err := a.cron.draftOpts.toJobOptions()
+	spec, err := a.cron.draftOpts.toJobSpec(a.cron.draftExpr, a.cron.draftPrompt)
 	if err != nil {
 		a.cron.err = err.Error()
 		return
 	}
-	if !opts.Recurring {
-		expr = parseOnceExpr(expr)
-	}
-	if _, err := a.backend.CreateCronJob(expr, prompt, opts); err != nil {
+	if _, err := a.backend.CreateCronJob(spec); err != nil {
 		a.cron.err = err.Error()
 		return
 	}
 	a.cron.err = ""
 	a.cron.draftExpr, a.cron.draftPrompt = "", ""
-	a.cron.draftOpts = defaultCronOptionsDraft()
+	a.cron.draftOpts = defaultCronKindDraft()
 	a.cron.createOpen = false
 	a.pollSnapshotsAsync()
 	a.showNotice("定时任务已创建", true)
+}
+
+// cronJobScheduleText 返回任务卡片的调度描述：
+// 周期性任务翻译 cron 表达式；一次性任务展示绝对执行时刻。
+func cronJobScheduleText(j backend.CronJob) string {
+	if j.Kind == backend.CronKindOnce {
+		if j.OnceAt.IsZero() {
+			return "一次性任务"
+		}
+		return "一次性 · " + fmtTime(j.OnceAt)
+	}
+	return cronScheduleText(j.Cron)
 }
 
 // cronJobCard 渲染单个任务卡片。
@@ -285,33 +297,26 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				statusIcon, statusColor = lucide.CirclePause(), t.TextMuted
 			}
 			components.Icon(c, statusIcon).Size(18, 18).TextColor(statusColor)
-			components.Text(c, cronScheduleText(j.Cron)).FontSize(14).Bold()
-			if !j.Recurring {
+			components.Text(c, cronJobScheduleText(j)).FontSize(14).Bold()
+			if j.Kind == backend.CronKindOnce {
 				components.Badge(c, "一次性", components.BadgeOptions{Tone: components.BadgeNeutral})
 			}
 			ui.Box(c).Grow(1)
-			if badge, tone := cronStatusBadge(kind, j); badge != "" {
+			if badge, tone := cronStatusBadge(kind); badge != "" {
 				components.Badge(c, badge, components.BadgeOptions{Tone: tone})
 			}
 		})
 
-		// ② 次行：cron 原文 + 下次运行 + 运行指标（一行次要文字）
-		meta := []string{j.Cron}
+		// ② 次行：调度原文 + 下次运行 + 运行指标（一行次要文字）
+		var meta []string
+		if j.Kind == backend.CronKindRecurring && j.Cron != "" {
+			meta = append(meta, j.Cron)
+		}
 		if s := fmtNextRun(j.NextRun); s != "" {
 			meta = append(meta, "下次运行 "+s)
 		}
 		if j.RunCount > 0 {
 			meta = append(meta, fmt.Sprintf("已运行 %d 次", j.RunCount))
-		}
-		if j.TimeoutSec > 0 {
-			meta = append(meta, fmt.Sprintf("超时 %d 秒", j.TimeoutSec))
-		}
-		if j.Notify {
-			label := "邮件通知"
-			if j.NotifyEmail != "" {
-				label = "邮件 → " + j.NotifyEmail
-			}
-			meta = append(meta, label)
 		}
 		components.Text(c, strings.Join(meta, "   ·   ")).
 			FontSize(12).TextColor(t.TextMuted).Selectable()
@@ -352,7 +357,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 					if btn := components.Button(c, "启用", components.ButtonOutline); btn.Clicked() {
 						if a.backend.PauseCronJob(j.ID, false) {
 							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-								u.Paused = false
+								u.State = backend.CronStateActive
 							})
 						} else {
 							a.showNotice("启用失败：任务可能已被删除", false)
@@ -362,7 +367,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 					if btn := components.Button(c, "停用", components.ButtonGhost); btn.Clicked() {
 						if a.backend.PauseCronJob(j.ID, true) {
 							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-								u.Paused = true
+								u.State = backend.CronStatePaused
 							})
 						} else {
 							a.showNotice("停用失败：任务可能已被删除", false)
@@ -404,7 +409,7 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 			a.cron.editing[j.ID] = true
 		}
 		if it := m.Item("删除任务").Danger(); it.Chosen() {
-			name := cronScheduleText(j.Cron)
+			name := cronJobScheduleText(j)
 			a.askConfirm("删除定时任务",
 				"将删除「"+name+" · "+clipText(j.Prompt, 40)+"」及其运行历史，此操作不可撤销。",
 				"删除", func() {
@@ -434,33 +439,7 @@ func (a *chatApp) cronRunningBanner(c *ui.Context) {
 	})
 }
 
-// cronOptionsForm 渲染定时任务的可选行为表单（新建与编辑共用）：
-// 单次超时与完成通知。类型选择见 cronTypeSelect。
-func (a *chatApp) cronOptionsForm(c *ui.Context, d *cronOptionsDraft) {
-	t := c.Theme()
-	if d.notify == nil {
-		v := false
-		d.notify = &v
-	}
-	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-		components.Text(c, "超时").FontSize(12).TextColor(t.TextMuted)
-		components.TextBox(c, &d.timeout, components.TextBoxOptions{}).
-			Placeholder("秒（0 = 默认 600）").Width(150)
-		components.Text(c, "邮件通知").FontSize(12).TextColor(t.TextMuted)
-		components.Switch(c, d.notify, "完成后发送邮件通知",
-			components.SwitchOptions{HideLabel: true, Compact: true})
-	})
-	// 通知开启时显示收件人输入框（邮件通知必须有收件人）。
-	if d.notify != nil && *d.notify {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "收件人").FontSize(12).TextColor(t.TextMuted).Width(40)
-			components.TextBox(c, &d.notifyEmail, components.TextBoxOptions{}).
-				Placeholder("通知邮箱，如 me@example.com").Grow(1)
-		})
-	}
-}
-
-// cronEditForm 渲染行内编辑表单：表达式、内容与可选行为全字段可改，
+// cronEditForm 渲染行内编辑表单：类型、表达式/时刻与内容可改，
 // 保存走 Reschedule（保任务 ID 与运行状态）。
 // 草稿先本地校验：非法值就地报错并阻止提交，不落盘。
 func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
@@ -470,7 +449,7 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 		a.cron.editDraft[j.ID] = d
 	}
 	t := c.Theme()
-	once := d.opts.recurring == "once"
+	once := d.opts.kind == backend.CronKindOnce
 	ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
 		Background(t.Background.Mix(t.Text, .04)).Gap(8).Children(func() {
 		components.Text(c, "编辑任务").FontSize(12).Bold()
@@ -488,7 +467,6 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 		})
 		components.TextBox(c, &d.prompt, components.TextBoxOptions{}).
 			Placeholder("触发时执行的内容").FillWidth()
-		a.cronOptionsForm(c, &d.opts)
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
@@ -506,38 +484,28 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 	})
 }
 
-// saveCronEdit 校验并提交编辑：空字段/非法超时就地报错；
-// 一次性任务的时刻输入先规范化；成功后乐观更新本地快照行并补拉。
+// saveCronEdit 校验并提交编辑：空字段/非法时刻就地报错；
+// 成功后乐观更新本地快照行并补拉。
 func (a *chatApp) saveCronEdit(j backend.CronJob) {
 	d := a.cron.editDraft[j.ID]
 	if d == nil {
 		return
 	}
-	expr := strings.TrimSpace(d.expr)
-	prompt := strings.TrimSpace(d.prompt)
-	opts, err := d.opts.toJobOptions()
-	switch {
-	case expr == "":
-		a.cron.editErr[j.ID] = "表达式不能为空"
-		return
-	case prompt == "":
-		a.cron.editErr[j.ID] = "内容不能为空"
-		return
-	case err != nil:
+	spec, err := d.opts.toJobSpec(d.expr, d.prompt)
+	if err != nil {
 		a.cron.editErr[j.ID] = err.Error()
 		return
 	}
-	if !opts.Recurring {
-		expr = parseOnceExpr(expr)
-	}
-	if err := a.backend.UpdateCronJob(j.ID, expr, prompt, opts); err != nil {
+	if err := a.backend.UpdateCronJob(j.ID, spec); err != nil {
 		a.cron.editErr[j.ID] = err.Error()
 		return
 	}
 	delete(a.cron.editErr, j.ID)
 	a.cron.editing[j.ID] = false
 	delete(a.cron.editDraft, j.ID)
-	a.updateJobLocal(j.ID, func(u *backend.CronJob) { u.Cron, u.Prompt = expr, prompt })
+	a.updateJobLocal(j.ID, func(u *backend.CronJob) {
+		u.Kind, u.Cron, u.OnceAt, u.Prompt = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt
+	})
 	a.pollSnapshotsAsync()
 	a.showNotice("定时任务已更新", true)
 }
@@ -761,23 +729,16 @@ func parseOnceTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// parseOnceExpr 把一次性任务的时刻输入规范化为 cron 表达式：
-// 「2026-11-25 22:00」直接转 5 字段（秒位留空即不重复触发），
-// 「11-25 22:00」补当前年份；其余原样返回（已是 cron 表达式或 @descriptor）。
-// 只在一次性任务保存时调用：周期性任务误敲时刻不应被静默转换。
-func parseOnceExpr(s string) string {
-	if t, ok := parseOnceTime(s); ok {
-		return fmt.Sprintf("%d %d %d %d *", t.Minute(), t.Hour(), t.Day(), int(t.Month()))
-	}
-	return strings.TrimSpace(s)
-}
-
 // newCronEditDraft 按当前任务构造编辑草稿。
 func newCronEditDraft(j backend.CronJob) *cronEditDraft {
+	expr := j.Cron
+	if j.Kind == backend.CronKindOnce && !j.OnceAt.IsZero() {
+		expr = j.OnceAt.Format("2006-01-02 15:04")
+	}
 	return &cronEditDraft{
-		expr:   j.Cron,
+		expr:   expr,
 		prompt: j.Prompt,
-		opts:   *newCronOptionsDraft(j),
+		opts:   *newCronKindDraft(j),
 	}
 }
 
@@ -792,62 +753,42 @@ func (a *chatApp) updateJobLocal(id string, fn func(*backend.CronJob)) {
 	}
 }
 
-// cronOptionsDraft 是定时任务可选行为的 UI 草稿（新建与编辑共用）。
-// 下拉用字符串，超时用文本（提交时校验），开关绑定 *bool。
-type cronOptionsDraft struct {
-	recurring   string // "recurring" | "once"
-	timeout     string // 单次超时秒数（"0" 或空 = 默认 600 秒）
-	notify      *bool  // 完成后是否发送邮件通知
-	notifyEmail string // 邮件通知收件人
+// cronKindDraft 是定时任务类型的 UI 草稿（新建与编辑共用）。
+type cronKindDraft struct {
+	kind string // "recurring" | "once"
 }
 
-// newCronOptionsDraft 按当前任务配置构造编辑草稿。
-func newCronOptionsDraft(j backend.CronJob) *cronOptionsDraft {
-	recurring := "recurring"
-	if !j.Recurring {
-		recurring = "once"
+// newCronKindDraft 按当前任务类型构造编辑草稿。
+func newCronKindDraft(j backend.CronJob) *cronKindDraft {
+	kind := j.Kind
+	if kind != backend.CronKindOnce {
+		kind = backend.CronKindRecurring
 	}
-	v := j.Notify
-	return &cronOptionsDraft{
-		recurring:   recurring,
-		timeout:     fmt.Sprint(j.TimeoutSec),
-		notify:      &v,
-		notifyEmail: j.NotifyEmail,
-	}
+	return &cronKindDraft{kind: kind}
 }
 
-// timeoutSeconds 解析超时草稿：空或 "0" = 默认（后端按 600 秒处理）。
-// 非法值（非数字 / 负数）返回错误就地反馈并阻止提交，不再静默回退默认值；
-// strconv.Atoi 对「12abc」这类前缀数字串同样报错，比 Sscanf 的宽松截断更严格。
-func (d cronOptionsDraft) timeoutSeconds() (int, error) {
-	s := strings.TrimSpace(d.timeout)
-	if s == "" {
-		return 0, nil
+// toJobSpec 把类型草稿与输入转换为后端 JobSpec：
+// 周期性任务要求 cron 表达式，一次性任务要求可解析的绝对时刻。
+func (d cronKindDraft) toJobSpec(expr, prompt string) (backend.JobSpec, error) {
+	expr = strings.TrimSpace(expr)
+	prompt = strings.TrimSpace(prompt)
+	if expr == "" {
+		return backend.JobSpec{}, fmt.Errorf("表达式或时刻不能为空")
 	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("超时必须是 0 或正整数秒数，当前为 %q", d.timeout)
+	if prompt == "" {
+		return backend.JobSpec{}, fmt.Errorf("内容不能为空")
 	}
-	return n, nil
+	if d.kind == backend.CronKindOnce {
+		at, ok := parseOnceTime(expr)
+		if !ok {
+			return backend.JobSpec{}, fmt.Errorf("无法解析时刻 %q，请用 2026-11-25 22:00 格式", expr)
+		}
+		return backend.JobSpec{Kind: backend.CronKindOnce, OnceAt: at, Prompt: prompt}, nil
+	}
+	return backend.JobSpec{Kind: backend.CronKindRecurring, Cron: expr, Prompt: prompt}, nil
 }
 
-// toJobOptions 把草稿转换为后端选项；超时非法时返回错误（由调用方就地反馈）。
-func (d cronOptionsDraft) toJobOptions() (backend.JobOptions, error) {
-	seconds, err := d.timeoutSeconds()
-	if err != nil {
-		return backend.JobOptions{}, err
-	}
-	notify := d.notify != nil && *d.notify
-	return backend.JobOptions{
-		Recurring:   d.recurring != "once",
-		TimeoutSec:  seconds,
-		Notify:      notify,
-		NotifyEmail: strings.TrimSpace(d.notifyEmail),
-	}, nil
-}
-
-// defaultCronOptionsDraft 是新建表单的默认选项。
-func defaultCronOptionsDraft() cronOptionsDraft {
-	notify := false
-	return cronOptionsDraft{recurring: "recurring", timeout: "0", notify: &notify, notifyEmail: ""}
+// defaultCronKindDraft 是新建表单的默认类型。
+func defaultCronKindDraft() cronKindDraft {
+	return cronKindDraft{kind: backend.CronKindRecurring}
 }

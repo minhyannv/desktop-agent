@@ -301,9 +301,6 @@ func (ms *MemorySystem) SaveMemory(filename, name, description, body string) (st
 	defer ms.opsMu.Unlock()
 
 	target := slugify(name) + ".md"
-	if target == ".md" {
-		target = "memory.md"
-	}
 	// 编辑既有记忆且 name 变化导致 slug 不同：先预检冲突、写完再删旧文件。
 	renamed := filename != "" && filepath.Base(filename) != target
 	if renamed {
@@ -562,12 +559,8 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 	if !ok {
 		return
 	}
-	match := jsonArrayGreedy.FindString(text)
-	if match == "" {
-		return
-	}
-	var items []MemoryItem
-	if json.Unmarshal([]byte(match), &items) != nil {
+	items, ok := parseMemoryItems(text)
+	if !ok {
 		return
 	}
 	count := ms.writeMemoryItems(items)
@@ -576,6 +569,19 @@ func (ms *MemorySystem) ExtractMemories(ctx context.Context, messages []openai.C
 	if count > 0 {
 		slog.Info("memory: new memories extracted", "count", count)
 	}
+}
+
+// parseMemoryItems 从 LLM 输出中解析记忆条目数组；无法解析时 ok=false。
+func parseMemoryItems(text string) ([]MemoryItem, bool) {
+	match := jsonArrayGreedy.FindString(text)
+	if match == "" {
+		return nil, false
+	}
+	var items []MemoryItem
+	if json.Unmarshal([]byte(match), &items) != nil {
+		return nil, false
+	}
+	return items, true
 }
 
 // writeMemoryItems 规范化并写入一批记忆条目，返回成功写入数：
@@ -591,10 +597,11 @@ func (ms *MemorySystem) writeMemoryItems(items []MemoryItem) int {
 		if mem.Description != "" && mem.Body != "" {
 			// 生成内容二次遮蔽：模型可能在 JSON 里复述被要求忽略的凭据。
 			// ExtractMemories 与 ConsolidateMemories 都经此路径落盘。
-			ms.WriteMemoryFile(name,
+			if path := ms.WriteMemoryFile(name,
 				textutil.RedactSecretPatterns(mem.Description),
-				textutil.RedactSecretPatterns(mem.Body))
-			count++
+				textutil.RedactSecretPatterns(mem.Body)); path != "" {
+				count++
+			}
 		}
 	}
 	return count
@@ -631,12 +638,8 @@ func (ms *MemorySystem) ConsolidateMemories(ctx context.Context) {
 	if !ok {
 		return
 	}
-	match := jsonArrayGreedy.FindString(text)
-	if match == "" {
-		return
-	}
-	var items []MemoryItem
-	if json.Unmarshal([]byte(match), &items) != nil {
+	items, ok := parseMemoryItems(text)
+	if !ok {
 		return
 	}
 	// 空数组 = 提取失败信号（模型输出空/无有效条目），不是「应清空全部记忆」

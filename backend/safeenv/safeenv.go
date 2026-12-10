@@ -14,10 +14,12 @@ import (
 )
 
 // sensitiveKeyPattern 匹配键名含敏感词的环境变量（大小写不敏感）。
-// 覆盖：*SECRET*、*PASSWORD/PASSWD/PASSPHRASE*、*CREDENTIAL*、*TOKEN*、
-// *AUTH*、API_KEY、ACCESS_KEY、PRIVATE_KEY 等常见凭据命名。
+// 覆盖：*SECRET*、*PASSWORD/PASSWD/PASSPHRASE*、*CREDENTIAL*、
+// *TOKEN*/*AUTH*（按分隔符边界匹配，避免 TOKENIZERS_PARALLELISM /
+// AUTHOR / OAUTH 等无害变量被误杀）、API_KEY、ACCESS_KEY、PRIVATE_KEY、
+// AUTHORIZATION 等常见凭据命名。
 var sensitiveKeyPattern = regexp.MustCompile(
-	`(?i)(secret|password|passwd|passphrase|credential|token|auth|api[_-]?key|access[_-]?key|private[_-]?key)`)
+	`(?i)(secret|password|passwd|passphrase|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization|(?:^|_)token(?:$|_)|(?:^|_)auth(?:$|_))`)
 
 // proxyUserInfoPattern 匹配值中内嵌凭据的代理地址（scheme://user:pass@host）。
 // 凭据无法安全保留（改写会破坏可达性），命中即整个变量剥离。

@@ -65,7 +65,8 @@ func TestCronNumList(t *testing.T) {
 	}
 }
 
-// TestCronJobStatusDerivation 覆盖单一状态推导：运行中优先、手动停用与正常调度。
+// TestCronJobStatusDerivation 覆盖单一状态推导：运行中优先，
+// 其余按 State 映射为停用/已完成/已错过/正常调度。
 func TestCronJobStatusDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -73,9 +74,11 @@ func TestCronJobStatusDerivation(t *testing.T) {
 		running bool
 		want    cronJobStatusKind
 	}{
-		{"未停用正常调度", backend.CronJob{}, false, cronStatusActive},
-		{"手动停用", backend.CronJob{Paused: true}, false, cronStatusPaused},
-		{"运行中优先于一切", backend.CronJob{Paused: true}, true, cronStatusRunning},
+		{"正常调度", backend.CronJob{State: backend.CronStateActive}, false, cronStatusActive},
+		{"手动停用", backend.CronJob{State: backend.CronStatePaused}, false, cronStatusPaused},
+		{"一次性已完成", backend.CronJob{State: backend.CronStateCompleted}, false, cronStatusCompleted},
+		{"一次性已错过", backend.CronJob{State: backend.CronStateMissed}, false, cronStatusMissed},
+		{"运行中优先于一切", backend.CronJob{State: backend.CronStatePaused}, true, cronStatusRunning},
 	}
 	for _, tc := range cases {
 		if got := cronJobStatus(tc.job, tc.running); got != tc.want {
@@ -85,7 +88,7 @@ func TestCronJobStatusDerivation(t *testing.T) {
 }
 
 // TestCronJobActionsDerivation 覆盖操作条推导：运行中可取消、
-// 空闲未停用可立即运行、停用任务只显示启用。
+// 空闲活跃可立即运行、停用任务只显示启用、终态任务无启停操作。
 func TestCronJobActionsDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -93,67 +96,17 @@ func TestCronJobActionsDerivation(t *testing.T) {
 		running bool
 		want    cronJobActionsSet
 	}{
-		{"空闲未停用", backend.CronJob{}, false, cronJobActionsSet{runNow: true, pause: true}},
-		{"运行中未停用", backend.CronJob{}, true, cronJobActionsSet{cancelRun: true, pause: true}},
-		{"运行中已停用", backend.CronJob{Paused: true}, true, cronJobActionsSet{cancelRun: true, enable: true}},
-		{"已停用", backend.CronJob{Paused: true}, false, cronJobActionsSet{enable: true}},
+		{"空闲活跃", backend.CronJob{State: backend.CronStateActive}, false, cronJobActionsSet{runNow: true, pause: true}},
+		{"运行中活跃", backend.CronJob{State: backend.CronStateActive}, true, cronJobActionsSet{cancelRun: true, pause: true}},
+		{"运行中已停用", backend.CronJob{State: backend.CronStatePaused}, true, cronJobActionsSet{cancelRun: true, enable: true}},
+		{"已停用", backend.CronJob{State: backend.CronStatePaused}, false, cronJobActionsSet{enable: true}},
+		{"一次性已完成", backend.CronJob{State: backend.CronStateCompleted}, false, cronJobActionsSet{}},
+		{"一次性已错过", backend.CronJob{State: backend.CronStateMissed}, false, cronJobActionsSet{}},
 	}
 	for _, tc := range cases {
 		if got := cronJobActions(tc.job, tc.running); got != tc.want {
 			t.Errorf("%s: cronJobActions = %+v, want %+v", tc.name, got, tc.want)
 		}
-	}
-}
-
-// TestCronOptionsDraftTimeout 覆盖超时草稿解析：空/0 走默认、
-// 合法数字（含首尾空格）放行、非法值报错并阻止 toJobOptions 提交。
-func TestCronOptionsDraftTimeout(t *testing.T) {
-	okCases := []struct {
-		in   string
-		want int
-	}{
-		{"", 0},
-		{"0", 0},
-		{"15", 15},
-		{" 25 ", 25},
-	}
-	for _, tc := range okCases {
-		d := cronOptionsDraft{timeout: tc.in}
-		got, err := d.timeoutSeconds()
-		if err != nil || got != tc.want {
-			t.Errorf("timeoutSeconds(%q) = (%d, %v), want (%d, nil)", tc.in, got, err, tc.want)
-		}
-	}
-	for _, in := range []string{"abc", "12abc", "-5", "1.5"} {
-		d := cronOptionsDraft{timeout: in}
-		if _, err := d.timeoutSeconds(); err == nil {
-			t.Errorf("timeoutSeconds(%q) 应报错", in)
-		}
-	}
-	// 非法超时同时阻止 toJobOptions 提交。
-	bad := cronOptionsDraft{timeout: "abc"}
-	if _, err := bad.toJobOptions(); err == nil {
-		t.Error("toJobOptions 在超时非法时应返回错误")
-	}
-	// 合法草稿完整转换：notify 指针与各选项映射。
-	notify := true
-	d := cronOptionsDraft{recurring: "recurring", timeout: "30", notify: &notify, notifyEmail: " ops@example.com "}
-	opts, err := d.toJobOptions()
-	if err != nil {
-		t.Fatalf("toJobOptions 意外出错: %v", err)
-	}
-	want := backend.JobOptions{Recurring: true, TimeoutSec: 30, Notify: true, NotifyEmail: "ops@example.com"}
-	if opts != want {
-		t.Errorf("toJobOptions = %+v, want %+v", opts, want)
-	}
-	// 默认草稿（notify 未设置、单次触发）转换后应全为零值。
-	once := cronOptionsDraft{recurring: "once"}
-	opts2, err := once.toJobOptions()
-	if err != nil {
-		t.Fatalf("toJobOptions 意外出错: %v", err)
-	}
-	if opts2 != (backend.JobOptions{}) {
-		t.Errorf("默认草稿转换 = %+v，应全为零值", opts2)
 	}
 }
 
@@ -187,33 +140,6 @@ func TestFmtNextRun(t *testing.T) {
 	far := today.AddDate(0, 0, 10)
 	if got, want := fmtNextRun(far), fmtTime(far); got != want {
 		t.Errorf("更远: fmtNextRun = %q, want %q", got, want)
-	}
-}
-
-// TestParseOnceExpr 覆盖一次性任务时刻输入的规范化：
-// 完整日期时刻直接转 5 字段，短格式补当年，其余原样返回。
-func TestParseOnceExpr(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"2026-11-25 22:00", "0 22 25 11 *"},
-		{"2026-01-02 09:05", "5 9 2 1 *"},
-		{" 2026-11-25 22:00 ", "0 22 25 11 *"},
-		{"0 9 * * *", "0 9 * * *"},
-		{"@daily", "@daily"},
-		{"不是表达式", "不是表达式"},
-		{"", ""},
-	}
-	for _, tc := range cases {
-		if got := parseOnceExpr(tc.in); got != tc.want {
-			t.Errorf("parseOnceExpr(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-	// 短格式补当前年份
-	year := time.Now().Year()
-	if got := parseOnceExpr("11-25 22:00"); got != "0 22 25 11 *" {
-		t.Errorf("parseOnceExpr 短格式 = %q（年 %d），应转 5 字段", got, year)
 	}
 }
 
@@ -270,48 +196,47 @@ func TestCronRunStatusPresentation(t *testing.T) {
 func TestUpdateJobLocal(t *testing.T) {
 	app, _ := newTestApp("cron")
 	app.cron.jobs = []backend.CronJob{
-		{ID: "a", Paused: false}, {ID: "b", Paused: false},
+		{ID: "a", State: backend.CronStateActive}, {ID: "b", State: backend.CronStateActive},
 	}
-	app.updateJobLocal("b", func(j *backend.CronJob) { j.Paused = true })
-	if !app.cron.jobs[1].Paused || app.cron.jobs[0].Paused {
+	app.updateJobLocal("b", func(j *backend.CronJob) { j.State = backend.CronStatePaused })
+	if app.cron.jobs[1].State != backend.CronStatePaused || app.cron.jobs[0].State != backend.CronStateActive {
 		t.Errorf("乐观更新应只命中目标行: %+v", app.cron.jobs)
 	}
-	app.updateJobLocal("missing", func(j *backend.CronJob) { j.Paused = true })
-	if app.cron.jobs[0].Paused {
+	app.updateJobLocal("missing", func(j *backend.CronJob) { j.State = backend.CronStatePaused })
+	if app.cron.jobs[0].State != backend.CronStateActive {
 		t.Error("不存在的任务不应影响列表")
 	}
 }
 
-// TestSaveCronEdit 编辑保存全链路：一次性时刻输入规范化为 cron、
+// TestSaveCronEdit 编辑保存全链路：一次性时刻保留为绝对时刻、
 // 成功后收起表单并乐观更新本地快照行。
 func TestSaveCronEdit(t *testing.T) {
 	app, fake := newTestApp("cron")
-	app.cron.jobs = []backend.CronJob{{ID: "j1", Cron: "0 9 * * *", Prompt: "旧内容", Recurring: false}}
-	notify := false
+	app.cron.jobs = []backend.CronJob{{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "旧内容", State: backend.CronStateActive}}
 	app.cron.editDraft["j1"] = &cronEditDraft{
 		expr:   "2026-11-25 22:00",
 		prompt: "新内容",
-		opts:   cronOptionsDraft{recurring: "once", timeout: "0", notify: &notify},
+		opts:   cronKindDraft{kind: backend.CronKindOnce},
 	}
 	app.cron.editing["j1"] = true
 
 	app.saveCronEdit(app.cron.jobs[0])
 
-	if fake.updatedJob.Cron != "0 22 25 11 *" {
-		t.Errorf("一次性时刻应规范化为 cron: %+v", fake.updatedJob)
+	if fake.updatedSpec.Kind != backend.CronKindOnce || fake.updatedSpec.OnceAt.IsZero() {
+		t.Errorf("一次性时刻应保留为绝对时刻: %+v", fake.updatedSpec)
 	}
-	if fake.updatedJob.Prompt != "新内容" || fake.updatedJob.ID != "j1" {
+	if fake.updatedSpec.Prompt != "新内容" || fake.updatedJob.ID != "j1" {
 		t.Errorf("更新快照 = %+v", fake.updatedJob)
 	}
 	if app.cron.editing["j1"] {
 		t.Error("保存后应收起编辑表单")
 	}
-	if app.cron.jobs[0].Cron != "0 22 25 11 *" || app.cron.jobs[0].Prompt != "新内容" {
+	if app.cron.jobs[0].Kind != backend.CronKindOnce || app.cron.jobs[0].OnceAt.IsZero() || app.cron.jobs[0].Prompt != "新内容" {
 		t.Errorf("本地乐观更新 = %+v", app.cron.jobs[0])
 	}
 
 	// 空内容就地报错，不落盘
-	app.cron.editDraft["j2"] = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: defaultCronOptionsDraft()}
+	app.cron.editDraft["j2"] = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: defaultCronKindDraft()}
 	app.cron.editing["j2"] = true
 	app.cron.jobs = append(app.cron.jobs, backend.CronJob{ID: "j2"})
 	app.saveCronEdit(app.cron.jobs[1])
