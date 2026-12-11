@@ -32,7 +32,7 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 			t.Errorf("共享工具表缺少 %q", name)
 		}
 	}
-	for _, name := range []string{"task", "memory_write"} {
+	for _, name := range []string{"spawn_subagent", "memory_write"} {
 		if reg.Get(name) != nil {
 			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
 		}

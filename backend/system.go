@@ -209,14 +209,14 @@ func Setup(rootCtx context.Context) *System {
 
 // registerMainOnlyTools 注册「只有主 Agent 能用」的工具。
 //
-// 顺序契约（改动前先读）：task 必须在 mainAgent 创建之后、cron Agent 从共享表
+// 顺序契约（改动前先读）：spawn_subagent 必须在 mainAgent 创建之后、cron Agent 从共享表
 // 克隆之前注册，否则 cron 拿不到它；memory_write 只能挂主 Agent 的克隆表，
 // 绝不进共享 toolReg —— cron 与子代理都不该写记忆（后台提取已在构造期关闭，
 // 这里补齐显式写入通道的隔离）。ask_user 同理只挂主 Agent：只有它有 UI 通道。
 func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
-	taskTool := tools.NewTaskTool(mainAgent)
-	toolReg.Register(taskTool)
-	mainAgent.RegisterTool(taskTool)
+	subagentTool := tools.NewSpawnSubagentTool(mainAgent)
+	toolReg.Register(subagentTool)
+	mainAgent.RegisterTool(subagentTool)
 	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
 	mainAgent.RegisterTool(tools.NewAskUserTool(askUser))
 }
@@ -276,9 +276,9 @@ func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatal
 // setupCron 初始化 cron 调度器，并注册 cron 工具。
 func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler {
 	cronScheduler := cron.NewCronScheduler(dataDir)
-	toolReg.Register(tools.NewScheduleTaskTool(cronScheduler))
-	toolReg.Register(tools.NewListTasksTool(cronScheduler))
-	toolReg.Register(tools.NewCancelTaskTool(cronScheduler))
+	toolReg.Register(tools.NewCreateScheduleTaskTool(cronScheduler))
+	toolReg.Register(tools.NewListScheduleTasksTool(cronScheduler))
+	toolReg.Register(tools.NewDeleteScheduleTaskTool(cronScheduler))
 	return cronScheduler
 }
 

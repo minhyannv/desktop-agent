@@ -164,9 +164,9 @@ func toolReason(tool string) string {
 		return "写入文件"
 	case "edit_file":
 		return "修改文件"
-	case "schedule_task":
+	case "create_schedule_task":
 		return "创建定时任务（到点将无人值守自动执行）"
-	case "cancel_task":
+	case "delete_schedule_task":
 		return "永久删除定时任务（不可恢复）"
 	case "web_fetch":
 		return "访问外部网页（仅公网地址）"

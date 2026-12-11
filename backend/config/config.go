@@ -145,7 +145,7 @@ func defaultPermissions() PermissionsConfig {
 			"list_skills":         PermissionAllow,
 			"load_skill":          PermissionAllow,
 			"load_skill_resource": PermissionAllow,
-			"list_tasks":          PermissionAllow,
+			"list_schedule_tasks": PermissionAllow,
 			"todo_write":          PermissionAllow,
 			"compact":             PermissionAllow,
 			"ask_user":            PermissionAllow, // 弹窗本身就是用户决策，不再叠一层权限确认

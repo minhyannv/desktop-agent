@@ -1,6 +1,6 @@
 package tools
 
-// 定时任务工具：schedule_task / list_tasks / cancel_task。
+// 定时任务工具：create_schedule_task / list_schedule_tasks / delete_schedule_task。
 // 任务定义与调度在 cron 包，本文件只是工具入口。
 
 import (
@@ -14,39 +14,39 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// scheduleTaskParams 是 schedule_task 的参数。
+// createScheduleTaskParams 是 create_schedule_task 的参数。
 // 模型只决定「何时 + 跑什么」；通知、超时等执行策略属于全局配置。
-type scheduleTaskParams struct {
+type createScheduleTaskParams struct {
 	Kind   string `json:"kind"`
 	At     string `json:"at"`
 	Cron   string `json:"cron"`
 	Prompt string `json:"prompt"`
 }
 
-// ScheduleTaskTool 实现 schedule_task 工具。
-type ScheduleTaskTool struct {
+// CreateScheduleTaskTool 实现 create_schedule_task 工具。
+type CreateScheduleTaskTool struct {
 	scheduler *cron.CronScheduler
 }
 
-// NewScheduleTaskTool 创建 schedule_task 工具实例。
-func NewScheduleTaskTool(cs *cron.CronScheduler) *ScheduleTaskTool {
-	return &ScheduleTaskTool{scheduler: cs}
+// NewCreateScheduleTaskTool 创建 create_schedule_task 工具实例。
+func NewCreateScheduleTaskTool(cs *cron.CronScheduler) *CreateScheduleTaskTool {
+	return &CreateScheduleTaskTool{scheduler: cs}
 }
 
 // Name 返回工具名称。
-func (t *ScheduleTaskTool) Name() string { return "schedule_task" }
+func (t *CreateScheduleTaskTool) Name() string { return "create_schedule_task" }
 
-// scheduleTaskToolDescription 是 schedule_task 工具的人类可读描述。
-const scheduleTaskToolDescription = "Schedule a task to run a prompt in the future. Use kind 'once' with an absolute 'at' time for a single reminder, or kind 'recurring' with a 5-field cron expression for repeated runs. Recurring tasks keep firing until cancelled."
+// createScheduleTaskDescription 是 create_schedule_task 工具的人类可读描述。
+const createScheduleTaskDescription = "Schedule a task to run a prompt in the future. Use kind 'once' with an absolute 'at' time for a single reminder, or kind 'recurring' with a 5-field cron expression for repeated runs. Recurring tasks keep firing until cancelled."
 
 // Description 返回工具的人类可读描述。
-func (t *ScheduleTaskTool) Description() string {
-	return scheduleTaskToolDescription
+func (t *CreateScheduleTaskTool) Description() string {
+	return createScheduleTaskDescription
 }
 
 // Definition 返回工具的 JSON Schema 定义。
-func (t *ScheduleTaskTool) Definition() openai.ChatCompletionToolUnionParam {
-	return functionTool("schedule_task", scheduleTaskToolDescription, shared.FunctionParameters{
+func (t *CreateScheduleTaskTool) Definition() openai.ChatCompletionToolUnionParam {
+	return functionTool("create_schedule_task", createScheduleTaskDescription, shared.FunctionParameters{
 		"type": "object",
 		"properties": map[string]any{
 			"kind":   map[string]any{"type": "string", "enum": []string{"once", "recurring"}, "description": "'once' for a single run at 'at'; 'recurring' for repeated runs defined by 'cron'."},
@@ -71,9 +71,9 @@ func parseAtTime(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("无法解析时刻 %q，请用 2026-11-25 22:00 或 RFC3339 格式", s)
 }
 
-// Execute 执行 schedule_task 工具。
-func (t *ScheduleTaskTool) Execute(args string) (string, ToolStatus) {
-	a, errMsg, errSt := parseToolArgs[scheduleTaskParams](args)
+// Execute 执行 create_schedule_task 工具。
+func (t *CreateScheduleTaskTool) Execute(args string) (string, ToolStatus) {
+	a, errMsg, errSt := parseToolArgs[createScheduleTaskParams](args)
 	if errSt != ToolStatusSuccess {
 		return errMsg, errSt
 	}
@@ -112,87 +112,87 @@ func (t *ScheduleTaskTool) Execute(args string) (string, ToolStatus) {
 	return fmt.Sprintf("Scheduled %s: %s -> '%s'", job.Cron, job.ID, job.Prompt), ToolStatusSuccess
 }
 
-// ListTasksTool 实现 list_tasks 工具。
-type ListTasksTool struct {
+// ListScheduleTasksTool 实现 list_schedule_tasks 工具。
+type ListScheduleTasksTool struct {
 	scheduler *cron.CronScheduler
 }
 
-// NewListTasksTool 创建 list_tasks 工具实例。
-func NewListTasksTool(cs *cron.CronScheduler) *ListTasksTool {
-	return &ListTasksTool{scheduler: cs}
+// NewListScheduleTasksTool 创建 list_schedule_tasks 工具实例。
+func NewListScheduleTasksTool(cs *cron.CronScheduler) *ListScheduleTasksTool {
+	return &ListScheduleTasksTool{scheduler: cs}
 }
 
 // Name 返回工具名称。
-func (t *ListTasksTool) Name() string { return "list_tasks" }
+func (t *ListScheduleTasksTool) Name() string { return "list_schedule_tasks" }
 
-// listTasksToolDescription 是 list_tasks 工具的人类可读描述。
-const listTasksToolDescription = "List all scheduled tasks with their kind and state, including paused, completed and missed tasks."
+// listScheduleTasksDescription 是 list_schedule_tasks 工具的人类可读描述。
+const listScheduleTasksDescription = "List all scheduled tasks with their kind and state, including paused, completed and missed tasks."
 
 // Description 返回工具的人类可读描述。
-func (t *ListTasksTool) Description() string {
-	return listTasksToolDescription
+func (t *ListScheduleTasksTool) Description() string {
+	return listScheduleTasksDescription
 }
 
 // Definition 返回工具的 JSON Schema 定义。
-func (t *ListTasksTool) Definition() openai.ChatCompletionToolUnionParam {
-	return functionTool("list_tasks", listTasksToolDescription, shared.FunctionParameters{
+func (t *ListScheduleTasksTool) Definition() openai.ChatCompletionToolUnionParam {
+	return functionTool("list_schedule_tasks", listScheduleTasksDescription, shared.FunctionParameters{
 		"type":       "object",
 		"properties": map[string]any{},
 		"required":   []string{},
 	})
 }
 
-// Execute 执行 list_tasks 工具。
-func (t *ListTasksTool) Execute(args string) (string, ToolStatus) {
+// Execute 执行 list_schedule_tasks 工具。
+func (t *ListScheduleTasksTool) Execute(args string) (string, ToolStatus) {
 	return t.scheduler.List(), ToolStatusSuccess
 }
 
-// cancelTaskParams 是 cancel_task 的参数。
-type cancelTaskParams struct {
+// deleteScheduleTaskParams 是 delete_schedule_task 的参数。
+type deleteScheduleTaskParams struct {
 	JobID string `json:"job_id"`
 }
 
-// CancelTaskTool 实现 cancel_task 工具。
-type CancelTaskTool struct {
+// DeleteScheduleTaskTool 实现 delete_schedule_task 工具。
+type DeleteScheduleTaskTool struct {
 	scheduler *cron.CronScheduler
 }
 
-// NewCancelTaskTool 创建 cancel_task 工具实例。
-func NewCancelTaskTool(cs *cron.CronScheduler) *CancelTaskTool {
-	return &CancelTaskTool{scheduler: cs}
+// NewDeleteScheduleTaskTool 创建 delete_schedule_task 工具实例。
+func NewDeleteScheduleTaskTool(cs *cron.CronScheduler) *DeleteScheduleTaskTool {
+	return &DeleteScheduleTaskTool{scheduler: cs}
 }
 
 // Name 返回工具名称。
-func (t *CancelTaskTool) Name() string { return "cancel_task" }
+func (t *DeleteScheduleTaskTool) Name() string { return "delete_schedule_task" }
 
-// cancelTaskToolDescription 是 cancel_task 工具的人类可读描述。
-// 只说「ID 从任务列表获得」，不点名 list_tasks，避免该工具被关闭后无法执行。
-const cancelTaskToolDescription = "Permanently delete a scheduled task by its ID; a run in progress is aborted. If you do not know the ID, look it up in the scheduled task list first."
+// deleteScheduleTaskDescription 是 delete_schedule_task 工具的人类可读描述。
+// 只说「ID 从任务列表获得」，不点名 list_schedule_tasks，避免该工具被关闭后无法执行。
+const deleteScheduleTaskDescription = "Permanently delete a scheduled task by its ID; a run in progress is aborted. If you do not know the ID, look it up in the scheduled task list first."
 
 // Description 返回工具的人类可读描述。
-func (t *CancelTaskTool) Description() string {
-	return cancelTaskToolDescription
+func (t *DeleteScheduleTaskTool) Description() string {
+	return deleteScheduleTaskDescription
 }
 
 // Definition 返回工具的 JSON Schema 定义。
-func (t *CancelTaskTool) Definition() openai.ChatCompletionToolUnionParam {
-	return functionTool("cancel_task", cancelTaskToolDescription, shared.FunctionParameters{
+func (t *DeleteScheduleTaskTool) Definition() openai.ChatCompletionToolUnionParam {
+	return functionTool("delete_schedule_task", deleteScheduleTaskDescription, shared.FunctionParameters{
 		"type": "object",
 		"properties": map[string]any{
-			"job_id": map[string]string{"type": "string", "description": "The scheduled task ID to cancel"},
+			"job_id": map[string]string{"type": "string", "description": "The scheduled task ID to delete"},
 		},
 		"required": []string{"job_id"},
 	})
 }
 
-// Execute 执行 cancel_task 工具。
-func (t *CancelTaskTool) Execute(args string) (string, ToolStatus) {
-	a, errMsg, errSt := parseToolArgs[cancelTaskParams](args)
+// Execute 执行 delete_schedule_task 工具。
+func (t *DeleteScheduleTaskTool) Execute(args string) (string, ToolStatus) {
+	a, errMsg, errSt := parseToolArgs[deleteScheduleTaskParams](args)
 	if errSt != ToolStatusSuccess {
 		return errMsg, errSt
 	}
 	// 任务不存在返回错误：模型需要知道该 ID 已失效（如任务已被用户在面板删除），
-	// 用 list_tasks 拿最新列表而不是对陈旧 ID 反复重试。
+	// 用 list_schedule_tasks 拿最新列表而不是对陈旧 ID 反复重试。
 	if !t.scheduler.Delete(a.JobID) {
 		return fmt.Sprintf("Error: task %s not found", a.JobID), ToolStatusError
 	}

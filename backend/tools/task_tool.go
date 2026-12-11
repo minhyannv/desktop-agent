@@ -5,6 +5,8 @@ package tools
 // SubagentSpawner 是子代理启动端口：Agent 实现该接口并在组装根注入，
 // tools 包不反向依赖 agent 包。
 
+// SpawnSubagentTool 让主代理能启动子代理处理复杂子任务，只返回最终结论。
+
 import (
 	"strings"
 
@@ -17,32 +19,32 @@ type SubagentSpawner interface {
 	SpawnSubagent(description string) string
 }
 
-// TaskTool 让主代理能启动子代理处理复杂子任务，只返回最终结论。
-type TaskTool struct {
+// SpawnSubagentTool 让主代理能启动子代理处理复杂子任务，只返回最终结论。
+type SpawnSubagentTool struct {
 	spawner SubagentSpawner
 }
 
-// NewTaskTool 创建 TaskTool，需要传入子代理启动器。
-func NewTaskTool(spawner SubagentSpawner) *TaskTool {
-	return &TaskTool{spawner: spawner}
+// NewSpawnSubagentTool 创建 SpawnSubagentTool，需要传入子代理启动器。
+func NewSpawnSubagentTool(spawner SubagentSpawner) *SpawnSubagentTool {
+	return &SpawnSubagentTool{spawner: spawner}
 }
 
 // Name 返回工具名称。
-func (t *TaskTool) Name() string {
-	return "task"
+func (t *SpawnSubagentTool) Name() string {
+	return "spawn_subagent"
 }
 
-// taskToolDescription 是 task 工具的人类可读描述，Definition 与 Description 共用。
-const taskToolDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns."
+// spawnSubagentDescription 是 spawn_subagent 工具的人类可读描述，Definition 与 Description 共用。
+const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns."
 
 // Description 返回工具的人类可读描述。
-func (t *TaskTool) Description() string {
-	return taskToolDescription
+func (t *SpawnSubagentTool) Description() string {
+	return spawnSubagentDescription
 }
 
 // Definition 返回工具的 JSON schema 定义。
-func (t *TaskTool) Definition() openai.ChatCompletionToolUnionParam {
-	return functionTool("task", taskToolDescription, shared.FunctionParameters{
+func (t *SpawnSubagentTool) Definition() openai.ChatCompletionToolUnionParam {
+	return functionTool("spawn_subagent", spawnSubagentDescription, shared.FunctionParameters{
 		"type": "object",
 		"properties": map[string]any{
 			"description": map[string]any{
@@ -54,8 +56,8 @@ func (t *TaskTool) Definition() openai.ChatCompletionToolUnionParam {
 	})
 }
 
-// Execute 执行 task 工具，启动子代理并返回摘要。
-func (t *TaskTool) Execute(args string) (string, ToolStatus) {
+// Execute 执行 spawn_subagent 工具，启动子代理并返回摘要。
+func (t *SpawnSubagentTool) Execute(args string) (string, ToolStatus) {
 	params, errMsg, errSt := parseToolArgs[struct {
 		Description string `json:"description"`
 	}](args)

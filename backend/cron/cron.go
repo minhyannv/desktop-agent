@@ -63,7 +63,7 @@ type CronJob struct {
 	NextRun time.Time `json:"-"`
 }
 
-// JobSpec 是创建/编辑任务的输入（面板与 schedule_task 工具共用）。
+// JobSpec 是创建/编辑任务的输入（面板与 create_schedule_task 工具共用）。
 // 执行策略（通知、超时）不在此列：它们属于全局配置。
 type JobSpec struct {
 	Kind   Kind      // 调度类型
@@ -283,7 +283,7 @@ func applySpec(job *CronJob, spec JobSpec) {
 	}
 }
 
-// Schedule 注册一个新任务（面板与 schedule_task 工具的注册入口）。
+// Schedule 注册一个新任务（面板与 create_schedule_task 工具的注册入口）。
 func (cs *CronScheduler) Schedule(spec JobSpec) (CronJob, error) {
 	if err := validateSpec(spec); err != nil {
 		return CronJob{}, err
@@ -415,7 +415,7 @@ func (cs *CronScheduler) List() string {
 	defer cs.lock.Unlock()
 
 	if len(cs.jobs) == 0 {
-		return "No scheduled tasks. Use schedule_task to add one."
+		return "No scheduled tasks. Use create_schedule_task to add one."
 	}
 
 	var lines []string

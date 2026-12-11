@@ -38,9 +38,9 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 
 	registerMainOnlyTools(toolReg, ag, memSys, nil)
 
-	// task 必须进共享表：cron Agent 从它克隆，定时任务才能派发子代理。
-	if toolReg.Get("task") == nil {
-		t.Error("task 未注册进共享工具表，cron 子 Agent 将拿不到它")
+	// spawn_subagent 必须进共享表：cron Agent 从它克隆，定时任务才能派发子代理。
+	if toolReg.Get("spawn_subagent") == nil {
+		t.Error("spawn_subagent 未注册进共享工具表，cron 子 Agent 将拿不到它")
 	}
 	// memory_write / ask_user 只挂主 Agent 的克隆表，共享表里必须不存在。
 	if toolReg.Get("memory_write") != nil {

@@ -346,7 +346,7 @@ func TestPermissionsMissingSectionIsStrictest(t *testing.T) {
 	c := loadConfigFrom(path)
 	for _, tool := range []string{
 		"read_file", "glob", "write_file", "edit_file",
-		"bash", "list_tasks", "schedule_task",
+		"bash", "list_schedule_tasks", "create_schedule_task",
 	} {
 		if got := c.ToolPermission(tool); got != PermissionAsk {
 			t.Errorf("%s 审批模式 = %q, want %q", tool, got, PermissionAsk)

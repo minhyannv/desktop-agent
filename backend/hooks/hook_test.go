@@ -134,7 +134,7 @@ func TestPermissionHookModes(t *testing.T) {
 	t.Run("每次审批：每次调用都弹窗，且不提供本会话允许", func(t *testing.T) {
 		h, asked := recordingHook(PermissionAllowOnce)
 		for i := 0; i < 2; i++ {
-			if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "task", ask); out != "" {
+			if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "spawn_subagent", ask); out != "" {
 				t.Fatalf("允许一次应放行，got %q", out)
 			}
 		}
@@ -145,7 +145,7 @@ func TestPermissionHookModes(t *testing.T) {
 			if req.SessionAllowed {
 				t.Error("每次审批模式不应提供「本会话允许」")
 			}
-			if req.Tool != "task" || req.Reason == "" {
+			if req.Tool != "spawn_subagent" || req.Reason == "" {
 				t.Errorf("请求应带工具名与原因，got %+v", req)
 			}
 		}
@@ -182,7 +182,7 @@ func TestPermissionHookModes(t *testing.T) {
 
 	t.Run("拒绝时短路并回填原因", func(t *testing.T) {
 		h, _ := recordingHook(PermissionDeny)
-		if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "schedule_task", ask); out != "Permission denied by user" {
+		if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "create_schedule_task", ask); out != "Permission denied by user" {
 			t.Fatalf("拒绝应短路，got %q", out)
 		}
 	})

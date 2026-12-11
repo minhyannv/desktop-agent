@@ -30,17 +30,17 @@ func extractAssistantText(m openai.ChatCompletionMessageParamUnion) string {
 }
 
 // SpawnSubagent 启动子代理处理子任务，返回最终摘要文本。
-// 实现 tools.SubagentSpawner 接口：task 工具经此端口调用子代理。
+// 实现 tools.SubagentSpawner 接口：spawn_subagent 工具经此端口调用子代理。
 func (a *Agent) SpawnSubagent(description string) string {
 	return a.spawnSubagent(description)
 }
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
-// 子代理拥有独立的对话历史和工具集（不含 task/todo_write），最多 30 轮。
-// 每一步经 sub_* 事件上报：前端在父 task 卡下展开子步骤，运行中即时可见。
+// 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），最多 30 轮。
+// 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
 func (a *Agent) spawnSubagent(description string) string {
 	runID := fmt.Sprintf("sub-%d", subRunSeq.Add(1))
-	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "task", RunID: runID,
+	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "spawn_subagent", RunID: runID,
 		Text: textutil.TruncateStr(description, 160)})
 	slog.Info("subagent: spawned", "run", runID)
 
@@ -51,7 +51,7 @@ func (a *Agent) spawnSubagent(description string) string {
 		if endText == "" {
 			endText = "子代理已结束"
 		}
-		a.Emit(AgentEvent{Kind: EventSubEnd, Tool: "task", RunID: runID,
+		a.Emit(AgentEvent{Kind: EventSubEnd, Tool: "spawn_subagent", RunID: runID,
 			Status: endStatus, Text: endText})
 		slog.Info("subagent: done", "run", runID, "status", endStatus)
 	}()
@@ -112,7 +112,7 @@ func (a *Agent) spawnSubagent(description string) string {
 		if msg.Content != "" || len(msg.ToolCalls) > 0 {
 			subMessages = append(subMessages, msg.ToParam())
 		}
-		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "task", RunID: runID,
+		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID,
 			Text:   textutil.TruncateStr(msg.Content, 160),
 			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
 
@@ -166,11 +166,11 @@ func (a *Agent) runSubagentToolCall(
 	}
 
 	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir, Ctx: subCtx}
-	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "task", RunID: runID,
+	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
 
 	if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
-		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
 			Status: toolEndDenied, Text: blocked})
 		return blocked, true
 	}
@@ -190,7 +190,7 @@ func (a *Agent) runSubagentToolCall(
 	preview := textutil.TruncateStr(output, 160)
 	slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
 	// 工具状态直达 sub_tool_end 事件：失败不再伪装成 completed（与主循环 toolEventStatus 同口径）
-	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "task", RunID: runID,
+	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
 		Status: toolEventStatus(status), Text: preview})
 	return output, true
 }
