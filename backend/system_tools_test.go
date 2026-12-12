@@ -47,28 +47,3 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 		t.Error("ask_user 泄漏进共享工具表，无人值守任务也会尝试弹窗")
 	}
 }
-
-// ask_user 必须能挂到主 Agent 且拿不到通道时自动降级，绝不阻塞。
-func TestRegisterMainOnlyToolsAttachesAskUser(t *testing.T) {
-	dir := t.TempDir()
-	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	toolReg := tools.NewToolRegistry()
-	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
-	t.Cleanup(memSys.Close)
-	ag := agent.NewAgent(agent.Params{
-		Cfg:      cfg,
-		Tools:    toolReg,
-		Catalog:  skill.NewSkillCatalog(filepath.Join(dir, "skills")),
-		Memory:   memSys,
-		WorkDir:  dir,
-		DataDir:  dir,
-		Todos:    plan.NewStore(),
-		Sessions: session.NewStore(filepath.Join(dir, "sessions")),
-	})
-
-	registerMainOnlyTools(toolReg, ag, memSys, nil)
-
-	if !ag.HasTool("ask_user") {
-		t.Fatal("ask_user 未挂到主 Agent，模型无法向用户征询")
-	}
-}

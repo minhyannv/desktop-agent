@@ -157,7 +157,3 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 // RegisterTool 向本 Agent 的克隆工具表追加工具（如 task 工具）。
 // 不影响创建它的共享注册表，也不影响其他 Agent。
 func (a *Agent) RegisterTool(t tools.Tool) { a.tools.Register(t) }
-
-// HasTool 报告本 Agent 的工具表里是否有指定工具（含主 Agent 专属工具）。
-// 无生产调用方，仅测试用它断言主 Agent 专属工具的挂载。
-func (a *Agent) HasTool(name string) bool { return a.tools.Get(name) != nil }

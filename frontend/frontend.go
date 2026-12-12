@@ -654,9 +654,8 @@ func Run(bk Backend) error {
 	app.restoreHistory()
 	app.navForPoll.Store("chat")
 	if len(cfg.Models) == 0 {
-		// 未配置模型：启动直达设置页补齐连接信息（OpenAI API 兼容格式）
-		app.nav = "settings"
-		app.navForPoll.Store("settings")
+		// 未配置模型：启动直接打开设置弹窗补齐连接信息（OpenAI API 兼容格式）
+		app.openSettings()
 	}
 
 	mygo.App.WhenReady(func() {
