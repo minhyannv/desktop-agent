@@ -206,30 +206,36 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 	})
 }
 
+// cronSpecFields 渲染新建/编辑表单的共用字段段：类型下拉、
+// 表达式/时刻输入与实时预览、触发内容输入。
+// 占位文案由调用方传入：新建面板带示例引导，编辑面板保持简洁。
+func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *string, exprPH, promptPH string) {
+	once := d.kind == backend.CronKindOnce
+	a.cronTypeSelect(c, d)
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ph := exprPH
+		if once {
+			ph = "执行时刻，如 2026-11-25 22:00"
+		}
+		components.TextBox(c, expr, components.TextBoxOptions{}).
+			Placeholder(ph).Width(300)
+		cronExprPreview(c, *expr, once)
+	})
+	components.TextBox(c, prompt, components.TextBoxOptions{}).
+		Placeholder(promptPH).FillWidth()
+}
+
 // cronCreatePanel 渲染新建面板（仅展开时占地方）。
 // 交互顺序与用户心智一致：先选类型 → 类型决定下一行输入
 // （周期性 = cron 表达式 + 实时调度预览；一次性 = 执行时刻）→
 // 内容 → 可选行为。
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
-	once := a.cron.draftOpts.kind == backend.CronKindOnce
 	ui.Box(c).FillWidth().Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
 		components.Text(c, "新建定时任务").FontSize(14).Bold()
 
-		a.cronTypeSelect(c, &a.cron.draftOpts)
-
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ph := "cron 表达式，如 0 9 * * *"
-			if once {
-				ph = "执行时刻，如 2026-11-25 22:00"
-			}
-			components.TextBox(c, &a.cron.draftExpr, components.TextBoxOptions{}).
-				Placeholder(ph).Width(300)
-			cronExprPreview(c, a.cron.draftExpr, once)
-		})
-
-		components.TextBox(c, &a.cron.draftPrompt, components.TextBoxOptions{}).
-			Placeholder("触发时执行的内容，如 总结昨天的任务进展").FillWidth()
+		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
+			"cron 表达式，如 0 9 * * *", "触发时执行的内容，如 总结昨天的任务进展")
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "创建任务", components.ButtonPrimary); btn.Clicked() {
@@ -391,7 +397,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		if running {
 			a.cronRunningBanner(c)
 		}
-		if a.cron.editing[j.ID] {
+		if a.cron.editDraft[j.ID] != nil {
 			a.cronEditForm(c, j)
 		}
 		a.cronRunHistory(c, j.ID)
@@ -402,11 +408,8 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 // 编辑任务（全字段表单）与删除任务（红色项，仍走二次确认）。
 func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 	ui.PopoverMenuButton(c, "⋯", func(m *ui.Menu) {
-		if m.Item("编辑任务").Chosen() {
-			if a.cron.editDraft[j.ID] == nil {
-				a.cron.editDraft[j.ID] = newCronEditDraft(j)
-			}
-			a.cron.editing[j.ID] = true
+		if m.Item("编辑任务").Chosen() && a.cron.editDraft[j.ID] == nil {
+			a.cron.editDraft[j.ID] = newCronEditDraft(j)
 		}
 		if it := m.Item("删除任务").Danger(); it.Chosen() {
 			name := cronJobScheduleText(j)
@@ -415,7 +418,6 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 				"删除", func() {
 					if a.backend.DeleteCronJob(j.ID) {
 						delete(a.cron.editDraft, j.ID)
-						delete(a.cron.editing, j.ID)
 						delete(a.cron.expanded, j.ID)
 						delete(a.cron.running, j.ID)
 						a.pollSnapshotsAsync()
@@ -449,31 +451,17 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 		a.cron.editDraft[j.ID] = d
 	}
 	t := c.Theme()
-	once := d.opts.kind == backend.CronKindOnce
 	ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
 		Background(t.Background.Mix(t.Text, .04)).Gap(8).Children(func() {
 		components.Text(c, "编辑任务").FontSize(12).Bold()
 
-		a.cronTypeSelect(c, &d.opts)
-
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ph := "cron 表达式"
-			if once {
-				ph = "执行时刻，如 2026-11-25 22:00"
-			}
-			components.TextBox(c, &d.expr, components.TextBoxOptions{}).
-				Placeholder(ph).Width(300)
-			cronExprPreview(c, d.expr, once)
-		})
-		components.TextBox(c, &d.prompt, components.TextBoxOptions{}).
-			Placeholder("触发时执行的内容").FillWidth()
+		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, "cron 表达式", "触发时执行的内容")
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveCronEdit(j)
 			}
 			if btn := components.Button(c, "取消", components.ButtonOutline); btn.Clicked() {
-				a.cron.editing[j.ID] = false
 				delete(a.cron.editDraft, j.ID)
 				delete(a.cron.editErr, j.ID)
 			}
@@ -501,7 +489,6 @@ func (a *chatApp) saveCronEdit(j backend.CronJob) {
 		return
 	}
 	delete(a.cron.editErr, j.ID)
-	a.cron.editing[j.ID] = false
 	delete(a.cron.editDraft, j.ID)
 	a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 		u.Kind, u.Cron, u.OnceAt, u.Prompt = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt

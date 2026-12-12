@@ -34,28 +34,3 @@ func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 		}
 	})
 }
-
-// sectionBlock 渲染区块标题与内容，供设置页等长表单分组使用。
-func sectionBlock(c *ui.Context, title, desc string, body func()) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(12).Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			components.Text(c, title).FontSize(14).Bold()
-			if desc != "" {
-				components.Text(c, desc).FontSize(12.5).TextColor(t.TextMuted)
-			}
-		})
-		body()
-	})
-}
-
-// surfaceCard 渲染统一卡片：Surface 底、12 圆角、20 内边距。
-// 浅色主题不加边框（靠底色分层），深色主题保留一像素轮廓。
-func surfaceCard(c *ui.Context, body func()) {
-	t := c.Theme()
-	card := ui.Column(c).FillWidth().Padding(16, 20).Radius(12).Background(t.Surface).Gap(12)
-	if t.Dark {
-		card.Border(1, t.Border)
-	}
-	card.Children(body)
-}

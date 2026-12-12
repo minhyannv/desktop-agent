@@ -51,9 +51,6 @@ func New(customPath string) (*Service, error) {
 // SetEnabled 切换检测开关（即时生效，不重建自动机）。
 func (s *Service) SetEnabled(on bool) { s.enabled.Store(on) }
 
-// Enabled 返回当前开关状态。
-func (s *Service) Enabled() bool { return s.enabled.Load() }
-
 // Check 返回文本的检测结论。关闭时恒不命中。
 // 每次检测前检查自定义词库 mtime，变更即热加载。
 func (s *Service) Check(text string) swd.Result {

@@ -1,11 +1,9 @@
 package tools
 
-// task 工具：启动子代理处理复杂子任务。
+// spawn_subagent 工具：让主代理启动子代理处理复杂子任务，只返回最终结论。
 //
 // SubagentSpawner 是子代理启动端口：Agent 实现该接口并在组装根注入，
 // tools 包不反向依赖 agent 包。
-
-// SpawnSubagentTool 让主代理能启动子代理处理复杂子任务，只返回最终结论。
 
 import (
 	"strings"

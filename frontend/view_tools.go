@@ -72,13 +72,12 @@ func (a *chatApp) toolsView(c *ui.Context) {
 // 单个服务器卡在 mcpServerCard，单卡密度可控。
 func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	t := c.Theme()
+	components.Text(c, "MCP 服务器").FontSize(14).Bold()
 	if len(a.snapshots.mcps) == 0 {
-		components.Text(c, "MCP 服务器").FontSize(14).Bold()
 		components.Text(c, "暂无 MCP 服务器").
 			FontSize(12).TextColor(t.TextMuted)
 		return
 	}
-	components.Text(c, "MCP 服务器").FontSize(14).Bold()
 	// 服务器数量与逐工具开关会增长，必须走 List 获得滚动与虚拟化；
 	// Grow(1) 占满剩余高度（取代按 96px/条估算的固定高度：
 	// 估算少了装不下逐工具开关，多了白占空间，且撑破 Column 时无法滚动）。

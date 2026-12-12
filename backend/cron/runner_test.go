@@ -143,7 +143,6 @@ func TestNotifyByEmail(t *testing.T) {
 // classifyCronRun 四种状态边界的表驱动测试：
 // completed/cancelled/timeout/failed，含 cause 区分与文案断言。
 func TestClassifyCronRun(t *testing.T) {
-	const timeout = 5 * time.Minute
 	cases := []struct {
 		name       string
 		turnStatus string
@@ -175,7 +174,6 @@ func TestClassifyCronRun(t *testing.T) {
 				turnErr:    c.turnErr,
 				ctxErr:     c.ctxErr,
 				cause:      c.cause,
-				timeout:    timeout,
 			})
 			if status != c.wantStatus {
 				t.Errorf("status = %q, want %q", status, c.wantStatus)

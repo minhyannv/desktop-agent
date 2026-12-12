@@ -1,12 +1,8 @@
 package tools
 
 // memory_write 工具：把「值不值得记、什么时候记」的判断权交还主模型。
-//
-// 后台提取流水线（memory.ExtractMemories）保留为兜底：用户明确说
-// 「记住 / 忘掉 / 改成…」时模型当场落盘，不必等固定的 3 回合门控；本回合
-// 显式写入成功后，Agent 会跳过回合末的后台提取与合并，避免压缩前旧快照
-// 覆盖权威内容或复活刚删除的记忆（见 agent.maybeExtractMemories）。
-// 存储骨架完全由程序持有（slug 白名单、0600 原子写、索引重建），
+// 模型当场落盘，程序只负责存储与检索；没有后台提取/合并流水线。
+// 存储骨架完全由程序持有（slug 白名单、凭据遮蔽、单事务写入），
 // 模型只决定内容与时机。
 //
 // 写入能力经 MemoryWriter 端口注入，tools 包不反向依赖 memory 包，
@@ -25,11 +21,11 @@ import (
 // MemoryWriter 是记忆写入端口。*memory.MemorySystem 的 SaveMemory /
 // DeleteMemory 天然满足此接口，组装根无需额外适配器。
 type MemoryWriter interface {
-	// SaveMemory 新建或覆盖一条记忆；filename 为空表示按 name 生成文件名，
-	// 非空表示编辑既有文件（改名时删除旧文件）。返回落盘文件名。
-	SaveMemory(filename, name, description, body string) (string, error)
-	// DeleteMemory 按文件名删除一条记忆。
-	DeleteMemory(filename string) error
+	// SaveMemory 新建或覆盖一条记忆；filename 为空表示按 name 生成 id，
+	// 非空表示编辑既有记忆（改名时删除旧条目）。返回落盘 id。
+	SaveMemory(filename, name, title, body string) (string, error)
+	// DeleteMemory 按 id 删除一条记忆。
+	DeleteMemory(id string) error
 }
 
 // MemoryWriteTool 实现 cross-session 记忆的显式写入工具。
@@ -40,10 +36,9 @@ type MemoryWriteTool struct {
 // memoryWriteParams 定义 memory_write 接收的参数。
 type memoryWriteParams struct {
 	Action      string `json:"action"`      // upsert / delete
-	Name        string `json:"name"`        // 稳定的 kebab-case 标识
-	Description string `json:"description"` // 一行摘要（进索引）
+	Name        string `json:"name"`        // 稳定的 kebab-case 名称
+	Description string `json:"description"` // 一行简介（进索引）
 	Body        string `json:"body"`        // 完整正文
-	Filename    string `json:"filename"`    // 可选：既有文件名（改名/删除时用）
 }
 
 // NewMemoryWriteTool 创建绑定记忆系统的 memory_write 工具。
@@ -81,28 +76,24 @@ func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"upsert", "delete"},
-				"description": "'upsert' to create or update, 'delete' to remove. Defaults to upsert when omitted.",
+				"description": "'upsert' to create or update, 'delete' to remove.",
 			},
 			"name": map[string]any{
 				"type":        "string",
-				"description": "Stable kebab-case id, e.g. 'user-preference-indentation'. Required for upsert. Reuse the exact same name when updating so it overwrites in place.",
+				"description": "Stable short name of the memory, e.g. 'user-preference-indentation'. Required. Reuse the exact same name when updating so it overwrites in place.",
 			},
 			"description": map[string]any{
 				"type":        "string",
-				"description": "One-line summary shown in the memory index. Required for upsert.",
+				"description": "One-line description shown in the memory index. Required for upsert.",
 			},
 			"body": map[string]any{
 				"type":        "string",
 				"description": "Full detail in markdown. Required for upsert.",
 			},
-			"filename": map[string]any{
-				"type":        "string",
-				"description": "Optional existing filename from the index, e.g. 'user-preference-indentation.md'. Pass when renaming a memory, or as the only argument for delete to remove by exact filename.",
-			},
 		},
-		// 无必填项：upsert 需要 name/description/body，delete 只需 name 或 filename，
+		// action 与 name 恒必填（两个分支都需要）；description/body 仅 upsert 需要，
 		// 条件式必填由 Execute 运行时校验（JSON Schema 无法表达 if/then）。
-		"required": []string{},
+		"required": []string{"action", "name"},
 	})
 }
 
@@ -122,37 +113,33 @@ func (t *MemoryWriteTool) Execute(args string) (string, ToolStatus) {
 	name := strings.TrimSpace(params.Name)
 	description := strings.TrimSpace(params.Description)
 	body := strings.TrimSpace(params.Body)
-	filename := strings.TrimSpace(params.Filename)
 
 	switch action {
-	// 空 action 视为 upsert：模型漏传时不会误删，是最安全的默认值。
-	case "", "upsert", "create", "update", "save":
+	// 只认 schema 声明的值：action 必填且限 upsert/delete，
+	// 漏传或传未声明别名一律走 default 报错，实现与 Definition 声明严格一致。
+	case "upsert":
 		if name == "" {
 			return "Error: 'name' is required for upsert", ToolStatusError
 		}
 		if description == "" || body == "" {
 			return "Error: 'description' and 'body' are required for upsert", ToolStatusError
 		}
-		// 显式写入与后台提取走同一套凭据遮蔽：对话里出现过的 API Key、
-		// token 不得被永久保存在 ~/.desktop-agent/.memory/ 下。
-		description = textutil.RedactSecretPatterns(description)
-		body = textutil.RedactSecretPatterns(body)
-		saved, err := t.mem.SaveMemory(filename, name, description, body)
+		// 凭据遮蔽收口在 memory 包的 SaveMemory 单点：无论从哪条链路
+		// 写入，对话里出现过的 API Key、token 都不会被永久保存。
+		// filename 传空串：同名即同一记忆，由 SaveMemory 按 name 覆盖。
+		saved, err := t.mem.SaveMemory("", name, description, body)
 		if err != nil {
 			return toolError(err)
 		}
 		return fmt.Sprintf("Saved memory %q as %s", name, saved), ToolStatusSuccess
 
-	case "delete", "remove", "forget":
-		target := filename
-		if target == "" {
-			if name == "" {
-				return "Error: 'name' or 'filename' is required for delete", ToolStatusError
-			}
-			// 与 memory.slugify 同一套白名单规则，避免按 name 定位时
-			// 造出含路径分隔符的文件名。
-			target = textutil.Slugify(name, "memory", 80) + ".md"
+	case "delete":
+		if name == "" {
+			return "Error: 'name' is required for delete", ToolStatusError
 		}
+		// 与 memory.slugify 同一套白名单规则，避免按 name 定位时
+		// 造出含路径分隔符的标识。
+		target := textutil.Slugify(name, "memory", 80)
 		if err := t.mem.DeleteMemory(target); err != nil {
 			return toolError(err)
 		}

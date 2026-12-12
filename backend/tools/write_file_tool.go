@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"desktop-agent/backend/workspace"
 
@@ -19,9 +20,11 @@ type WriteFileTool struct {
 }
 
 // writeFileParams 定义 write_file 工具接收的参数。
+// Content 用指针区分「键缺失」与「显式空串」：schema 声明 content 必填，
+// 但空文件是合法写入内容，只有漏传才报错。
 type writeFileParams struct {
-	Path    string `json:"path"`    // 文件路径（相对于工作目录）
-	Content string `json:"content"` // 写入内容
+	Path    string  `json:"path"`    // 文件路径（相对于工作目录）
+	Content *string `json:"content"` // 写入内容
 }
 
 // NewWriteFileTool 创建 WriteFileTool。
@@ -72,6 +75,16 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
+	// schema 声明 path/content 必填：漏传 content 时零值空串会把既有文件
+	// 静默覆盖成空文件；漏传 path 会把工作区目录当目标报晦涩的 OS 错误。
+	// 两者都必须在解析层显式拒绝；content 的显式空串（建空文件）仍放行。
+	if strings.TrimSpace(params.Path) == "" {
+		return "Error: 'path' is required", ToolStatusError
+	}
+	if params.Content == nil {
+		return "Error: 'content' is required", ToolStatusError
+	}
+	content := *params.Content
 
 	abs, err := workspace.ResolvePath(w.workDir, params.Path, allowOutside)
 	if err != nil {
@@ -82,9 +95,9 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 		return toolError(err)
 	}
 
-	if err := writeFileAtomic(abs, []byte(params.Content), 0o644); err != nil {
+	if err := writeFileAtomic(abs, []byte(content), 0o644); err != nil {
 		return toolError(err)
 	}
 
-	return fmt.Sprintf("Wrote %d bytes to %s", len(params.Content), params.Path), ToolStatusSuccess
+	return fmt.Sprintf("Wrote %d bytes to %s", len(content), params.Path), ToolStatusSuccess
 }

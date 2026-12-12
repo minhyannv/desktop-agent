@@ -216,6 +216,72 @@ func TestBashToolRejectsMalformedArgs(t *testing.T) {
 	}
 }
 
+// schema 声明的必填参数漏传必须显式报错，不能静默成功或产生半途副作用：
+// 这是「声明与实现严格一致」的兜底安全网，逐工具锁住漏传场景。
+func TestRequiredParamsAreEnforced(t *testing.T) {
+	dir := t.TempDir()
+	todoStore := plan.NewStore()
+	todoStore.Set([]plan.Todo{{Content: "既有任务", Status: "pending"}})
+
+	cases := []struct {
+		name string
+		tool Tool
+		args string
+	}{
+		{"bash 漏传 command", NewBashTool(), `{}`},
+		{"bash 空白 command", NewBashTool(), `{"command":"   "}`},
+		{"glob 漏传 pattern", NewGlobTool(dir), `{}`},
+		{"write_file 漏传全部", NewWriteFileTool(dir), `{}`},
+		{"write_file 漏传 content", NewWriteFileTool(dir), `{"path":"a.txt"}`},
+		{"write_file 漏传 path", NewWriteFileTool(dir), `{"content":"x"}`},
+		{"read_file 漏传 path", NewReadFileTool(dir), `{}`},
+		{"read_file 负数 limit", NewReadFileTool(dir), `{"path":"a.txt","limit":-1}`},
+		{"delete_schedule_task 漏传 job_id", NewDeleteScheduleTaskTool(nil), `{}`},
+		{"todo_write 漏传 todos", NewTodoWriteToolWithStore(todoStore), `{}`},
+		{"web_search 非法 max_results", NewWebSearchTool(WebSearchOptions{}), `{"query":"go","max_results":0}`},
+		{"web_search 负数 max_results", NewWebSearchTool(WebSearchOptions{}), `{"query":"go","max_results":-3}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, st := c.tool.Execute(c.args)
+			if st != ToolStatusError {
+				t.Errorf("漏传必填参数应报错, got %s %q", st, out)
+			}
+			if !strings.Contains(out, "Error:") {
+				t.Errorf("错误文本应含 Error: 前缀, got %q", out)
+			}
+		})
+	}
+
+	// todo_write 漏传 todos 不得清空既有列表
+	if got := todoStore.Snapshot(); len(got) != 1 {
+		t.Errorf("漏传 todos 不应改动存储, got %v", got)
+	}
+
+	// 显式空数组仍是描述允许的整表替换（清空全部）
+	out, st := NewTodoWriteToolWithStore(todoStore).Execute(`{"todos":[]}`)
+	if st != ToolStatusSuccess || !strings.Contains(out, "Updated 0 tasks") {
+		t.Errorf("显式空数组应整表替换, got %s %q", st, out)
+	}
+	if got := todoStore.Snapshot(); len(got) != 0 {
+		t.Errorf("显式空数组应清空存储, got %v", got)
+	}
+
+	// 显式空串 content 是合法写入（建空文件）；漏传才报错
+	out, st = NewWriteFileTool(dir).Execute(`{"path":"empty.txt","content":""}`)
+	if st != ToolStatusSuccess {
+		t.Errorf("显式空串 content 应写入空文件, got %s %q", st, out)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "empty.txt")); err != nil || len(data) != 0 {
+		t.Errorf("空文件未按声明写入: %v %d bytes", err, len(data))
+	}
+
+	// write_file 漏传 content 不得创建文件
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
+		t.Error("漏传 content 时不应产生文件 a.txt")
+	}
+}
+
 // bash 是审查报告里唯一的零测试高危通道。这里锁住三条可观察行为：
 // 正常输出、空输出占位、失败退出码；以及子进程不得继承主机凭据。
 func TestBashToolRunAndStripsSecrets(t *testing.T) {

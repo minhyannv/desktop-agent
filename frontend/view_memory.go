@@ -13,12 +13,12 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 )
 
-// memoryView 渲染记忆面板：.memory/ 目录下全部跨会话记忆的元数据，
-// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按名称/描述过滤。
+// memoryView 渲染记忆面板：全部跨会话记忆的列表，
+// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题/正文过滤。
 func (a *chatApp) memoryView(c *ui.Context) {
 	// 搜索过滤：记忆条目多时快速定位
 	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryFile) string {
-		return m.Name + " " + m.Description
+		return m.Title + " " + m.Body
 	})
 	// Key 与 skillsView 同理：必须绑定过滤后的切片，
 	// 旧实现绑定全量 a.memories，输入搜索词后行数与 Key 序列错位。
@@ -32,7 +32,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 		})
 
 		components.TextBox(c, &a.lists.memSearch, components.TextBoxOptions{}).
-			Placeholder("搜索记忆（名称 / 描述）").Width(280)
+			Placeholder("搜索记忆（标题 / 正文）").Width(280)
 
 		if len(a.snapshots.memories) == 0 {
 			emptyState(c, lucide.Brain(), "暂无记忆", "", nil)
@@ -45,12 +45,12 @@ func (a *chatApp) memoryView(c *ui.Context) {
 
 		components.List(c, &a.lists.memList, len(memories), func(i int) {
 			m := memories[i]
-			capabilityCard(c, m.Name, m.Description, false, func(c *ui.Context) {
+			capabilityCard(c, m.Title, m.Body, false, func(c *ui.Context) {
 				if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
 					a.openMemEdit(false, m.Filename)
 				}
 				if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
-					a.askConfirm("删除记忆", "将永久删除「"+m.Name+"」这条记忆，此操作不可撤销。", "删除", func() {
+					a.askConfirm("删除记忆", "将永久删除「"+m.Title+"」这条记忆，此操作不可撤销。", "删除", func() {
 						if err := a.backend.DeleteMemory(m.Filename); err != nil {
 							a.showNotice("删除失败："+err.Error(), false)
 							return
@@ -66,7 +66,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 // openMemEdit 打开记忆编辑器：新建时字段清空；编辑时从后端拉取既有内容。
 // Esc/取消收起不清草稿：重开同一目标且仍有草稿时直接恢复，避免误按丢内容。
 func (a *chatApp) openMemEdit(isNew bool, filename string) {
-	if keep := a.memEdit.name != "" || a.memEdit.desc != "" || a.memEdit.body != ""; keep &&
+	if keep := a.memEdit.name != "" || a.memEdit.title != "" || a.memEdit.body != ""; keep &&
 		a.memEdit.isNew == isNew && a.memEdit.file == filename {
 		a.memEdit.open = true
 		return
@@ -74,14 +74,14 @@ func (a *chatApp) openMemEdit(isNew bool, filename string) {
 	a.memEdit.isNew = isNew
 	a.memEdit.file = filename
 	a.memEdit.name = ""
-	a.memEdit.desc = ""
+	a.memEdit.title = ""
 	a.memEdit.body = ""
 	a.memEdit.err = ""
 	if !isNew {
 		if a.win == nil {
 			if m, ok := a.backend.GetMemory(filename); ok {
-				a.memEdit.name = m.Name
-				a.memEdit.desc = m.Description
+				a.memEdit.name = m.Filename
+				a.memEdit.title = m.Title
 				a.memEdit.body = m.Body
 			}
 		} else {
@@ -92,8 +92,8 @@ func (a *chatApp) openMemEdit(isNew bool, filename string) {
 						return
 					}
 					if ok {
-						a.memEdit.name = m.Name
-						a.memEdit.desc = m.Description
+						a.memEdit.name = m.Filename
+						a.memEdit.title = m.Title
 						a.memEdit.body = m.Body
 					}
 				})
@@ -113,7 +113,7 @@ func (a *chatApp) saveMemory() {
 		a.memEdit.err = "名称不能为空"
 		return
 	}
-	file, desc, body := a.memEdit.file, a.memEdit.desc, a.memEdit.body
+	file, title, body := a.memEdit.file, a.memEdit.title, a.memEdit.body
 	apply := func(err error) {
 		a.memEdit.saving = false
 		if err != nil {
@@ -123,17 +123,17 @@ func (a *chatApp) saveMemory() {
 		a.memEdit.open = false
 		a.memEdit.err = ""
 		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容
-		a.memEdit.name, a.memEdit.desc, a.memEdit.body = "", "", ""
+		a.memEdit.name, a.memEdit.title, a.memEdit.body = "", "", ""
 		a.pollSnapshotsAsync()
 	}
 	a.memEdit.saving = true
 	if a.win == nil {
-		_, err := a.backend.WriteMemory(file, name, desc, body)
+		_, err := a.backend.WriteMemory(file, name, title, body)
 		apply(err)
 		return
 	}
 	safego.Go("ui.memorySave", func() {
-		_, err := a.backend.WriteMemory(file, name, desc, body)
+		_, err := a.backend.WriteMemory(file, name, title, body)
 		a.win.Update(func() { apply(err) })
 	})
 }
@@ -152,7 +152,7 @@ func (a *chatApp) memDialog(c *ui.Context) {
 		title: title,
 		renderFields: func(c *ui.Context) {
 			settingsField(c, "名称", &a.memEdit.name, "短 kebab-case 标识", false, "")
-			settingsField(c, "描述", &a.memEdit.desc, "一行摘要，用于索引检索", false, "")
+			settingsField(c, "标题", &a.memEdit.title, "一行短标题，用于系统提示索引", false, "")
 		},
 		body:            &a.memEdit.body,
 		bodyLabel:       "正文",

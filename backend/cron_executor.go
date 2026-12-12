@@ -59,10 +59,6 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：
 	// 只有审批模式配置为「无需审批」的工具能在这里执行。
 	p.Hooks = newBaseHooks(e.params.Cfg, e.sw)
-
-	// 关闭回合末记忆提取：重复任务每次跑相同 prompt，提取只会灌爆记忆库。
-	// 构造期传入，避免运行时改写倒计时造成跨 goroutine 竞态。
-	p.DisableMemoryExtraction = true
 	return agent.NewAgent(p)
 }
 

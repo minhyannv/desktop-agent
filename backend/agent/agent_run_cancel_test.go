@@ -6,16 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
-	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
@@ -29,77 +26,81 @@ func chatCompletionJSON(content string) string {
 }
 
 // buildRunTestAgent 构造一个可跑完整 Run 循环的最小 Agent：
-// 主 LLM 指向 llmURL，记忆辅助 LLM 指向 memURL（空记忆目录下 LoadMemories
-// 不会发请求，只有回合末的 ExtractMemories 会——正是测试需要的注入缝）。
-func buildRunTestAgent(t *testing.T, llmURL, memURL string) *Agent {
+// 依赖装配与组装根（backend.Setup）同构，主 LLM 指向 llmURL。
+// 空记忆库下 LoadMemories 直接返回空，不会发请求。
+func buildRunTestAgent(t *testing.T, llmURL string) *Agent {
 	t.Helper()
 	dataDir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
 	if err := cfg.SetModels([]config.ModelConfig{{Name: "test", BaseURL: llmURL, APIKey: "test"}}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	ag := &Agent{
-		cfg:             cfg,
-		hooks:           hooks.NewHookSystem(),
-		catalog:         skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
-		memory:          memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), filepath.Join(dataDir, ".memory", "MEMORY.md"), NewLLMClient(memURL, "test"), "test"),
-		todos:           plan.NewStore(),
-		sessions:        session.NewStore(filepath.Join(dataDir, "sessions")),
-		tools:           tools.NewToolRegistry(),
-		mcpManager:      mcp.NewMCPManager(cfg, context.Background()),
-		recoveryState:   &recovery.State{},
-		memExtractTurns: 1, // 首回合末即提取：取消信号经记忆端点注入回合收尾窗口
-	}
+	// Windows 上 memory.db 句柄不释放会卡住 TempDir 清理，测试结束必须 Close。
+	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
+	t.Cleanup(memSys.Close)
+	ag := NewAgent(Params{
+		Cfg:      cfg,
+		Tools:    tools.NewToolRegistry(),
+		Hooks:    hooks.NewHookSystem(),
+		Catalog:  skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
+		Memory:   memSys,
+		WorkDir:  dataDir,
+		DataDir:  dataDir,
+		MCP:      mcp.NewMCPManager(cfg, context.Background()),
+		Todos:    plan.NewStore(),
+		Sessions: session.NewStore(filepath.Join(dataDir, "sessions")),
+	})
 	ag.streamDisabled.Store(true) // 测试服务器返回 plain JSON：直接走非流式路径
 	return ag
 }
 
-// 取消信号落在「最终答案已入历史、回合收尾未完成」的窗口内（这里从回合末
-// 记忆提取的辅助 LLM 端点注入）时，回合状态不得被覆盖为 cancelled：
-// 否则 cron 任务实质完成却会被记成「已手动取消」，输出清空、结果邮件不发。
-func TestRunCancelledAfterFinalAnswerKeepsDone(t *testing.T) {
-	// 记忆辅助端点：收到请求即取消回合 ctx（恰好落在收尾窗口内）
-	var ctxCancel context.CancelFunc
-	var memHits atomic.Int32
-	memSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if memHits.Add(1) == 1 {
-			ctxCancel()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, chatCompletionJSON("[]"))
-	}))
-	defer memSrv.Close()
-
+// 正常完成路径：主 LLM 直接给出最终答案，回合应落档为 done。
+// 后台记忆提取已删除，本测试同时守住「Run 全循环端到端可用」的回归底线。
+func TestRunCompletesWithDone(t *testing.T) {
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, chatCompletionJSON("任务完成"))
 	}))
 	defer mainSrv.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctxCancel = cancel
-
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
-	ag.bindSession(session.NewSessionID(), nil, nil)
-
-	done := make(chan struct{})
-	go func() {
-		ag.Run(ctx, "跑一个任务")
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Run 未在 30s 内返回")
-	}
+	ag := buildRunTestAgent(t, mainSrv.URL)
+	ag.Run(context.Background(), "跑一个任务")
 
 	turns := ag.HistoryTurns()
 	if len(turns) != 1 {
 		t.Fatalf("回合数=%d, want 1", len(turns))
 	}
 	if turns[0].Result != "done" {
-		t.Errorf("回合状态=%q, want done：最终答案已入历史，收尾窗口内的取消不得改判", turns[0].Result)
+		t.Errorf("回合状态=%q, want done", turns[0].Result)
+	}
+}
+
+// finalized 并发契约（单元级锁定，契约实现见 turn_state.go）：
+// 最终答案已入历史（finalized）后，收尾窗口内到达的取消不得把 done 改判成
+// cancelled——否则 cron 任务实质完成却会被记成「已手动取消」，输出清空、
+// 结果邮件不发。回合内已明确的终态（error/max_tokens/blocked）同样不允许
+// 被取消抹掉。原端到端注入缝（回合末记忆提取辅助 LLM）已随后台提取删除，
+// 该窗口内不再有 I/O，改由本测试直接锁契约。
+func TestCancellationReclassifiesContract(t *testing.T) {
+	// finalized 后取消：不改判
+	st := &turnState{status: turnDone, finalized: true}
+	if st.cancellationReclassifies(context.Canceled) {
+		t.Error("finalized 后取消仍改判：完成回合会被误记为已手动取消")
+	}
+	// 未 finalized 的 done：中途取消必须如实改判
+	st = &turnState{status: turnDone}
+	if !st.cancellationReclassifies(context.Canceled) {
+		t.Error("中途取消未改判：cancelled 状态会丢失")
+	}
+	// 无取消信号不改判
+	if (&turnState{status: turnDone}).cancellationReclassifies(nil) {
+		t.Error("无取消信号却改判")
+	}
+	// 回合内已明确的终态不被取消改判
+	for _, status := range []string{turnError, turnMaxTokens, turnBlocked} {
+		if (&turnState{status: status}).cancellationReclassifies(context.Canceled) {
+			t.Errorf("终态 %q 被取消改判", status)
+		}
 	}
 }
 
@@ -111,14 +112,7 @@ func TestRunCancelledMidTurnStaysCancelled(t *testing.T) {
 	}))
 	defer mainSrv.Close()
 
-	memSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, chatCompletionJSON("[]"))
-	}))
-	defer memSrv.Close()
-
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
-	ag.bindSession(session.NewSessionID(), nil, nil)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // 回合开始前已取消：中途取消路径

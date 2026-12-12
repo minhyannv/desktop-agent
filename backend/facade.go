@@ -156,10 +156,10 @@ func (s *System) ListMCPServers() []MCPServerStatus {
 // ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
 func (s *System) ListSkills() []SkillEntry { return toSkillEntries(s.skills.Entries()) }
 
-// ListMemories 返回全部记忆文件的元数据快照（按文件名排序）。
+// ListMemories 返回全部记忆的快照（最近更新在前）。
 func (s *System) ListMemories() []MemoryFile { return toMemoryFiles(s.memory.ListFiles()) }
 
-// GetMemory 返回单个记忆文件的完整内容（编辑用）。
+// GetMemory 返回单条记忆的完整内容（编辑用）。
 func (s *System) GetMemory(filename string) (MemoryFile, bool) {
 	f, ok := s.memory.GetMemory(filename)
 	if !ok {
@@ -168,10 +168,10 @@ func (s *System) GetMemory(filename string) (MemoryFile, bool) {
 	return toMemoryFile(f), true
 }
 
-// WriteMemory 新建或覆盖一个记忆文件（UI 编辑入口）。
+// WriteMemory 新建或覆盖一条记忆（UI 编辑入口）。
 // 成功后刷新系统提示上下文：记忆索引变化即时反映到下一回合。
-func (s *System) WriteMemory(filename, name, description, body string) (string, error) {
-	target, err := s.memory.SaveMemory(filename, name, description, body)
+func (s *System) WriteMemory(filename, name, title, body string) (string, error) {
+	target, err := s.memory.SaveMemory(filename, name, title, body)
 	if err != nil {
 		return target, err
 	}
@@ -181,7 +181,7 @@ func (s *System) WriteMemory(filename, name, description, body string) (string, 
 	return target, nil
 }
 
-// DeleteMemory 删除一个记忆文件（UI 编辑入口）。
+// DeleteMemory 删除一条记忆（UI 编辑入口）。
 // 成功后刷新系统提示上下文（同 WriteMemory）。
 func (s *System) DeleteMemory(filename string) error {
 	if err := s.memory.DeleteMemory(filename); err != nil {
@@ -227,15 +227,29 @@ type ConfigInfo struct {
 	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
 }
 
+// modelConfigFromEntries 把 UI 层模型条目转成配置层模型列表。
+func modelConfigFromEntries(models []ModelEntry) []config.ModelConfig {
+	list := make([]config.ModelConfig, 0, len(models))
+	for _, m := range models {
+		list = append(list, config.ModelConfig{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
+	}
+	return list
+}
+
+// modelEntriesFromConfig 把配置层模型列表转成 UI 层展示条目。
+func modelEntriesFromConfig(models []config.ModelConfig) []ModelEntry {
+	entries := make([]ModelEntry, 0, len(models))
+	for _, m := range models {
+		entries = append(entries, ModelEntry{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
+	}
+	return entries
+}
+
 // Config 返回 UI 展示用的配置快照。
 func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
-	models := make([]ModelEntry, 0, len(info.Models))
-	for _, m := range info.Models {
-		models = append(models, ModelEntry{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
-	}
 	return ConfigInfo{
-		Models:               models,
+		Models:               modelEntriesFromConfig(info.Models),
 		ActiveModel:          info.Model,
 		Version:              Version,
 		GoVersion:            runtime.Version(),
@@ -252,37 +266,25 @@ func (s *System) Config() ConfigInfo {
 // 运行时配置修改（全部持久化到 config.json，下一回合生效）
 // ---------------------------------------------------------------------------
 
-// applyLLMConfig 把配置变更同步到主代理与记忆系统：两者都必须用当前选中
-// 模型的连接参数，否则切到另一个供应商后记忆链路仍在打旧端点。
-// 进行中的回合不受影响（Agent 在回合开头已绑定模型与客户端）。
-func (s *System) applyLLMConfig() {
-	s.agent.ApplyConfig()
-	// cron 任务每次触发都新建 Agent，构造时读取最新配置，无需再广播。
-	llm := s.cfg.LLMInfo()
-	s.memory.SetLLM(agent.NewLLMClient(llm.BaseURL, llm.APIKey), llm.Model)
-}
-
 // SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
 func (s *System) SetActiveModel(name string) error {
 	slog.Info("config updated", "op", "setActiveModel", "model", name)
 	if err := s.cfg.SetActiveModel(name); err != nil {
 		return err
 	}
-	s.applyLLMConfig()
+	// 配置变更下一回合生效：进行中的回合在开头已绑定模型与客户端，不受影响。
+	s.agent.ApplyConfig()
 	return nil
 }
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
-	list := make([]config.ModelConfig, 0, len(models))
-	for _, m := range models {
-		list = append(list, config.ModelConfig{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
-	}
+	list := modelConfigFromEntries(models)
 	slog.Info("config updated", "op", "saveModels", "count", len(list), "active", active)
 	if err := s.cfg.SetModels(list, active); err != nil {
 		return err
 	}
-	s.applyLLMConfig()
+	s.agent.ApplyConfig()
 	return nil
 }
 

@@ -138,28 +138,9 @@ func (a *Agent) recordLastTurn(st *turnState) {
 	a.lastTurnMu.Unlock()
 }
 
-// LastTurnOutcome 返回本回合结局状态；ok=false 表示尚未跑完任何回合。
-// 不回读会话摘要，避免被拦截（不落档）的回合拿到上一次触发的状态。
-func (a *Agent) LastTurnOutcome() (result, errText string, ok bool) {
-	a.lastTurnMu.RLock()
-	defer a.lastTurnMu.RUnlock()
-	if !a.lastTurn.ok {
-		return "", "", false
-	}
-	return a.lastTurn.status, a.lastTurn.errText, true
-}
-
-// LastTurnFinalText 返回本回合产生的最终回复；拦截 / 错误 / 取消等没有
-// 最终答案的回合返回空串，不会回读上一次触发的回复。
-func (a *Agent) LastTurnFinalText() string {
-	a.lastTurnMu.RLock()
-	defer a.lastTurnMu.RUnlock()
-	return a.lastTurn.final
-}
-
 // LastTurnSnapshot 一次性返回本回合结局快照（status/errText/final/ok 同源）。
-// 供收尾读结果使用，避免分别调用 LastTurnOutcome / LastTurnFinalText 多取一次
-// 锁、并保证几段状态来自同一次快照。
+// 不回读会话摘要，避免被拦截（不落档）的回合拿到上一次触发的状态；
+// 一次取锁返回全部字段，保证几段状态来自同一次快照。
 func (a *Agent) LastTurnSnapshot() (result, errText, final string, ok bool) {
 	a.lastTurnMu.RLock()
 	defer a.lastTurnMu.RUnlock()

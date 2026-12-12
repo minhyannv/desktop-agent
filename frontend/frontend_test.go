@@ -105,7 +105,7 @@ func (f *fakeBackend) ListMemories() []backend.MemoryFile { return nil }
 func (f *fakeBackend) GetMemory(filename string) (backend.MemoryFile, bool) {
 	return backend.MemoryFile{}, false
 }
-func (f *fakeBackend) WriteMemory(filename, name, description, body string) (string, error) {
+func (f *fakeBackend) WriteMemory(filename, name, title, body string) (string, error) {
 	return "", nil
 }
 func (f *fakeBackend) DeleteMemory(filename string) error            { return nil }

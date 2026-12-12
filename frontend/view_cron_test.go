@@ -218,7 +218,6 @@ func TestSaveCronEdit(t *testing.T) {
 		prompt: "新内容",
 		opts:   cronKindDraft{kind: backend.CronKindOnce},
 	}
-	app.cron.editing["j1"] = true
 
 	app.saveCronEdit(app.cron.jobs[0])
 
@@ -228,7 +227,7 @@ func TestSaveCronEdit(t *testing.T) {
 	if fake.updatedSpec.Prompt != "新内容" || fake.updatedJob.ID != "j1" {
 		t.Errorf("更新快照 = %+v", fake.updatedJob)
 	}
-	if app.cron.editing["j1"] {
+	if app.cron.editDraft["j1"] != nil {
 		t.Error("保存后应收起编辑表单")
 	}
 	if app.cron.jobs[0].Kind != backend.CronKindOnce || app.cron.jobs[0].OnceAt.IsZero() || app.cron.jobs[0].Prompt != "新内容" {
@@ -237,7 +236,6 @@ func TestSaveCronEdit(t *testing.T) {
 
 	// 空内容就地报错，不落盘
 	app.cron.editDraft["j2"] = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: defaultCronKindDraft()}
-	app.cron.editing["j2"] = true
 	app.cron.jobs = append(app.cron.jobs, backend.CronJob{ID: "j2"})
 	app.saveCronEdit(app.cron.jobs[1])
 	if app.cron.editErr["j2"] == "" {

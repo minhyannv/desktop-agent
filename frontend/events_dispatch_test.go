@@ -29,8 +29,6 @@ var allKnownEventKinds = []string{
 	backend.EventSubEnd,
 	backend.EventCompactStart,
 	backend.EventCompactEnd,
-	backend.EventMemoryStart,
-	backend.EventMemoryEnd,
 }
 
 // captureWarnings 临时接管默认 logger，用于断言告警是否产生。
@@ -56,13 +54,13 @@ func TestHandleEventRoutesAllKnownKinds(t *testing.T) {
 	}
 }
 
-// TestHandleEventNoticeKindsProduceSystemLines 锁住 4 个 notice 事件的归属：
-// 压缩与记忆提示必须落系统行，不能被改分派到回合或子代理处理器。
+// TestHandleEventNoticeKindsProduceSystemLines 锁住 2 个压缩 notice 事件的
+// 归属：上下文压缩提示必须落系统行，不能被改分派到回合或子代理处理器。
+// 记忆注入是回合级临时内容，不产生事件，因此这里不再守护记忆事件。
 func TestHandleEventNoticeKindsProduceSystemLines(t *testing.T) {
 	app, _ := newTestApp("chat")
 	for _, kind := range []string{
 		backend.EventCompactStart, backend.EventCompactEnd,
-		backend.EventMemoryStart, backend.EventMemoryEnd,
 	} {
 		before := len(app.entries)
 		app.handleEvent(backend.AgentEvent{Kind: kind})

@@ -1,4 +1,4 @@
-// 配置热切换、系统提示上下文、回合 ctx 与记忆提取门控。
+// 配置热切换、系统提示上下文、回合 ctx。
 // cfgMu / turnCtxMu 保护的读写都集中在这里。
 package agent
 
@@ -33,34 +33,6 @@ func (a *Agent) resetTurnCtx() {
 	a.turnCtxMu.Lock()
 	a.turnCtx = nil
 	a.turnCtxMu.Unlock()
-}
-
-// maybeExtractMemories 按回合间隔门控执行记忆提取与合并。
-// 每次提取消耗一次 LLM 调用，逐回合执行成本过高。
-// ctx 已取消（用户 Stop / 超时）时跳过：取消的回合内容不完整，不值得提取。
-// 静默的回合末 LLM 调用是感知盲区：发事件让前端落「正在提取记忆」系统行。
-//
-// 本回合 memory_write 已成功落盘时跳过提取：主模型当场做过判断，后台再
-// 基于压缩前旧快照重抽同一件事，只会同名覆盖权威内容、异名产生重复记忆，
-// 或把刚删除的记忆复活。门控倒计时仍照常消耗（不留给下一回合立刻重试），
-// 否则下一回合就会拿仍含旧文本的对话历史重新抽一遍。
-func (a *Agent) maybeExtractMemories(ctx context.Context, st *turnState, extractionSnapshot []openai.ChatCompletionMessageParamUnion) {
-	if a.memExtractionDisabled || ctx.Err() != nil {
-		return
-	}
-	a.memExtractTurns--
-	if a.memExtractTurns > 0 {
-		return
-	}
-	a.memExtractTurns = memExtractIntervalTurns
-	if st.memoryWritten {
-		slog.Debug("memory: skip background extraction after explicit memory_write")
-		return
-	}
-	a.Emit(AgentEvent{Kind: EventMemoryStart})
-	a.memory.ExtractMemories(ctx, extractionSnapshot)
-	a.memory.ConsolidateMemories(ctx)
-	a.Emit(AgentEvent{Kind: EventMemoryEnd})
 }
 
 // systemPrompt 返回当前系统提示（cfgMu 读侧快照）。

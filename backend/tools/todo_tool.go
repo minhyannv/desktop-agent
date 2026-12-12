@@ -18,8 +18,11 @@ type TodoWriteTool struct {
 }
 
 // todoWriteParams 定义 todo_write 工具接收的参数。
+// Todos 用指针区分「键缺失」与「显式空数组」：schema 声明 todos 必填，
+// 漏传若被当作空表会静默清空整个待办列表，必须报错；
+// 显式空数组（清空全部）仍是描述允许的整表替换。
 type todoWriteParams struct {
-	Todos []plan.Todo `json:"todos"` // 待办事项列表
+	Todos *[]plan.Todo `json:"todos"` // 待办事项列表
 }
 
 // NewTodoWriteToolWithStore 创建使用共享存储的 TodoWriteTool（UI 可读取）。
@@ -83,9 +86,15 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
+	// schema 声明 todos 必填：漏传若被当作空表，整表替换语义会把
+	// 已完成项全部静默删除，必须与「显式传空数组清空」区分开。
+	if params.Todos == nil {
+		return "Error: 'todos' is required", ToolStatusError
+	}
+	todos := *params.Todos
 
 	// 验证
-	if errMsg := validateTodos(params.Todos); errMsg != "" {
+	if errMsg := validateTodos(todos); errMsg != "" {
 		return errMsg, ToolStatusError
 	}
 
@@ -95,15 +104,15 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	}
 
 	// 写入外部可读存储（跨回合留存，UI 计划面板轮询读取）
-	t.store.Set(append([]plan.Todo(nil), params.Todos...))
+	t.store.Set(append([]plan.Todo(nil), todos...))
 
 	// 记录待办列表（终端 UI 残留输出改走 slog 落盘）
 	slog.Info("todo: current tasks")
-	for _, todo := range params.Todos {
+	for _, todo := range todos {
 		slog.Info("todo: item", "content", todo.Content, "status", todo.Status)
 	}
 
-	return fmt.Sprintf("Updated %d tasks", len(params.Todos)), ToolStatusSuccess
+	return fmt.Sprintf("Updated %d tasks", len(todos)), ToolStatusSuccess
 }
 
 // validateTodos 校验每个待办项的 content/status 非空且状态合法。

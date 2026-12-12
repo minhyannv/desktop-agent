@@ -76,6 +76,11 @@ func (b *BashTool) Execute(args string) (string, ToolStatus) {
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
+	// schema 声明 command 必填：漏传不能静默执行 bash -c ""（空命令
+	// 会以 "(no output)" 成功返回），必须显式报错让模型补参数。
+	if strings.TrimSpace(params.Command) == "" {
+		return "Error: 'command' is required", ToolStatusError
+	}
 	return b.run(params.Command)
 }
 

@@ -101,7 +101,6 @@ type cronRun struct {
 	ctx           context.Context
 	cancel        context.CancelCauseFunc
 	cancelTimeout context.CancelFunc
-	timeout       time.Duration
 	jobID         string
 }
 
@@ -210,7 +209,7 @@ func (r *Runner) admit(job CronJob) (*cronRun, string) {
 	}
 	run := &cronRun{
 		ctx: ctx, cancel: cancel, cancelTimeout: cancelTimeout,
-		timeout: timeout, jobID: job.ID,
+		jobID: job.ID,
 	}
 	r.running[job.ID] = run
 	r.mu.Unlock()
@@ -225,7 +224,7 @@ func (r *Runner) executeAdmitted(job CronJob, run *cronRun) {
 	r.emitFired(job.ID, textutil.TruncateStr(job.Prompt, 120))
 
 	res := r.executor.RunJob(run.ctx, job)
-	rec := r.finishRun(job, res, run.ctx, run.timeout, start)
+	rec := r.finishRun(job, res, run.ctx, start)
 
 	if r.shouldReport(job) {
 		result := rec.Output
@@ -284,15 +283,13 @@ func (r *Runner) shouldReport(job CronJob) bool {
 }
 
 // finishRun 收尾一次运行：把执行结果分类成运行记录并落盘。
-func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context,
-	timeout time.Duration, start time.Time) CronRunRecord {
+func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context, start time.Time) CronRunRecord {
 	rec := CronRunRecord{JobID: job.ID, StartedAt: start, Duration: time.Since(start)}
 	rec.Status, rec.Error = classifyCronRun(runTermination{
 		turnStatus: res.TurnStatus,
 		turnErr:    res.TurnErr,
 		ctxErr:     ctx.Err(),
 		cause:      context.Cause(ctx),
-		timeout:    timeout,
 	})
 	if rec.Status == CronStatusCompleted {
 		rec.Output = textutil.TruncateStr(res.FinalText, cronOutputLimit)
@@ -336,22 +333,15 @@ func (r *Runner) emitEnded(jobID, status, result, detail string) {
 
 // 回合结束状态：由 agent 包写入 sessionTurns.Result，本包只按字符串分类。
 // 两包互不 import，故各自定义同名常量，字面值必须保持一致。
-const (
-	turnDone      = "done"
-	turnError     = "error"
-	turnCancelled = "cancelled"
-	turnMaxTokens = "max_tokens"
-	turnBlocked   = "blocked"
-)
+const turnDone = "done"
 
 // runTermination 汇总一次运行的全部终止信号，避免 classifyCronRun
-// 以五个松散参数表达同一件事。
+// 以多个松散参数表达同一件事。
 type runTermination struct {
 	turnStatus string
 	turnErr    string
 	ctxErr     error
 	cause      error
-	timeout    time.Duration
 }
 
 // classifyCronRun 把回合摘要与 ctx 终止原因翻译成运行记录状态。
@@ -367,7 +357,7 @@ func classifyCronRun(t runTermination) (status, errText string) {
 	case errors.Is(t.cause, errCronCancelled):
 		return CronStatusCancelled, "已手动取消"
 	case errors.Is(t.cause, context.DeadlineExceeded):
-		return CronStatusTimeout, "运行超时（" + t.timeout.String() + "）"
+		return CronStatusTimeout, "运行超时（" + cronRunTimeoutDefault.String() + "）"
 	case t.ctxErr != nil:
 		return CronStatusCancelled, "应用退出或外部中断，运行已终止"
 	case t.turnStatus == "":

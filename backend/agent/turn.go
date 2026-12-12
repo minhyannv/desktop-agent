@@ -201,9 +201,8 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState,
 		a.turnNotices = append(a.turnNotices, "待办未完成，已提醒继续")
 		return roundRetry
 	}
-	// 最终答案已入历史：此后（记忆提取等收尾期间）到达的取消信号不改判回合状态。
+	// 最终答案已入历史：此后到达的取消信号不改判回合状态。
 	st.finalized = true
-	a.maybeExtractMemories(ctx, st, beforeCompress)
 	a.setSysCtx()
 	slog.Info("turn: end", "toolCalls", a.countToolMessages())
 	return roundFinish

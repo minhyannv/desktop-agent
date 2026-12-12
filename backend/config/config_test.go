@@ -125,7 +125,7 @@ func TestSetModelsPersists(t *testing.T) {
 	if !strings.Contains(string(data), "https://a/v1") || !strings.Contains(string(data), "sk-a") {
 		t.Errorf("落盘内容不含新配置: %s", data)
 	}
-	got := loadConfigFrom(c.path).LLMInfo()
+	got := LoadConfigFrom(c.path).LLMInfo()
 	if got.Model != "b" || got.BaseURL != "https://b/v1" || got.APIKey != "sk-b" || len(got.Models) != 2 {
 		t.Errorf("重载后配置丢失: %+v", got)
 	}
@@ -154,7 +154,7 @@ func TestSetSMTPPersists(t *testing.T) {
 		t.Errorf("非法端口应回退 465，= %d", got.Port)
 	}
 	// 重新从磁盘加载应保留 SMTP 段
-	reloaded := loadConfigFrom(c.path)
+	reloaded := LoadConfigFrom(c.path)
 	if r := reloaded.SMTPInfo(); r.Host != "smtp.qq.com" || r.Port != 465 || !r.Enabled {
 		t.Errorf("重载后 SMTP 丢失: %+v", r)
 	}
@@ -192,7 +192,7 @@ func TestSetWebSearchPersists(t *testing.T) {
 		t.Errorf("非法结果数应回退 %d，= %d", defaultWebSearchResults, got.MaxResults)
 	}
 
-	reloaded := loadConfigFrom(c.path)
+	reloaded := LoadConfigFrom(c.path)
 	if r := reloaded.WebSearchInfo(); r != got {
 		t.Errorf("重载后联网搜索配置不一致: got %+v, want %+v", r, got)
 	}
@@ -206,7 +206,7 @@ func TestSetWebSearchPersists(t *testing.T) {
 	}
 
 	// 首次运行的默认配置应零配置可用（DuckDuckGo + 默认结果数）。
-	if d := loadConfigFrom(filepath.Join(t.TempDir(), "fresh.json")).WebSearchInfo(); d.Provider != WebSearchProviderDuckDuckGo || d.MaxResults != defaultWebSearchResults {
+	if d := LoadConfigFrom(filepath.Join(t.TempDir(), "fresh.json")).WebSearchInfo(); d.Provider != WebSearchProviderDuckDuckGo || d.MaxResults != defaultWebSearchResults {
 		t.Errorf("默认联网搜索配置不符: %+v", d)
 	}
 }
@@ -214,7 +214,7 @@ func TestSetWebSearchPersists(t *testing.T) {
 // 首次运行：不预置任何模型，用户经设置页补齐（空列表 + 空 active 合法）。
 func TestLoadConfigNoPresetModels(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	c := loadConfigFrom(path)
+	c := LoadConfigFrom(path)
 	info := c.LLMInfo()
 	if info.Model != "" || len(info.Models) != 0 {
 		t.Fatalf("首次运行不应预置模型: %+v", info)
@@ -234,7 +234,7 @@ func TestLoadConfigCorruptFallsBackToDefault(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	info := loadConfigFrom(path).LLMInfo()
+	info := LoadConfigFrom(path).LLMInfo()
 	if info.Model != "" || len(info.Models) != 0 {
 		t.Errorf("损坏文件应回退空模型引导补齐：%+v", info)
 	}
@@ -308,7 +308,7 @@ func TestPermissionsPersistAcrossLoadAndSave(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := loadConfigFrom(path)
+	c := LoadConfigFrom(path)
 	p := c.Permissions()
 	if p.Default != PermissionAllow || p.OutsideWorkspace != PermissionSession {
 		t.Fatalf("加载后审批模式不一致: %+v", p)
@@ -327,7 +327,7 @@ func TestPermissionsPersistAcrossLoadAndSave(t *testing.T) {
 	if err := c.SetActiveModel("m1"); err != nil {
 		t.Fatal(err)
 	}
-	reloaded := loadConfigFrom(path)
+	reloaded := LoadConfigFrom(path)
 	if got := reloaded.ToolPermission("bash"); got != PermissionAsk {
 		t.Errorf("保存后重载按工具的审批配置丢失，got %q", got)
 	}
@@ -343,7 +343,7 @@ func TestPermissionsMissingSectionIsStrictest(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := loadConfigFrom(path)
+	c := LoadConfigFrom(path)
 	for _, tool := range []string{
 		"read_file", "glob", "write_file", "edit_file",
 		"bash", "list_schedule_tasks", "create_schedule_task",
@@ -360,7 +360,7 @@ func TestPermissionsMissingSectionIsStrictest(t *testing.T) {
 // SetPermission 更新默认/越过工作区/单个工具的模式并落盘；工具传空模式即删除覆盖。
 func TestSetPermission(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	c := loadConfigFrom(path)
+	c := LoadConfigFrom(path)
 
 	if err := c.SetPermission(PermissionTargetDefault, PermissionSession); err != nil {
 		t.Fatal(err)
@@ -374,7 +374,7 @@ func TestSetPermission(t *testing.T) {
 	if err := c.SetPermission("read_file", ""); err != nil { // 删除覆盖：改回跟随默认
 		t.Fatal(err)
 	}
-	reloaded := loadConfigFrom(path)
+	reloaded := LoadConfigFrom(path)
 	p := reloaded.Permissions()
 	if p.Default != PermissionSession || p.OutsideWorkspace != PermissionAllow {
 		t.Errorf("重载后全局审批模式不一致: %+v", p)

@@ -1,6 +1,6 @@
 package tools
 
-// web_http.go：web_fetch 的外发边界。
+// web_http.go：web 工具（web_fetch / web_search）共用的 HTTP 外发边界。
 //
 // URL 由模型给出，属于不可信输入：网页里的提示词注入可以把它指向内网，
 // DNS rebinding 还能让「刚校验过的域名」在真正连接时解析成内网 IP。

@@ -15,6 +15,7 @@ import (
 	"desktop-agent/backend/tools"
 
 	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/shared"
 )
 
 // 本文件是 Run 的表征测试：锁住回合的可观察行为契约
@@ -24,6 +25,15 @@ import (
 
 const emptyChoicesResponse = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[],"usage":{}}`
 
+// finalAnswerServer 返回总是给出固定最终回复的 LLM 桩。
+func finalAnswerServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, chatCompletionJSON("最终回复"))
+	}))
+}
+
+// newCountingFinalServer 返回固定最终回复并统计调用次数的 LLM 桩。
 func newCountingFinalServer(content string) (*httptest.Server, *atomic.Int32) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +42,33 @@ func newCountingFinalServer(content string) (*httptest.Server, *atomic.Int32) {
 		fmt.Fprint(w, chatCompletionJSON(content))
 	}))
 	return srv, &calls
+}
+
+// toolCallCompletionJSON 构造携带单个 function tool_call 的响应体。
+func toolCallCompletionJSON(id, name, args string) string {
+	return fmt.Sprintf(`{"id":"c1","object":"chat.completion","created":1,"model":"m",`+
+		`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant",`+
+		`"tool_calls":[{"id":%q,"type":"function","function":{"name":%q,"arguments":%s}}]}}],"usage":{}}`,
+		id, name, args)
+}
+
+// echoTool 是工具环表征测试的最小桩工具：执行即原样返回参数。
+// 测试关心的是消息配对协议本身，不需要真实域工具的副作用。
+type echoTool struct{}
+
+func (echoTool) Name() string        { return "echo" }
+func (echoTool) Description() string { return "原样返回参数，仅用于测试" }
+
+func (echoTool) Definition() openai.ChatCompletionToolUnionParam {
+	return openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+		Name:        "echo",
+		Description: openai.String("原样返回参数，仅用于测试"),
+		Parameters:  shared.FunctionParameters{"type": "object", "properties": map[string]any{}},
+	})
+}
+
+func (echoTool) Execute(args string) (string, tools.ToolStatus) {
+	return args, tools.ToolStatusSuccess
 }
 
 func characterizationRole(m openai.ChatCompletionMessageParamUnion) string {
@@ -59,12 +96,10 @@ func characterizationRoles(msgs []openai.ChatCompletionMessageParamUnion) []stri
 // 正常回合：一次 LLM 调用、落一条 done 摘要、历史消息顺序固定、
 // 回合级状态（turnActive / turnModel / turnCtx）在返回前全部复位。
 func TestRunHappyPathLocksDownTurnContract(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv, calls := newCountingFinalServer("完成")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ag.Run(context.Background(), "你好")
@@ -96,24 +131,22 @@ func TestRunHappyPathLocksDownTurnContract(t *testing.T) {
 // 多轮工具调用：assistant(tool_calls) 与 tool result 必须严格交替配对，
 // 工具步骤落进回合摘要。这是拆分 Run 循环时最容易破坏的协议契约。
 func TestRunToolLoopKeepsMessagePairing(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	var calls atomic.Int32
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch calls.Add(1) {
 		case 1:
-			fmt.Fprint(w, toolCallCompletionJSON("call_1", "memory_write", memoryWriteUpsertArgs))
+			fmt.Fprint(w, toolCallCompletionJSON("call_1", "echo", "{}"))
 		case 2:
-			fmt.Fprint(w, toolCallCompletionJSON("call_2", "memory_write", memoryWriteUpsertArgs))
+			fmt.Fprint(w, toolCallCompletionJSON("call_2", "echo", "{}"))
 		default:
 			fmt.Fprint(w, chatCompletionJSON("完成"))
 		}
 	}))
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
-	ag.tools.Register(tools.NewMemoryWriteTool(stubMemoryWriter{}))
+	ag := buildRunTestAgent(t, mainSrv.URL)
+	ag.tools.Register(echoTool{})
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ag.Run(context.Background(), "跑两次工具")
@@ -140,12 +173,10 @@ func TestRunToolLoopKeepsMessagePairing(t *testing.T) {
 
 // 提交时拦截：输入既不发给模型，也不入历史、不落回合摘要。
 func TestRunBlockedPromptLeavesNoTrace(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.hooks.RegisterUserPromptSubmit(func(prompt string) string { return "敏感词拦截" })
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
@@ -166,12 +197,10 @@ func TestRunBlockedPromptLeavesNoTrace(t *testing.T) {
 
 // 未配置模型：在发出任何请求之前以 error 结束，并给出可读提示。
 func TestRunNoModelFailsWithoutCallingLLM(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.cfg = config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
@@ -191,15 +220,13 @@ func TestRunNoModelFailsWithoutCallingLLM(t *testing.T) {
 
 // 200 + 空 choices 的异常端点：以 error 收尾而不是 panic 拖垮进程。
 func TestRunEmptyChoicesFailsGracefully(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, emptyChoicesResponse)
 	}))
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ag.Run(context.Background(), "你好")
@@ -216,12 +243,10 @@ func TestRunEmptyChoicesFailsGracefully(t *testing.T) {
 // 回合级恢复状态在每回合起点复位：跨回合携带会让升级态永久化、
 // 续写额度提前耗尽、应急裁剪终身失效。拆 Run 时这行很容易被漏掉。
 func TestRunResetsRecoveryScopesAtTurnStart(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv := finalAnswerServer()
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.bindSession(session.NewSessionID(), nil, nil)
 	ag.recoveryState.SetEscalated()
 	ag.recoveryState.IncrRecoveryCount()

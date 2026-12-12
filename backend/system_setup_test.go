@@ -48,11 +48,12 @@ func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
 
-	mem := setupMemory(dir, cfg)
+	mem := setupMemory(dir)
+	t.Cleanup(mem.Close) // Windows 上必须释放 memory.db 句柄，TempDir 才能清理
 	catalog := setupSkills(dir, cfg)
 
-	if _, err := os.Stat(filepath.Join(dir, ".memory", "MEMORY.md")); err != nil {
-		t.Errorf("记忆索引未落在 dataDir/.memory: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, ".memory", "memory.db")); err != nil {
+		t.Errorf("记忆库未落在 dataDir/.memory: %v", err)
 	}
 	if got := mem.ReadIndex(); got != "" {
 		t.Errorf("空记忆库索引应为空, got %q", got)

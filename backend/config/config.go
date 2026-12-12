@@ -314,10 +314,7 @@ func defaultFileConfig() fileConfig {
 // 测试/多实例可直接传临时路径。配置文件不存在时写入默认配置；文件损坏时将
 // 原文件备份为 config.json.corrupt 并以默认配置继续（避免下次落盘用默认值
 // 静默覆盖用户配置）；审批配置取值非法时按最严格处理。
-func LoadConfigFrom(path string) *Config { return loadConfigFrom(path) }
-
-// loadConfigFrom 从指定路径加载（拆出路径参数便于测试）。
-func loadConfigFrom(path string) *Config {
+func LoadConfigFrom(path string) *Config {
 	f := defaultFileConfig()
 	fixedActive := false
 

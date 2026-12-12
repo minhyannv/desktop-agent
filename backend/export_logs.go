@@ -38,8 +38,7 @@ func (s *System) ExportLogs() string {
 		slog.Warn("export logs: chmod temp zip failed", "path", tmpPath, "error", err)
 		return ""
 	}
-	zf := tmp
-	w := zip.NewWriter(zf)
+	w := zip.NewWriter(tmp)
 
 	// 只打包日志文件夹（zip 本身已压缩）
 	files := logger.Files(s.dataDir)
@@ -64,16 +63,16 @@ func (s *System) ExportLogs() string {
 	}
 
 	if err := w.Close(); err != nil {
-		_ = zf.Close()
+		_ = tmp.Close()
 		slog.Warn("export logs: close zip writer failed", "path", tmpPath, "error", err)
 		return ""
 	}
-	if err := zf.Sync(); err != nil {
-		_ = zf.Close()
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
 		slog.Warn("export logs: sync zip failed", "path", tmpPath, "error", err)
 		return ""
 	}
-	if err := zf.Close(); err != nil {
+	if err := tmp.Close(); err != nil {
 		slog.Warn("export logs: close zip failed", "path", tmpPath, "error", err)
 		return ""
 	}

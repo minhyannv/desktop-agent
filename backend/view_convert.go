@@ -232,10 +232,9 @@ func toMemoryFiles(fs []memory.MemoryFile) []MemoryFile {
 
 func toMemoryFile(f memory.MemoryFile) MemoryFile {
 	return MemoryFile{
-		Filename:    f.Filename,
-		Name:        f.Name,
-		Description: f.Description,
-		Body:        f.Body,
+		Filename: f.Filename,
+		Title:    f.Title,
+		Body:     f.Body,
 	}
 }
 

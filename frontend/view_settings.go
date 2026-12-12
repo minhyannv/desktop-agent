@@ -26,6 +26,13 @@ func maskKey(key string) string {
 	return string(r[:4]) + " •••••• " + string(r[len(r)-4:])
 }
 
+// settingsCard 渲染设置页一张配置卡片的外壳：各面板复用同一
+// 内边距 / 圆角 / 背景与行距，保证弹窗内所有卡片视觉一致。
+func settingsCard(c *ui.Context, children func()) {
+	t := c.Theme()
+	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(children)
+}
+
 // settingsField 渲染设置面板一行「标签 + 输入框」：
 // secret 时密码框；tip 非空时挂悬浮提示（把长说明从正文收进来）。
 func settingsField(c *ui.Context, label string, value *string, placeholder string, secret bool, tip string) {
@@ -131,7 +138,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 	t := c.Theme()
 	pendingAdd, pendingRemove, pendingCurrent := false, -1, -1
 
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		components.Text(c, fmt.Sprintf("可切换模型（%d）", len(a.settings.draft.models))).FontSize(14).Bold()
 		components.Text(c, "API 地址与密钥须为 OpenAI API 兼容格式").FontSize(12).TextColor(t.TextMuted)
 
@@ -197,7 +204,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 // 独立于模型配置单独保存。
 func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		components.Text(c, "邮件通知（SMTP）").FontSize(14).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
@@ -240,7 +247,7 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 // dictPath 为自定义词库的真实绝对路径（由后端数据根决定，可能已迁出工作区）。
 func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 	t := c.Theme()
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		components.Text(c, "敏感词检测").FontSize(14).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
@@ -276,7 +283,7 @@ func (a *chatApp) saveSensitiveWord() {
 func (a *chatApp) webSearchPanel(c *ui.Context) {
 	t := c.Theme()
 	draft := &a.settings.webSearchDraft
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		components.Text(c, "联网搜索").FontSize(14).Bold()
 		components.Text(c, "web_search 工具使用的搜索后端；DuckDuckGo 无需 Key，Brave/Tavily 需填写对应 API Key。").
 			FontSize(12).TextColor(t.TextMuted)
@@ -382,7 +389,7 @@ func webSearchKeyPresent(c backend.WebSearchConfig) bool {
 func (a *chatApp) permissionsPanel(c *ui.Context) {
 	t := c.Theme()
 	sel := &a.settings.permSel
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		components.Text(c, "权限审批").FontSize(14).Bold()
 		components.Text(c, "每次审批：每次调用都确认；本会话审批：当前会话内同一操作确认一次；无需审批：直接放行。").
 			FontSize(12).TextColor(t.TextMuted)
@@ -465,7 +472,7 @@ func permSelectValues(p backend.PermissionSettings) map[string]string {
 // envPanel 渲染环境信息与日志导出面板。
 func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		settingsRow(c, "当前模型", cfg.ActiveModel)
 		settingsRow(c, "工作目录", cfg.WorkDir)
 		settingsRow(c, "配置文件", cfg.ConfigPath)
@@ -492,8 +499,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 
 // shortcutsPanel 渲染全局快捷键说明面板（与 view 中注册的 OnShortcut 一致）。
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
-	t := c.Theme()
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	settingsCard(c, func() {
 		components.Text(c, "快捷键").FontSize(14).Bold()
 		settingsRow(c, "新建会话", "Ctrl+N")
 		settingsRow(c, "打开设置", "Ctrl+,")

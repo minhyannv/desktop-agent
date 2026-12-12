@@ -110,20 +110,18 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 // 只能在 UI 主线程调用；开关提交是即时的，此处覆盖不会丢用户操作。
 // 快照带序号：单飞通常保证回包有序，此处仍按序号丢弃旧快照——
 // 直接调用本函数的路径（测试、未来并行拉取）不得回退状态。
-// 与当前状态逐项对比（reflect.DeepEqual）：未变化的部分跳过重赋值与
-// 开关图重建——开关图每 2 秒重建会制造全新 *bool 指针，破坏 Switch
-// 跨帧绑定的指针稳定性，也让帧间变化检测多出伪差异。
+// 开关图相关项（tools/mcps/skills/perm）与当前状态逐项对比
+// （reflect.DeepEqual）：未变化时跳过重赋值与开关图重建——开关图每 2 秒
+// 重建会制造全新 *bool 指针，破坏 Switch 跨帧绑定的指针稳定性，也让
+// 帧间变化检测多出伪差异。纯数据项直接赋值：DeepEqual 守卫没有开关
+// 重建收益，反而多付每 2 秒的比对成本。
 func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	if sn.seq < a.appliedSeq {
 		return
 	}
 	a.appliedSeq = sn.seq
-	if !reflect.DeepEqual(a.snapshots.todos, sn.todos) {
-		a.snapshots.todos = sn.todos
-	}
-	if !reflect.DeepEqual(a.cron.jobs, sn.jobs) {
-		a.cron.jobs = sn.jobs
-	}
+	a.snapshots.todos = sn.todos
+	a.cron.jobs = sn.jobs
 	if sn.cronRuns != nil { // nil 表示本轮未拉取，沿用缓存
 		a.cron.runs = sn.cronRuns
 	}
@@ -151,13 +149,9 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		a.snapshots.skills = sn.skills
 		a.rebuildSkillToggles(sn.skills)
 	}
-	if !reflect.DeepEqual(a.snapshots.memories, sn.memories) {
-		a.snapshots.memories = sn.memories
-	}
+	a.snapshots.memories = sn.memories
 	a.ctxUsage = sn.ctxUsage
-	if !reflect.DeepEqual(a.model.models, sn.models) {
-		a.model.models = sn.models
-	}
+	a.model.models = sn.models
 	if sn.activeModel != "" {
 		a.model.activeModel = sn.activeModel
 	}
@@ -165,7 +159,7 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		a.settings.perm = sn.perm
 		a.settings.permSel.replace(permSelectValues(sn.perm))
 	}
-	a.applySessions(sn.sessions)
+	a.session.sessions = sn.sessions
 	a.syncSessionID(sn.sessionID)
 }
 

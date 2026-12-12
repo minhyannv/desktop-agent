@@ -45,12 +45,10 @@ func TestFinishTurnStatusPrecedence(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			memSrv, _ := newMemoryCounter()
-			defer memSrv.Close()
 			mainSrv := finalAnswerServer() // finishTurn 不发 LLM，仅满足构造参数
 			defer mainSrv.Close()
 
-			ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+			ag := buildRunTestAgent(t, mainSrv.URL)
 			ag.bindSession(session.NewSessionID(), nil, nil)
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -84,12 +82,10 @@ func TestFinishTurnStatusPrecedence(t *testing.T) {
 // 提交拦截发生在回合最前面，即使 ctx 已取消，收尾也不得把 blocked 改写，
 // 被拦截的输入不应留痕。
 func TestRunBlockedWithCancelledContextDoesNotPersist(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.hooks.RegisterUserPromptSubmit(func(string) string { return "敏感词拦截" })
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
@@ -110,12 +106,10 @@ func TestRunBlockedWithCancelledContextDoesNotPersist(t *testing.T) {
 // 未配置模型在 prepareTurn 里以 error 终止，已取消的 ctx 不得把状态覆盖成
 // cancelled，错误态与错误文本都要保留。
 func TestRunErrorWithCancelledContextKeepsStatus(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, mainSrv.URL)
 	ag.cfg = config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
@@ -142,8 +136,6 @@ func TestRunErrorWithCancelledContextKeepsStatus(t *testing.T) {
 // blocked 不落档，但本回合结局快照仍记录 blocked 与拦截原因；
 // 最终回复必须是空串，绝不借用上一次触发的回复。
 func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
-	memSrv, _ := newMemoryCounter()
-	defer memSrv.Close()
 	firstSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(chatCompletionJSON("第一次的最终回复")))
@@ -151,7 +143,7 @@ func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	defer firstSrv.Close()
 
 	var blocked atomic.Bool
-	ag := buildRunTestAgent(t, firstSrv.URL, memSrv.URL)
+	ag := buildRunTestAgent(t, firstSrv.URL)
 	ag.hooks.RegisterUserPromptSubmit(func(string) string {
 		if blocked.Load() {
 			return "敏感词拦截"
@@ -161,7 +153,7 @@ func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ag.Run(context.Background(), "第一次触发")
-	if got := ag.LastTurnFinalText(); got != "第一次的最终回复" {
+	if _, _, got, _ := ag.LastTurnSnapshot(); got != "第一次的最终回复" {
 		t.Errorf("第一次回合的最终回复 = %q, want %q", got, "第一次的最终回复")
 	}
 
@@ -172,12 +164,12 @@ func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	if len(turns) != 1 {
 		t.Fatalf("第二次不应新增摘要, got %d 条", len(turns))
 	}
-	result, errText, ok := ag.LastTurnOutcome()
+	result, errText, _, ok := ag.LastTurnSnapshot()
 	if !ok || result != turnBlocked || errText != "敏感词拦截" {
 		t.Errorf("本回合结局应为 (%q,%q,true), got (%q,%q,%v)",
 			turnBlocked, "敏感词拦截", result, errText, ok)
 	}
-	if got := ag.LastTurnFinalText(); got != "" {
+	if _, _, got, _ := ag.LastTurnSnapshot(); got != "" {
 		t.Errorf("被拦截回合不应有最终回复, got %q", got)
 	}
 	// 历史本身仍保留第一次的回复（UI 回显用），只是下游不再借它当本回合结果。

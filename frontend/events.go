@@ -80,8 +80,7 @@ func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	case backend.EventSubStart, backend.EventSubTurn, backend.EventSubToolStart,
 		backend.EventSubToolEnd, backend.EventSubEnd:
 		a.handleSubEvent(ev)
-	case backend.EventCompactStart, backend.EventCompactEnd,
-		backend.EventMemoryStart, backend.EventMemoryEnd:
+	case backend.EventCompactStart, backend.EventCompactEnd:
 		a.handleNoticeEvent(ev)
 	default:
 		slog.Warn("frontend: unhandled agent event", "kind", ev.Kind, "tool", ev.Tool)
@@ -321,8 +320,8 @@ func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 	}
 }
 
-// handleNoticeEvent 处理对话流中的系统提示事件：上下文压缩与记忆提取。
-// 两者都是回合内静默的 LLM 调用，落系统行让用户知道「正在转圈」的原因。
+// handleNoticeEvent 处理对话流中的系统提示事件：上下文压缩。
+// 压缩是回合内静默的 LLM 调用，落系统行让用户知道「正在转圈」的原因。
 func (a *chatApp) handleNoticeEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventCompactStart:
@@ -331,10 +330,6 @@ func (a *chatApp) handleNoticeEvent(ev backend.AgentEvent) {
 	case backend.EventCompactEnd:
 		a.compactingNow = false
 		a.entries = append(a.entries, convEntry{system: "上下文已压缩"})
-	case backend.EventMemoryStart:
-		a.entries = append(a.entries, convEntry{system: "正在提取记忆…"})
-	case backend.EventMemoryEnd:
-		a.entries = append(a.entries, convEntry{system: "记忆已更新"})
 	}
 }
 

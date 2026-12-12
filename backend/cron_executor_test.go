@@ -56,11 +56,14 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 	}
 	sw.SetEnabled(true)
 
+	mem := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
+	t.Cleanup(mem.Close)
+
 	e := newAgentCronExecutor(agent.Params{
 		Cfg:      cfg,
 		Tools:    tools.NewToolRegistry(),
 		Catalog:  skill.NewSkillCatalog(filepath.Join(dir, "skills")),
-		Memory:   memory.NewMemorySystem(filepath.Join(dir, ".memory"), filepath.Join(dir, ".memory", "MEMORY.md"), agent.NewLLMClient("", ""), ""),
+		Memory:   mem,
 		WorkDir:  dir,
 		DataDir:  dir,
 		Todos:    plan.NewStore(),

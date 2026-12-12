@@ -113,7 +113,7 @@ func Setup(rootCtx context.Context) *System {
 	slog.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
 
 	catalog := setupSkills(dataDir, cfg)
-	memSys := setupMemory(dataDir, cfg)
+	memSys := setupMemory(dataDir)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	toolReg := setupTools(workDir, todoStore, catalog, cfg)
 	cronScheduler := setupCron(dataDir, toolReg)
@@ -211,8 +211,8 @@ func Setup(rootCtx context.Context) *System {
 //
 // 顺序契约（改动前先读）：spawn_subagent 必须在 mainAgent 创建之后、cron Agent 从共享表
 // 克隆之前注册，否则 cron 拿不到它；memory_write 只能挂主 Agent 的克隆表，
-// 绝不进共享 toolReg —— cron 与子代理都不该写记忆（后台提取已在构造期关闭，
-// 这里补齐显式写入通道的隔离）。ask_user 同理只挂主 Agent：只有它有 UI 通道。
+// 绝不进共享 toolReg —— 记忆写入收口在 memory_write 单一显式通道，
+// cron 与子代理都不该写记忆。ask_user 同理只挂主 Agent：只有它有 UI 通道。
 func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
 	subagentTool := tools.NewSpawnSubagentTool(mainAgent)
 	toolReg.Register(subagentTool)
@@ -245,12 +245,9 @@ func setupSkills(dataDir string, cfg *config.Config) *skill.SkillCatalog {
 }
 
 // setupMemory 初始化记忆系统（用户级：跨项目共享）。
-func setupMemory(dataDir string, cfg *config.Config) *memory.MemorySystem {
-	memoryDir := filepath.Join(dataDir, ".memory")
-	memIndexPath := filepath.Join(memoryDir, "MEMORY.md")
-	llm := cfg.LLMInfo()
-	memClient := agent.NewLLMClient(llm.BaseURL, llm.APIKey)
-	return memory.NewMemorySystem(memoryDir, memIndexPath, memClient, llm.Model)
+// 存储为 dataDir/.memory/memory.db（纯 Go SQLite + 自建倒排索引，BM25 检索）。
+func setupMemory(dataDir string) *memory.MemorySystem {
+	return memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 }
 
 // setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/web）。

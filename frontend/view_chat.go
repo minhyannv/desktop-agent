@@ -193,11 +193,6 @@ func (a *chatApp) historyList(c *ui.Context) {
 	})
 }
 
-// applySessions 应用会话列表快照（只更新列表，不触碰当前会话）。
-func (a *chatApp) applySessions(sessions []backend.SessionMeta) {
-	a.session.sessions = sessions
-}
-
 // syncSessionID 把当前会话与后端对齐。后端在删除当前会话后会自动切到最近
 // 会话，前端必须跟随并按新会话重建对话流；旧实现只在初始化时设一次 ID，
 // 之后永不更新，会导致抽屉里「当前会话」判断错误、显示旧会话内容。
@@ -211,7 +206,7 @@ func (a *chatApp) syncSessionID(id string) {
 
 // refreshSessions 立即刷新会话列表并同步当前会话（按钮回调路径，不等轮询）。
 func (a *chatApp) refreshSessions() {
-	a.applySessions(a.backend.ListSessions())
+	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
 }
 

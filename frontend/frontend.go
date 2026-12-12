@@ -82,19 +82,19 @@ type Backend interface {
 	CancelCronRun(jobID string) bool                             // 取消任务正在执行中的运行
 
 	// ---- 能力：工具 / MCP / 技能 / 记忆 ----
-	ListTools() []backend.ToolInfo                                        // 内置工具快照
-	ListMCPServers() []backend.MCPServerStatus                            // MCP 服务器状态快照
-	ListSkills() []backend.SkillEntry                                     // 技能快照
-	ListMemories() []backend.MemoryFile                                   // 记忆快照
-	GetMemory(filename string) (backend.MemoryFile, bool)                 // 读取单个记忆文件（编辑用）
-	WriteMemory(filename, name, description, body string) (string, error) // 新建/覆盖记忆文件（返回文件名）
-	DeleteMemory(filename string) error                                   // 删除记忆文件
-	GetSkill(name string) (backend.Skill, bool)                           // 读取单个技能完整内容（编辑用）
-	WriteSkill(srcName, content string) error                             // 写入完整 SKILL.md（校验错误返回给 UI）
-	ImportSkillZip(zipPath string) (string, error)                        // 从 zip 导入技能（返回技能名）
-	DeleteSkill(name string) error                                        // 删除技能
-	ConnectMCPServer(name string) string                                  // 连接一个 MCP 服务器（同步；返回结果/失败原因）
-	DisconnectMCPServer(name string)                                      // 断开一个 MCP 服务器连接（幂等）
+	ListTools() []backend.ToolInfo                                  // 内置工具快照
+	ListMCPServers() []backend.MCPServerStatus                      // MCP 服务器状态快照
+	ListSkills() []backend.SkillEntry                               // 技能快照
+	ListMemories() []backend.MemoryFile                             // 记忆快照
+	GetMemory(filename string) (backend.MemoryFile, bool)           // 读取单个记忆文件（编辑用）
+	WriteMemory(filename, name, title, body string) (string, error) // 新建/覆盖记忆（返回 id；filename 为编辑中的旧 id）
+	DeleteMemory(filename string) error                             // 删除记忆文件
+	GetSkill(name string) (backend.Skill, bool)                     // 读取单个技能完整内容（编辑用）
+	WriteSkill(srcName, content string) error                       // 写入完整 SKILL.md（校验错误返回给 UI）
+	ImportSkillZip(zipPath string) (string, error)                  // 从 zip 导入技能（返回技能名）
+	DeleteSkill(name string) error                                  // 删除技能
+	ConnectMCPServer(name string) string                            // 连接一个 MCP 服务器（同步；返回结果/失败原因）
+	DisconnectMCPServer(name string)                                // 断开一个 MCP 服务器连接（幂等）
 
 	// ---- 运行时配置（全部持久化到 config.json）----
 	Config() backend.ConfigInfo                                                                             // 配置快照
@@ -166,8 +166,7 @@ type cronPanelState struct {
 	pending     map[string]bool                    // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
 	runningSeq  uint64                             // 最近一次运行态事件的快照序号；更早快照不覆盖运行态
 	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
-	editing     map[string]bool                    // 编辑展开态（jobID → 展开）
-	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 类型/表达式/内容）
+	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
 	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
 	createOpen  bool                               // 新建面板是否展开（默认折叠）
 	draftExpr   string                             // 新建：cron 表达式或执行时刻
@@ -244,9 +243,9 @@ type skillEditState struct {
 type memEditState struct {
 	open   bool
 	isNew  bool
-	file   string // 编辑已有时的原文件名
-	name   string
-	desc   string
+	file   string // 编辑已有时的原 id（改名时用于删旧条目）
+	name   string // 记忆名（slug 化为 id）
+	title  string
 	body   string
 	err    string
 	saving bool // 后台保存进行中（防重复提交）
@@ -629,7 +628,6 @@ func newChatApp(bk Backend) *chatApp {
 			pending:   map[string]bool{},
 			runs:      map[string][]backend.CronRunRecord{},
 			expanded:  map[string]bool{},
-			editing:   map[string]bool{},
 			editDraft: map[string]*cronEditDraft{},
 			editErr:   map[string]string{},
 			draftOpts: defaultCronKindDraft(),

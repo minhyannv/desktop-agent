@@ -69,8 +69,6 @@ const (
 	EventCronEnd      = "cron_end"
 	EventCompactStart = "compact_start"
 	EventCompactEnd   = "compact_end"
-	EventMemoryStart  = "memory_start"
-	EventMemoryEnd    = "memory_end"
 	EventTextDelta    = "text_delta"
 	EventTextCommit   = "text_commit"
 	EventTurnCancel   = "turn_cancel"
@@ -170,9 +168,6 @@ const (
 // 定时任务运行结束状态。
 const (
 	CronStatusCompleted = "completed"
-	CronStatusFailed    = "failed"
-	CronStatusTimeout   = "timeout"
-	CronStatusCancelled = "cancelled"
 )
 
 // JobSpec 是创建/编辑定时任务的输入。
@@ -242,12 +237,11 @@ func ParseSkillMD(content []byte) (Skill, error) {
 	}, nil
 }
 
-// MemoryFile 对应一个记忆文件的元数据和内容。
+// MemoryFile 对应一条记忆的元数据和内容。
 type MemoryFile struct {
-	Filename    string
-	Name        string
-	Description string
-	Body        string
+	Filename string
+	Title    string
+	Body     string
 }
 
 // SMTPConfig 是 SMTP 发信配置（设置页编辑用）。

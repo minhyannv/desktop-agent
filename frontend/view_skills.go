@@ -202,7 +202,6 @@ func (a *chatApp) skillDialog(c *ui.Context) {
 	a.formDialog(c, formDialogOptions{
 		open:            &a.skillEdit.open,
 		title:           title,
-		renderFields:    func(c *ui.Context) {},
 		body:            &a.skillEdit.body,
 		bodyLabel:       "SKILL.md",
 		bodyPlaceholder: "---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）",

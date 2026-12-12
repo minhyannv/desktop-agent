@@ -36,8 +36,6 @@ const (
 	EventCronEnd      AgentEventKind = "cron_end"       // 定时任务运行结束（Tool=任务 ID，Status=结束状态，Text=最终回复或错误原因，Detail=运行时长）
 	EventCompactStart AgentEventKind = "compact_start"  // 上下文压缩开始（自动压缩或 compact 工具）
 	EventCompactEnd   AgentEventKind = "compact_end"    // 上下文压缩结束
-	EventMemoryStart  AgentEventKind = "memory_start"   // 回合末记忆提取开始（LLM 调用）
-	EventMemoryEnd    AgentEventKind = "memory_end"     // 记忆提取与合并结束
 	EventTextDelta    AgentEventKind = "text_delta"     // 流式文本增量（StreamID 标识一次 LLM 输出尝试）
 	EventTextCommit   AgentEventKind = "text_commit"    // 一次 LLM 输出的完整文本定稿（Text 为全文）
 	EventTurnCancel   AgentEventKind = "turn_cancel"    // 用户主动中断回合（语义上不是失败）

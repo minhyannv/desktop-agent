@@ -71,6 +71,11 @@ func (g *GlobTool) Execute(args string) (string, ToolStatus) {
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
+	// schema 声明 pattern 必填：空模式会匹配到工作区根自身，
+	// 成功返回一行无意义的 "."，必须显式报错。
+	if strings.TrimSpace(params.Pattern) == "" {
+		return "Error: 'pattern' is required", ToolStatusError
+	}
 
 	results, truncated, err := globWorkspace(g.workDir, params.Pattern)
 	if err != nil {

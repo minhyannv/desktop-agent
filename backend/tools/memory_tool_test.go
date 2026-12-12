@@ -11,7 +11,7 @@ import (
 type fakeMemoryWriter struct {
 	saveFilename string
 	saveName     string
-	saveDesc     string
+	saveTitle    string
 	saveBody     string
 	saveCalls    int
 
@@ -22,9 +22,9 @@ type fakeMemoryWriter struct {
 	deleteErr error
 }
 
-func (f *fakeMemoryWriter) SaveMemory(filename, name, description, body string) (string, error) {
+func (f *fakeMemoryWriter) SaveMemory(filename, name, title, body string) (string, error) {
 	f.saveCalls++
-	f.saveFilename, f.saveName, f.saveDesc, f.saveBody = filename, name, description, body
+	f.saveFilename, f.saveName, f.saveTitle, f.saveBody = filename, name, title, body
 	if f.saveErr != nil {
 		return "", f.saveErr
 	}
@@ -73,7 +73,7 @@ func TestMemoryWriteUpsert(t *testing.T) {
 	if mem.saveCalls != 1 || mem.deleteCalls != 0 {
 		t.Fatalf("upsert 不应触发删除: save=%d delete=%d", mem.saveCalls, mem.deleteCalls)
 	}
-	if mem.saveName != "user-preference-indentation" || mem.saveBody == "" || mem.saveDesc == "" {
+	if mem.saveName != "user-preference-indentation" || mem.saveBody == "" || mem.saveTitle == "" {
 		t.Errorf("写入参数不符: %+v", mem)
 	}
 	// 同名覆盖的关键：filename 留空，由 SaveMemory 按 name 生成并原地覆盖，
@@ -86,17 +86,16 @@ func TestMemoryWriteUpsert(t *testing.T) {
 	}
 }
 
-// action 漏传时必须走最安全的 upsert，绝不能误删。
-func TestMemoryWriteDefaultsToUpsert(t *testing.T) {
+// action 必填：漏传一律报错，不做隐式默认，防止模型漏参时悄悄写入。
+func TestMemoryWriteRejectsMissingAction(t *testing.T) {
 	mem := &fakeMemoryWriter{}
-	out, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
 		"name":        "project-constraint-db",
 		"description": "数据库约束",
 		"body":        "生产库只允许迁移脚本变更。",
 	}))
-	if st != ToolStatusSuccess || mem.saveCalls != 1 || mem.deleteCalls != 0 {
-		t.Fatalf("空 action 应视为 upsert, status=%s out=%q save=%d delete=%d",
-			st, out, mem.saveCalls, mem.deleteCalls)
+	if st != ToolStatusError || mem.saveCalls != 0 || mem.deleteCalls != 0 {
+		t.Fatal("缺 action 应报错且不产生任何写入")
 	}
 }
 
@@ -132,29 +131,21 @@ func TestMemoryWriteDeleteByName(t *testing.T) {
 	if st != ToolStatusSuccess || mem.deleteCalls != 1 || mem.saveCalls != 0 {
 		t.Fatalf("delete 应只调用 DeleteMemory, status=%s out=%q", st, out)
 	}
-	if mem.deleteFilename != "user-preference-indentation.md" {
-		t.Errorf("按 name 定位应生成白名单文件名, got %q", mem.deleteFilename)
+	// 新架构 id 是纯 slug（无 .md 后缀）：按 name 定位时工具用
+	// Slugify 生成白名单 id，防止路径分隔符注入。
+	if mem.deleteFilename != "user-preference-indentation" {
+		t.Errorf("按 name 定位应生成白名单 id, got %q", mem.deleteFilename)
 	}
 }
 
-// filename 优先于 name：改名后的记忆仍可按索引里的真实文件名删除。
-func TestMemoryWriteDeletePrefersFilename(t *testing.T) {
-	mem := &fakeMemoryWriter{}
-	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
-		"action":   "delete",
-		"name":     "new-name",
-		"filename": "old-name.md",
-	}))
-	if st != ToolStatusSuccess || mem.deleteFilename != "old-name.md" {
-		t.Fatalf("filename 应优先, status=%s got %q", st, mem.deleteFilename)
-	}
-}
+// filename 优先于 name 的删除路径已随 filename 参数一并移除：
+// 模型侧删除只认 name，底层按 slug 定位。
 
 func TestMemoryWriteDeleteRequiresTarget(t *testing.T) {
 	mem := &fakeMemoryWriter{}
 	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{"action": "delete"}))
 	if st != ToolStatusError || mem.deleteCalls != 0 {
-		t.Fatal("既无 name 也无 filename 时应拒绝删除")
+		t.Fatal("缺 name 时应拒绝删除")
 	}
 }
 
@@ -168,29 +159,26 @@ func TestMemoryWriteUnknownAction(t *testing.T) {
 	}
 }
 
-// 回归：对话里贴过的密钥不得被永久写进 ~/.desktop-agent/.memory/。
-func TestMemoryWriteRedactsSecrets(t *testing.T) {
+// 工具层契约：title/body 原样透传给 MemoryWriter，不做任何脱敏；
+// 凭据遮蔽由 memory 包 SaveMemory 单点负责（见 memory 包 TestSaveMemoryRedactsSecrets）。
+func TestMemoryWritePassesSecretsThrough(t *testing.T) {
 	mem := &fakeMemoryWriter{}
+	const wantTitle = "配置说明 token=ghp_abcdefghijklmnop"
+	const wantBody = "用户贴过 sk-abcdef123456 与 Bearer abcdef1234567890，缩进仍用空格。"
 	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
 		"action":      "upsert",
 		"name":        "project-note",
-		"description": "配置说明 token=ghp_abcdefghijklmnop",
-		"body":        "用户贴过 sk-abcdef123456 与 Bearer abcdef1234567890，缩进仍用空格。",
+		"description": wantTitle,
+		"body":        wantBody,
 	}))
 	if st != ToolStatusSuccess {
 		t.Fatalf("upsert 应成功, status=%s", st)
 	}
-	for _, secret := range []string{"sk-abcdef123456", "abcdef1234567890"} {
-		if strings.Contains(mem.saveBody, secret) || strings.Contains(mem.saveDesc, secret) {
-			t.Errorf("密钥 %q 仍出现在落盘内容中", secret)
-		}
+	if mem.saveTitle != wantTitle {
+		t.Errorf("saveTitle = %q, 应原样透传（遮蔽职责在 memory 层）", mem.saveTitle)
 	}
-	if !strings.Contains(mem.saveBody, "[REDACTED]") {
-		t.Error("凭据应被替换为 [REDACTED]")
-	}
-	// 脱敏不应截断正文：普通内容必须完整保留。
-	if !strings.Contains(mem.saveBody, "缩进仍用空格") {
-		t.Errorf("脱敏误伤了正文: %q", mem.saveBody)
+	if mem.saveBody != wantBody {
+		t.Errorf("saveBody = %q, 应原样透传（遮蔽职责在 memory 层）", mem.saveBody)
 	}
 }
 
@@ -198,7 +186,7 @@ func TestMemoryWritePropagatesErrors(t *testing.T) {
 	t.Run("save", func(t *testing.T) {
 		mem := &fakeMemoryWriter{saveErr: errors.New("disk full")}
 		_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
-			"name": "n", "description": "d", "body": "b",
+			"action": "upsert", "name": "n", "description": "d", "body": "b",
 		}))
 		if st != ToolStatusError {
 			t.Fatal("写入失败应回传 error 供模型重试")
@@ -214,7 +202,7 @@ func TestMemoryWritePropagatesErrors(t *testing.T) {
 		}
 	})
 	t.Run("nil writer", func(t *testing.T) {
-		_, st := NewMemoryWriteTool(nil).Execute(`{"name":"n","description":"d","body":"b"}`)
+		_, st := NewMemoryWriteTool(nil).Execute(`{"action":"upsert","name":"n","description":"d","body":"b"}`)
 		if st != ToolStatusError {
 			t.Fatal("记忆系统不可用时不应 panic，应返回 error")
 		}

@@ -73,11 +73,6 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		}
 
 		output, status := a.runForegroundTool(ctx, tcc, tc.Function.Arguments, args, mcpHandlers)
-		// 显式写入优先：本回合已落盘的内容不能再被旧快照重抽（覆盖/重复/复活）。
-		// 仅成功时置位，失败或被权限钩子拒绝时保留后台流水线兜底。
-		if name == "memory_write" && status == tools.ToolStatusSuccess {
-			st.memoryWritten = true
-		}
 		a.hooks.TriggerPostToolUse(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
@@ -164,4 +159,5 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 func (a *Agent) RegisterTool(t tools.Tool) { a.tools.Register(t) }
 
 // HasTool 报告本 Agent 的工具表里是否有指定工具（含主 Agent 专属工具）。
+// 无生产调用方，仅测试用它断言主 Agent 专属工具的挂载。
 func (a *Agent) HasTool(name string) bool { return a.tools.Get(name) != nil }

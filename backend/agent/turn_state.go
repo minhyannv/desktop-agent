@@ -20,7 +20,6 @@ type turnState struct {
 	pendingDetail   string // 该工具的参数预览（落档回合步骤用）
 	todoFinishNags  int    // 回合末因 todo 未完成而强制继续的次数（上限 maxTodoFinishNags）
 	finalized       bool   // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
-	memoryWritten   bool   // 本回合 memory_write 已成功落盘：回合末跳过后台提取，避免旧快照覆盖/复活
 }
 
 // cancellationReclassifies 判断收尾窗口内到达的取消信号是否改判回合状态。

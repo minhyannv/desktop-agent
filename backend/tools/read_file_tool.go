@@ -122,6 +122,15 @@ func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 	if errSt == ToolStatusError {
 		return errMsg, errSt
 	}
+	// schema 声明 path 必填：空串会被解析成工作区目录本身，
+	// 读取目录只报晦涩的 OS 错误，必须在解析层显式拒绝。
+	if strings.TrimSpace(params.Path) == "" {
+		return "Error: 'path' is required", ToolStatusError
+	}
+	// 描述声明「0 表示不限制」：负数不在声明语义内，拒绝而非静默当作不限。
+	if params.Limit < 0 {
+		return "Error: 'limit' must be >= 0", ToolStatusError
+	}
 
 	abs, err := workspace.ResolvePath(r.workDir, params.Path, allowOutside)
 	if err != nil {

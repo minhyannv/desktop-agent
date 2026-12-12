@@ -51,8 +51,10 @@ type WebSearchOptions struct {
 }
 
 type webSearchParams struct {
-	Query      string `json:"query"`
-	MaxResults int    `json:"max_results,omitempty"`
+	Query string `json:"query"`
+	// MaxResults 用指针区分「漏传」（走默认值）与「显式传值」：
+	// 描述声明默认 5、上限 10，显式传 0/负数不在声明语义内，必须报错。
+	MaxResults *int `json:"max_results,omitempty"`
 }
 
 // webSearchResult 是归一化后的一条搜索结果。
@@ -129,12 +131,14 @@ func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
 	if query == "" {
 		return toolError(errors.New("web_search: query 不能为空"))
 	}
-	limit := params.MaxResults
-	if limit <= 0 {
-		limit = t.opts.MaxResults
-	}
-	if limit <= 0 {
-		limit = webSearchDefaultResults
+	// 描述声明 max_results「默认 5、上限 10」：漏传走配置默认值，
+	// 显式传 0/负数不在声明语义内，报错而非静默回退默认值。
+	limit := t.opts.MaxResults
+	if params.MaxResults != nil {
+		if *params.MaxResults <= 0 {
+			return "Error: 'max_results' must be a positive number", ToolStatusError
+		}
+		limit = *params.MaxResults
 	}
 	if limit > webSearchMaxResults {
 		limit = webSearchMaxResults

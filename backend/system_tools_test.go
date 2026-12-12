@@ -20,11 +20,8 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
 	toolReg := tools.NewToolRegistry()
-	memSys := memory.NewMemorySystem(
-		filepath.Join(dir, ".memory"),
-		filepath.Join(dir, ".memory", "MEMORY.md"),
-		agent.NewLLMClient("", ""), "",
-	)
+	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
+	t.Cleanup(memSys.Close)
 	ag := agent.NewAgent(agent.Params{
 		Cfg:      cfg,
 		Tools:    toolReg,
@@ -56,11 +53,8 @@ func TestRegisterMainOnlyToolsAttachesAskUser(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
 	toolReg := tools.NewToolRegistry()
-	memSys := memory.NewMemorySystem(
-		filepath.Join(dir, ".memory"),
-		filepath.Join(dir, ".memory", "MEMORY.md"),
-		agent.NewLLMClient("", ""), "",
-	)
+	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
+	t.Cleanup(memSys.Close)
 	ag := agent.NewAgent(agent.Params{
 		Cfg:      cfg,
 		Tools:    toolReg,
