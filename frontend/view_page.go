@@ -24,9 +24,9 @@ func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			components.Text(c, title).FontSize(20).Bold()
+			components.Text(c, title).FontSize(fontPage).Bold()
 			if subtitle != "" {
-				components.Text(c, subtitle).FontSize(12.5).TextColor(t.TextMuted)
+				components.Text(c, subtitle).FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		})
 		if actions != nil {

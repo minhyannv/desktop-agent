@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"desktop-agent/backend/safeenv"
+	"desktop-agent/backend/textutil"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -108,14 +110,28 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Sprintf("Error: Timeout (%vs)", int(b.timeout.Seconds())), ToolStatusError
 	}
+	// 命令有输出不代表成功（编译失败会打印错误后返回非 0）。
+	// 退出码必须回传给模型与工具状态，否则界面显示「已完成」、
+	// 模型还会以为命令成功继续执行下一步。
+	exitCode := -1
+	if runErr != nil {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) {
+			exitCode = ee.ExitCode()
+		}
+	}
 	if runErr != nil && out.Len() == 0 {
-		return toolError(runErr)
+		return toolError(fmt.Errorf("%w (exit code %d)", runErr, exitCode))
 	}
 
-	result := strings.TrimSpace(out.String())
+	// 中文 Windows 控制台常用 GBK/GB18030，统一转 UTF-8 后再进上下文与日志。
+	result := strings.TrimSpace(textutil.DecodeText(out.Bytes(), ""))
 	if out.Truncated() {
 		// 前置标记保留在头部，LLM 一眼可见输出不完整
 		result = "(earlier output truncated)\n" + result
+	}
+	if runErr != nil {
+		return fmt.Sprintf("%s\n[command failed, exit code %d]", result, exitCode), ToolStatusError
 	}
 	if result == "" {
 		return "(no output)", ToolStatusSuccess
@@ -154,4 +170,5 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 
 func (b *boundedOutput) Len() int        { return len(b.buf) }
 func (b *boundedOutput) String() string  { return string(b.buf) }
+func (b *boundedOutput) Bytes() []byte   { return b.buf }
 func (b *boundedOutput) Truncated() bool { return b.truncated }

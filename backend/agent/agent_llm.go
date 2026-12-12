@@ -6,8 +6,10 @@ import (
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -56,8 +58,15 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 			if ctx.Err() != nil || recovery.IsTransient(err) {
 				return nil, err
 			}
-			a.streamDisabled.Store(true)
-			slog.Warn("streaming unavailable, falling back to non-streaming", "error", err)
+			// 只有「端点确实不支持流式」才永久降级。密钥错误(401)、
+			// 断网、临时 SSE 解析错误等一次性故障不关闭流式，
+			// 当次仍用非流式补齐这一轮，配置修复后 ApplyConfig 也会复位。
+			if streamUnsupported(err) {
+				a.streamDisabled.Store(true)
+				slog.Warn("streaming unavailable, falling back to non-streaming", "error", err)
+			} else {
+				slog.Warn("streaming attempt failed, retrying non-streaming for this call", "error", err)
+			}
 		}
 
 		resp, err := client.Chat.Completions.New(ctx, params, opts...)
@@ -66,6 +75,28 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 		}
 		return resp, err
 	})
+}
+
+// streamUnsupported 判断错误是否来自「端点不支持流式」。
+// 其余错误（401、网络中断、瞬态解析失败）不得永久关闭流式输出。
+func streamUnsupported(err error) bool {
+	msg := strings.ToLower(err.Error())
+	explicit := strings.Contains(msg, "stream") &&
+		(strings.Contains(msg, "not supported") || strings.Contains(msg, "unsupported") ||
+			strings.Contains(msg, "not support") || strings.Contains(msg, "does not support"))
+	if explicit {
+		return true
+	}
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case 404, 405, 415, 501:
+			return true
+		case 400:
+			return strings.Contains(msg, "stream")
+		}
+	}
+	return false
 }
 
 // toolEventStatus 把工具执行状态映射为 tool_end 事件状态：

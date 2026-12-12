@@ -82,6 +82,7 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewCompactTool(),
 		NewTodoWriteToolWithStore(plan.NewStore()),
 		NewMemoryWriteTool(nil),
+		NewMemoryReadTool(nil),
 		NewCreateScheduleTaskTool(nil),
 		NewListScheduleTasksTool(nil),
 		NewDeleteScheduleTaskTool(nil),

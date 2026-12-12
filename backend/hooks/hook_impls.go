@@ -82,6 +82,13 @@ func NewPermissionHook(hookSys *HookSystem, policy PermissionPolicy) PreToolUseH
 
 		pending := pendingGates(hookSys, gates)
 		if len(pending) > 0 {
+			// 无人值守（cron 及其子代理）：绝不调用 UI 询问通道。
+			// 全局 asker 是单例，只靠「有没有通道」判断会让定时任务的子代理
+			// 弹主界面审批框，无人处理时整个任务与取消操作一起卡死。
+			if tc.Unattended {
+				slog.Warn("permission denied: unattended call", "tool", tc.Name)
+				return unattendedDeniedMessage()
+			}
 			reason := make([]string, 0, len(pending))
 			for _, g := range pending {
 				reason = append(reason, g.reason)
@@ -183,10 +190,16 @@ func toolReason(tool string) string {
 // 明确提示需在设置里把该工具改为无需审批，而不是让模型反复重试。
 func deniedMessage(hookSys *HookSystem) string {
 	if !hookSys.canAsk() {
-		return "Permission denied: unattended run has no approval channel; " +
-			"set this tool's approval mode to \"allow\" in Settings to permit it"
+		return unattendedDeniedMessage()
 	}
 	return "Permission denied by user"
+}
+
+// unattendedDeniedMessage 是无人值守调用的固定拒绝原因：
+// 明确告知把该工具改为「无需审批」，而不是让模型反复重试。
+func unattendedDeniedMessage() string {
+	return "Permission denied: unattended run has no approval channel; " +
+		"set this tool's approval mode to \"allow\" in Settings to permit it"
 }
 
 var (
@@ -202,7 +215,112 @@ var (
 		"python": true, "python3": true, "node": true, "perl": true,
 		"ruby": true, "php": true, "powershell": true, "pwsh": true, "cmd": true,
 	}
+	// 包装命令不改变「实际被启动的程序」：跳过它们才能拿到真正的命令名。
+	// env/command/builtin/nice/nohup/time/exec/xargs 后的第一个非选项 token
+	// 才是命令位，否则「env sudo shutdown」「command sudo shutdown」可以绕过 deny list。
+	wrapperCommands = map[string]bool{
+		"env": true, "command": true, "builtin": true, "nice": true,
+		"nohup": true, "time": true, "exec": true, "xargs": true,
+	}
 )
+
+// isEnvAssignment 判断 token 是否为前导环境变量赋值（X=1 / X+=1）。
+func isEnvAssignment(tok string) bool {
+	i := strings.IndexByte(tok, '=')
+	if i <= 0 {
+		return false
+	}
+	for j := 0; j < i; j++ {
+		c := tok[j]
+		if j == 0 {
+			if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+				return false
+			}
+			continue
+		}
+		if c == '+' && j == i-1 {
+			continue // X+=1
+		}
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// commandName 返回一段命令实际启动的程序名：依次剥掉前导环境变量赋值、
+// 包装命令及其选项/赋值。返回值已取 path.Base，供 deny list 与解释器判定共用。
+// 只认命令位、不扫描全部参数，避免 `echo sudo` 之类普通文本被误伤。
+func commandName(tokens []string) string {
+	for i := 0; i < len(tokens); {
+		tok := tokens[i]
+		if isEnvAssignment(tok) {
+			i++
+			continue
+		}
+		name := path.Base(tok)
+		if wrapperCommands[name] {
+			i++
+			// 跳过包装命令的选项（含 -u NAME / -n 10 等带参形式）与赋值
+			for i < len(tokens) {
+				t := tokens[i]
+				if isEnvAssignment(t) {
+					i++
+					continue
+				}
+				if strings.HasPrefix(t, "-") && t != "-" {
+					i++
+					if (t == "-u" || t == "-n" || t == "--unset" || t == "--nice" ||
+						t == "-C" || t == "--chdir" || t == "-S") && i < len(tokens) {
+						i++ // 该选项的参数不是命令名
+					}
+					continue
+				}
+				break
+			}
+			continue // 回到循环首，把第一个非选项 token 当命令位
+		}
+		return name
+	}
+	return ""
+}
+
+// commandPositions 返回一段命令中所有可作为命令位的程序名：
+// 包装命令本身与其后实际启动的程序都要过 deny list。
+func commandPositions(tokens []string) []string {
+	var out []string
+	for i := 0; i < len(tokens); {
+		tok := tokens[i]
+		if isEnvAssignment(tok) {
+			i++
+			continue
+		}
+		name := path.Base(tok)
+		if !wrapperCommands[name] {
+			out = append(out, name)
+			break
+		}
+		out = append(out, name)
+		i++
+		for i < len(tokens) {
+			t := tokens[i]
+			if isEnvAssignment(t) {
+				i++
+				continue
+			}
+			if strings.HasPrefix(t, "-") && t != "-" {
+				i++
+				if (t == "-u" || t == "-n" || t == "--unset" || t == "--nice" ||
+					t == "-C" || t == "--chdir" || t == "-S") && i < len(tokens) {
+					i++
+				}
+				continue
+			}
+			break
+		}
+	}
+	return out
+}
 
 // deniedCommand 判断已规整的命令名是否在 deny list（兼容 mkfs.ext4 变体）。
 func deniedCommand(name string) string {
@@ -230,7 +348,7 @@ func bashSegments(cmd string) []string {
 		if len(tokens) == 0 {
 			continue
 		}
-		name := path.Base(tokens[0])
+		name := commandName(tokens)
 		for i, tok := range tokens {
 			if tok != "-c" || i+1 >= len(tokens) {
 				continue
@@ -411,25 +529,38 @@ var driveRootRe = regexp.MustCompile(`^[a-zA-Z]:[/\\]{0,2}\*?$`)
 //   - Unix 根与根通配：/、/*、/*/；
 //   - Windows 盘符根：C:\、C:/、C:\* 等。
 //
-// 命中任一形态即置 rootTarget，配合 -rf 标志直接硬拒绝。
+// 判定前统一 Clean + 去尾部通配符/分隔符，让 `/../../`、`/./`、
+// `C:\.\` 这类「规整后就是根/家目录」的写法无法绕过。
+// 命中任一形态即置 rootTarget，配合递归+强制标志直接硬拒绝。
 func isRootOrHomeTarget(f string) bool {
 	switch f {
 	case "~", "~/", `~\`, "~/*", `~\*`:
 		return true
 	}
 	p := expandHome(f)
-	switch p {
-	case "/", "/*", "/*/":
+	if driveRootRe.MatchString(p) {
 		return true
 	}
-	if driveRootRe.MatchString(p) {
+	// 顶层通配（`/*`、`~/*`）等价于清空该目录内容，单独识别；
+	// `/a/*` 之类子目录通配不在此列。
+	wildcard := strings.HasSuffix(p, "*")
+	base := strings.TrimRight(strings.TrimSuffix(p, "*"), `/\`)
+	clean := filepath.Clean(base)
+	if clean == "." || clean == "" || clean == string(filepath.Separator) {
+		return true // Unix 根 / 或空路径
+	}
+	if len(clean) == 2 && clean[1] == ':' &&
+		(clean[0] >= 'a' && clean[0] <= 'z' || clean[0] >= 'A' && clean[0] <= 'Z') {
+		return true // Windows 盘符根（Clean 后形如 C:）
+	}
+	if !wildcard && driveRootRe.MatchString(clean) {
 		return true
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false
 	}
-	return p == home || p == filepath.Join(home, "*")
+	return strings.TrimRight(clean, `/\`) == strings.TrimRight(home, `/\`)
 }
 
 // outOfWorkspace 判断路径是否为指向工作区外的绝对路径（~ 展开后判定）。
@@ -454,13 +585,15 @@ func checkBashCommand(cmd string) string {
 			continue
 		}
 
-		// 命令词级判定：已展开 $()/反引号/-c 内联，首词规整后匹配 deny list
-		name := path.Base(fields[0])
-		if denied := deniedCommand(name); denied != "" {
-			slog.Warn("blocked: command on deny list", "command", fields[0])
-			return "Permission denied: command '" + denied + "' is on the deny list"
+		// 命令位判定：已展开 $()/反引号/-c 内联，再剥掉前导赋值与包装命令。
+		// 只看首词会让 `env sudo shutdown` / `X=1 sudo shutdown` 绕过硬拒绝。
+		for _, name := range commandPositions(fields) {
+			if denied := deniedCommand(name); denied != "" {
+				slog.Warn("blocked: command on deny list", "command", name)
+				return "Permission denied: command '" + denied + "' is on the deny list"
+			}
 		}
-		if name == "rm" && rmForcesRootHome(fields[1:]) {
+		if commandName(fields) == "rm" && rmForcesRootHome(fields[1:]) {
 			slog.Warn("blocked: rm -rf on root/home")
 			return "Permission denied: rm -rf on root or home directory is forbidden"
 		}
@@ -469,17 +602,39 @@ func checkBashCommand(cmd string) string {
 }
 
 // rmForcesRootHome 判断 rm 的参数是否带递归+强制标志且目标为根目录/家目录。
+// 标志按参数累加：`rm -r -f /` 与 `rm --recursive --force /` 与 `rm -rf /` 等价，
+// 此前要求 -r 与 -f 落在同一个 token，分开写即可绕过。
 func rmForcesRootHome(args []string) bool {
-	hasRF, rootTarget := false, false
+	recursive, force, rootTarget := false, false, false
 	for _, f := range args {
-		if strings.HasPrefix(f, "-") && strings.ContainsAny(f, "rR") && strings.ContainsAny(f, "f") {
-			hasRF = true
+		if f == "--" {
+			continue
+		}
+		if strings.HasPrefix(f, "--") {
+			switch f {
+			case "--recursive":
+				recursive = true
+			case "--force":
+				force = true
+			}
+			continue
+		}
+		if strings.HasPrefix(f, "-") {
+			for _, r := range f[1:] {
+				switch r {
+				case 'r', 'R':
+					recursive = true
+				case 'f':
+					force = true
+				}
+			}
+			continue
 		}
 		if isRootOrHomeTarget(f) {
 			rootTarget = true
 		}
 	}
-	return hasRF && rootTarget
+	return recursive && force && rootTarget
 }
 
 // bashOutsideTargets 返回命令触及的工作区外绝对路径：cp/mv 的参数与重定向目标。
@@ -491,7 +646,7 @@ func bashOutsideTargets(cmd, base string) []string {
 		if len(fields) == 0 {
 			continue
 		}
-		switch path.Base(fields[0]) {
+		switch commandName(fields) {
 		case "cp", "mv":
 			for _, f := range fields[1:] {
 				if outOfWorkspace(base, f) {

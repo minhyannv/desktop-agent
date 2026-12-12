@@ -55,11 +55,21 @@ func resolvePath(workDir, p string, allowOutside bool) (string, error) {
 	if !allowOutside && !withinWorkspace(base, abs) {
 		return "", fmt.Errorf("path escapes workspace: %s", p)
 	}
-
 	realBase := base
 	if resolved, err := filepath.EvalSymlinks(base); err == nil {
 		realBase = resolved
 	}
+	// 逐段链接检查：EvalSymlinks 对 Windows junction 不可靠（对链接本身原样
+	// 返回、穿过时报错），只靠物理检查会让 workspace/lnk -> 外部目录 的
+	// 写新文件落到工作区外且不触发越界审批。这里用 Readlink 逐段解析链接
+	// 目标，工作区内部链接照常放行，逃逸的一律按软链接逃逸拒绝。
+	if !allowOutside && HasLinkComponent(base, abs) {
+		linked, ok := resolveLinkSegments(base, abs)
+		if !ok || !withinWorkspace(realBase, linked) {
+			return "", fmt.Errorf("path escapes workspace via symlink: %s", p)
+		}
+	}
+
 	real, err := resolveExistingSymlinks(abs)
 	if err != nil {
 		return "", err
@@ -102,6 +112,37 @@ func resolveExistingSymlinks(abs string) (string, error) {
 		tail = append(tail, filepath.Base(cur))
 		cur = parent
 	}
+}
+
+// resolveLinkSegments 逐段用 Readlink 解析目标路径上的链接，返回解析后的
+// 真实路径。相较于 EvalSymlinks，它对 junction 同样能读出目标；无法判定
+// （词法越界、循环、超过 16 段链接）时 ok=false，由调用方按越界处理。
+func resolveLinkSegments(root, target string) (string, bool) {
+	rel, ok := WorkspaceRel(root, target)
+	if !ok {
+		return "", false
+	}
+	if rel == "." {
+		return root, true
+	}
+	dir := root
+	redirects := 0
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		dir = filepath.Join(dir, seg)
+		dest, err := os.Readlink(dir)
+		if err != nil {
+			continue // 普通目录/文件段
+		}
+		redirects++
+		if redirects > 16 {
+			return "", false // 链接环/嵌套过深
+		}
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(dir), dest)
+		}
+		dir = filepath.Clean(dest)
+	}
+	return dir, true
 }
 
 // withinWorkspace 判断 target 是否在 root 内。

@@ -222,19 +222,18 @@ func toSkill(s skill.Skill) Skill {
 	}
 }
 
-func toMemoryFiles(fs []memory.MemoryFile) []MemoryFile {
-	out := make([]MemoryFile, len(fs))
-	for i, f := range fs {
-		out[i] = toMemoryFile(f)
+func toMemoryEntries(es []memory.MemoryEntry) []MemoryEntry {
+	out := make([]MemoryEntry, len(es))
+	for i, e := range es {
+		out[i] = toMemoryEntry(e)
 	}
 	return out
 }
 
-func toMemoryFile(f memory.MemoryFile) MemoryFile {
-	return MemoryFile{
-		Filename: f.Filename,
-		Title:    f.Title,
-		Body:     f.Body,
+func toMemoryEntry(e memory.MemoryEntry) MemoryEntry {
+	return MemoryEntry{
+		Title: e.Title,
+		Body:  e.Body,
 	}
 }
 

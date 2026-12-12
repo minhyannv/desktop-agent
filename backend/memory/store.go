@@ -1,7 +1,7 @@
 package memory
 
 // SQLite 存储层：纯 Go（modernc.org/sqlite，无 CGO）。
-// memories 表存记忆本体，postings 表是自建倒排索引（term → mem_id → tf），
+// memories 表存记忆本体（标题即主键），postings 表是自建倒排索引（term → 标题 → tf），
 // 检索在 Go 内做 BM25 打分，中文按相邻二元组切分，不依赖 FTS5 的逐字匹配。
 // 写入口只有 Save / Delete（最终只被 memory_write 工具调用），
 // 读入口 Search 供每回合自动注入 prompt。
@@ -20,49 +20,44 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// store 是记忆的 SQLite 存储：memory 表存定义，memory_fts 虚拟表做全文检索。
-// database/sql 连接池本身线程安全；WAL + busy_timeout 让 cron 与主回合
-// 并发读写不互相阻塞。
+// store 是记忆的 SQLite 存储：memories 表存记忆本体，postings 表是自建倒排索引。
+// database/sql 连接池本身线程安全；WAL + busy_timeout 让并发读写不互相阻塞。
 type store struct {
 	db *sql.DB
 }
 
-// schema：memories 是记忆本体（id 即 slug 名，无 .md 后缀），
-// postings 是倒排索引（(term, mem_id) 联合主键，mem_id 侧加索引方便按记忆删除）。
+// schema：memories 是记忆本体，标题即主键（NOCASE：ASCII 字母大小写不敏感，
+// "My Pref" 与 "my pref" 是同一条记忆），postings 是倒排索引
+// （(term, title) 联合主键，title 侧加索引方便按记忆删除）。
 // doc_len 缓存每条记忆的总词项数（Σtf，含重复词条），是 BM25
 // 长度归一化要的文档长度 |D|——不是去重后的词条种类数。
 const schema = `
 CREATE TABLE IF NOT EXISTS memories (
-	id          TEXT PRIMARY KEY,
-	title       TEXT NOT NULL DEFAULT '',
+	title       TEXT PRIMARY KEY COLLATE NOCASE,
 	body        TEXT NOT NULL DEFAULT '',
 	doc_len     INTEGER NOT NULL DEFAULT 0,
 	created_at  INTEGER NOT NULL,
 	updated_at  INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS postings (
-	term   TEXT NOT NULL,
-	mem_id TEXT NOT NULL,
-	tf     INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (term, mem_id)
+	term  TEXT NOT NULL,
+	title TEXT NOT NULL COLLATE NOCASE,
+	tf    INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (term, title)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS idx_postings_mem ON postings(mem_id);`
+CREATE INDEX IF NOT EXISTS idx_postings_mem ON postings(title);`
 
 // openStore 打开记忆库并建表。目录不存在时先建（数据目录可能首次运行）。
-// 旧版库（FTS5 的 memory 表）启动时直接丢弃，不做迁移。
+// 不处理旧版库结构：库文件的结构只认当前 schema。
 func openStore(dbPath string) (*store, error) {
 	if err := mkdirParent(dbPath); err != nil {
 		return nil, err
 	}
-	// WAL 让 cron 后台写与主回合读并发不阻塞；busy_timeout 容忍短暂锁竞争。
+	// WAL 让后台写与主回合读并发不阻塞；busy_timeout 容忍短暂锁竞争。
 	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("打开记忆库失败: %w", err)
-	}
-	if err := dropLegacy(db); err != nil {
-		db.Close()
-		return nil, err
 	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
@@ -71,37 +66,11 @@ func openStore(dbPath string) (*store, error) {
 	return &store{db: db}, nil
 }
 
-// dropLegacy 丢弃旧版 FTS5 记忆库：memory 表、memory_fts 虚表与三个同步触发器。
-// 口径是不兼容任何旧格式——旧数据不做迁移，只保证不残留同名对象。
-func dropLegacy(db *sql.DB) error {
-	var name string
-	err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='memory'`).Scan(&name)
-	if err == sql.ErrNoRows {
-		return nil // 无旧库
-	}
-	if err != nil {
-		return fmt.Errorf("检查旧记忆库失败: %w", err)
-	}
-	slog.Warn("memory: 发现旧版记忆库，直接丢弃（不迁移）")
-	for _, stmt := range []string{
-		`DROP TRIGGER IF EXISTS memory_ai`,
-		`DROP TRIGGER IF EXISTS memory_ad`,
-		`DROP TRIGGER IF EXISTS memory_au`,
-		`DROP TABLE IF EXISTS memory_fts`,
-		`DROP TABLE IF EXISTS memory`,
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("清理旧记忆库失败: %w", err)
-		}
-	}
-	return nil
-}
-
 // Save upsert 一条记忆并重建其倒排索引，单事务保证本体与索引一致。
-// 同 id 覆盖时保留 created_at。索引文本含 id：模型起的名字（slug）
-// 常是这条记忆的主题词，body 不复现它时也要能按名检索到。
-func (s *store) Save(id, title, body string) error {
-	tokens := Tokenize(id + "\n" + title + "\n" + body)
+// 同标题覆盖时保留 created_at；标题写法取最新一次（大小写差异也覆盖），
+// 保证本体与倒排项里的标题文本一致。
+func (s *store) Save(title, body string) error {
+	tokens := Tokenize(title + "\n" + body)
 	docLen := 0
 	for _, tf := range tokens {
 		docLen += tf
@@ -112,76 +81,84 @@ func (s *store) Save(id, title, body string) error {
 		return err
 	}
 	defer tx.Rollback() // 已提交后是空操作
-	if _, err := tx.Exec(`INSERT INTO memories(id, title, body, doc_len, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
+	if _, err := tx.Exec(`INSERT INTO memories(title, body, doc_len, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(title) DO UPDATE SET
 			title = excluded.title,
 			body = excluded.body,
 			doc_len = excluded.doc_len,
 			updated_at = excluded.updated_at`,
-		id, title, body, docLen, now, now); err != nil {
+		title, body, docLen, now, now); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM postings WHERE mem_id = ?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM postings WHERE title = ?`, title); err != nil {
 		return err
 	}
 	for term, tf := range tokens {
-		if _, err := tx.Exec(`INSERT INTO postings(term, mem_id, tf) VALUES (?, ?, ?)`,
-			term, id, tf); err != nil {
+		if _, err := tx.Exec(`INSERT INTO postings(term, title, tf) VALUES (?, ?, ?)`,
+			term, title, tf); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// Delete 按 id 删除一条记忆及其倒排项；不存在也返回 nil（幂等）。
-func (s *store) Delete(id string) error {
+// Delete 按标题删除一条记忆及其倒排项，返回是否确实删掉了条目。
+func (s *store) Delete(title string) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback() // 已提交后是空操作
-	if _, err := tx.Exec(`DELETE FROM postings WHERE mem_id = ?`, id); err != nil {
-		return err
+	if _, err := tx.Exec(`DELETE FROM postings WHERE title = ?`, title); err != nil {
+		return false, err
 	}
-	if _, err := tx.Exec(`DELETE FROM memories WHERE id = ?`, id); err != nil {
-		return err
+	res, err := tx.Exec(`DELETE FROM memories WHERE title = ?`, title)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // List 返回全部记忆（最近更新在前）。
-func (s *store) List() ([]MemoryFile, error) {
-	rows, err := s.db.Query(`SELECT id, title, body FROM memories
-		ORDER BY updated_at DESC, id`)
+func (s *store) List() ([]MemoryEntry, error) {
+	rows, err := s.db.Query(`SELECT title, body FROM memories
+		ORDER BY updated_at DESC, title`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []MemoryFile
+	var out []MemoryEntry
 	for rows.Next() {
-		var f MemoryFile
-		if err := rows.Scan(&f.Filename, &f.Title, &f.Body); err != nil {
+		var e MemoryEntry
+		if err := rows.Scan(&e.Title, &e.Body); err != nil {
 			return nil, err
 		}
-		out = append(out, f)
+		out = append(out, e)
 	}
 	return out, rows.Err()
 }
 
-// Get 按 id 读取单条记忆。
-func (s *store) Get(id string) (MemoryFile, bool) {
-	var f MemoryFile
-	err := s.db.QueryRow(`SELECT id, title, body FROM memories WHERE id = ?`, id).
-		Scan(&f.Filename, &f.Title, &f.Body)
+// Get 按标题读取单条记忆。
+func (s *store) Get(title string) (MemoryEntry, bool) {
+	var e MemoryEntry
+	err := s.db.QueryRow(`SELECT title, body FROM memories WHERE title = ?`, title).
+		Scan(&e.Title, &e.Body)
 	if err == sql.ErrNoRows {
-		return MemoryFile{}, false
+		return MemoryEntry{}, false
 	}
 	if err != nil {
-		slog.Warn("memory: get failed", "id", id, "error", err)
-		return MemoryFile{}, false
+		slog.Warn("memory: get failed", "title", title, "error", err)
+		return MemoryEntry{}, false
 	}
-	return f, true
+	return e, true
 }
 
 // BM25 参数：k1 控制词频饱和速度，b 控制文档长度归一化的权重。
@@ -190,15 +167,26 @@ const (
 	bm25B  = 0.75
 )
 
-// Search 用 BM25 对 terms 检索，按相关性降序返回最多 limit 条；
-// 分数相同按 id 升序保证结果稳定。无命中返回空（不注入噪音）。
+// 相关性下限：自动注入只求准不求全，命中不足的记忆不注入。
+//   - 单词命中：一条记忆只命中一个检索词时，该词必须是完整单词（ASCII 字母数字词，
+//     如 zanzibar、nginx），或出现在这条记忆的标题里。中文按两字切分，
+//     「帮我优化一下这个函数」里的「一下」只是正文里偶然重合的虚词片段，
+//     不足以说明相关；而「重启」「部署」这类主题词会出现在标题这个主题标签里。
+//   - minRelScore：得分低于最高分 minRelScore 倍的记忆丢弃，只保留与最相关
+//     结果同一档次的条目。
 //
-// SQLite 侧只按 term 查倒排项（df、tf）和文档长度（token_count），
+// 被下限挡掉的记忆并非读不到：系统提示的索引仍列出标题，模型可按标题读取。
+const minRelScore = 0.5
+
+// Search 用 BM25 对 terms 检索，按相关性降序返回最多 limit 条，低于相关性下限
+// 的结果不返回；分数相同按标题升序保证结果稳定。无命中返回空（不注入噪音）。
+//
+// SQLite 侧只按 term 查倒排项（df、tf）和文档长度（doc_len），
 // 打分在 Go 内完成：
 //
 //	idf   = ln(1 + (N - df + 0.5) / (df + 0.5))
 //	score = Σ idf · tf·(k1+1) / (tf + k1·(1 - b + b·dl/avgdl))
-func (s *store) Search(terms []string, limit int) ([]MemoryFile, error) {
+func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 	if len(terms) == 0 || limit <= 0 {
 		return nil, nil
 	}
@@ -220,19 +208,21 @@ func (s *store) Search(terms []string, limit int) ([]MemoryFile, error) {
 	}
 
 	scores := make(map[string]float64)
+	matched := make(map[string]int)       // 每条记忆命中的不同检索词数
+	singleTerm := make(map[string]string) // 每条记忆最近命中的检索词
 	for _, term := range terms {
 		type posting struct {
-			id string
-			tf int
+			title string
+			tf    int
 		}
-		rows, err := s.db.Query(`SELECT mem_id, tf FROM postings WHERE term = ?`, term)
+		rows, err := s.db.Query(`SELECT title, tf FROM postings WHERE term = ?`, term)
 		if err != nil {
 			return nil, err
 		}
 		var ps []posting
 		for rows.Next() {
 			var p posting
-			if err := rows.Scan(&p.id, &p.tf); err != nil {
+			if err := rows.Scan(&p.title, &p.tf); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -249,51 +239,87 @@ func (s *store) Search(terms []string, limit int) ([]MemoryFile, error) {
 		idf := math.Log(1 + (float64(N-len(ps))+0.5)/(float64(len(ps))+0.5))
 		for _, p := range ps {
 			tf := float64(p.tf)
-			dl := float64(docs[p.id])
-			scores[p.id] += idf * tf * (bm25K1 + 1) /
+			dl := float64(docs[p.title])
+			scores[p.title] += idf * tf * (bm25K1 + 1) /
 				(tf + bm25K1*(1-bm25B+bm25B*dl/avgdl))
+			matched[p.title]++
+			singleTerm[p.title] = term // 命中数最终为 1 时，留下的是那唯一的词
+		}
+	}
+	// 相关性下限过滤
+	var maxScore float64
+	for _, sc := range scores {
+		if sc > maxScore {
+			maxScore = sc
+		}
+	}
+	for title, sc := range scores {
+		if sc < minRelScore*maxScore || !singleMatchRelevant(s, title, matched[title], singleTerm[title]) {
+			delete(scores, title)
 		}
 	}
 	if len(scores) == 0 {
 		return nil, nil
 	}
-	ids := make([]string, 0, len(scores))
-	for id := range scores {
-		ids = append(ids, id)
+	titles := make([]string, 0, len(scores))
+	for title := range scores {
+		titles = append(titles, title)
 	}
-	sort.Slice(ids, func(i, j int) bool {
-		if scores[ids[i]] != scores[ids[j]] {
-			return scores[ids[i]] > scores[ids[j]]
+	sort.Slice(titles, func(i, j int) bool {
+		if scores[titles[i]] != scores[titles[j]] {
+			return scores[titles[i]] > scores[titles[j]]
 		}
-		return ids[i] < ids[j]
+		return titles[i] < titles[j]
 	})
-	if len(ids) > limit {
-		ids = ids[:limit]
+	if len(titles) > limit {
+		titles = titles[:limit]
 	}
-	out := make([]MemoryFile, 0, len(ids))
-	for _, id := range ids {
-		if f, ok := s.Get(id); ok {
-			out = append(out, f)
+	out := make([]MemoryEntry, 0, len(titles))
+	for _, title := range titles {
+		if e, ok := s.Get(title); ok {
+			out = append(out, e)
 		}
 	}
 	return out, nil
 }
 
-// docLengths 返回全部记忆的 id → doc_len，供 BM25 计算 N、avgdl 与文档长度。
+// singleMatchRelevant 判定只命中一个检索词的记忆是否相关（规则见 minRelScore 注释）。
+func singleMatchRelevant(s *store, title string, matched int, term string) bool {
+	if matched != 1 {
+		return matched > 1
+	}
+	if isWordToken(term) {
+		return true
+	}
+	e, ok := s.Get(title)
+	return ok && Tokenize(e.Title)[term] > 0
+}
+
+// isWordToken 判断检索词是否为完整的 ASCII 字母数字词。
+func isWordToken(term string) bool {
+	for _, r := range term {
+		if !isWordRune(r) {
+			return false
+		}
+	}
+	return term != ""
+}
+
+// docLengths 返回全部记忆的 标题 → doc_len，供 BM25 计算 N、avgdl 与文档长度。
 func (s *store) docLengths() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT id, doc_len FROM memories`)
+	rows, err := s.db.Query(`SELECT title, doc_len FROM memories`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make(map[string]int)
 	for rows.Next() {
-		var id string
+		var title string
 		var dl int
-		if err := rows.Scan(&id, &dl); err != nil {
+		if err := rows.Scan(&title, &dl); err != nil {
 			return nil, err
 		}
-		out[id] = dl
+		out[title] = dl
 	}
 	return out, rows.Err()
 }

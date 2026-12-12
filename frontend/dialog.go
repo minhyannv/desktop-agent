@@ -166,7 +166,7 @@ func frameDialog(c *ui.Context, open *bool, width float32, body func()) {
 	t := c.Theme()
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
-		panel.Background(t.Background).Radius(12).Border(1, t.Border).
+		panel.Background(t.Background).Radius(cardRadius).Border(1, t.Border).
 			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(18, 22).Width(width)
 		panel.Children(body)
 	})
@@ -188,9 +188,9 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.CircleAlert).Size(16, 16).TextColor(c.Theme().Warning)
-				components.Text(c, req.title).FontSize(15).Bold()
+				components.Text(c, req.title).FontSize(fontTitle).Bold()
 			})
-			components.Text(c, req.body).FontSize(13).TextColor(c.Theme().Text).Selectable()
+			components.Text(c, req.body).FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
 					a.resolveConfirm(false)
@@ -221,20 +221,21 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.CircleAlert).Size(16, 16).TextColor(t.Warning)
-				components.Text(c, "权限确认").FontSize(15).Bold()
+				components.Text(c, "权限确认").FontSize(fontTitle).Bold()
 			})
 			components.Text(c, "工具 "+req.Tool+"："+req.Reason).
-				FontSize(13).TextColor(t.Text).Selectable()
+				FontSize(fontSmall).TextColor(t.Text).Selectable()
 			if detail := permInputDetail(req); detail != "" {
 				ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
 					Background(t.Background.Mix(t.Text, .06)).Children(func() {
-					components.Text(c, detail).FontSize(12).Selectable()
+					components.Text(c, detail).FontSize(fontCaption).Selectable()
 				})
 			}
-			if components.Button(c, "拒绝", components.ButtonOutline).Clicked() {
-				a.resolvePermission(backend.PermissionDeny)
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+			// 与确认/表单弹窗统一：按钮一律靠右排在同一行。
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(spaceSM).Children(func() {
+				if components.Button(c, "拒绝", components.ButtonOutline).Clicked() {
+					a.resolvePermission(backend.PermissionDeny)
+				}
 				if components.Button(c, "允许一次", components.ButtonSecondary).Clicked() {
 					a.resolvePermission(backend.PermissionAllowOnce)
 				}
@@ -248,7 +249,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 			if req.SessionAllowed {
 				hint = "「本会话允许」：当前会话内同一审批对象不再询问；新建或切换会话后重新确认。"
 			}
-			components.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
+			components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
 	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）
@@ -267,8 +268,8 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 	t := c.Theme()
 	frameDialog(c, &a.askUser.open, 440, func() {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			components.Text(c, "请选择").FontSize(15).Bold()
-			components.Text(c, q.Question).FontSize(13).TextColor(t.Text).Selectable()
+			components.Text(c, "请选择").FontSize(fontTitle).Bold()
+			components.Text(c, q.Question).FontSize(fontSmall).TextColor(t.Text).Selectable()
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				for _, opt := range q.Options {
 					label := opt
@@ -279,7 +280,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				}
 			})
 			components.Text(c, "只能选择一项；关闭弹窗或按 Stop 视为未作答。").
-				FontSize(12).TextColor(t.TextMuted)
+				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
 	if !a.askUser.open && a.askUser.pending != nil {

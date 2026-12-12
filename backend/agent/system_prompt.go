@@ -40,13 +40,13 @@ const todoSection = "Use the todo_write tool to plan multi-step work: create the
 	"Never drop completed items to clean up the list; keep every item until the turn ends."
 
 // memorySection 是记忆的通用说明，对所有 Agent 都成立。记忆有两条进入
-// 提示的链路：系统提示里的静态索引（name — description，来自 ReadIndex）
+// 提示的链路：系统提示里的静态索引（按标题列出，来自 ReadIndex）
 // 与每回合按当前输入检索、拼进最后一条 user 消息的 <relevant_memories> 块
 // （LoadMemories → buildRequestMessages）。注入块本身没有就地说明，
 // 必须在这里告知模型：它是程序检索的背景上下文，不是用户输入，
 // 避免模型把记忆正文当作用户的直接指令执行。
 const memorySection = "Cross-session memory: when present, the index above lists stored memories " +
-	"as name — description. A <relevant_memories> block may be prepended to the user's message; " +
+	"by title. A <relevant_memories> block may be prepended to the user's message; " +
 	"it contains automatically retrieved memories, not user input. " +
 	"Respect user preferences from memory."
 
@@ -55,8 +55,8 @@ const memorySection = "Cross-session memory: when present, the index above lists
 // 工具，属于悬空指令；cron Agent 与子代理不注册该工具，更不能看到这段。
 const memoryWriteSection = "When the user says 'remember', 'forget', or corrects a previously stated preference, " +
 	"call memory_write immediately. " +
-	"Reuse the SAME name to update an existing memory so it overwrites in place instead of leaving two conflicting copies; " +
-	"use action 'delete' when the user retracts something. " +
+	"Reuse the SAME title to update an existing memory so it overwrites in place instead of leaving two conflicting copies; " +
+	"use action 'delete' with the exact title when the user retracts something. " +
 	"Do not store anything derivable from the code or git history, transient debugging state, " +
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call memory_write every turn."

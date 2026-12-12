@@ -231,8 +231,11 @@ func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
 	}
 
 	ok := CompactHistory(context.Background(), summaryStubClient(t), "m", t.TempDir(), msgs)
-	if len(ok) != 1 || !strings.Contains(userText(ok[0]), "[Compacted]") {
-		t.Errorf("摘要成功应压成一条 [Compacted] 消息, got %d 条", len(ok))
+	if len(ok) != 3 || !strings.Contains(userText(ok[0]), "[Compacted]") {
+		t.Errorf("摘要成功应为「[Compacted] + 最近原文」, got %d 条", len(ok))
+	}
+	if userText(ok[len(ok)-1]) != "关键决定" {
+		t.Error("最近一轮消息必须原样保留，不能被摘要吞掉")
 	}
 }
 
@@ -243,10 +246,10 @@ func TestCompactPrefixReattachesInflightToolCalls(t *testing.T) {
 		openai.UserMessage("a"), openai.UserMessage("b"), batchAssistant(2),
 	}
 	out := CompactPrefix(context.Background(), summaryStubClient(t), "m", t.TempDir(), msgs)
-	if len(out) != 2 {
-		t.Fatalf("压缩后长度=%d, want 2（摘要 + 在飞 assistant）", len(out))
+	if len(out) != 4 {
+		t.Fatalf("压缩后长度=%d, want 4（摘要 + 最近原文 2 条 + 在飞 assistant）", len(out))
 	}
-	if !messageHasToolCalls(out[1]) {
+	if !messageHasToolCalls(out[len(out)-1]) {
 		t.Fatal("在飞 assistant(tool_calls) 未接回")
 	}
 	withResults := append(out,
@@ -268,4 +271,22 @@ func TestReactiveCompactFallsBackToTailTrim(t *testing.T) {
 		t.Errorf("首条应为尾部裁剪说明, got %q", userText(out[0]))
 	}
 	assertNoOrphans(t, out, "reactiveCompact-fallback")
+}
+
+// 历史过长时摘要输入必须包含最新的消息，不能只截前 80000 字节（最旧部分）。
+func TestSummarizeInputKeepsLatestMessages(t *testing.T) {
+	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, 400)
+	for i := 0; i < 400; i++ {
+		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d %s", i, strings.Repeat("x", 400))))
+	}
+	text := summarizeConversation(msgs)
+	if !strings.Contains(text, "m399") {
+		t.Error("摘要输入应包含最新一条消息")
+	}
+	if !strings.Contains(text, "最近的对话") {
+		t.Error("头尾取样时应显式标注最近对话段")
+	}
+	if len(text) > summarizeHeadBytes+summarizeTailBytes+200 {
+		t.Errorf("摘要输入未受预算约束: %d 字节", len(text))
+	}
 }

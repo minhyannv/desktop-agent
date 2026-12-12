@@ -157,38 +157,38 @@ func (s *System) ListMCPServers() []MCPServerStatus {
 func (s *System) ListSkills() []SkillEntry { return toSkillEntries(s.skills.Entries()) }
 
 // ListMemories 返回全部记忆的快照（最近更新在前）。
-func (s *System) ListMemories() []MemoryFile { return toMemoryFiles(s.memory.ListFiles()) }
+func (s *System) ListMemories() []MemoryEntry { return toMemoryEntries(s.memory.ListEntries()) }
 
-// GetMemory 返回单条记忆的完整内容（编辑用）。
-func (s *System) GetMemory(filename string) (MemoryFile, bool) {
-	f, ok := s.memory.GetMemory(filename)
+// GetMemory 按标题返回单条记忆的完整内容（编辑用）。
+func (s *System) GetMemory(title string) (MemoryEntry, bool) {
+	e, ok := s.memory.GetMemory(title)
 	if !ok {
-		return MemoryFile{}, false
+		return MemoryEntry{}, false
 	}
-	return toMemoryFile(f), true
+	return toMemoryEntry(e), true
 }
 
 // WriteMemory 新建或覆盖一条记忆（UI 编辑入口）。
+// 标题即标识：同标题原地覆盖，要换标题只能删旧建新。
 // 成功后刷新系统提示上下文：记忆索引变化即时反映到下一回合。
-func (s *System) WriteMemory(filename, name, title, body string) (string, error) {
-	target, err := s.memory.SaveMemory(filename, name, title, body)
-	if err != nil {
-		return target, err
+func (s *System) WriteMemory(title, body string) error {
+	if err := s.memory.SaveMemory(title, body); err != nil {
+		return err
 	}
 	// 成功后才记日志：写失败时不得谎报成功
-	slog.Info("memory written", "name", name, "filename", filename)
+	slog.Info("memory written", "title", title)
 	s.agent.RefreshContext()
-	return target, nil
+	return nil
 }
 
-// DeleteMemory 删除一条记忆（UI 编辑入口）。
+// DeleteMemory 按标题删除一条记忆（UI 编辑入口）。
 // 成功后刷新系统提示上下文（同 WriteMemory）。
-func (s *System) DeleteMemory(filename string) error {
-	if err := s.memory.DeleteMemory(filename); err != nil {
+func (s *System) DeleteMemory(title string) error {
+	if err := s.memory.DeleteMemory(title); err != nil {
 		return err
 	}
 	// 成功后才记日志：删除失败时不得谎报成功
-	slog.Info("memory deleted", "filename", filename)
+	slog.Info("memory deleted", "title", title)
 	s.agent.RefreshContext()
 	return nil
 }
@@ -225,6 +225,10 @@ type ConfigInfo struct {
 	SMTP                 SMTPConfig      // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
 	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
 	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
+	// LoadDegraded 表示启动加载配置时读取/解析失败：当前展示的是默认配置，
+	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
+	LoadDegraded   bool
+	DegradedReason string
 }
 
 // modelConfigFromEntries 把 UI 层模型条目转成配置层模型列表。
@@ -248,6 +252,7 @@ func modelEntriesFromConfig(models []config.ModelConfig) []ModelEntry {
 // Config 返回 UI 展示用的配置快照。
 func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
+	degraded, degradeReason := s.cfg.LoadDegraded()
 	return ConfigInfo{
 		Models:               modelEntriesFromConfig(info.Models),
 		ActiveModel:          info.Model,
@@ -259,6 +264,8 @@ func (s *System) Config() ConfigInfo {
 		SMTP:                 toSMTP(s.cfg.SMTPInfo()),
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
 		WebSearch:            toWebSearch(s.cfg.WebSearchInfo()),
+		LoadDegraded:         degraded,
+		DegradedReason:       degradeReason,
 	}
 }
 

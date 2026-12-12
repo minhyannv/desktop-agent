@@ -57,8 +57,9 @@ type System struct {
 // 幂等：信号 goroutine 与主线程两条路径并发/重复调用时清理只跑一次。
 // 顺序：关门（拒绝新回合）→ 取消运行中工作 → 并行收尾三路（停调度循环、
 // 等主回合、等 cron 在飞任务，各自带兜底，最坏 ≈ 12s 由 gocron 的内部
-// 停机超时决定）→ 关闭 MCP 子进程 → 释放日志句柄。
-// 前端 poller goroutine 绑定进程生命周期，随进程退出自然终止，无需显式停止。
+// 停机超时决定）→ 关闭 MCP 子进程 → 关闭记忆库 → 释放日志句柄。
+// 前端 poller goroutine 绑定进程生命周期，随进程退出自然终止，无需显式停止；
+// 它在关闭记忆库后仍会轮询，读到的是空列表，不报错。
 func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
 		slog.Info("shutdown started")
@@ -90,6 +91,9 @@ func (s *System) Shutdown() {
 		wg.Wait()
 
 		s.mcp.CloseAll()
+		// 在飞回合已结束（或超时放弃等待），此时关闭记忆库；
+		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
+		s.memory.Close()
 		// 最后关日志：之后的 slog 输出丢弃（进程即将退出），提前关会丢收尾日志
 		logger.Close()
 	})
@@ -210,14 +214,16 @@ func Setup(rootCtx context.Context) *System {
 // registerMainOnlyTools 注册「只有主 Agent 能用」的工具。
 //
 // 顺序契约（改动前先读）：spawn_subagent 必须在 mainAgent 创建之后、cron Agent 从共享表
-// 克隆之前注册，否则 cron 拿不到它；memory_write 只能挂主 Agent 的克隆表，
+// 克隆之前注册，否则 cron 拿不到它；memory_write / memory_read 只挂主 Agent 的克隆表，
 // 绝不进共享 toolReg —— 记忆写入收口在 memory_write 单一显式通道，
-// cron 与子代理都不该写记忆。ask_user 同理只挂主 Agent：只有它有 UI 通道。
+// cron 与子代理都不该写记忆；memory_read 只服务于主 Agent 的按需补读。
+// ask_user 同理只挂主 Agent：只有它有 UI 通道。
 func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
 	subagentTool := tools.NewSpawnSubagentTool(mainAgent)
 	toolReg.Register(subagentTool)
 	mainAgent.RegisterTool(subagentTool)
 	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
+	mainAgent.RegisterTool(tools.NewMemoryReadTool(memSys))
 	mainAgent.RegisterTool(tools.NewAskUserTool(askUser))
 }
 

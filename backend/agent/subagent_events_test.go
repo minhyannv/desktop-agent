@@ -48,7 +48,7 @@ func TestSpawnSubagentEmitsProgressEvents(t *testing.T) {
 	var events []AgentEvent
 	ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
 
-	result := ag.spawnSubagent("做点事")
+	result := ag.spawnSubagent(context.Background(), "做点事")
 	if !strings.Contains(result, "子任务完成") {
 		t.Fatalf("结果 = %q，应含最终摘要", result)
 	}
@@ -125,7 +125,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 		}
 	})
 
-	ag.spawnSubagent("制造失败")
+	ag.spawnSubagent(context.Background(), "制造失败")
 
 	if failed != 2 {
 		t.Errorf("应有 2 次 sub_tool_end status=error（工具失败 + Unknown），got %d", failed)
@@ -166,7 +166,7 @@ func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 		return ""
 	})
 
-	result := ag.spawnSubagent("做点事")
+	result := ag.spawnSubagent(ctx, "做点事")
 	if !strings.Contains(result, "cancelled") {
 		t.Errorf("取消后结果 = %q，应含 cancelled", result)
 	}
@@ -181,5 +181,33 @@ func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 	}
 	if end == nil || end.Status != "cancelled" {
 		t.Errorf("sub_end 应为 cancelled, got %+v", end)
+	}
+}
+
+// 跑满 30 轮上限时必须报 max_turns，不能把中途的一句说明当成「已完成」的结果。
+func TestSpawnSubagentReportsMaxTurns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"我先看看","tool_calls":[{"id":"tc1","type":"function","function":{"name":"noop","arguments":"{}"}}]}}],"usage":{}}`)
+	}))
+	defer srv.Close()
+
+	client := openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithUnsafeAllowHTTP())
+	ag := &Agent{client: client, model: "m", hooks: hooks.NewHookSystem(), subTools: tools.NewToolRegistry()}
+	var events []AgentEvent
+	ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
+
+	result := ag.spawnSubagent(context.Background(), "一直调用工具")
+	if !strings.Contains(result, "30-turn limit") && !strings.Contains(result, "30 turns") {
+		t.Errorf("撞顶结果应显式说明未完成: %q", result)
+	}
+	var end *AgentEvent
+	for i := range events {
+		if events[i].Kind == EventSubEnd {
+			end = &events[i]
+		}
+	}
+	if end == nil || end.Status != "max_turns" {
+		t.Errorf("sub_end 应为 max_turns, got %+v", end)
 	}
 }

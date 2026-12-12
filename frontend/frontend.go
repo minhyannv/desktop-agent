@@ -82,19 +82,19 @@ type Backend interface {
 	CancelCronRun(jobID string) bool                             // 取消任务正在执行中的运行
 
 	// ---- 能力：工具 / MCP / 技能 / 记忆 ----
-	ListTools() []backend.ToolInfo                                  // 内置工具快照
-	ListMCPServers() []backend.MCPServerStatus                      // MCP 服务器状态快照
-	ListSkills() []backend.SkillEntry                               // 技能快照
-	ListMemories() []backend.MemoryFile                             // 记忆快照
-	GetMemory(filename string) (backend.MemoryFile, bool)           // 读取单个记忆文件（编辑用）
-	WriteMemory(filename, name, title, body string) (string, error) // 新建/覆盖记忆（返回 id；filename 为编辑中的旧 id）
-	DeleteMemory(filename string) error                             // 删除记忆文件
-	GetSkill(name string) (backend.Skill, bool)                     // 读取单个技能完整内容（编辑用）
-	WriteSkill(srcName, content string) error                       // 写入完整 SKILL.md（校验错误返回给 UI）
-	ImportSkillZip(zipPath string) (string, error)                  // 从 zip 导入技能（返回技能名）
-	DeleteSkill(name string) error                                  // 删除技能
-	ConnectMCPServer(name string) string                            // 连接一个 MCP 服务器（同步；返回结果/失败原因）
-	DisconnectMCPServer(name string)                                // 断开一个 MCP 服务器连接（幂等）
+	ListTools() []backend.ToolInfo                      // 内置工具快照
+	ListMCPServers() []backend.MCPServerStatus          // MCP 服务器状态快照
+	ListSkills() []backend.SkillEntry                   // 技能快照
+	ListMemories() []backend.MemoryEntry                // 记忆快照
+	GetMemory(title string) (backend.MemoryEntry, bool) // 按标题读取单条记忆（编辑用）
+	WriteMemory(title, body string) error               // 新建/覆盖记忆（同标题原地覆盖）
+	DeleteMemory(title string) error                    // 按标题删除记忆
+	GetSkill(name string) (backend.Skill, bool)         // 读取单个技能完整内容（编辑用）
+	WriteSkill(srcName, content string) error           // 写入完整 SKILL.md（校验错误返回给 UI）
+	ImportSkillZip(zipPath string) (string, error)      // 从 zip 导入技能（返回技能名）
+	DeleteSkill(name string) error                      // 删除技能
+	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；返回结果/失败原因）
+	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
 
 	// ---- 运行时配置（全部持久化到 config.json）----
 	Config() backend.ConfigInfo                                                                             // 配置快照
@@ -133,14 +133,15 @@ type subStep struct {
 
 // toolCall 记录回合内的一次工具调用（活动卡）。
 type toolCall struct {
-	id     string // 稳定 ID（活动卡 Key 与状态归属）
-	action string // 工具名
-	detail string // 调用目标/说明
-	output string // 完成后的输出（可展开）
-	status chat.Status
-	state  chat.ActivityState // 展开与滚动状态，按工具调用保留
-	runID  string             // 子代理运行 ID（仅 task 卡；sub_* 事件据此归属）
-	subs   []subStep          // 子代理进度步骤（在 task 卡下依次渲染）
+	id         string // 稳定 ID（活动卡 Key 与状态归属）
+	action     string // 工具名
+	detail     string // 调用目标/说明
+	output     string // 完成后的输出预览（回合摘要落档用）
+	fullOutput string // 本次运行内的完整输出（展开查看；重启后从落盘文件回读）
+	status     chat.Status
+	state      chat.ActivityState // 展开与滚动状态，按工具调用保留
+	runID      string             // 子代理运行 ID（仅 task 卡；sub_* 事件据此归属）
+	subs       []subStep          // 子代理进度步骤（在 task 卡下依次渲染）
 }
 
 // turnRecord 是一个用户请求对应的完整回合：提示词、工具步骤、最终回复。
@@ -165,6 +166,7 @@ type cronPanelState struct {
 	running     map[string]bool                    // 运行中任务（后端快照 ∪ 事件/点击乐观态）
 	pending     map[string]bool                    // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
 	runningSeq  uint64                             // 最近一次运行态事件的快照序号；更早快照不覆盖运行态
+	jobsSeq     uint64                             // 最近一次任务定义乐观更新的快照序号；更早快照不覆盖任务状态
 	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
 	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
 	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
@@ -243,8 +245,7 @@ type skillEditState struct {
 type memEditState struct {
 	open   bool
 	isNew  bool
-	file   string // 编辑已有时的原 id（改名时用于删旧条目）
-	name   string // 记忆名（slug 化为 id）
+	target string // 编辑已有时的目标标题（标题即标识，用于拦截过期的异步加载结果）
 	title  string
 	body   string
 	err    string
@@ -394,7 +395,7 @@ type snapshotsState struct {
 	tools    []backend.ToolInfo        // 内置工具快照
 	mcps     []backend.MCPServerStatus // MCP 服务器状态快照
 	skills   []backend.SkillEntry      // 技能快照
-	memories []backend.MemoryFile      // 记忆快照
+	memories []backend.MemoryEntry     // 记忆快照
 }
 
 // confirmState：危险操作二次确认对话框状态（全局浮层；askConfirm 置位、
@@ -485,7 +486,46 @@ type modelDraftRow struct {
 }
 
 // initCfgDraft 从后端配置快照重建设置页草稿。
-func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo) {
+// panels 为空 = 全量重建（首次打开 / 用户点重置）；否则只重建指定面板，
+// 保存一个面板时不能把其它面板尚未保存的编辑内容一起冲掉。
+func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
+	want := func(p string) bool {
+		if len(panels) == 0 {
+			return true
+		}
+		for _, x := range panels {
+			if x == p {
+				return true
+			}
+		}
+		return false
+	}
+	if want("models") {
+		a.initModelDraft(cfg)
+	}
+	if want("smtp") {
+		a.settings.smtpDraft = cfg.SMTP
+		a.settings.smtpPortDraft = fmt.Sprint(cfg.SMTP.Port)
+	}
+	if want("sensitiveWord") {
+		a.settings.swDraft = cfg.SensitiveWordEnabled
+	}
+	if want("webSearch") {
+		a.settings.webSearchDraft = cfg.WebSearch
+		a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
+	}
+	a.settings.loaded = true
+}
+
+// refreshCfgPanel 保存成功后只回显该面板的规范化值，保留其它面板的草稿。
+func (a *chatApp) refreshCfgPanel(panel string) {
+	cfg := a.backend.Config()
+	a.settings.cfg = &cfg
+	a.initCfgDraft(cfg, panel)
+}
+
+// initModelDraft 从配置快照重建模型列表草稿（initCfgDraft 的 models 面板）。
+func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 	rows := make([]modelDraftRow, 0, len(cfg.Models))
 	for _, m := range cfg.Models {
 		rows = append(rows, modelDraftRow{
@@ -500,12 +540,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo) {
 		rows[0].current = true
 	}
 	a.settings.draft = cfgDraft{models: rows}
-	a.settings.smtpDraft = cfg.SMTP
-	a.settings.smtpPortDraft = fmt.Sprint(cfg.SMTP.Port)
-	a.settings.swDraft = cfg.SensitiveWordEnabled
-	a.settings.webSearchDraft = cfg.WebSearch
-	a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
-	a.settings.loaded = true
 }
 
 func hasCurrentRow(rows []modelDraftRow) bool {
@@ -623,6 +657,8 @@ func newChatApp(bk Backend) *chatApp {
 	return &chatApp{
 		backend: bk,
 		nav:     "chat",
+		// 代码块按行换行展示，不再需要横向滚动才能读全一行。
+		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
 			running:   map[string]bool{},
 			pending:   map[string]bool{},

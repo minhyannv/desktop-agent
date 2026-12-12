@@ -178,7 +178,7 @@ func fetchWebPage(client *http.Client, rawURL string) (string, error) {
 		return "", fmt.Errorf("web_fetch: HTTP %d", resp.StatusCode)
 	}
 
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	mediaType, mediaParams, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if !webTextMediaType(mediaType) {
 		return "", fmt.Errorf("web_fetch: 不支持的内容类型 %q", mediaType)
 	}
@@ -189,11 +189,11 @@ func fetchWebPage(client *http.Client, rawURL string) (string, error) {
 	}
 	byteTruncated := len(body) > webFetchMaxBytes
 	if byteTruncated {
-		// 按字节上限截断并回退到 UTF-8 边界，避免半个字符进入上下文
-		body = textutil.TruncateBytesUTF8(body, webFetchMaxBytes)
+		body = body[:webFetchMaxBytes]
 	}
-
-	text := string(body)
+	// 按 Content-Type charset / HTML meta 解码再统一为 UTF-8：
+	// 中文站点常见 GBK/GB2312，直接 string(body) 会得到整页乱码。
+	text := textutil.DecodeText(body, mediaParams["charset"])
 	if strings.HasPrefix(mediaType, "text/html") || mediaType == "application/xhtml+xml" {
 		text = htmlToText(text)
 	} else {

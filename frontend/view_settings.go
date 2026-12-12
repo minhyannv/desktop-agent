@@ -30,7 +30,7 @@ func maskKey(key string) string {
 // 内边距 / 圆角 / 背景与行距，保证弹窗内所有卡片视觉一致。
 func settingsCard(c *ui.Context, children func()) {
 	t := c.Theme()
-	ui.Box(c).Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(children)
+	ui.Box(c).Padding(16, 20).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(children)
 }
 
 // settingsField 渲染设置面板一行「标签 + 输入框」：
@@ -38,7 +38,7 @@ func settingsCard(c *ui.Context, children func()) {
 func settingsField(c *ui.Context, label string, value *string, placeholder string, secret bool, tip string) {
 	t := c.Theme()
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		components.Text(c, label).FontSize(13).TextColor(t.TextMuted).Width(110)
+		components.Text(c, label).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 		box := components.TextBox(c, value, components.TextBoxOptions{}).Placeholder(placeholder)
 		if secret {
 			box = box.Password() // Key 输入不明文显示
@@ -54,7 +54,7 @@ func settingsField(c *ui.Context, label string, value *string, placeholder strin
 func settingsRow(c *ui.Context, label, value string) {
 	t := c.Theme()
 	ui.Row(c).Gap(12).AlignItems(ui.Baseline).Children(func() {
-		components.Text(c, label).FontSize(13).TextColor(t.TextMuted).Width(110)
+		components.Text(c, label).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 		components.Text(c, value).Selectable().Grow(1)
 	})
 }
@@ -70,7 +70,7 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 	if !ok {
 		color = t.Danger
 	}
-	txt := components.Text(c, text).FontSize(12).TextColor(color)
+	txt := components.Text(c, text).FontSize(fontCaption).TextColor(color)
 	if grow {
 		txt.Grow(1)
 	}
@@ -105,16 +105,28 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(14).Children(func() {
 			// 标题行：标题 + 关闭按钮
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				components.Text(c, "设置").FontSize(16).Bold()
+				components.Text(c, "设置").FontSize(fontTitle).Bold()
 				ui.Box(c).Grow(1)
 				if components.Button(c, "关闭", components.ButtonGhost).Clicked() {
 					a.settings.open = false
 				}
 			})
+			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
+			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
+			// 实际原文件（含密钥）仍完好但本次进程不可写。
+			if cfg.LoadDegraded {
+				ui.Box(c).FillWidth().Padding(10, 12).Radius(cardRadius).
+					Background(t.Surface).Border(1, t.Warning).Children(func() {
+					components.Text(c, "配置加载失败，已保护原文件不被覆盖：").
+						FontSize(fontSmall).Bold().TextColor(t.Warning)
+					components.Text(c, cfg.DegradedReason+"。修复原文件后重启应用即可恢复正常保存。").
+						FontSize(fontCaption).TextColor(t.Warning).Selectable()
+				})
+			}
 			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）
 			if a.runningNow() {
 				components.Text(c, "回合进行中：保存的配置下一回合生效").
-					FontSize(12).TextColor(t.Warning)
+					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			// 所有配置项平铺在一个可滚动列表里（每项一张卡片）
 			components.ScrollView(c, components.ScrollViewOptions{}).
@@ -139,27 +151,27 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 	pendingAdd, pendingRemove, pendingCurrent := false, -1, -1
 
 	settingsCard(c, func() {
-		components.Text(c, fmt.Sprintf("可切换模型（%d）", len(a.settings.draft.models))).FontSize(14).Bold()
-		components.Text(c, "API 地址与密钥须为 OpenAI API 兼容格式").FontSize(12).TextColor(t.TextMuted)
+		components.Text(c, fmt.Sprintf("可切换模型（%d）", len(a.settings.draft.models))).FontSize(fontBody).Bold()
+		components.Text(c, "API 地址与密钥须为 OpenAI API 兼容格式").FontSize(fontCaption).TextColor(t.TextMuted)
 
 		for i := range a.settings.draft.models {
 			i := i
 			r := &a.settings.draft.models[i]
 			ui.Box(c).FillWidth().Padding(12, 14).Radius(10).Border(1, t.Border).Gap(6).Children(func() {
 				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-					components.Text(c, "名称").FontSize(12).TextColor(t.TextMuted).Width(40)
+					components.Text(c, "名称").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.name, components.TextBoxOptions{}).
 						Placeholder("模型 ID").Width(190)
-					components.Text(c, "地址").FontSize(12).TextColor(t.TextMuted).Width(30)
+					components.Text(c, "地址").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
 					components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
 						Placeholder("不填默认 OpenAI 官方地址").Grow(1)
-					components.Text(c, "密钥").FontSize(12).TextColor(t.TextMuted).Width(30)
+					components.Text(c, "密钥").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
 					components.TextBox(c, &r.apiKey, components.TextBoxOptions{}).
 						Placeholder("该模型的 API Key").Password().Grow(1)
 				})
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					if r.current {
-						components.Text(c, "● 当前模型").FontSize(12).TextColor(t.Accent)
+						components.Text(c, "● 当前模型").FontSize(fontCaption).TextColor(t.Accent)
 					} else if btn := components.Button(c, "设为当前", components.ButtonGhost).
 						Disabled(strings.TrimSpace(r.name) == ""); btn.Clicked() {
 						// 名称未填时禁用：current 标记先行会让用户误以为设置成功，
@@ -205,9 +217,9 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "邮件通知（SMTP）").FontSize(14).Bold()
+		components.Text(c, "邮件通知（SMTP）").FontSize(fontBody).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.Switch(c, &a.settings.smtpDraft.Enabled, "启用邮件通知",
 				components.SwitchOptions{HideLabel: true, Compact: true})
 		})
@@ -226,7 +238,7 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 			if btn := components.Button(c, "保存邮件配置", components.ButtonPrimary); btn.Clicked() {
 				a.saveSMTP()
 			}
-			components.Text(c, "测试收件人").FontSize(12).TextColor(t.TextMuted)
+			components.Text(c, "测试收件人").FontSize(fontCaption).TextColor(t.TextMuted)
 			components.TextBox(c, &a.settings.smtpTestTo, components.TextBoxOptions{}).
 				Placeholder("me@example.com").Width(200)
 			// 发信是网络 IO（可能阻塞数秒）：后台执行，进行中禁用按钮
@@ -248,9 +260,9 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "敏感词检测").FontSize(14).Bold()
+		components.Text(c, "敏感词检测").FontSize(fontBody).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "启用").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.Switch(c, &a.settings.swDraft, "启用敏感词检测",
 				components.SwitchOptions{HideLabel: true, Compact: true})
 		})
@@ -258,7 +270,7 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 		settingsRow(c, "自定义词库", dictPath)
 		components.Text(c, "自定义词库一行一词（# 开头为注释），修改保存后自动热加载；"+
 			"开启后用户输入命中敏感词即拦截返回，不会发送给模型。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 			a.saveSensitiveWord()
 		}
@@ -284,14 +296,14 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 	t := c.Theme()
 	draft := &a.settings.webSearchDraft
 	settingsCard(c, func() {
-		components.Text(c, "联网搜索").FontSize(14).Bold()
+		components.Text(c, "联网搜索").FontSize(fontBody).Bold()
 		components.Text(c, "web_search 工具使用的搜索后端；DuckDuckGo 无需 Key，Brave/Tavily 需填写对应 API Key。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		components.Text(c, "保存后重启应用生效。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "后端").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.Text(c, "后端").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.NativeSelect(c, &draft.Provider, []components.NativeSelectOption[string]{
 				{Value: "duckduckgo", Label: "DuckDuckGo（无需 Key）"},
 				{Value: "brave", Label: "Brave"},
@@ -310,7 +322,7 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 				"Tavily 的 API Key")
 		default:
 			components.Text(c, "DuckDuckGo 无需 API Key。").
-				FontSize(12).TextColor(t.TextMuted)
+				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		settingsField(c, "结果数", &a.settings.webSearchResultsDraft, "默认 5，范围 1-10", false,
 			"单次返回的结果条数（上限 10）")
@@ -362,7 +374,7 @@ func (a *chatApp) saveWebSearch() {
 		msg += "；当前后端未填对应 API Key，搜索时会报错"
 	}
 	a.settings.wsStatus, a.settings.wsStatusOK = msg, true
-	a.settings.loaded = false // 下一帧从后端重建草稿（回显规范化后的值）
+	a.refreshCfgPanel("webSearch")
 }
 
 // webSearchKeyPresent 判断当前后端所需的 API Key 是否已填写：
@@ -390,24 +402,24 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 	t := c.Theme()
 	sel := &a.settings.permSel
 	settingsCard(c, func() {
-		components.Text(c, "权限审批").FontSize(14).Bold()
+		components.Text(c, "权限审批").FontSize(fontBody).Bold()
 		components.Text(c, "每次审批：每次调用都确认；本会话审批：当前会话内同一操作确认一次；无需审批：直接放行。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		components.Text(c, "定时任务无人值守，无法弹窗确认，只能执行「无需审批」的工具。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 
-		components.Text(c, "工具调用审批").FontSize(12).Bold()
+		components.Text(c, "工具调用审批").FontSize(fontCaption).Bold()
 		components.Text(c, "决定调用某个工具本身是否需要确认。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "默认审批").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.Text(c, "默认审批").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default), false).
 				Trigger.Label("默认审批")
-			components.Text(c, "未单独设置的工具").FontSize(12).TextColor(t.TextMuted)
+			components.Text(c, "未单独设置的工具").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		for _, name := range a.settings.perm.ToolNames {
 			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				components.Text(c, name).FontSize(13).Grow(1)
+				components.Text(c, name).FontSize(fontSmall).Grow(1)
 				permissionSelect(c, sel.ptr(name, a.settings.perm.Tools[name]), true).
 					Trigger.Label(name + " 审批")
 			})
@@ -415,14 +427,14 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 		}
 		a.commitPermission(backend.PermissionTargetDefault)
 
-		components.Text(c, "工作区边界审批").FontSize(12).Bold()
+		components.Text(c, "工作区边界审批").FontSize(fontCaption).Bold()
 		components.Text(c, "访问工作区外路径时叠加的一道闸门，与上面的工具审批叠加：工具即使「无需审批」，越界访问仍按此模式确认。").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "越过工作区").FontSize(13).TextColor(t.TextMuted).Width(110)
+			components.Text(c, "越过工作区").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
 				Trigger.Label("越过工作区")
-			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(12).TextColor(t.TextMuted)
+			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		a.commitPermission(backend.PermissionTargetOutsideWorkspace)
 
@@ -490,7 +502,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 				a.exportLogs()
 			}
 			if a.settings.diagPath != "" {
-				components.Text(c, "已导出："+a.settings.diagPath).FontSize(12).Selectable().
+				components.Text(c, "已导出："+a.settings.diagPath).FontSize(fontCaption).Selectable().
 					TextColor(t.TextMuted).Grow(1)
 			}
 		})
@@ -500,7 +512,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 // shortcutsPanel 渲染全局快捷键说明面板（与 view 中注册的 OnShortcut 一致）。
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	settingsCard(c, func() {
-		components.Text(c, "快捷键").FontSize(14).Bold()
+		components.Text(c, "快捷键").FontSize(fontBody).Bold()
 		settingsRow(c, "新建会话", "Ctrl+N")
 		settingsRow(c, "打开设置", "Ctrl+,")
 	})
@@ -554,7 +566,7 @@ func (a *chatApp) saveConfig() {
 
 	if err := a.backend.SaveModels(models, wantActive); err != nil {
 		a.settings.status, a.settings.statusOK = "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false
-		a.settings.loaded = false // 下一帧从后端重建草稿（以实际落盘值为准）
+		a.refreshCfgPanel("models")
 		return
 	}
 
@@ -578,7 +590,7 @@ func (a *chatApp) saveConfig() {
 	// 回读不匹配只代表写盘失败：内存配置已生效，选择器仍需即时跟上
 	// 实际生效的列表与选中项，与其他失败路径对齐。
 	a.syncConfigNow()
-	a.settings.loaded = false // 下一帧从后端重建草稿
+	a.refreshCfgPanel("models")
 }
 
 // smtpDraftConfig 把设置页草稿转成后端配置：端口空 = 465（隐式 TLS 默认）。
@@ -625,7 +637,7 @@ func (a *chatApp) saveSMTP() {
 		return
 	}
 	a.settings.smtpStatus, a.settings.smtpStatusOK = "已保存邮件配置", true
-	a.settings.loaded = false // 下一帧从后端重建草稿（回显规范化后的值）
+	a.refreshCfgPanel("smtp")
 }
 
 // exportLogs 导出运行日志为 zip。压缩是磁盘 IO：后台执行、完成后回主线程

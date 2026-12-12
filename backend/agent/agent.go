@@ -5,7 +5,7 @@
 //   - turn_state.go     回合内可变状态、工具卡配对与取消上报
 //   - turn_recovery.go  LLM 错误恢复、上下文压缩与请求消息构造
 //   - agent.go          Agent 结构、依赖装配、消息历史并发访问与状态常量
-//   - agent_context.go  配置热切换、系统提示上下文、回合 ctx 与记忆提取门控
+//   - agent_context.go  配置热切换、系统提示上下文与回合 ctx
 //   - events.go         前后端事件协议与派发
 //   - todo.go           回合末未完成 todo 的收尾提醒
 //   - agent_tools.go    工具分派、工具池组装与 todo_write 绑定
@@ -67,6 +67,10 @@ type Params struct {
 	// 而不是恢复最近会话；SessionTitle 为会话索引中的标题（空则用 ID）。
 	SessionID    string
 	SessionTitle string
+
+	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
+	// 所有工具调用都不经 UI 审批通道，需要确认即安全拒绝，绝不弹窗阻塞。
+	Unattended bool
 }
 
 // Agent 封装 LLM 客户端、工具注册表、Hook 系统、对话历史与各协作子系统，
@@ -94,6 +98,7 @@ type Agent struct {
 	mcpManager      *mcp.MCPManager                          // MCP 管理器
 	cfg             *config.Config                           // 配置中心
 	workDir         string                                   // 工作区根（文件工具/系统提示/hooks 的统一来源）
+	unattended      bool                                     // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
 	onEvent         func(AgentEvent)                         // 事件回调（UI 实时展示用；nil 不通知）
 	onEventMu       sync.Mutex                               // onEvent 读写锁（跨 goroutine Emit）
 	cfgMu           sync.Mutex                               // 配置热更新锁（client/model/sysCtx 等）
@@ -174,12 +179,18 @@ func NewAgent(p Params) *Agent {
 		mcpManager:     p.MCP,
 		cfg:            p.Cfg,
 		workDir:        p.WorkDir,
+		unattended:     p.Unattended,
 	}
 	// 每个 Agent 克隆共享工具集，并覆盖 todo_write 为本 Agent 的存储：
 	// 分发层不再需要按工具名特判。
 	a.tools = bindAgentTools(p.Tools, a.todos, func() {
 		a.roundsSinceTodo.Store(0)
 	})
+	// spawn_subagent 在共享表里注册是为了让 cron Agent 也能派发子代理，
+	// 但共享实例绑定了创建它的那个 Agent。这里一律覆盖为「绑定本 Agent」的
+	// 实例：否则定时任务的子代理会跑在主 Agent 的 hooks / 事件通道 / ctx 上，
+	// 弹主界面审批框且取消不掉。
+	a.tools.Register(tools.NewSpawnSubagentTool(a))
 
 	// 子代理工具注册表：与主对话共用同一份基线清单，
 	// 不含 task/todo_write（禁止递归）。
@@ -244,4 +255,3 @@ func (a *Agent) turnsSnapshot() []session.TurnSummary {
 	copy(out, a.sessionTurns)
 	return out
 }
-

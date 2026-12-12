@@ -1,11 +1,10 @@
 package memory
 
 // 记忆子系统的行为测试：全部跑真实 SQLite（t.TempDir 下的 memory.db），
-// 覆盖新建/改名/删除、保留名守卫、凭据遮蔽、并发写、索引上限、
+// 覆盖新建/同标题覆盖/删除、保留名守卫、凭据遮蔽、并发写、索引上限、
 // BM25 注入链路、分词口径与 UTF-8 截断。
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -30,91 +29,201 @@ func newTestMemory(t *testing.T) *MemorySystem {
 	return ms
 }
 
-// 新建记忆生成 slug id（无 .md 后缀），GetMemory 能完整读回。
+// 新建记忆后可按标题读回，列表能看到。
 func TestSaveMemoryCreateAndGet(t *testing.T) {
 	ms := newTestMemory(t)
 
-	id, err := ms.SaveMemory("", "My Pref", "标题", "正文")
-	if err != nil {
+	if err := ms.SaveMemory("My Pref", "正文"); err != nil {
 		t.Fatalf("SaveMemory 失败: %v", err)
 	}
-	if id != "my-pref" {
-		t.Errorf("id = %q, want my-pref（slug，无 .md 后缀）", id)
-	}
-	m, ok := ms.GetMemory(id)
-	if !ok {
-		t.Fatalf("GetMemory 找不到 %s", id)
-	}
-	if m.Filename != "my-pref" || m.Title != "标题" || m.Body != "正文" {
-		t.Errorf("读回字段不符: %+v", m)
-	}
-	if got := ms.ListFiles(); len(got) != 1 {
-		t.Errorf("ListFiles 长度 = %d, want 1", len(got))
-	}
-}
-
-// 编辑改名 = 先存新条目再删旧条目；同名编辑原地覆盖，不产生孤儿。
-func TestSaveMemoryEditRenames(t *testing.T) {
-	ms := newTestMemory(t)
-
-	old, err := ms.SaveMemory("", "My Pref", "t1", "b1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	newID, err := ms.SaveMemory(old, "My Pref Renamed", "t2", "b2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if newID != "my-pref-renamed" {
-		t.Errorf("改名后 id = %q, want my-pref-renamed", newID)
-	}
-	if _, ok := ms.GetMemory(old); ok {
-		t.Errorf("旧 id %q 改名后仍存在（孤儿条目）", old)
-	}
-	if m, ok := ms.GetMemory(newID); !ok || m.Body != "b2" {
-		t.Errorf("改名后读回异常: ok=%v %+v", ok, m)
-	}
-	if got := ms.ListFiles(); len(got) != 1 {
-		t.Errorf("改名后 ListFiles 长度 = %d, want 1", len(got))
-	}
-
-	// 同名编辑：id 不变，内容覆盖
-	same, err := ms.SaveMemory(newID, "My Pref Renamed", "t3", "b3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if same != newID {
-		t.Errorf("同名编辑 id 变化: %q -> %q", newID, same)
-	}
-	if m, _ := ms.GetMemory(same); m.Title != "t3" || m.Body != "b3" {
-		t.Errorf("同名覆盖未生效: %+v", m)
-	}
-}
-
-// 空名经 slugify 回退 memory，与保留名同路拦截：MEMORY 索引不可被覆盖。
-func TestSaveMemoryRejectsReservedID(t *testing.T) {
-	ms := newTestMemory(t)
-	for _, name := range []string{"", "..", ".", "   ", "memory", "MEMORY"} {
-		if _, err := ms.SaveMemory("", name, "t", "b"); !errors.Is(err, os.ErrInvalid) {
-			t.Errorf("SaveMemory(%q) 错误 = %v, want os.ErrInvalid", name, err)
+	// 标题即标识：按标题读取，大小写与首尾空白不影响定位
+	for _, title := range []string{"My Pref", "  my pref  ", "MY PREF"} {
+		m, ok := ms.GetMemory(title)
+		if !ok {
+			t.Fatalf("GetMemory(%q) 找不到记忆", title)
+		}
+		if m.Title != "My Pref" || m.Body != "正文" {
+			t.Errorf("读回字段不符: %+v", m)
 		}
 	}
-	if got := ms.ListFiles(); len(got) != 0 {
-		t.Errorf("被拒写入后仍有 %d 条记忆", len(got))
+	if got := ms.ListEntries(); len(got) != 1 {
+		t.Errorf("ListEntries 长度 = %d, want 1", len(got))
 	}
 }
 
-// 凭据遮蔽收口在 SaveMemory：title/body 的密钥形态不落库。
+// id 由 title 派生且创建后不可改：同 title 编辑原地覆盖，
+// 微调 title 即新记忆；要换 title 只能由调用方显式删旧建新。
+func TestSaveMemoryEditOverwritesByTitle(t *testing.T) {
+	ms := newTestMemory(t)
+
+	if err := ms.SaveMemory("My Pref", "b1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 同 title 编辑：内容覆盖
+	if err := ms.SaveMemory("My Pref", "b2"); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := ms.GetMemory("My Pref"); m.Title != "My Pref" || m.Body != "b2" {
+		t.Errorf("同 title 覆盖未生效: %+v", m)
+	}
+	if got := ms.ListEntries(); len(got) != 1 {
+		t.Errorf("同 title 覆盖后 ListEntries 长度 = %d, want 1", len(got))
+	}
+
+	// 微调 title 写入是两条独立记忆，旧条目不受影响
+	if err := ms.SaveMemory("My Pref Renamed", "b3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ms.GetMemory("My Pref"); !ok {
+		t.Error("写入新 title 不应动旧记忆（换 title 需显式删旧建新）")
+	}
+	if got := ms.ListEntries(); len(got) != 2 {
+		t.Errorf("两个 title 应有两条记忆, got %d", len(got))
+	}
+
+	// 显式删旧建新后，旧条目消失
+	if err := ms.DeleteMemory("My Pref"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ms.GetMemory("My Pref"); ok {
+		t.Error("删除后旧记忆仍存在")
+	}
+}
+
+// 空白标题拒绝：标题即主键，空标题无法定位。
+// 没有保留字：曾经因 slug 回退而被拦的 memory、..、纯标点都是合法标题。
+func TestSaveMemoryRejectsBlankTitle(t *testing.T) {
+	ms := newTestMemory(t)
+	for _, title := range []string{"", "   ", "\t\n"} {
+		if err := ms.SaveMemory(title, "b"); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("SaveMemory(%q) 错误 = %v, want os.ErrInvalid", title, err)
+		}
+	}
+	if got := ms.ListEntries(); len(got) != 0 {
+		t.Errorf("被拒写入后仍有 %d 条记忆", len(got))
+	}
+
+	for _, title := range []string{"memory", "..", "///", "用户偏好：缩进"} {
+		if err := ms.SaveMemory(title, "b"); err != nil {
+			t.Errorf("SaveMemory(%q) 不应被拒: %v", title, err)
+		}
+	}
+}
+
+// 标题与正文有长度上限：超限拒绝而不是截断（截断会让调用方以为原样保存成功），
+// 且不留半条数据；边界值本身允许写入。
+func TestSaveMemoryRejectsOverlong(t *testing.T) {
+	ms := newTestMemory(t)
+
+	if err := ms.SaveMemory(strings.Repeat("标", maxTitleRunes), strings.Repeat("b", maxBodyBytes)); err != nil {
+		t.Fatalf("边界长度应可写入: %v", err)
+	}
+	longTitle := strings.Repeat("标", maxTitleRunes+1)
+	if err := ms.SaveMemory(longTitle, "b"); err == nil {
+		t.Error("超长标题应被拒绝")
+	} else if !strings.Contains(err.Error(), "标题超过") {
+		t.Errorf("错误应说明是标题超限: %v", err)
+	}
+	if err := ms.SaveMemory("正文超限", strings.Repeat("b", maxBodyBytes+1)); err == nil {
+		t.Error("超长正文应被拒绝")
+	}
+	if err := ms.SaveMemory("多行\n标题", "b"); err == nil || !strings.Contains(err.Error(), "换行") {
+		t.Errorf("带换行的标题应被拒绝并说明原因, err=%v", err)
+	}
+	if got := ms.ListEntries(); len(got) != 1 {
+		t.Errorf("被拒写入后记忆数 = %d, want 1", len(got))
+	}
+
+	// 被拒的写入不得覆盖已有记忆
+	if e, ok := ms.GetMemory(strings.Repeat("标", maxTitleRunes)); !ok || len(e.Body) != maxBodyBytes {
+		t.Errorf("超限写入不应落库或覆盖: ok=%v len(body)=%d", ok, len(e.Body))
+	}
+}
+
+// injectedTitles 用一句话做检索，返回被自动注入的记忆标题。
+func injectedTitles(t *testing.T, ms *MemorySystem, query string) []string {
+	t.Helper()
+	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage(query)})
+	var titles []string
+	for _, line := range strings.Split(block, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			titles = append(titles, strings.TrimPrefix(line, "## "))
+		}
+	}
+	return titles
+}
+
+// 相关性下限：长查询只命中一个虚词片段（「一下」，且不在标题里）的记忆不注入；
+// 只命中一个词但该词是标题里的主题词（「重启」）时照常注入。
+func TestSearchRelevanceFloor(t *testing.T) {
+	ms := newTestMemory(t)
+	for title, body := range map[string]string{
+		"重启说明": "重启一下服务就好了",
+		"缩进偏好": "代码缩进用空格",
+	} {
+		if err := ms.SaveMemory(title, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := injectedTitles(t, ms, "帮我优化一下这个函数"); len(got) != 0 {
+		t.Errorf("只命中虚词片段「一下」不应注入, got %v", got)
+	}
+	if got := injectedTitles(t, ms, "一下"); len(got) != 0 {
+		t.Errorf("只命中正文里的虚词片段不应注入, got %v", got)
+	}
+	if got := injectedTitles(t, ms, "重启之前要检查什么"); !reflect.DeepEqual(got, []string{"重启说明"}) {
+		t.Errorf("命中的词出现在标题里应注入, got %v", got)
+	}
+}
+
+// 相关性下限的相对得分：得分不到最高分一半的记忆不注入。
+func TestSearchDropsFarBelowTop(t *testing.T) {
+	ms := newTestMemory(t)
+	for title, body := range map[string]string{
+		"数据库连接池": "连接池的默认大小是 10",
+		"连接超时":   "HTTP 连接超时 30 秒，响应体大小上限 1MB",
+	} {
+		if err := ms.SaveMemory(title, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := injectedTitles(t, ms, "数据库连接池大小怎么设置"); !reflect.DeepEqual(got, []string{"数据库连接池"}) {
+		t.Errorf("应只注入最相关的一条, got %v", got)
+	}
+}
+
+// 注入预算：超出 injectedBodyBudget 的正文截断并标注，不再整篇塞进请求。
+func TestLoadMemoriesTruncatesLongBody(t *testing.T) {
+	ms := newTestMemory(t)
+	if err := ms.SaveMemory("长记忆", strings.Repeat("长", 5000)); err != nil {
+		t.Fatal(err)
+	}
+	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("长记忆")})
+	if !strings.Contains(block, "[truncated]") {
+		t.Error("超长正文应标注截断")
+	}
+	if body := len(strings.TrimSuffix(block, "\n\n[truncated]\n</relevant_memories>")); body > injectedBodyBudget+100 {
+		t.Errorf("注入正文未被截断, 长度约 %d", body)
+	}
+}
+
+// 凭据遮蔽收口在 SaveMemory：title/body 的密钥形态不落库，
+// 标题作主键和倒排项的键，因此凭据形态也不得进入存储与倒排索引。
 func TestSaveMemoryRedactsSecrets(t *testing.T) {
 	ms := newTestMemory(t)
 
 	title := "部署凭据 bearer abc.def-ghi_jkl"
 	body := "api_key: super-secret-123\n备用 sk-abcdefghijklmnop99\n正文安全内容"
-	id, err := ms.SaveMemory("", "creds", title, body)
-	if err != nil {
+	if err := ms.SaveMemory(title, body); err != nil {
 		t.Fatal(err)
 	}
-	m, _ := ms.GetMemory(id)
+	// 遮蔽改写了标题，但按原始标题仍能定位到这条记忆（查找前同样遮蔽）
+	m, ok := ms.GetMemory(title)
+	if !ok {
+		t.Fatal("按原始标题读回失败：保存与查找的标题归一方式不一致")
+	}
 	for _, leak := range []string{"abc.def-ghi_jkl", "super-secret-123", "abcdefghijklmnop99"} {
 		if strings.Contains(m.Title+m.Body, leak) {
 			t.Errorf("凭据 %q 泄漏进存储: title=%q body=%q", leak, m.Title, m.Body)
@@ -128,49 +237,102 @@ func TestSaveMemoryRedactsSecrets(t *testing.T) {
 	}
 }
 
-// 删除幂等（不存在返回 nil）、MEMORY 保留名拒绝、.md 后缀容错。
+// 按标题删除：大小写与空白不敏感；标题不存在返回 ErrNotFound，空标题拒绝。
 func TestDeleteMemory(t *testing.T) {
 	ms := newTestMemory(t)
 
-	id, err := ms.SaveMemory("", "Some Mem", "t", "b")
-	if err != nil {
+	if err := ms.SaveMemory("Some Mem", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ms.DeleteMemory(id); err != nil {
+	if err := ms.DeleteMemory("  some MEM "); err != nil {
 		t.Fatalf("DeleteMemory 失败: %v", err)
 	}
-	if _, ok := ms.GetMemory(id); ok {
+	if _, ok := ms.GetMemory("Some Mem"); ok {
 		t.Error("删除后 GetMemory 仍能找到")
 	}
-	if got := ms.ListFiles(); len(got) != 0 {
-		t.Errorf("删除后 ListFiles 长度 = %d, want 0", len(got))
+	if got := ms.ListEntries(); len(got) != 0 {
+		t.Errorf("删除后 ListEntries 长度 = %d, want 0", len(got))
 	}
 
-	// 幂等：重复删、删不存在均不报错
-	if err := ms.DeleteMemory(id); err != nil {
-		t.Errorf("重复删除应幂等, got %v", err)
-	}
-	if err := ms.DeleteMemory("ghost"); err != nil {
-		t.Errorf("删除不存在的记忆应幂等, got %v", err)
+	// 标题即标识：写错标题必须报错，否则调用方会把「没删掉」当成已遗忘
+	for _, title := range []string{"Some Mem", "ghost", "some mem renamed"} {
+		if err := ms.DeleteMemory(title); !errors.Is(err, ErrNotFound) {
+			t.Errorf("DeleteMemory(%q) 错误 = %v, want ErrNotFound", title, err)
+		}
 	}
 
-	// .md 后缀容错：旧 UI 传展示名也能删到
-	id2, err := ms.SaveMemory("", "Again", "t", "b")
-	if err != nil {
+	// 空标题拒绝
+	for _, title := range []string{"", "   "} {
+		if err := ms.DeleteMemory(title); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("DeleteMemory(%q) 错误 = %v, want os.ErrInvalid", title, err)
+		}
+	}
+}
+
+// Close 之后全部入口走「记忆库不可用」降级：写报错、读返回空值，
+// 与打开失败的降级行为一致；重复 Close 幂等。
+func TestCloseDegradesGracefully(t *testing.T) {
+	ms := newTestMemory(t)
+	if err := ms.SaveMemory("关闭前写入", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ms.DeleteMemory(id2 + ".md"); err != nil {
-		t.Fatalf("带 .md 删除失败: %v", err)
+
+	ms.Close()
+
+	if err := ms.SaveMemory("关闭后写入", "b"); !errors.Is(err, ErrStoreUnavailable) {
+		t.Errorf("关闭后 SaveMemory 错误 = %v, want ErrStoreUnavailable", err)
 	}
-	if _, ok := ms.GetMemory(id2); ok {
-		t.Error(".md 后缀删除未生效")
+	if err := ms.DeleteMemory("关闭前写入"); !errors.Is(err, ErrStoreUnavailable) {
+		t.Errorf("关闭后 DeleteMemory 错误 = %v, want ErrStoreUnavailable", err)
+	}
+	if got := ms.ListEntries(); got != nil {
+		t.Errorf("关闭后 ListEntries = %v, want nil", got)
+	}
+	if _, ok := ms.GetMemory("关闭前写入"); ok {
+		t.Error("关闭后不应读到记忆")
+	}
+	if got := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
+		openai.UserMessage("关闭前写入"),
+	}); got != "" {
+		t.Errorf("关闭后不应注入记忆: %q", got)
 	}
 
-	// 保留名与无效名拒绝：MEMORY.md / 空名 / ".." 都归一到 memory 被拦
-	for _, name := range []string{"MEMORY.md", "", ".."} {
-		if err := ms.DeleteMemory(name); !errors.Is(err, os.ErrInvalid) {
-			t.Errorf("DeleteMemory(%q) 错误 = %v, want os.ErrInvalid", name, err)
-		}
+	ms.Close() // 幂等：重复关闭不 panic
+}
+
+// Close 与读写并发：关闭与在途读写交替进行，全程不得出现数据竞争
+// （由 -race 判定）；读写结果只能是成功或「记忆库不可用」，不得是其他错误。
+func TestCloseConcurrentWithAccessors(t *testing.T) {
+	ms := newTestMemory(t)
+	if err := ms.SaveMemory("并发关闭", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if err := ms.SaveMemory(fmt.Sprintf("mem-%d", i), "b"); err != nil && !errors.Is(err, ErrStoreUnavailable) {
+					t.Errorf("SaveMemory 出现降级以外的错误: %v", err)
+					return
+				}
+				ms.ListEntries()
+				ms.GetMemory("并发关闭")
+				ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("并发关闭")})
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ms.Close()
+	}()
+	wg.Wait()
+
+	if err := ms.SaveMemory("关闭后写入", "b"); !errors.Is(err, ErrStoreUnavailable) {
+		t.Errorf("关闭后 SaveMemory 错误 = %v, want ErrStoreUnavailable", err)
 	}
 }
 
@@ -182,13 +344,13 @@ func TestSaveMemoryConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, err := ms.SaveMemory("", fmt.Sprintf("mem-%d", i), "t", "b"); err != nil {
+			if err := ms.SaveMemory(fmt.Sprintf("mem-%d", i), "b"); err != nil {
 				t.Errorf("并发 SaveMemory 失败: %v", err)
 			}
 		}(i)
 	}
 	wg.Wait()
-	if got := ms.ListFiles(); len(got) != 8 {
+	if got := ms.ListEntries(); len(got) != 8 {
 		t.Errorf("并发写入后记忆数 = %d, want 8", len(got))
 	}
 }
@@ -197,7 +359,7 @@ func TestSaveMemoryConcurrent(t *testing.T) {
 func TestReadIndexCapsAtMaxIndex(t *testing.T) {
 	ms := newTestMemory(t)
 	for i := 0; i < maxIndex+5; i++ {
-		if _, err := ms.SaveMemory("", fmt.Sprintf("mem-%02d", i), fmt.Sprintf("标题%02d", i), "b"); err != nil {
+		if err := ms.SaveMemory(fmt.Sprintf("mem-%02d", i), "b"); err != nil {
 			t.Fatalf("写入第 %d 条失败: %v", i, err)
 		}
 	}
@@ -206,7 +368,8 @@ func TestReadIndexCapsAtMaxIndex(t *testing.T) {
 		t.Errorf("ReadIndex 行数 = %d, want %d", len(lines), maxIndex)
 	}
 	for i, line := range lines {
-		if !strings.HasPrefix(line, "- mem-") || !strings.Contains(line, " — 标题") {
+		// 索引行只有标题：id 由标题推导，对外不再暴露
+		if !strings.HasPrefix(line, "- mem-") || strings.Contains(line, " — ") {
 			t.Errorf("第 %d 行索引格式异常: %q", i, line)
 		}
 	}
@@ -215,21 +378,21 @@ func TestReadIndexCapsAtMaxIndex(t *testing.T) {
 // 检索链路端到端：含独特词的记忆按 BM25 命中注入，无关查询不注入噪音。
 func TestLoadMemoriesInjectsMatches(t *testing.T) {
 	ms := newTestMemory(t)
-	if _, err := ms.SaveMemory("", "zanzibar-notes", "桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
+	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ms.SaveMemory("", "cooking", "烹饪偏好", "我爱吃辣"); err != nil {
+	if err := ms.SaveMemory("烹饪偏好", "我爱吃辣"); err != nil {
 		t.Fatal(err)
 	}
 
-	hit := ms.LoadMemories(context.Background(), []openai.ChatCompletionMessageParamUnion{
+	hit := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("告诉我 zanzibar 的攻略"),
 	})
 	if !strings.Contains(hit, "<relevant_memories>") || !strings.Contains(hit, "桑给巴尔笔记") {
 		t.Errorf("相关查询未注入命中记忆: %q", hit)
 	}
 
-	miss := ms.LoadMemories(context.Background(), []openai.ChatCompletionMessageParamUnion{
+	miss := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("今天天气怎么样"),
 	})
 	if miss != "" {
@@ -241,11 +404,11 @@ func TestLoadMemoriesInjectsMatches(t *testing.T) {
 // 当前输入查不到就不注入，不回看对话历史。
 func TestLoadMemoriesOnlyQueriesLatestInput(t *testing.T) {
 	ms := newTestMemory(t)
-	if _, err := ms.SaveMemory("", "zanzibar-notes", "桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
+	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
 		t.Fatal(err)
 	}
 
-	stale := ms.LoadMemories(context.Background(), []openai.ChatCompletionMessageParamUnion{
+	stale := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("告诉我 zanzibar 的攻略"),
 		openai.UserMessage("再检查一下"),
 	})
@@ -253,7 +416,7 @@ func TestLoadMemoriesOnlyQueriesLatestInput(t *testing.T) {
 		t.Errorf("检索应只看最新输入，不应回看更早输入命中: %q", stale)
 	}
 
-	hit := ms.LoadMemories(context.Background(), []openai.ChatCompletionMessageParamUnion{
+	hit := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("再检查一下"),
 		openai.UserMessage("zanzibar 还有什么好玩的"),
 	})

@@ -47,6 +47,15 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			a.endTool(st, endStatus, endText)
 		}
 
+		// 设置页的开关必须在执行层也生效：工具列表只是不给模型看定义，
+		// 从恢复的历史/模型臆造的工具名仍能走到分发层（compact 特判、
+		// MCP handler 都在 hooks 之前或之外）。统一在入口处收口。
+		if !a.toolEnabled(name) {
+			msg := disabledToolMessage(name)
+			finish(msg, toolEndDenied, msg)
+			continue
+		}
+
 		// 只压缩在飞 assistant(tool_calls) 之前的前缀并回接，保证后续 tool result
 		// 仍有配对的 tool_calls（否则孤儿 tool_use 会被 API 拒绝）。
 		if name == "compact" {
@@ -66,7 +75,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			continue
 		}
 
-		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.workDir, Ctx: ctx}
+		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.workDir,
+			Ctx: ctx, Unattended: a.unattended}
 		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
 			finish(blocked, toolEndDenied, blocked)
 			continue
@@ -77,13 +87,13 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
 		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output)
-		// 工具状态直达 tool_end 事件：失败不再伪装成 completed
-		a.endTool(st, toolEventStatus(status), textutil.TruncateStr(output, 80))
+		// 工具状态直达 tool_end 事件：失败不再伪装成 completed。
+		// 预览只留 80 字（落档/卡片摘要），完整输出经 Detail 供 UI 展开查看。
+		a.endTool(st, toolEventStatus(status), textutil.TruncateStr(output, 80), output)
 
-		preview := output
-		if len(preview) > 200 {
-			preview = preview[:200]
-		}
+		// 输出预览必须脱敏：`cat .env` 的结果会经日志与「导出日志」外发。
+		// 按 rune 截断，避免切坏 UTF-8；logger 的全局 handler 另有一层兜底。
+		preview := textutil.RedactSecrets(textutil.TruncateStr(output, 200))
 		slog.Info("tool: output", "tool", tcc.Name, "preview", preview)
 
 		results = append(results, openai.ToolMessage(output, tc.ID))
@@ -95,6 +105,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 // todo_write 已在 bindAgentTools 中绑定到本 Agent 的存储，分发层无需特判。
 func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, argsJSON string,
 	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (string, tools.ToolStatus) {
+	if !a.toolEnabled(tcc.Name) {
+		return disabledToolMessage(tcc.Name), tools.ToolStatusError
+	}
 	if tool := a.tools.Get(tcc.Name); tool != nil {
 		// 路径类工具带上权限 hook 写入的工作区外访问许可（本次调用内有效）
 		return tools.ExecuteTool(ctx, tool, argsJSON, tcc.OutsideApproved)
@@ -152,6 +165,30 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 	}
 
 	return a.mcpManager.AssembleToolPool(builtinDefs, reserved)
+}
+
+// toolEnabled 是工具开关的唯一执行层判定：配置中心未注入时默认放行（测试用）。
+func (a *Agent) toolEnabled(name string) bool {
+	return a.cfg == nil || a.cfg.IsToolEnabled(name)
+}
+
+// disabledToolMessage 返回回填给模型的拒绝原因，明确提示去设置页开启。
+func disabledToolMessage(name string) string {
+	return fmt.Sprintf("Permission denied: tool %q is disabled in Settings", name)
+}
+
+// subToolDefinitions 按工具开关导出子代理的工具定义：
+// 子代理不走 assembleToolPool，此前完全不看开关，禁用的 bash 仍会出现在它的工具表里。
+func (a *Agent) subToolDefinitions() []openai.ChatCompletionToolUnionParam {
+	defs := make([]openai.ChatCompletionToolUnionParam, 0, len(a.subTools.Names()))
+	for _, name := range a.subTools.Names() {
+		tool := a.subTools.Get(name)
+		if tool == nil || !a.toolEnabled(name) {
+			continue
+		}
+		defs = append(defs, tool.Definition())
+	}
+	return defs
 }
 
 // RegisterTool 向本 Agent 的克隆工具表追加工具（如 task 工具）。

@@ -19,7 +19,7 @@ func (a *Agent) persistTurnInput() {
 	}
 }
 
-// setTurnCtx 暴露回合 ctx 给子代理/压缩/记忆等辅助 LLM 调用，
+// setTurnCtx 暴露回合 ctx 给子代理/压缩等辅助 LLM 调用，
 // Stop 即全线中止；resetTurnCtx 在回合结束复位 nil：回合外调用
 // auxCtx 回退 Background，否则残留读者会继承已取消的 ctx
 // （调用瞬间失败且难排查）。
@@ -70,6 +70,8 @@ func (a *Agent) ApplyConfig() {
 	a.client = NewLLMClient(info.BaseURL, info.APIKey)
 	a.model = info.Model
 	a.sysCtx = a.updateContext()
+	// 换了端点/密钥后重新尝试流式：旧端点的「不支持流式」判定不能带到新配置。
+	a.streamDisabled.Store(false)
 	if !a.turnActive.Load() {
 		a.recoveryState.Reset()
 	}

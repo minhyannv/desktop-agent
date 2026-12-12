@@ -58,7 +58,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	defer a.clearTurnLLM()
 	defer a.resetTurnCtx()
 
-	memories := a.memory.LoadMemories(ctx, a.msgsSnapshot())
+	memories := a.memory.LoadMemories(a.msgsSnapshot())
 	in := turnInputs{system: a.systemPrompt(), memories: memories}
 	in.toolDefs, in.mcpHandlers = a.assembleToolPool()
 
@@ -141,12 +141,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 		a.roundsSinceTodo.Store(0)
 	}
 
-	// 记忆提取必须用压缩前的独立副本：compressPipeline 会经 msgsReplace
-	// 改写 a.messages，直接复用 raw 切片会读到压缩后的内容。这个 copy 不能省。
-	raw := a.msgsSnapshot()
-	beforeCompress := make([]openai.ChatCompletionMessageParamUnion, len(raw))
-	copy(beforeCompress, raw)
-	requestMessages := a.compressPipeline(raw)
+	requestMessages := a.compressPipeline(a.msgsSnapshot())
 
 	resp, err := a.callLLM(ctx, in.system, buildRequestMessages(requestMessages, in.memories), in.toolDefs)
 	if err != nil {
@@ -177,7 +172,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 	}
 
 	if len(msg.ToolCalls) == 0 {
-		return a.finishWithoutToolCalls(ctx, st, beforeCompress)
+		return a.finishWithoutToolCalls(ctx, st)
 	}
 
 	a.roundsSinceTodo.Add(1)
@@ -191,10 +186,8 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 }
 
 // finishWithoutToolCalls 处理模型给出最终文本的路径：todo 未收尾时先提醒继续，
-// 否则标记回合实质完成，再做记忆提取与 sysCtx 刷新（两者都在收尾窗口内）。
-func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState,
-	beforeCompress []openai.ChatCompletionMessageParamUnion,
-) roundOutcome {
+// 否则标记回合实质完成，再刷新 sysCtx（工具开关、记忆索引等变化反映到下一回合）。
+func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState) roundOutcome {
 	if reminder := unfinishedTodoReminder(a, st); reminder != "" {
 		st.todoFinishNags++
 		a.msgsAppend(openai.UserMessage(reminder))

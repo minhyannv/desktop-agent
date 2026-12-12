@@ -249,11 +249,7 @@ func WriteTranscript(dir string, messages []openai.ChatCompletionMessageParamUni
 // extraOpts 供调用方注入请求选项（如禁用推理输出）。
 func Summarize(ctx context.Context, client openai.Client, model string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) (string, error) {
-	data, _ := json.Marshal(messages)
-	conversation := string(data)
-	if len(conversation) > 80000 {
-		conversation = conversation[:80000]
-	}
+	conversation := summarizeConversation(messages)
 	prompt := "Summarize this coding-agent conversation so work can continue.\n" +
 		"Preserve: 1. current goal, 2. key findings/decisions, 3. files read/changed, " +
 		"4. remaining work, 5. user constraints.\nBe compact but concrete.\n\n" + conversation
@@ -279,21 +275,76 @@ func Summarize(ctx context.Context, client openai.Client, model string,
 	return strings.TrimSpace(text), nil
 }
 
-// CompactHistory L4: 保存 transcript 后用 LLM 生成摘要，替换整个历史。
+// summarizeConversation 把消息序列化为摘要输入，超预算时保留「头部 + 尾部」：
+// 只截前 80000 字节会让最新一轮对话完全进不了摘要，之后整段历史又被
+// 摘要替换，最新内容就此丢失。按消息边界取样，不切断单条消息。
+const (
+	summarizeHeadBytes = 60000
+	summarizeTailBytes = 20000
+)
+
+func summarizeConversation(messages []openai.ChatCompletionMessageParamUnion) string {
+	parts := make([]string, 0, len(messages))
+	total := 0
+	for _, m := range messages {
+		data, _ := json.Marshal(m)
+		parts = append(parts, string(data))
+		total += len(data)
+	}
+	if total <= summarizeHeadBytes+summarizeTailBytes {
+		return strings.Join(parts, ",\n")
+	}
+	var head []string
+	headBytes := 0
+	for _, p := range parts {
+		if headBytes+len(p) > summarizeHeadBytes {
+			break
+		}
+		head = append(head, p)
+		headBytes += len(p)
+	}
+	var tail []string
+	tailBytes := 0
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := parts[i]
+		if tailBytes+len(p) > summarizeTailBytes {
+			break
+		}
+		tail = append([]string{p}, tail...)
+		tailBytes += len(p)
+	}
+	return strings.Join(head, ",\n") +
+		"\n\n[...中间历史已省略...]\n\n[以下是最近的对话，摘要必须保留其细节]\n" +
+		strings.Join(tail, ",\n")
+}
+
+// compactTailKeep 是 L4 摘要后原样保留的最近消息条数：
+// 摘要再完整也有损，最近几轮保持原文才能保证「最新内容不丢」。
+const compactTailKeep = 6
+
+// CompactHistory L4: 保存 transcript 后用 LLM 生成摘要，替换较早的历史；
+// 最近 compactTailKeep 条消息（按 tool 批次对齐）原样接在摘要之后。
 // 摘要失败时返回原历史：调用方整体写回，
 // 「压缩失败 = 保留原历史」是唯一失败语义。
 func CompactHistory(ctx context.Context, client openai.Client, model, transcriptDir string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
 	transcriptPath := WriteTranscript(transcriptDir, messages)
 	slog.Info("compact: transcript saved", "path", transcriptPath)
-	summary, err := Summarize(ctx, client, model, messages, extraOpts...)
+	tailStart := len(messages) - compactTailKeep
+	if tailStart < 0 {
+		tailStart = 0
+	}
+	// 切点落在 tool 批次中间会产生孤儿 tool result，API 一律 400。
+	tailStart = alignTailToBatchStart(messages, tailStart)
+	summary, err := Summarize(ctx, client, model, messages[:tailStart], extraOpts...)
 	if err != nil {
 		slog.Warn("compact: summary failed, keeping original history", "error", err)
 		return messages
 	}
-	return []openai.ChatCompletionMessageParamUnion{
+	out := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("[Compacted]\n\n" + summary),
 	}
+	return append(out, messages[tailStart:]...)
 }
 
 // CompactPrefix 压缩在飞 assistant(tool_calls) 消息之前的前缀，并把在飞消息

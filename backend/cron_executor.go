@@ -54,6 +54,10 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	p.SessionTitle = "cron: " + textutil.TruncateStr(job.Prompt, 40)
 	// 每个定时任务独立计划存储：与主对话、其它任务的 todo_write 互不串写
 	p.Todos = plan.NewStore()
+	// 无人值守：本 Agent 及其派生的子代理一律不弹审批框。
+	// 需要与下面「独立 Hook 系统」双保险 —— 子代理的工具调用走同一套 hooks，
+	// 但 UI 的 asker 是全局单例，只靠「不注册 asker」无法覆盖所有路径。
+	p.Unattended = true
 
 	// 独立 Hook 系统：保留审批/日志/大输出防护，但不注册 UI asker ——
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：

@@ -65,7 +65,7 @@ type stateSnapshots struct {
 	tools       []backend.ToolInfo
 	mcps        []backend.MCPServerStatus
 	skills      []backend.SkillEntry
-	memories    []backend.MemoryFile
+	memories    []backend.MemoryEntry
 	ctxUsage    backend.ContextUsage
 	sessions    []backend.SessionMeta
 	sessionID   string
@@ -121,7 +121,10 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	}
 	a.appliedSeq = sn.seq
 	a.snapshots.todos = sn.todos
-	a.cron.jobs = sn.jobs
+	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
+	if sn.seq > a.cron.jobsSeq {
+		a.cron.jobs = sn.jobs
+	}
 	if sn.cronRuns != nil { // nil 表示本轮未拉取，沿用缓存
 		a.cron.runs = sn.cronRuns
 	}

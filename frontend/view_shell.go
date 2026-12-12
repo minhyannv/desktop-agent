@@ -66,8 +66,8 @@ func (a *chatApp) noticeBar(c *ui.Context) {
 		color = t.Accent
 	}
 	ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Box(c).MaxWidth(pageWidth).FillWidth().Padding(10, 14).Radius(10).Background(t.Surface).Children(func() {
-			components.Text(c, a.notice.notice).FontSize(12.5).TextColor(color).Selectable()
+		ui.Box(c).MaxWidth(pageWidth).FillWidth().Padding(10, 14).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
+			components.Text(c, a.notice.notice).FontSize(fontCaption).TextColor(color).Selectable()
 		})
 	})
 }

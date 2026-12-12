@@ -222,3 +222,30 @@ func TestSafePathMissingRootStillRejectsEscape(t *testing.T) {
 		}
 	}
 }
+
+// 写新文件时的链接逃逸：EvalSymlinks 对 junction 不解析，
+// 必须靠 HasLinkComponent 逐段判定，否则 write_file 会落到工作区外。
+func TestSafePathRejectsLinkComponent(t *testing.T) {
+	for linkType, makeLink := range dirLinkers() {
+		t.Run(linkType, func(t *testing.T) {
+			root := t.TempDir()
+			outside := t.TempDir()
+			link := filepath.Join(root, "lnk")
+			makeLink(t, link, outside)
+			newFile := filepath.Join(link, "new.txt")
+			if PathInWorkspace(root, newFile) {
+				t.Error("链接内的新文件路径不应被判为工作区内（应触发越界审批）")
+			}
+			if _, err := SafePath(root, newFile); err == nil {
+				t.Error("未放行时链接内的新文件应被拒绝")
+			}
+			if _, err := ResolvePath(root, newFile, true); err != nil {
+				t.Errorf("用户批准越过工作区后不应报错: %v", err)
+			}
+			// 链接之外的普通新文件不受影响
+			if _, err := SafePath(root, "normal.txt"); err != nil {
+				t.Errorf("普通新文件被误拒: %v", err)
+			}
+		})
+	}
+}

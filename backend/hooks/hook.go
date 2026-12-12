@@ -19,6 +19,10 @@ type ToolCallCtx struct {
 	Cwd   string          // 执行基目录（空 = 主工作区）
 	Ctx   context.Context // 回合 ctx：权限弹窗在 Stop/Shutdown 时据此立即解除阻塞
 
+	// Unattended 标记本次调用来自无人值守执行（定时任务及其子代理）：
+	// 即使全局注入了 UI 询问通道，也不得弹窗，需要确认即安全拒绝。
+	Unattended bool
+
 	// OutsideApproved 标记本次调用已获准访问工作区外路径：仅由权限 hook 在
 	// 用户批准（或越过工作区配置为免审批）后置位，Agent 按次传给路径类工具。
 	// 模型无法通过工具参数伪造 —— 它不在 Execute 的入参里。

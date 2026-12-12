@@ -16,12 +16,12 @@ func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 	}})
 	app.currentTurn = app.entries[0].turn
 
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: `{"description":"做个事"}`})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-1", Text: "做个事"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "task", RunID: "sub-1", Detail: "第 1/30 轮", Text: "先看看"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "read_file a.go"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolEnd, Tool: "task", RunID: "sub-1", Text: "文件内容"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "task", RunID: "sub-1", Status: "completed", Text: "已完成"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: `{"description":"做个事"}`})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-1", Text: "做个事"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "spawn_subagent", RunID: "sub-1", Detail: "第 1/30 轮", Text: "先看看"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "spawn_subagent", RunID: "sub-1", Detail: "read_file a.go"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolEnd, Tool: "spawn_subagent", RunID: "sub-1", Text: "文件内容"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "spawn_subagent", RunID: "sub-1", Status: "completed", Text: "已完成"})
 
 	tr := app.entries[0].turn
 	if len(tr.tools) != 1 || tr.tools[0].runID != "sub-1" {
@@ -50,13 +50,13 @@ func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 	}})
 	app.currentTurn = app.entries[0].turn
 
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: "A"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-A", Text: "任务A"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "task", RunID: "sub-A", Status: "completed", Text: "A 完成"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "task", Text: "A"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: "B"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-B", Text: "任务B"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "task", RunID: "sub-B", Detail: "第 2/30 轮", Text: "B 进度"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "A"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-A", Text: "任务A"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "spawn_subagent", RunID: "sub-A", Status: "completed", Text: "A 完成"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "spawn_subagent", Text: "A"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "B"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-B", Text: "任务B"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "spawn_subagent", RunID: "sub-B", Detail: "第 2/30 轮", Text: "B 进度"})
 
 	tr := app.entries[0].turn
 	if len(tr.tools) != 2 {
@@ -81,9 +81,9 @@ func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
 	}})
 	app.currentTurn = app.entries[0].turn
 
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "task", Detail: "长任务"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "task", RunID: "sub-1", Text: "长任务"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "task", RunID: "sub-1", Detail: "bash sleep"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "长任务"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-1", Text: "长任务"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "spawn_subagent", RunID: "sub-1", Detail: "bash sleep"})
 
 	app.finishTurn()
 	subs := app.entries[0].turn.tools[0].subs
@@ -102,7 +102,7 @@ func TestSubagentProgressRenders(t *testing.T) {
 	}})
 	tr := app.entries[0].turn
 	tr.tools = []toolCall{{
-		id: "tool-1", action: "task", detail: "做事", status: chat.Completed,
+		id: "tool-1", action: "spawn_subagent", detail: "做事", status: chat.Completed,
 		runID: "sub-1", output: "摘要",
 		subs: []subStep{
 			{id: "sub-1-start", action: "子代理", detail: "做事", status: chat.Completed, output: "已完成"},
@@ -122,7 +122,7 @@ func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	}})
 	tr := app.entries[0].turn
 	tr.tools = []toolCall{{
-		id: "tool-1", action: "task", detail: "做事", status: chat.Completed,
+		id: "tool-1", action: "spawn_subagent", detail: "做事", status: chat.Completed,
 		runID: "sub-1", output: "摘要",
 		subs: []subStep{
 			{id: "sub-1-start", action: "子代理", detail: "做事", status: chat.Completed, output: "已完成"},
@@ -141,7 +141,7 @@ func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	if tt.HasText("read_file a.go") {
 		t.Fatal("子步骤应在 task 行折叠时隐藏")
 	}
-	if err := tt.Click("task 做事"); err != nil {
+	if err := tt.Click("spawn_subagent 做事"); err != nil {
 		t.Fatalf("点击 task 工具行失败: %v", err)
 	}
 	tt.Frame()

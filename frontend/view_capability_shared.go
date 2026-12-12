@@ -42,9 +42,9 @@ func buildMCPToggles(servers []backend.MCPServerStatus) (on, toolOn map[string]*
 // 内置工具/技能/记忆三处共用，卡片样式与布局收敛到一处。
 func capabilityCard(c *ui.Context, name, desc string, disabled bool, trailing func(*ui.Context)) {
 	t := c.Theme()
-	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(4).Children(func() {
+	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(4).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, name).FontSize(13.5).Bold().Grow(1)
+			components.Text(c, name).FontSize(fontSmall).Bold().Grow(1)
 			if disabled {
 				components.Badge(c, "已禁用", components.BadgeOptions{Tone: components.BadgeWarning})
 			}
@@ -53,7 +53,7 @@ func capabilityCard(c *ui.Context, name, desc string, disabled bool, trailing fu
 			}
 		})
 		if desc != "" {
-			components.Text(c, desc).FontSize(12).TextColor(t.TextMuted).Selectable()
+			components.Text(c, desc).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		}
 	})
 }
@@ -96,15 +96,15 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 	frameDialog(c, opts.open, 560, func() {
 		t := c.Theme()
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			components.Text(c, opts.title).FontSize(15).Bold()
+			components.Text(c, opts.title).FontSize(fontTitle).Bold()
 			if opts.renderFields != nil {
 				opts.renderFields(c)
 			}
-			components.Text(c, opts.bodyLabel).FontSize(13).TextColor(t.TextMuted)
+			components.Text(c, opts.bodyLabel).FontSize(fontSmall).TextColor(t.TextMuted)
 			components.TextBox(c, opts.body, components.TextBoxOptions{Multiline: true}).
 				Placeholder(opts.bodyPlaceholder).Height(220).Grow(1)
 			if opts.errMsg != "" {
-				components.Text(c, opts.errMsg).FontSize(12).TextColor(t.Danger).Selectable()
+				components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				if components.Button(c, "取消", components.ButtonOutline).Clicked() {

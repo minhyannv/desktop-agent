@@ -31,7 +31,8 @@ func (a *chatApp) toolTabs(c *ui.Context) {
 			label := tb.label
 			var btn ui.Element
 			if active == tb.id {
-				btn = components.Button(c, label, components.ButtonPrimary)
+				// 标签选中态用次级按钮：主按钮样式留给真正的「提交」动作。
+				btn = components.Button(c, label, components.ButtonSecondary)
 			} else {
 				btn = components.Button(c, label, components.ButtonGhost)
 			}
@@ -54,7 +55,7 @@ func (a *chatApp) toolsView(c *ui.Context) {
 		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组
 		if a.runningNow() {
 			components.Text(c, "回合进行中：开关立即保存，当前回合继续使用已组装的工具池，下一回合生效。").
-				FontSize(12).TextColor(t.Warning)
+				FontSize(fontCaption).TextColor(t.Warning)
 		}
 
 		a.toolTabs(c)
@@ -71,11 +72,9 @@ func (a *chatApp) toolsView(c *ui.Context) {
 // mcpServersPanel 渲染 MCP 服务器列表容器：空态提示与 List 装配，
 // 单个服务器卡在 mcpServerCard，单卡密度可控。
 func (a *chatApp) mcpServersPanel(c *ui.Context) {
-	t := c.Theme()
-	components.Text(c, "MCP 服务器").FontSize(14).Bold()
+	components.Text(c, "MCP 服务器").FontSize(fontBody).Bold()
 	if len(a.snapshots.mcps) == 0 {
-		components.Text(c, "暂无 MCP 服务器").
-			FontSize(12).TextColor(t.TextMuted)
+		emptyState(c, lucide.Boxes(), "暂无 MCP 服务器", "", nil)
 		return
 	}
 	// 服务器数量与逐工具开关会增长，必须走 List 获得滚动与虚拟化；
@@ -106,7 +105,7 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 // 连接/断开、删除与服务器级开关，连接提示行与逐工具开关。
 func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
-	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Children(func() {
+	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Plug()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, s.Name).Bold()
@@ -114,7 +113,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				components.Badge(c, s.Transport, components.BadgeOptions{Tone: components.BadgeAccent})
 			}
 			if s.Endpoint != "" {
-				components.Text(c, s.Endpoint).FontSize(12).TextColor(t.TextMuted).Grow(1)
+				components.Text(c, s.Endpoint).FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
 			}
 			a.mcpConnBadge(c, s)
 			// 连接/断开（异步执行，完成后回主线程经快照通道刷新）
@@ -168,16 +167,16 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 		})
 		// 连接中提示 / 连接失败原因
 		if a.toolPanel.connecting[s.Name] {
-			components.Text(c, "正在连接（最长 30 秒）…").FontSize(12).TextColor(t.TextMuted)
+			components.Text(c, "正在连接（最长 30 秒）…").FontSize(fontCaption).TextColor(t.TextMuted)
 		} else if !s.Connected && s.LastError != "" {
 			components.Text(c, "连接失败："+s.LastError).
-				FontSize(12).Selectable().TextColor(t.TextMuted)
+				FontSize(fontCaption).Selectable().TextColor(t.TextMuted)
 		}
 		// 逐工具开关：仅已连接且发现过工具的服务器展示
 		for _, tool := range s.ToolNames {
 			key := s.Name + "|" + tool
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Text(c, tool).FontSize(12).Grow(1)
+				components.Text(c, tool).FontSize(fontCaption).Grow(1)
 				components.Switch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool,
 					components.SwitchOptions{HideLabel: true, Compact: true})
 			})
@@ -293,10 +292,10 @@ func (a *chatApp) mcpAddForm(c *ui.Context) {
 		a.toolPanel.draftTransport = "stdio"
 	}
 	remote := a.toolPanel.draftTransport != "stdio"
-	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(8).Children(func() {
-		components.Text(c, "新增 MCP 服务器").FontSize(14).Bold()
+	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(8).Children(func() {
+		components.Text(c, "新增 MCP 服务器").FontSize(fontBody).Bold()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "传输机制").FontSize(12).TextColor(t.TextMuted)
+			components.Text(c, "传输机制").FontSize(fontCaption).TextColor(t.TextMuted)
 			sel := components.NativeSelect(c, &a.toolPanel.draftTransport,
 				[]components.NativeSelectOption[string]{
 					{Value: "stdio", Label: "stdio（本地命令）"},
@@ -361,7 +360,7 @@ func (a *chatApp) mcpAddForm(c *ui.Context) {
 		})
 		if a.toolPanel.draftErr != "" {
 			components.Text(c, "添加失败："+a.toolPanel.draftErr).
-				FontSize(12).TextColor(t.Danger).Selectable()
+				FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		}
 	})
 }
@@ -372,7 +371,7 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		emptyState(c, lucide.Wrench(), "没有可用的内置工具。", "", nil)
 		return
 	}
-	components.Text(c, "内置工具").FontSize(14).Bold()
+	components.Text(c, "内置工具").FontSize(fontBody).Bold()
 	components.List(c, &a.lists.toolList, len(a.snapshots.tools), func(i int) {
 		tool := a.snapshots.tools[i]
 		capabilityCard(c, tool.Name, tool.Description, !tool.Enabled, func(c *ui.Context) {

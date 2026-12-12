@@ -68,10 +68,10 @@ func (a *chatApp) todoSection(c *ui.Context) {
 			}
 			if current != "" {
 				components.Text(c, "进行中："+current).
-					FontSize(12).TextColor(t.TextMuted).Grow(1)
+					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
 			} else {
 				components.Text(c, fmt.Sprintf("进行中 %d 项", inProgress)).
-					FontSize(12).TextColor(t.TextMuted).Grow(1)
+					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
 			}
 		})
 	})
@@ -85,9 +85,9 @@ func (a *chatApp) todoSection(c *ui.Context) {
 	a.lists.planList.Key = func(i int) any { return a.snapshots.todos[i].Content }
 	components.List(c, &a.lists.planList, len(a.snapshots.todos), func(i int) {
 		todo := a.snapshots.todos[i]
-		ui.Box(c).Padding(8, 12).Radius(10).Background(t.Surface).Children(func() {
+		ui.Box(c).Padding(8, 12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Text(c, todo.Content).FontSize(12.5).Grow(1).Selectable()
+				components.Text(c, todo.Content).FontSize(fontCaption).Grow(1).Selectable()
 				components.Badge(c, todoStatusText(todo.Status), components.BadgeOptions{
 					Tone: todoBadgeTone(todo.Status),
 				})

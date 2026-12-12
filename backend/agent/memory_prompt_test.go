@@ -8,11 +8,13 @@ import (
 // 回归：写入规范只在 memory_write 工具确实注册时注入。
 // 早期版本无条件写着「extract it as a memory」，但模型当时没有任何
 // 写入工具；cron Agent 与子代理至今不注册该工具，更不能看到这段指令。
+// 索引与写入规范都以标题为标识：工具 schema 里没有独立的 name 参数，
+// 提示词不得让模型复用一个不存在的参数。
 func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
 	withTool := assembleSystemPrompt(map[string]any{
 		"enabled_tools": []string{"bash", "memory_write"},
 	})
-	for _, want := range []string{"call memory_write immediately", "Reuse the SAME name", "action 'delete'"} {
+	for _, want := range []string{"call memory_write immediately", "Reuse the SAME title", "action 'delete' with the exact title"} {
 		if !strings.Contains(withTool, want) {
 			t.Errorf("工具可用时系统提示缺少 %q", want)
 		}
@@ -34,7 +36,7 @@ func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
 func TestMemoryWriteSectionAbsentWhenToolDisabled(t *testing.T) {
 	prompt := assembleSystemPrompt(map[string]any{
 		"enabled_tools": []string{"bash"},
-		"memories":      "- [p](p.md) — 偏好",
+		"memories":      "- 偏好",
 	})
 	if strings.Contains(prompt, "call memory_write") {
 		t.Error("禁用后仍注入写入规范")

@@ -7,11 +7,10 @@ package memory
 // 读取自动化：每回合用当前用户输入做 BM25 检索，选中的记忆注入 prompt，
 // 模型不需要「记得去查记忆」。
 //
-// 并发：SQLite（WAL + busy_timeout）本身串行化写入，Save/Delete 是单条
-// 原子事务，无需应用层互斥；主回合、cron 与 UI 的并发写天然安全。
+// 标识：标题即唯一键，没有独立 id。同标题（忽略首尾空白与 ASCII 大小写）
+// 即同一条记忆，保存按标题覆盖、删除按标题定位。存储主键直接是标题文本。
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,7 +18,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"desktop-agent/backend/textutil"
 
@@ -29,6 +30,9 @@ import (
 // ErrStoreUnavailable 记忆库不可用（打开失败降级）时所有写操作的统一错误。
 var ErrStoreUnavailable = errors.New("memory store unavailable")
 
+// ErrNotFound 按标题删除时记忆不存在。
+var ErrNotFound = errors.New("memory not found")
+
 // 注入侧常量：当前输入的字节预算、每回合注入上限与系统提示索引上限。
 const (
 	queryBudget = 2000
@@ -36,18 +40,31 @@ const (
 	maxIndex    = 30 // 系统提示索引最多列 30 条，防提示随记忆数线性膨胀
 )
 
-// MemoryFile 是单条记忆（UI 展示与注入共用）。
-type MemoryFile struct {
-	Filename string // 记忆 id（slug 名，无 .md 后缀）
-	Title    string
-	Body     string
+// 写入侧上限：超限一律拒绝而不是截断——截断会让调用方以为原样保存成功。
+// 标题进系统提示索引并作主键，按字符数计；正文按字节计。
+const (
+	maxTitleRunes = 100
+	maxBodyBytes  = 32 * 1024
+	// injectedBodyBudget 是注入对话时单条正文的上限（字节）。自动注入每回合
+	// 最多 maxInjected 条，不截断的话最坏会把 5 × 32KB 塞进每一轮请求。
+	injectedBodyBudget = 2048
+)
+
+// MemoryEntry 是单条记忆（UI 展示与注入共用）。
+type MemoryEntry struct {
+	Title string // 标题，兼作记忆标识
+	Body  string // 正文（markdown）
 }
 
 // MemorySystem 管理记忆库读写与每回合的自动注入。
-// st 为 nil 表示记忆库不可用（打开失败降级）：写返回错误、检索返回空，
-// 进程不因记忆故障而中断。
+// st 为 nil 表示记忆库不可用（打开失败降级，或 Close 之后）：写返回错误、
+// 检索返回空，进程不因记忆故障而中断。
+// st 由 mu 保护：主回合、UI 与 Shutdown 来自不同 goroutine，Close 置空 st
+// 与其余方法的读写并发，裸读写是数据竞争。各读写方法全程持读锁，
+// Close 持写锁，因此关闭会等在途读写结束后才生效。
 type MemorySystem struct {
-	st *store
+	mu sync.RWMutex // 保护 st 及其在途的存储操作
+	st *store       // 记忆库；nil 表示不可用
 }
 
 // NewMemorySystem 打开记忆库（dataDir/memory.db）。
@@ -62,104 +79,131 @@ func NewMemorySystem(memoryDir string) *MemorySystem {
 	return &MemorySystem{st: st}
 }
 
-// Close 关闭记忆库连接。进程常驻期间不需要调用；测试用它释放
-// Windows 上的文件句柄，保证临时目录能被清理。
+// Close 关闭记忆库连接并释放数据库句柄（进程退出时由 Shutdown 调用，
+// 测试用它释放 Windows 上的文件句柄）。等待在途读写结束后才关闭；
+// 关闭后写返回 ErrStoreUnavailable、读取返回空值，与打开失败的降级行为一致。
+// 幂等，重复调用无副作用。
 func (ms *MemorySystem) Close() {
-	if ms.st != nil {
-		ms.st.Close()
-		ms.st = nil
-	}
-}
-
-// SaveMemory 新建或覆盖一条记忆（同 id 覆盖保留语义）。
-// name 经 slugify 落库为 id，title/body 遮蔽凭据后存储。
-// filename 是编辑中的旧 id：非空且与新 id 不同时视为改名，
-// 先存新条目再删旧条目（旧版把「改名」误判成「冲突」，此处修正）。
-func (ms *MemorySystem) SaveMemory(filename, name, title, body string) (string, error) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
 	if ms.st == nil {
-		return "", ErrStoreUnavailable
+		return
 	}
-	id := slugify(name)
-	if id == "" || id == "memory" {
-		return "", os.ErrInvalid
+	if err := ms.st.Close(); err != nil {
+		slog.Warn("memory: close failed", "error", err)
 	}
-	title = textutil.RedactSecretPatterns(title)
-	body = textutil.RedactSecretPatterns(body)
-	if err := ms.st.Save(id, title, body); err != nil {
-		return "", err
-	}
-	if filename != "" {
-		if old := slugify(filename); old != id {
-			if err := ms.st.Delete(old); err != nil {
-				return id, err
-			}
-		}
-	}
-	return id, nil
+	ms.st = nil
 }
 
-// DeleteMemory 按 id 删除一条记忆。传 id 或带 .md 的旧展示名均可。
-func (ms *MemorySystem) DeleteMemory(filename string) error {
+// SaveMemory 新建或覆盖一条记忆：标题即标识，同标题原地覆盖。
+// 要换标题只能删旧建新，由调用方显式分两步完成。
+// title/body 先遮蔽凭据再落库，凭据形态不得进入存储与倒排索引。
+// 标题超过 maxTitleRunes 个字符、正文超过 maxBodyBytes 字节时返回错误，不写入。
+func (ms *MemorySystem) SaveMemory(title, body string) error {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
 	if ms.st == nil {
 		return ErrStoreUnavailable
 	}
-	id := memoryID(filename)
-	if id == "" || id == "memory" {
+	title, body = normTitle(title), textutil.RedactSecretPatterns(body)
+	if title == "" {
 		return os.ErrInvalid
 	}
-	return ms.st.Delete(id)
+	// 标题是系统提示索引里的一行（「- 标题」），带换行会拆成多行，
+	// 与提示词的其他内容混排。
+	if strings.ContainsAny(title, "\r\n") {
+		return errors.New("标题不能包含换行")
+	}
+	if n := utf8.RuneCountInString(title); n > maxTitleRunes {
+		return fmt.Errorf("标题超过 %d 个字符（当前 %d 个），请缩短后再保存", maxTitleRunes, n)
+	}
+	if n := len(body); n > maxBodyBytes {
+		return fmt.Errorf("记忆正文超过 %d KB（当前 %d KB）", maxBodyBytes/1024, (n+1023)/1024)
+	}
+	return ms.st.Save(title, body)
 }
 
-// ListFiles 列出全部记忆（最近更新在前，UI 轮询用）。
-func (ms *MemorySystem) ListFiles() []MemoryFile {
+// DeleteMemory 按标题删除一条记忆。标题不存在返回 ErrNotFound：
+// 按标题定位时写错标题若静默报成功，被要求遗忘的内容会继续留存。
+func (ms *MemorySystem) DeleteMemory(title string) error {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
+	if ms.st == nil {
+		return ErrStoreUnavailable
+	}
+	title = normTitle(title)
+	if title == "" {
+		return os.ErrInvalid
+	}
+	deleted, err := ms.st.Delete(title)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return fmt.Errorf("%w: %q", ErrNotFound, title)
+	}
+	return nil
+}
+
+// ListEntries 列出全部记忆（最近更新在前，UI 轮询用）。
+func (ms *MemorySystem) ListEntries() []MemoryEntry {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
 	if ms.st == nil {
 		return nil
 	}
-	files, err := ms.st.List()
+	entries, err := ms.st.List()
 	if err != nil {
 		slog.Warn("memory: list failed", "error", err)
 		return nil
 	}
-	return files
+	return entries
 }
 
-// GetMemory 按名读取单条记忆（编辑用）。
-func (ms *MemorySystem) GetMemory(filename string) (MemoryFile, bool) {
+// LookupMemory 按标题返回记忆正文，供模型按需读取（memory_read 工具）；
+// 标题不存在返回 false。
+func (ms *MemorySystem) LookupMemory(title string) (string, bool) {
+	e, ok := ms.GetMemory(title)
+	return e.Body, ok
+}
+
+// GetMemory 按标题读取单条记忆（编辑用）。
+func (ms *MemorySystem) GetMemory(title string) (MemoryEntry, bool) {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
 	if ms.st == nil {
-		return MemoryFile{}, false
+		return MemoryEntry{}, false
 	}
-	return ms.st.Get(memoryID(filename))
+	return ms.st.Get(normTitle(title))
 }
 
 // ReadIndex 生成记忆索引文本（系统提示的记忆段）：
-// 最近更新的前 maxIndex 条，每行「- id — title」，防提示随记忆数线性膨胀。
+// 最近更新的前 maxIndex 条，每行「- title」，防提示随记忆数线性膨胀。
 func (ms *MemorySystem) ReadIndex() string {
-	files := ms.ListFiles()
-	if len(files) > maxIndex {
-		files = files[:maxIndex]
+	entries := ms.ListEntries()
+	if len(entries) > maxIndex {
+		entries = entries[:maxIndex]
 	}
-	lines := make([]string, 0, len(files))
-	for _, f := range files {
-		lines = append(lines, fmt.Sprintf("- %s — %s", f.Filename, f.Title))
+	lines := make([]string, 0, len(entries))
+	for _, e := range entries {
+		lines = append(lines, "- "+e.Title)
 	}
 	return strings.Join(lines, "\n")
 }
 
-// memoryID 把传入的记忆名（id 或带 .md 的旧展示名）归一成存储 id。
-func memoryID(filename string) string {
-	return slugify(filepath.Base(strings.TrimSuffix(filename, ".md")))
-}
-
-// slugify 把记忆名转成安全标识：委托共享的 textutil.Slugify
-// （空名回退 "memory"，超长名截到 80 个 rune），与技能目录同套白名单。
-func slugify(name string) string {
-	return textutil.Slugify(name, "memory", 80)
+// normTitle 把标题归一成存储主键的写法：去首尾空白并遮蔽凭据。
+// 保存、读取、删除都先过这一步，所以按原始标题也能定位到标题被遮蔽过的记忆。
+// 大小写不敏感由存储主键的 NOCASE 排序规则保证，这里不处理。
+func normTitle(title string) string {
+	return textutil.RedactSecretPatterns(strings.TrimSpace(title))
 }
 
 // LoadMemories 每回合自动检索并组装 <relevant_memories> 注入块。
 // 检索词只取最新一条用户消息（BM25 排序）；无命中返回空串——
 // 无相关记忆时不注入任何噪音，模型无需「记得去查记忆」。
-func (ms *MemorySystem) LoadMemories(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion) string {
+func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessageParamUnion) string {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
 	if ms.st == nil {
 		return ""
 	}
@@ -167,16 +211,21 @@ func (ms *MemorySystem) LoadMemories(ctx context.Context, messages []openai.Chat
 	if len(terms) == 0 {
 		return ""
 	}
-	files, err := ms.st.Search(terms, maxInjected)
-	if err != nil || len(files) == 0 {
+	entries, err := ms.st.Search(terms, maxInjected)
+	if err != nil || len(entries) == 0 {
 		if err != nil {
 			slog.Warn("memory: search failed", "error", err)
 		}
 		return ""
 	}
 	parts := []string{"<relevant_memories>"}
-	for _, f := range files {
-		parts = append(parts, fmt.Sprintf("## %s\n%s", f.Title, f.Body))
+	for _, e := range entries {
+		// 超出注入预算的正文截断并标注，完整内容由模型按标题读取。
+		body := e.Body
+		if len(body) > injectedBodyBudget {
+			body = string(textutil.TruncateBytesUTF8([]byte(body), injectedBodyBudget)) + "\n\n[truncated]"
+		}
+		parts = append(parts, fmt.Sprintf("## %s\n%s", e.Title, body))
 	}
 	parts = append(parts, "</relevant_memories>")
 	return strings.Join(parts, "\n\n")

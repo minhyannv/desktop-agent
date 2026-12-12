@@ -31,14 +31,18 @@ func extractAssistantText(m openai.ChatCompletionMessageParamUnion) string {
 
 // SpawnSubagent 启动子代理处理子任务，返回最终摘要文本。
 // 实现 tools.SubagentSpawner 接口：spawn_subagent 工具经此端口调用子代理。
-func (a *Agent) SpawnSubagent(description string) string {
-	return a.spawnSubagent(description)
+// ctx 由调用方回合传入，Stop / 删除定时任务 / 超时都能中断子代理。
+func (a *Agent) SpawnSubagent(ctx context.Context, description string) string {
+	if ctx == nil {
+		ctx = a.auxCtx()
+	}
+	return a.spawnSubagent(ctx, description)
 }
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
 // 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），最多 30 轮。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
-func (a *Agent) spawnSubagent(description string) string {
+func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	runID := fmt.Sprintf("sub-%d", subRunSeq.Add(1))
 	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "spawn_subagent", RunID: runID,
 		Text: textutil.TruncateStr(description, 160)})
@@ -68,9 +72,10 @@ func (a *Agent) spawnSubagent(description string) string {
 		openai.UserMessage(description),
 	}
 
-	// 取消检查点落在工具间隙：工具同步执行无法打断，但 Stop 不必等满 30 轮。
+	// 取消检查点落在工具间隙：工具同步执行无法打断，但 Stop / 任务删除
+	// 不必等满 30 轮。ctx 来自调用方回合，绝不能回退到 Background。
 	cancelled := func() bool {
-		if a.auxCtx().Err() != nil {
+		if ctx.Err() != nil {
 			endStatus, endText = toolEndCancelled, "子代理已被用户中断"
 			return true
 		}
@@ -78,6 +83,7 @@ func (a *Agent) spawnSubagent(description string) string {
 	}
 
 	// 最多 30 轮；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
+	reachedLimit := true
 	for turn := 0; turn < 30; turn++ {
 		if cancelled() {
 			return "Subagent cancelled by user."
@@ -86,11 +92,11 @@ func (a *Agent) spawnSubagent(description string) string {
 		params := openai.ChatCompletionNewParams{
 			Model:     openai.ChatModel(model),
 			Messages:  subMessages,
-			Tools:     a.subTools.Definitions(),
+			Tools:     a.subToolDefinitions(),
 			MaxTokens: openai.Int(8000),
 		}
 
-		subCtx := a.auxCtx()
+		subCtx := ctx
 		// 与主循环同款重试防护：429/5xx/超时需指数退避，单次瞬态错误不该失败整个子任务。
 		resp, err := recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
 			return client.Chat.Completions.New(subCtx, params, reasoningSuppressOpts()...)
@@ -117,6 +123,7 @@ func (a *Agent) spawnSubagent(description string) string {
 			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
 
 		if len(msg.ToolCalls) == 0 {
+			reachedLimit = false // 模型给出了最终答复，不是撞轮数上限
 			break
 		}
 
@@ -131,7 +138,7 @@ func (a *Agent) spawnSubagent(description string) string {
 		}
 	}
 
-	// 撞顶时若最后一条是 tool_result，从后往前找第一条 assistant 文本。
+	// 从后往前找最后一条 assistant 文本作为结论。
 	result := ""
 	for i := len(subMessages) - 1; i >= 0; i-- {
 		if text := extractAssistantText(subMessages[i]); text != "" {
@@ -139,9 +146,18 @@ func (a *Agent) spawnSubagent(description string) string {
 			break
 		}
 	}
-	if result == "" {
-		result = "Subagent stopped after 30 turns without final answer."
+	if reachedLimit {
+		// 跑满 30 轮必须报 max_turns：中途的一句说明不是最终结论，
+		// 若存在则显式标注为进度说明，避免被当成结果。
 		endStatus = "max_turns"
+		if result == "" {
+			result = "Subagent stopped after 30 turns without final answer."
+		} else {
+			result = "[Subagent hit the 30-turn limit; last progress note, not a final answer]\n" + result
+		}
+	} else if result == "" {
+		result = "Subagent finished without a final answer."
+		endStatus = toolEndError
 	}
 	endText = textutil.TruncateStr(result, 160)
 
@@ -159,13 +175,18 @@ func (a *Agent) runSubagentToolCall(
 	if tc.Type != "function" {
 		return "", false
 	}
+	// 子代理工具集固定，但执行层同样必须尊重设置页开关。
+	if !a.toolEnabled(tc.Function.Name) {
+		return disabledToolMessage(tc.Function.Name), true
+	}
 
 	var args map[string]any
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 		return fmt.Sprintf("Error parsing arguments: %v", err), true
 	}
 
-	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir, Ctx: subCtx}
+	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir,
+		Ctx: subCtx, Unattended: a.unattended}
 	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
 
@@ -186,8 +207,8 @@ func (a *Agent) runSubagentToolCall(
 
 	a.hooks.TriggerPostToolUse(tcc, output)
 
-	// 输出预览：日志与事件共用同一份截断，避免 UI 与日志口径不一致。
-	preview := textutil.TruncateStr(output, 160)
+	// 输出预览：日志与事件共用同一份脱敏+截断，避免 UI 与日志口径不一致。
+	preview := textutil.RedactSecrets(textutil.TruncateStr(output, 160))
 	slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
 	// 工具状态直达 sub_tool_end 事件：失败不再伪装成 completed（与主循环 toolEventStatus 同口径）
 	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,

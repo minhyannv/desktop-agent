@@ -21,7 +21,9 @@ import (
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/plan"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -79,11 +81,33 @@ type Store struct {
 	// 每次读文件既慢又会与写侧争用；写入成功后同步更新缓存。
 	index       []SessionMeta
 	indexLoaded bool
+	// 加载失败/损坏时内存里是空状态，写回去等于覆盖用户原有数据：
+	// 置降级标志禁止相应的 Save / writeIndex，直到 Recover* 成功。
+	indexDegraded   bool
+	sessionDegraded map[string]bool
 }
 
 // NewStore 创建会话存储。
 func NewStore(dir string) *Store {
-	return &Store{dir: dir}
+	return &Store{dir: dir, sessionDegraded: make(map[string]bool)}
+}
+
+// degradedSession 查询某会话快照是否处于加载降级状态。
+func (s *Store) degradedSession(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionDegraded[id]
+}
+
+// markSessionDegraded 记录快照降级（调用方不得持有 s.mu）。
+func (s *Store) markSessionDegraded(id, reason string) {
+	s.mu.Lock()
+	if s.sessionDegraded == nil {
+		s.sessionDegraded = make(map[string]bool)
+	}
+	s.sessionDegraded[id] = true
+	s.mu.Unlock()
+	slog.Error("session: load degraded, refuse to overwrite file", "id", id, "reason", reason)
 }
 
 // NewSessionID 生成唯一会话 ID（时间戳纳秒）。
@@ -115,10 +139,18 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 	s.indexLoaded = true
 	data, err := os.ReadFile(filepath.Join(s.dir, "index.json"))
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			// 读不到原文，无法备份：保持现场不动，只置降级标志。
+			s.indexDegraded = true
+			slog.Error("session: index load degraded, refuse to overwrite", "error", err)
+		}
 		return nil
 	}
 	var metas []SessionMeta
-	if json.Unmarshal(data, &metas) != nil {
+	if uerr := json.Unmarshal(data, &metas); uerr != nil {
+		_ = fileutil.WriteFile(filepath.Join(s.dir, "index.json.corrupt"), data)
+		s.indexDegraded = true
+		slog.Error("session: index load degraded, refuse to overwrite", "error", uerr)
 		return nil
 	}
 	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
@@ -129,6 +161,10 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 // writeIndexLocked 落盘会话索引（0600 + 原子写），成功后同步内存缓存。
 // 写失败时保留旧缓存，下次读取仍反映磁盘上的真实内容。
 func (s *Store) writeIndexLocked(metas []SessionMeta) {
+	if s.indexDegraded {
+		slog.Error("session: index load degraded, refuse to overwrite index.json")
+		return
+	}
 	data, err := json.MarshalIndent(metas, "", "  ")
 	if err != nil {
 		return
@@ -183,13 +219,18 @@ func (s *Store) DeleteIndex(id string) bool {
 // Load 从目录读取会话历史（消息 + 回合摘要）。
 // 只读整体快照 session.json；缺失/损坏时按空会话处理（不阻塞启动）。
 func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
-	data, err := os.ReadFile(filepath.Join(s.dir, id, "session.json"))
+	path := filepath.Join(s.dir, id, "session.json")
+	data, err := os.ReadFile(path)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", err))
+		}
 		return nil, nil
 	}
 	var snap snapshot
-	if json.Unmarshal(data, &snap) != nil {
-		slog.Warn("session: corrupt session.json", "id", id)
+	if uerr := json.Unmarshal(data, &snap); uerr != nil {
+		_ = fileutil.WriteFile(path+".corrupt", data)
+		s.markSessionDegraded(id, fmt.Sprintf("会话文件解析失败（%v）", uerr))
 		return nil, nil
 	}
 	return snap.Messages, snap.Turns
@@ -197,6 +238,9 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 
 // Save 把会话历史整体写入目录（0600 + 原子替换）。
 func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []TurnSummary) error {
+	if s.degradedSession(id) {
+		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
+	}
 	data, err := json.Marshal(snapshot{Messages: msgs, Turns: turns})
 	if err != nil {
 		return err
@@ -204,7 +248,45 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	return fileutil.WriteFile(filepath.Join(s.dir, id, "session.json"), append(data, '\n'))
 }
 
+// RecoverSession 在用户修复会话文件后校验并解除降级；
+// 文件仍不可读时保持降级，保证 Save 继续被拒绝。
+func (s *Store) RecoverSession(id string) error {
+	data, err := os.ReadFile(filepath.Join(s.dir, id, "session.json"))
+	if err != nil {
+		return err
+	}
+	var snap snapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.sessionDegraded, id)
+	s.mu.Unlock()
+	return nil
+}
+
+// RecoverIndex 校验索引文件后解除降级（调用方须已持 s.mu 之外）。
+func (s *Store) RecoverIndex() error {
+	data, err := os.ReadFile(filepath.Join(s.dir, "index.json"))
+	if err != nil {
+		return err
+	}
+	var metas []SessionMeta
+	if err := json.Unmarshal(data, &metas); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.indexDegraded = false
+	s.index = metas
+	s.indexLoaded = true
+	return nil
+}
+
 // Remove 删除一个会话目录。
 func (s *Store) Remove(id string) {
+	s.mu.Lock()
+	delete(s.sessionDegraded, id)
+	s.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(s.dir, id))
 }

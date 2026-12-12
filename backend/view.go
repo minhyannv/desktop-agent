@@ -237,11 +237,11 @@ func ParseSkillMD(content []byte) (Skill, error) {
 	}, nil
 }
 
-// MemoryFile 对应一条记忆的元数据和内容。
-type MemoryFile struct {
-	Filename string
-	Title    string
-	Body     string
+// MemoryEntry 对应一条记忆的标题和正文。
+// 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
+type MemoryEntry struct {
+	Title string // 标题，兼作记忆标识
+	Body  string // 正文
 }
 
 // SMTPConfig 是 SMTP 发信配置（设置页编辑用）。

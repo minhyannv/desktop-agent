@@ -145,6 +145,7 @@ func defaultPermissions() PermissionsConfig {
 			"list_skills":         PermissionAllow,
 			"load_skill":          PermissionAllow,
 			"load_skill_resource": PermissionAllow,
+			"memory_read":         PermissionAllow, // 只读本用户自己的记忆库
 			"list_schedule_tasks": PermissionAllow,
 			"todo_write":          PermissionAllow,
 			"compact":             PermissionAllow,
@@ -249,6 +250,11 @@ type Config struct {
 	mu   sync.RWMutex
 	path string // 配置文件路径
 
+	// 启动时配置读取/解析失败：内存里是默认配置，任何写盘都会覆盖
+	// 用户原有的密钥 / SMTP 密码 / 权限配置，因此一律禁止 save 直到 Reload 成功。
+	loadDegraded   bool
+	degradedReason string
+
 	models []ModelConfig // 可切换的模型列表（Name 唯一；BaseURL/APIKey 必填）
 	active string        // 当前选中模型的 Name
 
@@ -317,6 +323,7 @@ func defaultFileConfig() fileConfig {
 func LoadConfigFrom(path string) *Config {
 	f := defaultFileConfig()
 	fixedActive := false
+	degraded, degradedReason := false, ""
 
 	if data, err := os.ReadFile(path); err == nil {
 		var disk fileConfig
@@ -325,6 +332,7 @@ func LoadConfigFrom(path string) *Config {
 			// 备份含原文（可能有 Key），同样按 0600 原子写
 			_ = fileutil.WriteFile(path+".corrupt", data)
 			f = defaultFileConfig()
+			degraded, degradedReason = true, "配置文件解析失败，原文已备份为 "+path+".corrupt"
 		} else {
 			// model 段：列表非空才采用（空列表 = 尚未配置模型，保持空、
 			// 前端引导补齐）；其余字段仅在磁盘上出现时覆盖默认值。
@@ -350,8 +358,10 @@ func LoadConfigFrom(path string) *Config {
 		}
 	} else {
 		// 文件存在但读取失败（权限/占用/磁盘错误）：保留现场绝不写盘，
-		// 否则默认值会覆盖用户配置；当前进程以默认值继续运行
+		// 否则默认值会覆盖用户配置；当前进程以默认值继续运行，
+		// 并置降级标志拒绝本次进程内的一切后续保存。
 		slog.Error("config: read failed, keep file untouched", "path", path, "error", err)
+		degraded, degradedReason = true, fmt.Sprintf("配置文件读取失败（%v）：可能被占用或权限不足", err)
 	}
 
 	// 防御：选中项必须存在于列表（配置文件被手工改坏时给一个确定结果）。
@@ -363,6 +373,8 @@ func LoadConfigFrom(path string) *Config {
 
 	cfg := &Config{
 		path:           path,
+		loadDegraded:   degraded,
+		degradedReason: degradedReason,
 		models:         append([]ModelConfig(nil), f.Model.Models...),
 		active:         f.Model.Active,
 		mcpServers:     make(map[string]*MCPServerConfig, len(f.MCPServers)),
@@ -397,12 +409,47 @@ func LoadConfigFrom(path string) *Config {
 // Path 返回配置文件路径。
 func (c *Config) Path() string { return c.path }
 
+// LoadDegraded 报告启动加载是否降级（读取/解析失败），以及原因。
+// UI 据此提示用户修复文件后再保存，而不是让用户以为「保存成功」。
+func (c *Config) LoadDegraded() (bool, string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.loadDegraded, c.degradedReason
+}
+
+// Reload 在用户修复配置文件后重新加载并解除降级；文件仍不可读时返回错误，
+// 绝不清除降级标志。复用 LoadConfigFrom 的完整校验逻辑，避免两套解析漂移。
+func (c *Config) Reload() error {
+	fresh := LoadConfigFrom(c.path)
+	if bad, reason := fresh.LoadDegraded(); bad {
+		return fmt.Errorf("%s", reason)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.models = append([]ModelConfig(nil), fresh.models...)
+	c.active = fresh.active
+	c.mcpServers = fresh.mcpServers
+	c.disabledTools = fresh.disabledTools
+	c.disabledSkills = fresh.disabledSkills
+	c.permissions = copyPermissions(fresh.permissions)
+	c.smtp = fresh.smtp
+	c.sensitiveWord = fresh.sensitiveWord
+	c.webSearch = fresh.webSearch
+	c.loadDegraded, c.degradedReason = false, ""
+	return nil
+}
+
 // save 把当前状态落盘（调用方必须已持有写锁）。
 // 走 fileutil 的 0600 + 原子写：含明文 API Key，不能让同机其他用户读到，
 // 进程中途崩溃也不会留下截断的半份配置。
 // 返回写盘错误，供上层给用户真实的「保存成功/失败」回执
 // （落盘失败时内存值已更新，与磁盘短暂不一致）。
 func (c *Config) save() error {
+	// 加载失败时内存里是默认配置：写盘等于静默清空用户原有密钥、
+	// SMTP 密码与权限配置。此时宁可让保存失败，也不能覆盖现场。
+	if c.loadDegraded {
+		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重试或重启", c.degradedReason)
+	}
 	var f fileConfig
 	f.Model.Active = c.active
 	f.Model.Models = append([]ModelConfig(nil), c.models...)

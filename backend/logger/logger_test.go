@@ -1,7 +1,10 @@
 package logger
 
 import (
+	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,4 +20,26 @@ func TestInitClose(t *testing.T) {
 	}
 	Close()
 	Close() // 幂等：重复 Close 不得 panic
+}
+
+// 日志是「导出日志」唯一的数据源：任何 slog 记录在落盘前都必须脱敏，
+// 不能依赖每个调用点自觉调用 RedactSecrets。
+func TestInitRedactsSecretsBeforePersist(t *testing.T) {
+	dataDir := t.TempDir()
+	path := Init(dataDir)
+	t.Cleanup(Close)
+	slog.Info("tool: output", "preview",
+		"MYSQL_PWD=supersecret123 postgres://admin:hunter2@db.internal/app api_key=verysecret123")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"supersecret123", "hunter2", "verysecret123"} {
+		if strings.Contains(string(data), secret) {
+			t.Errorf("日志中出现明文 %q: %s", secret, data)
+		}
+	}
+	if !strings.Contains(string(data), "REDACTED") {
+		t.Errorf("日志中应有脱敏标记: %s", data)
+	}
 }

@@ -19,7 +19,7 @@
 ## 特性
 
 - **原生 UI 流式对话** — 纯 Go 绘制（mygo + onevra，无 WebView、无 cgo）。模型输出逐块实时渲染，工具调用之间的多段文本全部保留；流式失败自动重试且不留半截文本，端点不支持流式时自动降级为普通请求。
-- **完整工具集** — 18 个内置工具，一个工具一个文件：bash、read_file / write_file / edit_file、glob、todo_write（计划）、spawn_subagent（子代理）、compact（上下文压缩）、load_skill / list_skills / load_skill_resource、memory_write、web_fetch、web_search、ask_user、create_schedule_task / list_schedule_tasks / delete_schedule_task。工具一律在回合内同步执行，结果即调即用；MCP 工具动态注册。
+- **完整工具集** — 19 个内置工具，一个工具一个文件：bash、read_file / write_file / edit_file、glob、todo_write（计划）、spawn_subagent（子代理）、compact（上下文压缩）、load_skill / list_skills / load_skill_resource、memory_write / memory_read、web_fetch、web_search、ask_user、create_schedule_task / list_schedule_tasks / delete_schedule_task。工具一律在回合内同步执行，结果即调即用；MCP 工具动态注册。
 - **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限 2 万字符。
 - **联网搜索** — `web_search` 支持 Brave / Tavily / DuckDuckGo 三种后端：默认 DuckDuckGo，零配置直接可用；Brave / Tavily 在设置页填入 API Key 启用。默认返回 5 条结果。
 - **模型征询** — 需要用户在几个明确方案间拍板时，主 Agent 可调用 `ask_user` 弹出 2~4 个选项（无自由文本）。关闭弹窗、按 Stop 或无人值守执行都按「未作答」返回，模型会基于已有信息继续；定时任务与子代理拿不到这个工具。
@@ -27,7 +27,7 @@
 - **定时任务** — 周期任务（5 字段 cron 表达式）与一次性任务（指定绝对时刻）两类，状态机 active / paused / completed / missed。到点先申请执行准入，被拒绝（关机 / 重入）时定义原样保留、下次到点重试；一次性任务触发后转 completed，错过时刻转 missed、不补跑，定义均保留供查看。默认单次超时 600s，重叠触发自动跳过，运行历史环形保留（每任务 20 条），支持邮件通知。无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
 - **MCP 插件** — 启用即连接、启动自动重连，单次调用 120s 超时；服务器与工具均可逐个开关，连接错误就地展示。
 - **Skill 系统** — SKILL.md 严格规范（agentskills.io spec），支持 references/、assets/、scripts/ 资源目录与 zip 导入。
-- **跨会话记忆** — 纯 Go SQLite（modernc.org/sqlite）+ 自建倒排索引 BM25 检索；`memory_write` 是唯一写入口，由模型决定何时写入，没有后台自动提取流水线。每回合用当前用户输入检索并自动注入最多 5 条相关记忆；记忆库不可用时优雅降级（写入报错、检索为空），不影响对话主流程。
+- **跨会话记忆** — 纯 Go SQLite（modernc.org/sqlite）+ 自建倒排索引 BM25 检索；`memory_write` 是唯一写入口，由模型决定何时写入，没有后台自动提取流水线。每回合用当前用户输入检索并自动注入最多 5 条相关记忆（低于相关性下限的不注入，长正文截断到 2KB），索引里的标题没被注入或被截断时，模型用 `memory_read` 按标题读取全文；记忆库不可用时优雅降级（写入报错、检索为空），不影响对话主流程。
 - **上下文自动压缩** — 逼近窗口上限时按四层流水线压缩历史，工具结果优先、对话摘要兜底。
 - **权限控制** — 所有工具调用统一审批：按工具配置「每次审批 / 本会话审批一次 / 无需审批」，越过工作区单独审批；`sudo`、`rm -rf /` 等硬拒绝不受配置影响。
 - **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
@@ -145,7 +145,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_executor.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史 / 通知） |
-| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 18 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
+| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 19 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/开关等类型与加载 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
 | `backend/memory/` | 跨会话记忆：纯 Go SQLite 存储 + 自建倒排索引 BM25 检索 |

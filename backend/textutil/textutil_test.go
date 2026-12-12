@@ -14,6 +14,9 @@ func TestRedactSecrets(t *testing.T) {
 		{"Bearer", `curl -H "Authorization: Bearer sk-abcdefgh12345"`, "REDACTED"},
 		{"inline key", `api_key=verysecret123`, "REDACTED"},
 		{"password", `password: hunter2`, "REDACTED"},
+		{"MYSQL_PWD", "MYSQL_PWD=supersecret123", "REDACTED"},
+		{"db url userinfo", "postgres://admin:hunter2@db.internal:5432/app", "REDACTED"},
+		{"https userinfo", "https://user:p4ssw0rd@example.com/path", "REDACTED"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -21,9 +24,11 @@ func TestRedactSecrets(t *testing.T) {
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("RedactSecrets(%q) = %q, 应含 %q", tc.in, got, tc.want)
 			}
-			if strings.Contains(got, "verysecret123") || strings.Contains(got, "hunter2") ||
-				strings.Contains(got, "sk-abcdefgh12345") {
-				t.Errorf("明文密钥未被遮蔽: %q", got)
+			for _, secret := range []string{"verysecret123", "hunter2", "sk-abcdefgh12345",
+				"supersecret123", "p4ssw0rd"} {
+				if strings.Contains(got, secret) {
+					t.Errorf("明文密钥 %q 未被遮蔽: %q", secret, got)
+				}
 			}
 		})
 	}

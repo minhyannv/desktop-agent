@@ -18,6 +18,8 @@ func TestFilter(t *testing.T) {
 		"AZURE_CLIENT_SECRET=zzz",
 		"HTTPS_PROXY=http://user:pass@proxy.corp:8080",
 		"HTTPS_PROXY_CLEAN=http://proxy.corp:8080",
+		"MYSQL_PWD=supersecret123",
+		"DATABASE_URL=postgres://admin:hunter2@db.internal:5432/app",
 		"NO_PROXY=localhost",
 		"LANG=zh_CN.UTF-8",
 		"MALFORMED_NO_EQUALS",
@@ -49,6 +51,8 @@ func TestFilter(t *testing.T) {
 		"MY_DB_PASSWORD",
 		"AZURE_CLIENT_SECRET",
 		"HTTPS_PROXY",
+		"MYSQL_PWD",
+		"DATABASE_URL",
 	}
 	if len(stripped) != len(wantStrip) {
 		t.Fatalf("stripped = %v, want %v", stripped, wantStrip)

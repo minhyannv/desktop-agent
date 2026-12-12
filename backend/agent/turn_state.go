@@ -23,9 +23,10 @@ type turnState struct {
 }
 
 // cancellationReclassifies 判断收尾窗口内到达的取消信号是否改判回合状态。
-// why: 最终答案已入历史后记忆提取仍可能持续数秒，此时 CancelRun / RemoveJob /
-// 退出发出的取消不得把完成回合记成 cancelled，否则 cron 被误记「已手动取消」、
-// 输出清空、结果邮件不发。finalized 是并发契约，只能封装不能删。
+// why: 最终答案已入历史后、回合 goroutine 退出并清理运行态之前仍有收尾工作
+// （sysCtx 刷新、落盘），此时 CancelRun / RemoveJob / 退出发出的取消不得把完成
+// 回合记成 cancelled，否则 cron 被误记「已手动取消」、输出清空、结果邮件不发。
+// finalized 是并发契约，只能封装不能删。
 // 只有默认的 turnDone 会被改判：error / max_tokens / blocked 是回合内已经
 // 明确的终态，取消不该把它们抹掉（否则拦截输入反而落档、错误态丢失）。
 func (s *turnState) cancellationReclassifies(ctxErr error) bool {
@@ -38,9 +39,11 @@ func (s *turnState) shouldPersist() bool { return s.status != turnBlocked }
 // startTool 登记一个工具步骤的开始：发出 ToolStart 事件、
 // 挂起 pending 状态（等 endTool 收敛）并记录参数日志。
 func (a *Agent) startTool(st *turnState, name, args string) {
-	a.Emit(AgentEvent{Kind: EventToolStart, Tool: name,
-		Detail: textutil.TruncateStr(args, 160)})
-	st.pendingTool, st.pendingDetail = name, textutil.TruncateStr(args, 160)
+	// 参数预览会进前端工具卡、回合摘要并落盘会话快照，
+	// 与日志一样需要脱敏（printToolArgs 只处理了日志那一路）。
+	detail := textutil.RedactSecrets(textutil.TruncateStr(args, 160))
+	a.Emit(AgentEvent{Kind: EventToolStart, Tool: name, Detail: detail})
+	st.pendingTool, st.pendingDetail = name, detail
 	printToolArgs(args)
 }
 
@@ -48,13 +51,21 @@ func (a *Agent) startTool(st *turnState, name, args string) {
 // pendingTool 记录「已发 ToolStart 但尚未发 ToolEnd」的工具，任何
 // 分支（参数解析失败、权限拒绝、取消、回合提前结束）都必须配对收敛，
 // 否则前端工具活动卡会永久停在「运行中」。
-func (a *Agent) endTool(st *turnState, status, text string) {
+func (a *Agent) endTool(st *turnState, status, text string, full ...string) {
 	if st.pendingTool == "" {
 		return
 	}
 	name, detail := st.pendingTool, st.pendingDetail
 	st.pendingTool, st.pendingDetail = "", ""
-	a.Emit(AgentEvent{Kind: EventToolEnd, Tool: name, Status: status, Text: text})
+	// 输出预览同时进 UI 事件与会话快照，统一在收口处脱敏。
+	text = textutil.RedactSecrets(text)
+	// full 只走事件通道给当前 UI 展开查看，不落档会话快照（避免历史膨胀）。
+	fullDetail := ""
+	if len(full) > 0 {
+		fullDetail = textutil.RedactSecretPatterns(textutil.TruncateStr(full[0], 20000))
+	}
+	a.Emit(AgentEvent{Kind: EventToolEnd, Tool: name, Status: status,
+		Text: text, Detail: fullDetail})
 	a.turnSteps = append(a.turnSteps, session.TurnStep{
 		Action: name, Detail: detail, Output: text, Status: status,
 	})

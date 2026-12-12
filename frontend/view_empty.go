@@ -13,7 +13,7 @@ func emptyState(c *ui.Context, icon *ui.SVG, text, actionLabel string, onAction 
 	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(12).
 		Padding(24).Children(func() {
 		components.Icon(c, icon).Size(32, 32).TextColor(t.TextMuted)
-		components.Text(c, text).FontSize(14).TextColor(t.TextMuted)
+		components.Text(c, text).FontSize(fontBody).TextColor(t.TextMuted)
 		if actionLabel != "" {
 			if components.Button(c, actionLabel, components.ButtonSecondary).Clicked() {
 				onAction()

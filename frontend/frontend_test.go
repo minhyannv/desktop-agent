@@ -100,15 +100,13 @@ func (f *fakeBackend) CancelCronRun(jobID string) bool { return true }
 func (f *fakeBackend) ListMCPServers() []backend.MCPServerStatus {
 	return nil
 }
-func (f *fakeBackend) ListSkills() []backend.SkillEntry   { return nil }
-func (f *fakeBackend) ListMemories() []backend.MemoryFile { return nil }
-func (f *fakeBackend) GetMemory(filename string) (backend.MemoryFile, bool) {
-	return backend.MemoryFile{}, false
+func (f *fakeBackend) ListSkills() []backend.SkillEntry    { return nil }
+func (f *fakeBackend) ListMemories() []backend.MemoryEntry { return nil }
+func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
+	return backend.MemoryEntry{}, false
 }
-func (f *fakeBackend) WriteMemory(filename, name, title, body string) (string, error) {
-	return "", nil
-}
-func (f *fakeBackend) DeleteMemory(filename string) error            { return nil }
+func (f *fakeBackend) WriteMemory(title, body string) error          { return nil }
+func (f *fakeBackend) DeleteMemory(title string) error               { return nil }
 func (f *fakeBackend) SetOnEvent(fn func(backend.AgentEvent))        {}
 func (f *fakeBackend) SetPermissionAsker(fn backend.PermissionAsker) {}
 func (f *fakeBackend) SetUserAsker(fn backend.UserAsker)             {}
@@ -558,8 +556,13 @@ func TestSaveConfigReportsResult(t *testing.T) {
 		fake.cfg.ActiveModel != "new" {
 		t.Errorf("配置未生效 = %+v", fake.cfg)
 	}
-	if app.settings.loaded {
-		t.Error("保存后应标记从后端重载草稿")
+	// 保存后只重建「模型」面板草稿：loaded 保持 true，
+	// 其它面板未保存的编辑不再被全量 initCfgDraft 冲掉。
+	if !app.settings.loaded {
+		t.Error("保存后应保持其它面板草稿，不做全量重建")
+	}
+	if len(app.settings.draft.models) != 2 || app.settings.draft.models[0].name != "new" {
+		t.Errorf("模型面板应按落盘值回显: %+v", app.settings.draft.models)
 	}
 	if app.model.activeModel != "new" || len(app.model.models) != 2 {
 		t.Errorf("保存后选择器应即时同步，models=%+v active=%q", app.model.models, app.model.activeModel)
@@ -1361,5 +1364,75 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 			app.applyStateSnapshots(tc.snap)
 			tc.verify(t, app, fake)
 		})
+	}
+}
+
+// 保存任一面板不得丢弃其它面板未保存的修改。
+func TestSaveSMTPKeepsOtherPanelDrafts(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:      []backend.ModelEntry{{Name: "old", BaseURL: "https://old", APIKey: "sk-old"}},
+		ActiveModel: "old",
+	}
+	app.initCfgDraft(fake.cfg)
+	app.settings.draft.models[0].name = "未保存的模型名"
+	app.settings.smtpDraft = backend.SMTPConfig{Host: "smtp.example.com"}
+	app.settings.smtpPortDraft = "465"
+	app.saveSMTP()
+	if !app.settings.smtpStatusOK {
+		t.Fatalf("SMTP 保存应成功: %s", app.settings.smtpStatus)
+	}
+	if app.settings.draft.models[0].name != "未保存的模型名" {
+		t.Error("保存 SMTP 后模型面板草稿被丢弃")
+	}
+}
+
+// 启停任务后的乐观态不能被在途旧快照打回旧值。
+func TestJobLocalUpdateBlocksStaleSnapshot(t *testing.T) {
+	app, _ := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}
+	app.snapshotSeq.Store(2)
+	app.appliedSeq = 1
+	app.updateJobLocal("j1", func(u *backend.CronJob) { u.State = backend.CronStateActive })
+	if app.cron.jobs[0].State != backend.CronStateActive {
+		t.Fatal("乐观更新未生效")
+	}
+	// 发起于点击之前的在途旧快照（序号已在发起时分配 = jobsSeq）
+	app.applyStateSnapshots(stateSnapshots{seq: 2,
+		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}})
+	if app.cron.jobs[0].State != backend.CronStateActive {
+		t.Error("在途旧快照把刚启用的任务打回旧值")
+	}
+	// 点击后发起的补拉序号更大，应正常生效
+	app.applyStateSnapshots(stateSnapshots{seq: 3,
+		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStateActive}}})
+	if app.cron.jobs[0].State != backend.CronStateActive {
+		t.Error("新快照应正常应用")
+	}
+}
+
+// 删除运行中任务后页头不能一直显示「运行中」。
+func TestClearCronRunStateRemovesPending(t *testing.T) {
+	app, _ := newTestApp("cron")
+	app.cron.running["j1"] = true
+	app.cron.pending["j1"] = true
+	app.clearCronRunState("j1")
+	app.applyStateSnapshots(stateSnapshots{seq: app.snapshotSeq.Add(1), cronRunning: map[string]bool{}})
+	if app.cron.running["j1"] || app.cron.pending["j1"] {
+		t.Error("删除后的运行态被快照合并复活")
+	}
+}
+
+// 回合进行中点发送不能静默吞掉输入。
+func TestSendWhileRunningShowsNotice(t *testing.T) {
+	app, fake := newTestApp("chat")
+	app.appendTurn("问题", chat.Running)
+	app.draft = "新消息"
+	app.send()
+	if app.notice.notice == "" {
+		t.Error("运行中发送应给出反馈")
+	}
+	if len(fake.submitted) != 0 || app.draft != "新消息" {
+		t.Error("运行中发送不应提交，也不应清空草稿")
 	}
 }

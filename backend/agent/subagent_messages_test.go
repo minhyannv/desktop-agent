@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,7 +59,7 @@ func TestSpawnSubagentToolMessageBackfill(t *testing.T) {
 		subTools: tools.NewToolRegistry(),
 	}
 
-	if got := ag.spawnSubagent("做点事"); got != "done" {
+	if got := ag.spawnSubagent(context.Background(), "做点事"); got != "done" {
 		t.Fatalf("最终摘要 = %q, want done", got)
 	}
 

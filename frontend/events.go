@@ -6,7 +6,7 @@ package frontend
 //   - handleTurnEvent：主对话回合（回合状态/工具步骤/流式文本/收尾）
 //   - handleSubEvent：子代理进度（归到父 task 工具卡下）
 //   - handleCronEvent：定时任务触发/结束（运行态与快照刷新）
-//   - handleNoticeEvent：压缩与记忆提取的系统提示行
+//   - handleNoticeEvent：压缩的系统提示行
 //
 // 回合数据模型（turnRecord/toolCall/subStep）定义在 frontend.go；
 // 渲染在 view_chat.go。本文件只做状态更新，不做 IO。
@@ -116,6 +116,8 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 				if tr.tools[i].action == ev.Tool && tr.tools[i].status == chat.Running {
 					tr.tools[i].status = toolEndStatus(ev.Status)
 					tr.tools[i].output = ev.Text // 后端 ToolEnd 把输出预览放 Text（协议注释语义）
+					// Detail 带本次完整输出：展开工具卡时看全文，而非只有 80 字。
+					tr.tools[i].fullOutput = ev.Detail
 					break
 				}
 			}
@@ -184,7 +186,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		// 同一回合可顺序多次 task：取最后一张未绑定且仍在运行的 task 卡。
 		for i := len(tr.tools) - 1; i >= 0; i-- {
 			tc := &tr.tools[i]
-			if tc.action == "task" && tc.runID == "" && tc.status == chat.Running {
+			if tc.action == "spawn_subagent" && tc.runID == "" && tc.status == chat.Running {
 				tc.runID = ev.RunID
 				tc.subs = append(tc.subs, subStep{
 					id: ev.RunID + "-start", action: "子代理",
@@ -286,10 +288,10 @@ func (a *chatApp) finishTurn() {
 		}
 		if tr.status == chat.Running || tr.status == chat.Waiting {
 			tr.status = chat.Completed
-			// 只有成功回合才回退到 LastAssistantText；失败/取消回合不再
-			// 借用上一条助手文本，避免把上一回合的回复显示成当前回复
+			// 绝不借用 LastAssistantText：模型返回空内容或回合刚起就被停止时，
+			// 那是上一回合的回复，显示成当前回复会误导用户。空回复用明确占位。
 			if tr.final == "" {
-				tr.final = a.backend.LastAssistantText()
+				tr.final = "（本回合没有产生回复）"
 			}
 		}
 		tr.stream = ""

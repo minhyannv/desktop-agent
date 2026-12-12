@@ -39,10 +39,17 @@ func TruncateBytesUTF8(b []byte, maxBytes int) []byte {
 // 日志脱敏：工具参数会被原样写入按天滚动的日志，且可能被「导出日志」
 // 打包外发。这里对常见密钥形态做保守遮蔽，并对长文本截断。
 var (
-	secretFieldRe  = regexp.MustCompile(`(?i)(api[_-]?key|authorization|token|password|passwd|secret|credential|private[_-]?key|授权码|smtp)`)
-	bearerRe       = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-]+`)
-	skKeyRe        = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`)
-	inlineSecretRe = regexp.MustCompile(`(?i)(api[_-]?key|token|password|passwd|secret|authorization)\s*[:=]\s*["']?([^\s"',}&]+)`)
+	// 键名形态：补 _PWD 结尾（MYSQL_PWD / PGPASSWORD 风格）与常见凭据键。
+	secretFieldRe = regexp.MustCompile(
+		`(?i)(api[_-]?key|authorization|token|password|passwd|secret|credential|private[_-]?key|access[_-]?key|(?:^|_)pwd(?:$|_)|授权码|smtp)`)
+	bearerRe = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-]+`)
+	skKeyRe  = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`)
+	// 行内赋值形态：补 pwd / credential / private_key 等。
+	inlineSecretRe = regexp.MustCompile(
+		`(?i)(api[_-]?key|token|password|passwd|secret|authorization|credential|private[_-]?key|(?:^|[_\s])pwd|pgpassword)\s*[:=]\s*["']?([^\s"',}&]+)`)
+	// URL 内嵌账号密码：scheme://user:pass@host（数据库连接串、代理、回调地址等）。
+	// 不限制键名，任何日志文本里的这种形态都要遮蔽，保留 scheme 与 @ 便于诊断。
+	urlUserinfoRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s:@]+:[^/\s@]+@`)
 )
 
 // RedactSecretPatterns 只做凭据形态遮蔽，不截断文本：供记忆正文、
@@ -50,6 +57,7 @@ var (
 func RedactSecretPatterns(s string) string {
 	s = bearerRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = skKeyRe.ReplaceAllString(s, "sk-[REDACTED]")
+	s = urlUserinfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
 	s = inlineSecretRe.ReplaceAllString(s, "${1}=[REDACTED]")
 	return s
 }

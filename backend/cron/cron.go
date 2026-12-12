@@ -14,7 +14,9 @@ import (
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -101,7 +103,12 @@ type CronScheduler struct {
 	onFire   func(CronJob) FireHandle // 到点准入回调（由 Runner 接管；nil 时只记账）
 	onCancel func(jobID string)       // 任务删除回调（Cancel 删除后在锁外调用；执行器用它终止该任务的运行）
 
-	lock sync.Mutex // 保护 jobs、gjobs、idSeq、onFire 与 onCancel
+	// loadDegraded 表示启动时任务文件读取/解析失败：内存里是「0 个任务」，
+	// 此时任何保存都会用空列表覆盖原文件。置位后禁止写盘直到 RecoverJobs 成功。
+	loadDegraded   bool
+	degradedReason string
+
+	lock sync.Mutex // 保护 jobs、gjobs、idSeq、loadDegraded、onFire 与 onCancel
 }
 
 // NewCronScheduler 创建 cron 调度器并加载持久化任务。
@@ -196,6 +203,13 @@ func (cs *CronScheduler) saveJobs() {
 // 调用方必须已持有 cs.lock —— fire 在持锁路径中必须调用本版本，
 // 否则会对 sync.Mutex 二次加锁造成自死锁。
 func (cs *CronScheduler) saveJobsLocked() {
+	// 加载失败时不得用「0 个任务」覆盖现场：原文件已另行备份，
+	// 但用户尚未修复前，任何任务变更都只能报错，不能静默清空定义。
+	if cs.loadDegraded {
+		slog.Error("cron: jobs load degraded, refuse to overwrite file",
+			"path", cs.jobsPath, "reason", cs.degradedReason)
+		return
+	}
 	jobs := make([]CronJob, 0, len(cs.jobs))
 	for _, j := range cs.jobs {
 		jobs = append(jobs, j)
@@ -210,16 +224,61 @@ func (cs *CronScheduler) saveJobsLocked() {
 	}
 }
 
+// markJobsDegraded 记录加载降级并阻止后续写盘（调用方不得持有 cs.lock）。
+func (cs *CronScheduler) markJobsDegraded(reason string) {
+	cs.lock.Lock()
+	cs.loadDegraded, cs.degradedReason = true, reason
+	cs.lock.Unlock()
+	slog.Error("cron: jobs load degraded, refuse to overwrite file", "path", cs.jobsPath, "reason", reason)
+}
+
+// LoadDegraded 报告任务文件加载是否降级及原因，供 UI 提示修复。
+func (cs *CronScheduler) LoadDegraded() (bool, string) {
+	cs.lock.Lock()
+	defer cs.lock.Unlock()
+	return cs.loadDegraded, cs.degradedReason
+}
+
+// RecoverJobs 在用户修复任务文件后重新加载定义并解除降级；
+// 文件仍不可读时返回错误且保持降级，绝不清除保护。
+func (cs *CronScheduler) RecoverJobs() error {
+	data, err := os.ReadFile(cs.jobsPath)
+	if err != nil {
+		return err
+	}
+	var jobs []CronJob
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		return err
+	}
+	cs.lock.Lock()
+	defer cs.lock.Unlock()
+	for _, job := range jobs {
+		cs.jobs[job.ID] = job
+		if err := cs.registerLocked(job); err != nil {
+			slog.Warn("cron: register on recover failed", "job", job.ID, "error", err)
+		}
+	}
+	cs.loadDegraded, cs.degradedReason = false, ""
+	return nil
+}
+
 // loadJobs 启动时从磁盘加载持久化任务：定义全量恢复，
 // 活跃集按定义现值推导（非 active 任务不注册调度）。
 // 一次性任务若在停机期间已过执行时刻，置为 missed（不补跑）。
 func (cs *CronScheduler) loadJobs() {
 	data, err := os.ReadFile(cs.jobsPath)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return // 首次运行：确实没有任务文件
+		}
+		cs.markJobsDegraded(fmt.Sprintf("任务文件读取失败（%v）", err))
 		return
 	}
 	var jobs []CronJob
 	if err := json.Unmarshal(data, &jobs); err != nil {
+		// 保留损坏现场，避免下次保存覆盖；备份同样按应用数据 0600 原子写。
+		_ = fileutil.WriteFile(cs.jobsPath+".corrupt", data)
+		cs.markJobsDegraded(fmt.Sprintf("任务文件解析失败（%v），原文已备份为 %s.corrupt", err, cs.jobsPath))
 		return
 	}
 
@@ -291,6 +350,11 @@ func (cs *CronScheduler) Schedule(spec JobSpec) (CronJob, error) {
 
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
+	// 任务文件加载降级时禁止新增：落盘会被 saveJobsLocked 拒绝，
+	// 若此处仍返回成功，UI 会显示「已创建」但重启后任务消失。
+	if cs.loadDegraded {
+		return CronJob{}, fmt.Errorf("任务文件加载失败（%s），已阻止新增以免覆盖原文件；请修复后重启", cs.degradedReason)
+	}
 
 	var job CronJob
 	applySpec(&job, spec)
@@ -321,6 +385,9 @@ func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error)
 
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
+	if cs.loadDegraded {
+		return CronJob{}, fmt.Errorf("任务文件加载失败（%s），已阻止修改以免覆盖原文件；请修复后重启", cs.degradedReason)
+	}
 	old, ok := cs.jobs[jobID]
 	if !ok {
 		return CronJob{}, fmt.Errorf("job %s not found", jobID)

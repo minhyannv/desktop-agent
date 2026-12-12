@@ -168,24 +168,24 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 		if tt, ok := parseOnceTime(e); ok {
 			if tt.After(time.Now()) {
 				components.Text(c, "→ 将于 "+fmtTime(tt)+" 执行一次").
-					FontSize(12).TextColor(t.Accent)
+					FontSize(fontCaption).TextColor(t.Accent)
 			} else {
 				components.Text(c, "→ 时刻已过：cron 不含年份，明年才会触发").
-					FontSize(12).TextColor(t.Warning)
+					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			return
 		}
 	}
 	if d := cronScheduleText(e); d != e {
-		components.Text(c, "→ "+d).FontSize(12).TextColor(t.Accent)
+		components.Text(c, "→ "+d).FontSize(fontCaption).TextColor(t.Accent)
 		return
 	}
 	if once {
 		components.Text(c, "→ 请输入 2026-11-25 22:00 这样的时刻").
-			FontSize(12).TextColor(t.Warning)
+			FontSize(fontCaption).TextColor(t.Warning)
 		return
 	}
-	components.Text(c, "→ 无法识别，将按原表达式调度").FontSize(12).TextColor(t.Warning)
+	components.Text(c, "→ 无法识别，将按原表达式调度").FontSize(fontCaption).TextColor(t.Warning)
 }
 
 // cronTypeSelect 渲染类型下拉（新建与编辑共用）：
@@ -193,7 +193,7 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		components.Text(c, "类型").FontSize(12).TextColor(t.TextMuted)
+		components.Text(c, "类型").FontSize(fontCaption).TextColor(t.TextMuted)
 		sel := components.NativeSelect(c, &d.kind, []components.NativeSelectOption[string]{
 			{Value: backend.CronKindRecurring, Label: "周期性"},
 			{Value: backend.CronKindOnce, Label: "一次性"},
@@ -201,7 +201,7 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 		sel.Trigger.Label("任务类型")
 		if d.kind == backend.CronKindOnce {
 			components.Text(c, "到点执行一次后停止调度，保留记录").
-				FontSize(12).TextColor(t.TextMuted)
+				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 	})
 }
@@ -231,8 +231,8 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 // 内容 → 可选行为。
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(16, 20).Radius(12).Background(t.Surface).Gap(10).Children(func() {
-		components.Text(c, "新建定时任务").FontSize(14).Bold()
+	ui.Box(c).FillWidth().Padding(16, 20).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
+		components.Text(c, "新建定时任务").FontSize(fontBody).Bold()
 
 		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
 			"cron 表达式，如 0 9 * * *", "触发时执行的内容，如 总结昨天的任务进展")
@@ -247,7 +247,7 @@ func (a *chatApp) cronCreatePanel(c *ui.Context) {
 			}
 			if a.cron.err != "" {
 				components.Text(c, "创建失败："+a.cron.err).
-					FontSize(12).TextColor(t.Danger).Selectable()
+					FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
 		})
 	})
@@ -292,7 +292,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	kind := cronJobStatus(j, running)
 	acts := cronJobActions(j, running)
 
-	ui.Box(c).Padding(14, 18).Radius(12).Background(t.Surface).Gap(10).Children(func() {
+	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
 		// ① 调度头：状态图标 + 人类可读描述 + 一次性徽标；右侧单一状态徽标
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			statusIcon, statusColor := lucide.AlarmClock(), t.Accent
@@ -303,7 +303,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				statusIcon, statusColor = lucide.CirclePause(), t.TextMuted
 			}
 			components.Icon(c, statusIcon).Size(18, 18).TextColor(statusColor)
-			components.Text(c, cronJobScheduleText(j)).FontSize(14).Bold()
+			components.Text(c, cronJobScheduleText(j)).FontSize(fontBody).Bold()
 			if j.Kind == backend.CronKindOnce {
 				components.Badge(c, "一次性", components.BadgeOptions{Tone: components.BadgeNeutral})
 			}
@@ -325,10 +325,10 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 			meta = append(meta, fmt.Sprintf("已运行 %d 次", j.RunCount))
 		}
 		components.Text(c, strings.Join(meta, "   ·   ")).
-			FontSize(12).TextColor(t.TextMuted).Selectable()
+			FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 
 		// ③ 任务内容（主视觉）
-		components.Text(c, j.Prompt).FontSize(13).Selectable().Grow(1)
+		components.Text(c, j.Prompt).FontSize(fontSmall).Selectable().Grow(1)
 
 		// ④ 操作条：主操作在左（互斥），历史与「⋯」菜单靠右
 		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).
@@ -365,6 +365,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 								u.State = backend.CronStateActive
 							})
+							a.pollSnapshotsAsync() // 带新序号的补拉压过在途旧快照
 						} else {
 							a.showNotice("启用失败：任务可能已被删除", false)
 						}
@@ -375,6 +376,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 								u.State = backend.CronStatePaused
 							})
+							a.pollSnapshotsAsync() // 带新序号的补拉压过在途旧快照
 						} else {
 							a.showNotice("停用失败：任务可能已被删除", false)
 						}
@@ -419,7 +421,7 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 					if a.backend.DeleteCronJob(j.ID) {
 						delete(a.cron.editDraft, j.ID)
 						delete(a.cron.expanded, j.ID)
-						delete(a.cron.running, j.ID)
+						a.clearCronRunState(j.ID)
 						a.pollSnapshotsAsync()
 					} else {
 						a.showNotice("删除失败：任务可能已被删除", false)
@@ -437,7 +439,7 @@ func (a *chatApp) cronRunningBanner(c *ui.Context) {
 		Background(t.Accent.Mix(t.Background, .9)).
 		Gap(8).AlignItems(ui.Center).Children(func() {
 		components.Icon(c, lucide.LoaderCircle()).Size(16, 16).TextColor(t.Accent)
-		components.Text(c, "正在运行…").FontSize(12).Bold().TextColor(t.Accent)
+		components.Text(c, "正在运行…").FontSize(fontCaption).Bold().TextColor(t.Accent)
 	})
 }
 
@@ -453,7 +455,7 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
 		Background(t.Background.Mix(t.Text, .04)).Gap(8).Children(func() {
-		components.Text(c, "编辑任务").FontSize(12).Bold()
+		components.Text(c, "编辑任务").FontSize(fontCaption).Bold()
 
 		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, "cron 表达式", "触发时执行的内容")
 
@@ -466,7 +468,7 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 				delete(a.cron.editErr, j.ID)
 			}
 			if msg := a.cron.editErr[j.ID]; msg != "" {
-				components.Text(c, msg).FontSize(12).TextColor(t.Danger).Selectable()
+				components.Text(c, msg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
 		})
 	})
@@ -520,16 +522,16 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 				components.Badge(c, cronRunStatusText(r.Status),
 					components.BadgeOptions{Tone: cronRunTone(r.Status)})
 				components.Text(c, r.StartedAt.Format("01-02 15:04:05")).
-					FontSize(12).TextColor(t.TextMuted)
+					FontSize(fontCaption).TextColor(t.TextMuted)
 				components.Text(c, r.Duration.Truncate(time.Second).String()).
-					FontSize(12).TextColor(t.TextMuted)
+					FontSize(fontCaption).TextColor(t.TextMuted)
 				preview := r.Output
 				if preview == "" {
 					preview = r.Error
 				}
 				if preview != "" {
 					components.Text(c, clipText(preview, limit)).
-						FontSize(12).TextColor(t.TextMuted).Grow(1).Selectable()
+						FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).Selectable()
 				}
 			})
 		}
@@ -729,12 +731,23 @@ func newCronEditDraft(j backend.CronJob) *cronEditDraft {
 	}
 }
 
+// clearCronRunState 删除任务时清掉全部运行态（含 pending）。
+// 已删除的周期性任务不会收到 EventCronEnd（后端 shouldReport 会吞掉迟到结果），
+// 残留的 pending 会在每次快照合并时把页头复活成「运行中」。
+func (a *chatApp) clearCronRunState(id string) {
+	delete(a.cron.running, id)
+	delete(a.cron.pending, id)
+	a.cron.runningSeq = a.snapshotSeq.Load()
+}
+
 // updateJobLocal 乐观更新本地任务快照行（启停/编辑即时生效，
 // 轮询以后端快照为准覆盖）。任务已不在列表时静默跳过。
 func (a *chatApp) updateJobLocal(id string, fn func(*backend.CronJob)) {
 	for i := range a.cron.jobs {
 		if a.cron.jobs[i].ID == id {
 			fn(&a.cron.jobs[i])
+			// 记下乐观态对应的快照序号：更早的在途快照不得覆盖它。
+			a.cron.jobsSeq = a.snapshotSeq.Load()
 			return
 		}
 	}

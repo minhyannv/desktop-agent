@@ -37,7 +37,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 					if e.turn != nil {
 						a.turnView(c, e.turn)
 					} else {
-						components.Text(c, e.system).FontSize(12.5).TextColor(c.Theme().TextMuted).Selectable()
+						components.Text(c, e.system).FontSize(fontCaption).TextColor(c.Theme().TextMuted).Selectable()
 					}
 				}
 			})
@@ -132,7 +132,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 	t := c.Theme()
 	// 标题栏：标题 + 关闭按钮
 	ui.Row(c).FillWidth().Padding(14, 16).AlignItems(ui.Center).Children(func() {
-		components.Text(c, "历史对话").FontSize(14).Bold().Grow(1)
+		components.Text(c, "历史对话").FontSize(fontBody).Bold().Grow(1)
 		if btn := components.Button(c, "关闭", components.ButtonGhost); btn.Clicked() {
 			a.session.historyExpanded = false
 		}
@@ -141,9 +141,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 	components.ScrollView(c, components.ScrollViewOptions{}).
 		FillWidth().Grow(1).Padding(0, 4).Gap(2).Children(func() {
 		if len(a.session.sessions) == 0 {
-			ui.Box(c).FillWidth().Padding(16, 12).Children(func() {
-				components.Text(c, "暂无会话").FontSize(12.5).TextColor(t.TextMuted)
-			})
+			emptyState(c, lucide.BotMessageSquare(), "暂无会话", "", nil)
 			return
 		}
 		for _, s := range a.session.sessions {
@@ -172,7 +170,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 						components.Badge(c, "当前", components.BadgeOptions{Tone: components.BadgeAccent})
 					}
 					components.Text(c, fmtRelative(time.Unix(s.UpdatedAt, 0))).
-						FontSize(11).TextColor(t.TextMuted)
+						FontSize(fontCaption).TextColor(t.TextMuted)
 					ui.Box(c).Grow(1)
 					if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
 						id, name := s.ID, title
@@ -225,9 +223,9 @@ func (a *chatApp) welcome(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
 		components.Icon(c, lucide.Sparkles).Size(28, 28).TextColor(t.Accent)
-		components.Text(c, "有什么可以帮你？").FontSize(22).Bold()
+		components.Text(c, "有什么可以帮你？").FontSize(fontPage).Bold()
 		if len(a.model.models) == 0 {
-			components.Text(c, "尚未配置模型").FontSize(13).TextColor(t.TextMuted)
+			components.Text(c, "尚未配置模型").FontSize(fontSmall).TextColor(t.TextMuted)
 			// 设置是全局弹窗，不占导航页：这里必须走 openSettings，
 			// 早期 setNav("settings") 已失效（view 无该分支，点了没反应）。
 			if btn := components.Button(c, "去设置", components.ButtonPrimary); btn.Clicked() {
@@ -285,10 +283,13 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 				act.Content = func(c *ui.Context) {
 					subagentDetail(c, subs, output)
 				}
-			case tc.output != "":
+			case tc.output != "" || tc.fullOutput != "":
 				output := tc.output
+				if tc.fullOutput != "" {
+					output = tc.fullOutput // 展开看全文（本次运行内）
+				}
 				act.Content = func(c *ui.Context) {
-					ui.Text(c, output).FontSize(12).Selectable()
+					ui.Text(c, output).FontSize(fontCaption).Selectable()
 				}
 			}
 			acts = append(acts, act)
@@ -319,7 +320,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		note := tr.stopNote
 		opts.Footer = func(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Text(c, note).FontSize(12.5).TextColor(c.Theme().TextMuted).Selectable()
+				components.Text(c, note).FontSize(fontCaption).TextColor(c.Theme().TextMuted).Selectable()
 				a.retryButton(c, tr)
 			})
 		}
@@ -328,7 +329,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		opts.Footer = func(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.CircleAlert).Size(13, 13).TextColor(c.Theme().Danger)
-				components.Text(c, errText).FontSize(12.5).TextColor(c.Theme().Danger).Selectable()
+				components.Text(c, errText).FontSize(fontCaption).TextColor(c.Theme().Danger).Selectable()
 				a.retryButton(c, tr)
 			})
 		}
@@ -349,7 +350,7 @@ func subagentDetail(c *ui.Context, subs []subStep, output string) {
 				}
 			})
 		if output != "" {
-			ui.Text(c, output).FontSize(12).Selectable()
+			ui.Text(c, output).FontSize(fontCaption).Selectable()
 		}
 	})
 }
@@ -369,14 +370,14 @@ func subStepRow(c *ui.Context, ss *subStep) {
 	ui.Column(c).FillWidth().MinWidth(0).Gap(2).Children(func() {
 		ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(color)
-			components.Text(c, ss.action).Shrink(0).FontSize(12).FontWeight(500).TextColor(t.Text)
+			components.Text(c, ss.action).Shrink(0).FontSize(fontCaption).FontWeight(500).TextColor(t.Text)
 			if ss.detail != "" {
 				components.Text(c, ss.detail).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
-					FontSize(12).TextColor(t.TextMuted)
+					FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		})
 		if line := firstLine(ss.output); line != "" {
-			components.Text(c, line).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			components.Text(c, line).FontSize(fontCaption).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 		}
 	})
 }
@@ -429,7 +430,7 @@ func (a *chatApp) contextBar(c *ui.Context) {
 		ui.Box(c).Width(80).Children(func() {
 			components.Progress(c, float64(u.Percent)/100)
 		})
-		components.Text(c, text).FontSize(12).TextColor(color)
+		components.Text(c, text).FontSize(fontCaption).TextColor(color)
 	})
 }
 
@@ -495,7 +496,13 @@ func (a *chatApp) composer(c *ui.Context) {
 // 发送即收起历史抽屉：新消息的回合流紧接着就要渲染，抽屉遮在上面没有意义。
 func (a *chatApp) send() {
 	text := strings.TrimSpace(a.draft)
-	if text == "" || a.runningNow() {
+	if text == "" {
+		return
+	}
+	// 回合进行中且草稿非空时 Composer 仍提供「发送」按钮：
+	// 静默吞掉输入等于没有任何反馈，明确提示并保留草稿。
+	if a.runningNow() {
+		a.showNotice("上一回合尚未结束，请稍后再发送", false)
 		return
 	}
 	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入

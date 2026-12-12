@@ -7,16 +7,36 @@ import (
 	"github.com/oneo-me/onevra/source/theme"
 )
 
+// 设计令牌：字号、间距、圆角集中在一处，页面只允许从这里取值。
+// 之前 12 种字号与手写间距散落在各 view 文件里，同级标题大小都不一致。
+const (
+	spaceXS float32 = 4
+	spaceSM float32 = 8
+	spaceMD float32 = 12
+	spaceLG float32 = 16
+	spaceXL float32 = 24
+
+	fontCaption float32 = 12 // 次要说明、状态行
+	fontSmall   float32 = 13 // 密集正文、卡片内标题
+	fontBody    float32 = 14 // 正文字号（主题基准）
+	fontTitle   float32 = 15 // 弹窗 / 分组标题
+	fontPage    float32 = 20 // 页面标题
+
+	cardRadius float32 = 12 // 卡片圆角；控件圆角走 t.Radius(=10)
+)
+
 // contentTheme 返回内容优先版主题。配色、语义色完全沿用 Onevra；
 // 只调整间距基准、正文字号、圆角与滚动条，使长文与列表更易读。
 // 高对比模式保留系统强调的滚动条颜色，不在此压淡。
 func contentTheme(c *ui.Context) *ui.Theme {
 	t := theme.Onevra(c)
 	t.Spacing = 5
-	if t.FontSize < 14 {
-		t.FontSize = 14
+	if t.FontSize < fontBody {
+		t.FontSize = fontBody
 	}
 	t.Radius = 10
+	// 浅色主题下次要文字刚过 AA 下限，随正文方向略加深提升可读性。
+	t.TextMuted = t.TextMuted.Mix(t.Text, .12)
 	t.ScrollbarWidth = 8
 	if !c.Preferences().HighContrast {
 		t.Scrollbar = t.Text.Alpha(.16)

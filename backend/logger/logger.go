@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/textutil"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
@@ -48,8 +50,59 @@ func Init(dataDir string) string {
 		MaxAge:     7,  // 保留 7 天内日志（两条件任一满足即清理）
 		Compress:   true,
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(defaultWriter, nil)))
+	// 全局兜底脱敏：任何 slog 记录（含工具输出预览、第三方包日志）在落盘前
+	// 都过一遍凭据遮蔽。调用点各自脱敏容易漏，且「导出日志」会把整个
+	// logs/ 打包外发，边界必须收在唯一写入口。
+	slog.SetDefault(slog.New(newRedactingHandler(slog.NewTextHandler(defaultWriter, nil))))
 	return filepath.Join(dir, logFileName)
+}
+
+// redactingHandler 包装 slog.Handler：遮蔽 Message 与全部字符串属性里的凭据。
+// 只做形态遮蔽、不截断文本，长度预算仍由各调用点自己控制。
+type redactingHandler struct{ slog.Handler }
+
+func newRedactingHandler(h slog.Handler) slog.Handler { return redactingHandler{Handler: h} }
+
+func (h redactingHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.Handler.Enabled(ctx, level)
+}
+
+func (h redactingHandler) Handle(ctx context.Context, r slog.Record) error {
+	out := slog.NewRecord(r.Time, r.Level, textutil.RedactSecretPatterns(r.Message), r.PC)
+	r.Attrs(func(a slog.Attr) bool {
+		out.AddAttrs(redactAttr(a))
+		return true
+	})
+	return h.Handler.Handle(ctx, out)
+}
+
+func (h redactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	cleaned := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		cleaned[i] = redactAttr(a)
+	}
+	return redactingHandler{Handler: h.Handler.WithAttrs(cleaned)}
+}
+
+func (h redactingHandler) WithGroup(name string) slog.Handler {
+	return redactingHandler{Handler: h.Handler.WithGroup(name)}
+}
+
+// redactAttr 递归遮蔽 slog 属性中的字符串值（含 group 内的嵌套属性）。
+func redactAttr(a slog.Attr) slog.Attr {
+	v := a.Value
+	switch v.Kind() {
+	case slog.KindString:
+		a.Value = slog.StringValue(textutil.RedactSecretPatterns(v.String()))
+	case slog.KindGroup:
+		attrs := v.Group()
+		out := make([]slog.Attr, len(attrs))
+		for i, g := range attrs {
+			out[i] = redactAttr(g)
+		}
+		a.Value = slog.GroupValue(out...)
+	}
+	return a
 }
 
 // Close 释放日志文件句柄（优雅退出路径的最后一步）。

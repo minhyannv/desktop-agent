@@ -17,12 +17,13 @@ import (
 // 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题/正文过滤。
 func (a *chatApp) memoryView(c *ui.Context) {
 	// 搜索过滤：记忆条目多时快速定位
-	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryFile) string {
+	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryEntry) string {
 		return m.Title + " " + m.Body
 	})
 	// Key 与 skillsView 同理：必须绑定过滤后的切片，
 	// 旧实现绑定全量 a.memories，输入搜索词后行数与 Key 序列错位。
-	a.lists.memList.Key = func(i int) any { return memories[i].Filename }
+	// 标题即标识，直接作列表 Key。
+	a.lists.memList.Key = func(i int) any { return memories[i].Title }
 
 	pageLayout(c, func() {
 		pageHeader(c, "记忆", fmt.Sprintf("%d 条记忆", len(a.snapshots.memories)), func() {
@@ -47,11 +48,11 @@ func (a *chatApp) memoryView(c *ui.Context) {
 			m := memories[i]
 			capabilityCard(c, m.Title, m.Body, false, func(c *ui.Context) {
 				if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
-					a.openMemEdit(false, m.Filename)
+					a.openMemEdit(false, m.Title)
 				}
 				if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
 					a.askConfirm("删除记忆", "将永久删除「"+m.Title+"」这条记忆，此操作不可撤销。", "删除", func() {
-						if err := a.backend.DeleteMemory(m.Filename); err != nil {
+						if err := a.backend.DeleteMemory(m.Title); err != nil {
 							a.showNotice("删除失败："+err.Error(), false)
 							return
 						}
@@ -64,35 +65,33 @@ func (a *chatApp) memoryView(c *ui.Context) {
 }
 
 // openMemEdit 打开记忆编辑器：新建时字段清空；编辑时从后端拉取既有内容。
+// 标题即标识，target 就是被编辑记忆的标题。
 // Esc/取消收起不清草稿：重开同一目标且仍有草稿时直接恢复，避免误按丢内容。
-func (a *chatApp) openMemEdit(isNew bool, filename string) {
-	if keep := a.memEdit.name != "" || a.memEdit.title != "" || a.memEdit.body != ""; keep &&
-		a.memEdit.isNew == isNew && a.memEdit.file == filename {
+func (a *chatApp) openMemEdit(isNew bool, target string) {
+	if keep := a.memEdit.title != "" || a.memEdit.body != ""; keep &&
+		a.memEdit.isNew == isNew && a.memEdit.target == target {
 		a.memEdit.open = true
 		return
 	}
 	a.memEdit.isNew = isNew
-	a.memEdit.file = filename
-	a.memEdit.name = ""
+	a.memEdit.target = target
 	a.memEdit.title = ""
 	a.memEdit.body = ""
 	a.memEdit.err = ""
 	if !isNew {
 		if a.win == nil {
-			if m, ok := a.backend.GetMemory(filename); ok {
-				a.memEdit.name = m.Filename
+			if m, ok := a.backend.GetMemory(target); ok {
 				a.memEdit.title = m.Title
 				a.memEdit.body = m.Body
 			}
 		} else {
 			safego.Go("ui.memoryLoad", func() {
-				m, ok := a.backend.GetMemory(filename)
+				m, ok := a.backend.GetMemory(target)
 				a.win.Update(func() {
-					if a.memEdit.isNew || a.memEdit.file != filename {
+					if a.memEdit.isNew || a.memEdit.target != target {
 						return
 					}
 					if ok {
-						a.memEdit.name = m.Filename
 						a.memEdit.title = m.Title
 						a.memEdit.body = m.Body
 					}
@@ -103,17 +102,16 @@ func (a *chatApp) openMemEdit(isNew bool, filename string) {
 	a.memEdit.open = true
 }
 
-// saveMemory 提交记忆编辑：校验名称，新建/覆盖均经后端写盘并重建索引。
+// saveMemory 提交记忆编辑：校验标题，新建/覆盖均经后端写盘并重建索引。
 func (a *chatApp) saveMemory() {
 	if a.memEdit.saving {
 		return
 	}
-	name := strings.TrimSpace(a.memEdit.name)
-	if name == "" {
-		a.memEdit.err = "名称不能为空"
+	title, body := strings.TrimSpace(a.memEdit.title), a.memEdit.body
+	if title == "" {
+		a.memEdit.err = "标题不能为空"
 		return
 	}
-	file, title, body := a.memEdit.file, a.memEdit.title, a.memEdit.body
 	apply := func(err error) {
 		a.memEdit.saving = false
 		if err != nil {
@@ -123,17 +121,16 @@ func (a *chatApp) saveMemory() {
 		a.memEdit.open = false
 		a.memEdit.err = ""
 		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容
-		a.memEdit.name, a.memEdit.title, a.memEdit.body = "", "", ""
+		a.memEdit.title, a.memEdit.body = "", ""
 		a.pollSnapshotsAsync()
 	}
 	a.memEdit.saving = true
 	if a.win == nil {
-		_, err := a.backend.WriteMemory(file, name, title, body)
-		apply(err)
+		apply(a.backend.WriteMemory(title, body))
 		return
 	}
 	safego.Go("ui.memorySave", func() {
-		_, err := a.backend.WriteMemory(file, name, title, body)
+		err := a.backend.WriteMemory(title, body)
 		a.win.Update(func() { apply(err) })
 	})
 }
@@ -151,8 +148,13 @@ func (a *chatApp) memDialog(c *ui.Context) {
 		open:  &a.memEdit.open,
 		title: title,
 		renderFields: func(c *ui.Context) {
-			settingsField(c, "名称", &a.memEdit.name, "短 kebab-case 标识", false, "")
-			settingsField(c, "标题", &a.memEdit.title, "一行短标题，用于系统提示索引", false, "")
+			if a.memEdit.isNew {
+				settingsField(c, "标题", &a.memEdit.title, "一行短标题，作为记忆标识", false, "")
+			} else {
+				// 标题即标识且创建后不可改：编辑模式标题只读展示，
+				// 要换标题只能删旧建新。
+				settingsRow(c, "标题", a.memEdit.title)
+			}
 		},
 		body:            &a.memEdit.body,
 		bodyLabel:       "正文",
