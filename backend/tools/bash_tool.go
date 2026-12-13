@@ -1,7 +1,5 @@
 package tools
 
-// bash 命令执行工具
-
 import (
 	"context"
 	"errors"
@@ -73,7 +71,7 @@ func (b *BashTool) Definition() openai.ChatCompletionToolUnionParam {
 // Execute 解析参数并执行 bash 命令，返回结果字符串与执行状态。
 func (b *BashTool) Execute(args string) (string, ToolStatus) {
 	// 参数解析为局部变量：工具是注册表中的单例，实例字段会被
-	// 主回合/cron 子代理并发读写造成数据竞争
+	// 主回合/cron 子代理并发读写造成数据竞争。
 	params, errMsg, errSt := parseToolArgs[bashParams](args)
 	if errSt == ToolStatusError {
 		return errMsg, errSt
@@ -127,7 +125,7 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 	// 中文 Windows 控制台常用 GBK/GB18030，统一转 UTF-8 后再进上下文与日志。
 	result := strings.TrimSpace(textutil.DecodeText(out.Bytes(), ""))
 	if out.Truncated() {
-		// 前置标记保留在头部，LLM 一眼可见输出不完整
+		// 前置标记保留在头部，LLM 一眼可见输出不完整。
 		result = "(earlier output truncated)\n" + result
 	}
 	if runErr != nil {
@@ -157,8 +155,8 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	if len(b.buf) > b.max {
 		tail := b.buf[len(b.buf)-b.max:]
 		// 切点可能落在多字节 UTF-8 字符中间：丢弃开头残缺字节，
-		// 回退到首个完整字符的边界再保留，String() 不产出半个字符
-		// （最多丢 3 字节，保留末尾诊断信息的前提不变）
+		// 回退到首个完整字符的边界再保留，String() 不产出半个字符。
+		// 最多丢 3 字节，保留末尾诊断信息的前提不变。
 		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
 			tail = tail[1:]
 		}

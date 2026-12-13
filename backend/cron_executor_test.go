@@ -21,10 +21,9 @@ import (
 	"desktop-agent/backend/tools"
 )
 
-// TestCronRunJobBlockedDoesNotReusePreviousTrigger 守住 C3 的执行器侧修复：
-// 会话里已有上一次成功触发的回复与摘要，本次触发被敏感词拦截（不落档）。
-// RunJob 必须返回本次的 blocked 与空 FinalText，绝不能把上一次的结果
-// 当成「完成并带上一次输出」归档、发邮件。
+// TestCronRunJobBlockedDoesNotReusePreviousTrigger 锁住执行器的拦截语义：
+// 会话里已有上一次成功触发的回复与摘要，本次触发被敏感词拦截（不落档）时，
+// RunJob 必须返回本次的 blocked 与空 FinalText，不得把上一次结果当成完成归档或发邮件。
 func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))

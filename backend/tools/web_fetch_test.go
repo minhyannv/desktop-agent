@@ -1,8 +1,5 @@
 package tools
 
-// web_fetch 的契约测试。安全链按「纯函数校验 + 拨号层 + HTTP 链路」三层
-// 分开测：本地 httptest 服务器用裸 client，不替换也不放宽任何生产校验规则。
-
 import (
 	"context"
 	"fmt"

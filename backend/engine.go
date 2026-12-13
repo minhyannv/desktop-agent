@@ -1,12 +1,5 @@
 package backend
 
-// TurnEngine 把「回合串行」收敛为唯一入口。
-// 原生 UI 通过 Submit 驱动 agent，是应用的唯一运行模式。
-//
-// 语义：
-//   - 同一时刻至多一个回合（mu 串行）
-//   - 全部阶段经 agent.AgentEvent 事件通道对外可见
-
 import (
 	"context"
 	"log/slog"
@@ -117,12 +110,12 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 		return false
 	}
 	// 计数在派发前置位：否则 Shutdown 的 Wait 可能赶在 goroutine 首行
-	// Add 之前返回，回合在清理后「复活」
+	// Add 之前返回，回合在清理后「复活」。
 	e.inflight.Add(1)
 	e.gate.Unlock()
 
 	// todo 按回合：用户主动发起的新回合从空清单开始，上一回合完成的
-	// 计划不再留在侧栏。cron 子代理持有独立 store，也不受影响。
+	// 计划不保留在侧栏。cron 子代理持有独立 store，也不受影响。
 	// 仅在确认派发成功后清空与记日志，避免关门失败时误清用户计划、谎报提交。
 	e.sys.todos.Set(nil)
 	slog.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
@@ -155,7 +148,7 @@ func (e *TurnEngine) runLocked(ctx context.Context, cancel context.CancelFunc, i
 	defer e.mu.Unlock()
 	defer e.setCancel(nil)
 	// cancel 幂等：Cancel() 主动取消不受影响；正常结束也释放 WithCancel
-	// 节点，否则每次回合泄漏一个 cancelCtx 直到进程退出
+	// 节点，否则每次回合泄漏一个 cancelCtx 直到进程退出。
 	defer cancel()
 	defer slog.Info("turn finished")
 	e.runTurn(ctx, input)

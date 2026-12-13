@@ -16,8 +16,7 @@ import (
 	"desktop-agent/backend/tools"
 )
 
-// subagent 每轮/每工具都发事件，且全部带同一个 RunID；结束时收敛 sub_end。
-// 这里用 httptest 让第一次请求返回工具调用、第二次返回纯文本，覆盖完整时序。
+// TestSpawnSubagentEmitsProgressEvents 断言子代理每轮、每工具都发事件且共用同一 RunID，结束时收敛 sub_end。
 func TestSpawnSubagentEmitsProgressEvents(t *testing.T) {
 	call := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,8 +84,8 @@ func TestSpawnSubagentEmitsProgressEvents(t *testing.T) {
 	}
 }
 
-// 子代理工具失败不得伪装成 completed：ToolStatusError 必须以 error 状态直达
-// sub_tool_end 事件（与主循环 toolEventStatus 同口径），Unknown 工具同理。
+// TestSpawnSubagentToolFailureStatus 断言工具失败以 error 状态直达 sub_tool_end，Unknown 工具同理，
+// 与主循环同口径。
 func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 	call := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +131,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 	}
 }
 
-// 取消检查点：循环顶部与工具间隙检查 ctx，Stop 后不得继续下一轮 LLM。
+// TestSpawnSubagentCancellationCheckpoints 断言循环顶部与工具间隙检查 ctx，取消后不再发起下一轮 LLM。
 func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +183,7 @@ func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 	}
 }
 
-// 跑满 30 轮上限时必须报 max_turns，不能把中途的一句说明当成「已完成」的结果。
+// TestSpawnSubagentReportsMaxTurns 断言跑满 30 轮时报告 max_turns，不把中途说明当成已完成结果。
 func TestSpawnSubagentReportsMaxTurns(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

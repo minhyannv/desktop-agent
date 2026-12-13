@@ -1,4 +1,3 @@
-// theme_content.go：内容优先主题 —— 保留 Onevra 配色，只放宽密度与阅读度量。
 package frontend
 
 import (
@@ -7,8 +6,7 @@ import (
 	"github.com/oneo-me/onevra/source/theme"
 )
 
-// 设计令牌：字号、间距、圆角集中在一处，页面只允许从这里取值。
-// 之前 12 种字号与手写间距散落在各 view 文件里，同级标题大小都不一致。
+// 设计令牌集中字号、间距与圆角，页面统一从这里取值。
 const (
 	spaceXS float32 = 4
 	spaceSM float32 = 8

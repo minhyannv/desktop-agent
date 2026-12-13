@@ -1,7 +1,5 @@
 package tools
 
-// read_file 工具
-
 import (
 	"fmt"
 	"io"
@@ -98,13 +96,9 @@ func readFileBytesWithInfo(abs string, limit int64, swapAfterStat func()) ([]byt
 }
 
 // readFileBytes 读取文件全文并施加体积上限。
-// 关键：只 Open 一次，Stat 与 Read 都走同一个打开的文件句柄（fd），而不是
-// 「os.Stat(path) → os.ReadFile(path)」两步——后者在两步之间路径若被替换
-// （符号链接改指、rename 换 inode），检查的是小文件、读的却是另一个文件。
-// fd 一旦打开就绑定当时那个 inode，后续路径怎么变都不影响读取对象。
-// 读取用 LimitReader 卡在 limit+1 字节：即使 Stat 之后文件内容真的变大，
-// 也只多读 1 字节即可判定超限，不会把整个大文件载入内存。
-// limit 是字节上限；swapAfterStat 仅供测试在 Stat 与读取之间替换路径，复现 TOCTOU；生产恒 nil。
+// 只 Open 一次，Stat 与 Read 共用同一文件句柄（fd），避免两步之间路径被替换后读到另一个文件。
+// LimitReader 卡在 limit+1 字节，内容中途变大也只多读 1 字节即可判定超限。
+// limit 为字节上限；swapAfterStat 仅供测试在 Stat 后替换路径复现 TOCTOU，生产恒 nil。
 func readFileBytes(abs string, limit int64, swapAfterStat func()) ([]byte, error) {
 	data, _, err := readFileBytesWithInfo(abs, limit, swapAfterStat)
 	return data, err
@@ -117,7 +111,7 @@ func (r *ReadFileTool) Execute(args string) (string, ToolStatus) {
 
 // ExecuteWithOutside 在给定工作区外访问许可下执行（见 WorkspacePathTool）。
 func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus) {
-	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争
+	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
 	params, errMsg, errSt := parseToolArgs[readFileParams](args)
 	if errSt == ToolStatusError {
 		return errMsg, errSt
@@ -143,7 +137,7 @@ func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 	}
 
 	// 行尾规范化：CRLF 残留的 \r 不可见地混入 LLM 上下文，
-	// 模型据此构造 edit_file 的 old_text 时极易匹配失败
+	// 模型据此构造 edit_file 的 old_text 时极易匹配失败。
 	content := strings.ReplaceAll(string(data), "\r\n", "\n")
 	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 	if params.Limit > 0 && params.Limit < len(lines) {

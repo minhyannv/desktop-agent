@@ -1,10 +1,5 @@
 package tools
 
-// spawn_subagent 工具：让主代理启动子代理处理复杂子任务，只返回最终结论。
-//
-// SubagentSpawner 是子代理启动端口：Agent 实现该接口并在组装根注入，
-// tools 包不反向依赖 agent 包。
-
 import (
 	"context"
 	"strings"
@@ -72,7 +67,7 @@ func (t *SpawnSubagentTool) ExecuteWithContext(ctx context.Context, args string)
 		return errMsg, errSt
 	}
 	// 缺失/空描述时不启动子代理：模型在无任务描述下自行发挥，
-	// 可能调用文件工具执行无关操作，返回错误让模型带正确参数重试
+	// 可能调用文件工具执行无关操作，返回错误让模型带正确参数重试。
 	if strings.TrimSpace(params.Description) == "" {
 		return "Error: 'description' must be a non-empty description of the subtask", ToolStatusError
 	}

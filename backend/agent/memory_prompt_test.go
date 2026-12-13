@@ -5,11 +5,9 @@ import (
 	"testing"
 )
 
-// 回归：写入规范只在 memory_write 工具确实注册时注入。
-// 早期版本无条件写着「extract it as a memory」，但模型当时没有任何
-// 写入工具；cron Agent 与子代理至今不注册该工具，更不能看到这段指令。
-// 索引与写入规范都以标题为标识：工具 schema 里没有独立的 name 参数，
-// 提示词不得让模型复用一个不存在的参数。
+// TestMemoryWriteSectionOnlyWhenToolAvailable 断言记忆写入规范只在 memory_write 工具注册时注入。
+// cron Agent 与子代理不注册该工具，不应看到写入指令；通用记忆说明始终保留。
+// 索引与写入规范均以标题标识，提示词不要求模型使用不存在的参数。
 func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
 	withTool := assembleSystemPrompt(map[string]any{
 		"enabled_tools": []string{"bash", "memory_write"},
@@ -32,7 +30,7 @@ func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
 	}
 }
 
-// 用户在设置页禁用 memory_write 后，系统提示不得再要求调用它。
+// TestMemoryWriteSectionAbsentWhenToolDisabled 断言禁用 memory_write 后系统提示不要求调用它，但保留记忆索引展示。
 func TestMemoryWriteSectionAbsentWhenToolDisabled(t *testing.T) {
 	prompt := assembleSystemPrompt(map[string]any{
 		"enabled_tools": []string{"bash"},

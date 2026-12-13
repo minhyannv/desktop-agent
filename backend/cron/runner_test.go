@@ -153,18 +153,18 @@ func TestClassifyCronRun(t *testing.T) {
 		wantErrSub string // errText 应包含的子串；空串断言 errText 为空
 	}{
 		{"done→completed", "done", "", nil, nil, CronStatusCompleted, ""},
-		// C4：空状态不再等于成功，按「未记录结局」归档失败。
+		// 空状态按「未记录结局」归档失败。
 		{"空turnStatus→failed", "", "", nil, nil, CronStatusFailed, "未记录"},
-		// C4：取消原因排在空状态之前，即使执行器没记录结局也照常归档。
+		// 取消原因优先于空状态：即使执行器没记录结局也按取消归档。
 		{"空turnStatus不吞手动取消原因", "", "", context.Canceled, errCronCancelled, CronStatusCancelled, "已手动取消"},
 		{"手动取消", "cancelled", "", context.Canceled, errCronCancelled, CronStatusCancelled, "已手动取消"},
 		{"真超时", "cancelled", "", context.DeadlineExceeded, context.DeadlineExceeded, CronStatusTimeout, "运行超时"},
 		{"应用退出", "cancelled", "", context.Canceled, nil, CronStatusCancelled, "应用退出"},
 		{"失败带错误文本", "error", "boom happened", nil, nil, CronStatusFailed, "boom happened"},
 		{"失败无文本回退状态", "error", "", nil, nil, CronStatusFailed, "error"},
-		// C3：被拦截的回合现在带明确的 blocked 状态，不能再按「完成」归档。
+		// blocked 状态按失败归档。
 		{"被拦截不再按完成归档", "blocked", "敏感词拦截", nil, nil, CronStatusFailed, "敏感词拦截"},
-		// C2：max_tokens 不再被取消覆盖成 cancelled，cron 侧如实归档失败。
+		// max_tokens 按失败归档，不被取消状态覆盖。
 		{"max_tokens→failed", "max_tokens", "max_tokens: recovery limit reached", nil, nil, CronStatusFailed, "max_tokens"},
 	}
 	for _, c := range cases {
@@ -250,7 +250,7 @@ func TestRunnerExecuteFails(t *testing.T) {
 }
 
 // 存量 jsonl 中的损坏行不得占环形名额：写入时过滤掉，读取时干净。
-// 坏行夹在中间而非头部/尾部，确保旧实现「按行数截断」会挤掉一条有效记录。
+// 坏行置于中间（非首尾），验证按有效记录数截断不会挤掉有效记录。
 func TestRecordRunDropsCorruptLines(t *testing.T) {
 	dir := t.TempDir()
 	runsDir := filepath.Join(dir, "cron-runs")
@@ -270,7 +270,7 @@ func TestRecordRunDropsCorruptLines(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == cronRunsKept/2 {
-			lines = append(lines, "{broken") // 老版本崩溃遗留的半行
+			lines = append(lines, "{broken") // 损坏的半行
 		}
 		lines = append(lines, string(b))
 	}

@@ -7,7 +7,7 @@ import (
 	"desktop-agent/backend/plan"
 )
 
-// 回归：工具描述必须让模型知道每次调用是整表替换，漏传会永久删掉已完成项。
+// 工具描述须让模型知道每次调用是整表替换，漏传会永久删掉已完成项。
 func TestTodoToolDescriptionWarnsAboutFullReplace(t *testing.T) {
 	for _, want := range []string{
 		"REPLACES the entire list",
@@ -29,8 +29,8 @@ func TestTodoToolDescriptionWarnsAboutFullReplace(t *testing.T) {
 	}
 }
 
-// 整表替换语义本身保持不变：传 2 项就只剩 2 项。
-// 文案修复是软约束，这条测试锁住底层行为，避免误改成自动合并。
+// 整表替换语义：传 2 项就只剩 2 项。
+// 该测试锁住底层行为，避免被改成自动合并。
 func TestTodoStoreSetReplacesList(t *testing.T) {
 	s := plan.NewStore()
 	s.Set([]plan.Todo{

@@ -14,13 +14,10 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// dispatchToolCalls 执行一轮 assistant 响应中的全部工具调用，收集配对的
-// tool result 消息。逐个分发：compact 特殊处理（只压缩在飞
-// assistant(tool_calls) 之前的前缀并回接在飞消息，见 compactPrefix）、
-// 参数解析失败回填、PreToolUse 钩子拒绝、工具同步执行（builtin / MCP，
-// 见 runForegroundTool）。
-// interrupted=true 表示用户在工具间隙中断：已收集的部分结果有意不入史，
-// 调用方立即终止回合，悬挂 tool_use 由收尾 trimDanglingToolUse 清理。
+// dispatchToolCalls 执行一轮 assistant 响应中的全部工具调用，返回配对的 tool result 消息。
+// 逐个分发：compact 只压缩在飞 assistant(tool_calls) 之前的前缀并回接；参数解析失败回填错误；
+// PreToolUse 钩子可拒绝；工具同步执行（builtin / MCP）。
+// interrupted=true 表示用户在工具间隙中断，已收集的部分结果有意不入史，调用方立即终止回合。
 func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 	msg openai.ChatCompletionMessage,
 	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
@@ -87,8 +84,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
 		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output)
-		// 工具状态直达 tool_end 事件：失败不再伪装成 completed。
-		// 预览只留 80 字（落档/卡片摘要），完整输出经 Detail 供 UI 展开查看。
+		// 工具状态直达 tool_end 事件，失败如实标记为 error。
+		// 预览只留 80 字（落档/卡片摘要），完整输出经 Detail 供 UI 展开。
 		a.endTool(st, toolEventStatus(status), textutil.TruncateStr(output, 80), output)
 
 		// 输出预览必须脱敏：`cat .env` 的结果会经日志与「导出日志」外发。
@@ -109,7 +106,7 @@ func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, a
 		return disabledToolMessage(tcc.Name), tools.ToolStatusError
 	}
 	if tool := a.tools.Get(tcc.Name); tool != nil {
-		// 路径类工具带上权限 hook 写入的工作区外访问许可（本次调用内有效）
+		// 路径类工具带上权限 hook 写入的工作区外访问许可（仅当次调用有效）
 		return tools.ExecuteTool(ctx, tool, argsJSON, tcc.OutsideApproved)
 	}
 	if h, ok := mcpHandlers[tcc.Name]; ok {
@@ -146,9 +143,8 @@ func bindAgentTools(base *tools.ToolRegistry, todos *plan.Store, reset func()) *
 	return out
 }
 
-// assembleToolPool 组装 builtin + MCP 工具为动态池。
-// 返回 (工具定义列表, MCP handler 映射)；builtin 定义只用于请求，
-// 执行统一走 a.tools，不再生成一份从未被分发的 handler。
+// assembleToolPool 组装 builtin + MCP 工具为动态池，返回工具定义列表与 MCP handler 映射。
+// builtin 定义只用于请求，执行统一走 a.tools。
 func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
 	builtinDefs := make([]openai.ChatCompletionToolUnionParam, 0)
 	reserved := make(map[string]bool)
@@ -177,8 +173,8 @@ func disabledToolMessage(name string) string {
 	return fmt.Sprintf("Permission denied: tool %q is disabled in Settings", name)
 }
 
-// subToolDefinitions 按工具开关导出子代理的工具定义：
-// 子代理不走 assembleToolPool，此前完全不看开关，禁用的 bash 仍会出现在它的工具表里。
+// subToolDefinitions 按工具开关导出子代理的工具定义。
+// 子代理不走 assembleToolPool，禁用工具不进入其工具表。
 func (a *Agent) subToolDefinitions() []openai.ChatCompletionToolUnionParam {
 	defs := make([]openai.ChatCompletionToolUnionParam, 0, len(a.subTools.Names()))
 	for _, name := range a.subTools.Names() {

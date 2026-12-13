@@ -1,8 +1,5 @@
 package tools
 
-// create_schedule_task 工具：注册定时/一次性任务。
-// 任务定义与调度在 cron 包，本文件只是工具入口。
-
 import (
 	"fmt"
 	"strings"

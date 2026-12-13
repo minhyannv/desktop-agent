@@ -1,7 +1,5 @@
 package tools
 
-// glob 工具
-
 import (
 	"fmt"
 	"io/fs"
@@ -66,7 +64,7 @@ func (g *GlobTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 解析参数并执行 glob 匹配，返回结果字符串与执行状态。
 func (g *GlobTool) Execute(args string) (string, ToolStatus) {
-	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争
+	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
 	params, errMsg, errSt := parseToolArgs[globParams](args)
 	if errSt == ToolStatusError {
 		return errMsg, errSt
@@ -118,8 +116,8 @@ func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 	var results []string
 	dirInside := make(map[string]bool)
 	for _, m := range matches {
-		// 模式含 .. 等逃逸段时结果可能落在工作区外，统一按口径过滤；
-		// 不用 HasPrefix(rel, "..")：会误杀 "..config" 这类合法文件名
+		// 模式含 .. 等逃逸段时结果可能落在工作区外，统一按口径过滤。
+		// 不用 HasPrefix(rel, "..")，避免误杀 "..config" 这类合法文件名。
 		rel, ok := workspace.WorkspaceRel(workDir, m)
 		if !ok {
 			continue
@@ -181,7 +179,7 @@ func globRecursive(workDir, pattern string) ([]string, error) {
 }
 
 // splitPatternSegments 按分隔符切分模式并过滤 "." 与空段：
-// "./**/*.go" 的 "." 段会与实际路径段（如 "src"）恒不匹配，静默返回空；
+// "./**/*.go" 的 "." 段会与实际路径段（如 "src"）恒不匹配，静默返回空。
 // 过滤后含 ** 与不含 ** 两个分支对 ./ 前缀口径一致
 // （普通分支 filepath.Join 先 Clean，天然吃掉 "./"）。
 func splitPatternSegments(pattern string) []string {

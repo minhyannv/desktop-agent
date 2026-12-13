@@ -1,9 +1,5 @@
 package agent
 
-// 子代理：fresh messages[]，summary only
-// 子代理拥有独立的工具注册表（5 个工具，不含 task/todo_write —— 禁止递归），
-// 最多运行 30 轮，只返回最终摘要文本。
-
 import (
 	"context"
 	"encoding/json"
@@ -210,7 +206,7 @@ func (a *Agent) runSubagentToolCall(
 	// 输出预览：日志与事件共用同一份脱敏+截断，避免 UI 与日志口径不一致。
 	preview := textutil.RedactSecrets(textutil.TruncateStr(output, 160))
 	slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
-	// 工具状态直达 sub_tool_end 事件：失败不再伪装成 completed（与主循环 toolEventStatus 同口径）
+	// 工具状态直达 sub_tool_end 事件，失败如实标记为 error（与主循环同口径）。
 	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
 		Status: toolEventStatus(status), Text: preview})
 	return output, true

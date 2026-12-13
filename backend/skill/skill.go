@@ -1,9 +1,5 @@
 package skill
 
-// Skill 系统：SKILL.md 严格 frontmatter（agentskills.io 规范，对齐
-// adk-go skilltoolset），目录结构支持 references/、assets/、scripts/ 资源。
-// 技能链路一律走严格解析；宽松解析/文本工具在 textutil 包。
-
 import (
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/workspace"
@@ -18,7 +14,7 @@ import (
 	"sync"
 )
 
-// maxResourceSize 是单个技能资源文件的大小上限（与 read_file 工具的 50MB 一致）：
+// maxResourceSize 是单个技能资源文件的大小上限（与 read_file 工具的 50MB 一致）。
 // 资源内容会整体读入内存并返回给模型，不设上限时一个大文件即可撑爆内存与上下文。
 const maxResourceSize = 50 << 20
 
@@ -39,8 +35,7 @@ type SkillCatalog struct {
 	frontmatter map[string]Frontmatter // 各技能已解析的 SKILL.md frontmatter（scan 时缓存，避免 LoadSkill 重复解析）
 	enabledFn   func(string) bool      // 启用判定（nil 表示全部启用）
 
-	// mu 保护 registry/enabledFn：UI 写技能与回合/cron 并发读取
-	// 会触发 map 并发读写 fatal panic（Go map 非并发安全）。
+	// mu 保护 registry、enabledFn，UI 写技能与回合、cron 并发读取会触发 map 并发读写 fatal panic（Go map 非并发安全）。
 	mu sync.RWMutex
 }
 
@@ -85,7 +80,7 @@ func (c *SkillCatalog) scan() {
 		return
 	}
 
-	// os.ReadDir 保证按文件名排序返回，直接顺序遍历
+	// os.ReadDir 保证按文件名排序返回，直接顺序遍历。
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -161,8 +156,7 @@ func (c *SkillCatalog) ListXML() string {
 	return sb.String()
 }
 
-// LoadSkill 按名称返回技能的 frontmatter 与指令正文；被禁用的技能
-// 与不存在的技能一律返回错误（不泄露禁用状态差异）。
+// LoadSkill 按名称返回技能的 frontmatter 与指令正文，被禁用的技能与不存在的技能一律返回错误（不泄露禁用状态差异）。
 func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -178,7 +172,7 @@ func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 }
 
 // LoadResource 读取技能目录内的资源文件（references/、assets/、scripts/）。
-// resourcePath 是相对技能目录的路径；只允许三个白名单子目录，
+// resourcePath 是相对技能目录的路径，只允许三个白名单子目录，
 // 且在技能目录根上做词法 + 物理路径校验（挡住 .. 穿越与指向目录外的链接），
 // 文件大小不得超过 maxResourceSize。
 func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
@@ -199,11 +193,9 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 		return nil, fmt.Errorf("resource path %q must be within 'references/', 'assets/', or 'scripts/'", resourcePath)
 	}
 
-	// 词法前缀检查挡不住链接：技能目录内的符号链接 / junction 可以把白名单子目录
-	// 下的路径指到技能目录外（第三方技能包里带一个链接即可读取主机任意文件）。
-	// 两道检查：逐段检查链接（不依赖 EvalSymlinks —— 它对 junction 不可靠），
-	// 再用 SafePath 在技能目录根上做词法与物理校验兜底
-	//（根按真实路径解析，所以技能目录本身是用户放置的链接时仍然可用）。
+	// 词法前缀检查挡不住链接，技能目录内的符号链接或 junction 可把白名单子目录下的路径指到技能目录外。
+	// 逐段检查链接（不依赖对 junction 不可靠的 EvalSymlinks），
+	// 再用 SafePath 在技能目录根上做词法与物理校验兜底，根按真实路径解析，技能目录本身是链接时仍可用。
 	skillRoot := filepath.Join(c.skillsDir, name)
 	relPath := filepath.FromSlash(cleanPath)
 	if workspace.HasLinkComponent(skillRoot, filepath.Join(skillRoot, relPath)) {
@@ -267,7 +259,7 @@ func (c *SkillCatalog) ListResources(name string) ([]string, error) {
 	return resources, nil
 }
 
-// Get 返回单个技能的完整内容（含原始 SKILL.md），用于编辑；不存在返回 false。
+// Get 返回单个技能的完整内容（含原始 SKILL.md），用于编辑，不存在返回 false。
 func (c *SkillCatalog) Get(name string) (Skill, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -276,11 +268,9 @@ func (c *SkillCatalog) Get(name string) (Skill, bool) {
 }
 
 // WriteSkill 写入完整 SKILL.md 内容并重建注册表。
-// srcName 非空表示编辑既有技能（srcName 为其当前名称）：
-// 内容解析出的 name 与 srcName 不同时是改名——先校验新名不撞既有技能，
-// 写盘成功后再删除旧目录；srcName 为空表示新建，同名已存在时报错。
-// 目录名固定为 frontmatter.name（校验规则保证它是安全路径片段），
-// 消灭了经由名称参数注入路径的可能。
+// srcName 非空表示编辑既有技能，解析出的 name 与 srcName 不同时是改名：先校验新名不撞既有技能，写盘成功后再删旧目录。
+// srcName 为空表示新建，同名已存在时报错。
+// 目录名固定为 frontmatter.name（校验规则保证它是安全路径片段），杜绝经由名称参数注入路径。
 func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 	fm, _, err := ParseSKILLMD([]byte(content))
 	if err != nil {
@@ -297,7 +287,7 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 			return fmt.Errorf("待编辑技能不存在：%s", srcName)
 		}
 	}
-	// 新建撞名，或改名撞上另一个技能：拒绝覆盖
+	// 新建撞名，或改名撞上另一个技能，拒绝覆盖。
 	if _, exists := c.registry[target]; exists && srcName != target {
 		return fmt.Errorf("已存在同名技能：%s", target)
 	}
@@ -308,7 +298,7 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 	if err := fileutil.WriteFile(filepath.Join(dirPath, "SKILL.md"), []byte(strings.TrimRight(content, "\n")+"\n")); err != nil {
 		return err
 	}
-	// 编辑改名：新内容已落盘，再删旧目录（失败只警告，不回滚新技能）
+	// 编辑改名：新内容已落盘，再删旧目录（失败只警告，不回滚新技能）。
 	if srcName != "" && srcName != target {
 		if err := os.RemoveAll(filepath.Join(c.skillsDir, srcName)); err != nil {
 			slog.Warn("skill: remove old directory failed after rename", "old", srcName, "error", err)
@@ -318,7 +308,7 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 	return nil
 }
 
-// DeleteSkill 删除一个技能目录（含其 SKILL.md 与资源）；不存在返回 os.ErrNotExist。
+// DeleteSkill 删除一个技能目录（含其 SKILL.md 与资源），不存在返回 os.ErrNotExist。
 // 目录名即技能名，注册表存在性天然拦住任意路径删除。
 func (c *SkillCatalog) DeleteSkill(name string) error {
 	c.mu.Lock()

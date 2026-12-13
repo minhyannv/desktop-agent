@@ -1,14 +1,5 @@
 package agent
 
-// 上下文占用可见性：为 UI 提供当前对话历史的 token 估算快照。
-//
-// 口径与压缩触发条件一致：estimateSize（JSON 序列化字节数）/ 4 ≈ token 数，
-// 不引入 tokenizer 依赖；NearLimit 表示是否接近自动压缩阈值
-// （contextLimit 的 80%），Compacting 表示压缩流水线是否正在执行。
-//
-// 均基于快照读取：UI 线程高频轮询（2s 一次），
-// 必须与回合 goroutine 的写入无数据竞争。
-
 import (
 	"desktop-agent/backend/compact"
 

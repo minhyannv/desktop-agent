@@ -1,8 +1,5 @@
 package skill
 
-// frontmatter.go：SKILL.md 严格 frontmatter 解析与校验，
-// 规范对齐 agentskills.io spec（参考 adk-go skilltoolset/skill 实现）。
-
 import (
 	"bufio"
 	"bytes"
@@ -20,7 +17,7 @@ var (
 )
 
 // Frontmatter 是 SKILL.md 头部的 YAML 元数据。
-// name 必须与技能目录名完全一致；name/description 必填。
+// name 必须与技能目录名完全一致，name、description 必填。
 type Frontmatter struct {
 	Name          string            `yaml:"name"`
 	Description   string            `yaml:"description"`
@@ -43,8 +40,7 @@ type frontmatterYAML struct {
 
 type allowedToolsYAML []string
 
-// UnmarshalYAML 接受字符串（空白/逗号分隔）或字符串序列两种写法；
-// 括号表达式内的分隔符保留。
+// UnmarshalYAML 接受字符串（空白、逗号分隔）或字符串序列两种写法，括号表达式内的分隔符保留。
 func (a *allowedToolsYAML) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.SequenceNode:
@@ -110,9 +106,8 @@ func splitAllowedTools(value string) ([]string, error) {
 	return tools, nil
 }
 
-// ParseFrontmatterStrict 从 reader 读取并严格校验 YAML frontmatter；
-// 成功后 reader 剩余内容即 markdown 指令正文。
-// 首行必须是 "---"；YAML 未知字段视为错误。
+// ParseFrontmatterStrict 从 reader 读取并严格校验 YAML frontmatter，成功后 reader 剩余内容即 markdown 指令正文。
+// 首行必须是 "---"，YAML 未知字段视为错误。
 func ParseFrontmatterStrict(r *bufio.Reader) (*Frontmatter, error) {
 	line, err := r.ReadBytes('\n')
 	if err != nil {
@@ -169,9 +164,8 @@ func ParseSKILLMD(content []byte) (*Frontmatter, string, error) {
 	return fm, strings.TrimSpace(body.String()), nil
 }
 
-// ValidateFrontmatter 按 spec 校验：name 为 1-64 位小写字母/数字/连字符
-// （无连续连字符、首尾非连字符），description 为 1-1024 字符，
-// compatibility 不超过 500 字符。
+// ValidateFrontmatter 按 spec 校验，name 为 1-64 位小写字母、数字、连字符（无连续连字符、首尾非连字符），
+// description 为 1-1024 字符，compatibility 不超过 500 字符。
 func ValidateFrontmatter(fm *Frontmatter) error {
 	if fm == nil {
 		return fmt.Errorf("frontmatter 不能为空")

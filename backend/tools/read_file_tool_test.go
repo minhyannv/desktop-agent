@@ -25,9 +25,8 @@ func TestReadFileBytesSurvivesPathSwapAfterStat(t *testing.T) {
 			return
 		}
 		_ = os.Remove(abs)
-		// Windows 上目标文件已被 fd 打开时 rename 会失败（Access is denied），
-		// 这恰是单句柄修复的额外保障；忽略错误，读回 SAFE 即可。
-		// 若实现退回两步式（无 fd 占用），rename 成功、读到 PWNED，测试变红。
+		// Windows 上目标文件被 fd 打开时 rename 会失败（Access is denied）。
+		// 单句柄实现忽略该错误，读回打开时绑定的 SAFE。
 		_ = os.Rename(tmp, abs)
 	})
 	if err != nil {
@@ -36,7 +35,7 @@ func TestReadFileBytesSurvivesPathSwapAfterStat(t *testing.T) {
 	if !swapped {
 		t.Fatal("探针未触发，测试无效")
 	}
-	// 修复后：句柄绑定打开时的 inode，路径替换后仍读到原始内容。
+	// 句柄绑定打开时的 inode，路径替换后仍读到原始内容。
 	if string(data) != "SAFE" {
 		t.Errorf("路径替换后应读回打开时的 SAFE，实际 %q", data)
 	}

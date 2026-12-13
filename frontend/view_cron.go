@@ -1,15 +1,3 @@
-// view_cron.go：定时任务面板。
-//
-// 布局：
-//   - cronHeader：页头（图标 + 标题 + 计数 + 「新建任务」主按钮，默认折叠）
-//   - cronCreatePanel：新建面板（表达式 / 内容 / 可选行为分行，一次性任务
-//     支持时刻输入「2026-11-25 22:00」，保存时规范化为 cron）
-//   - cronJobCard：任务卡片 —— ① 调度头（状态图标 + 人类可读描述 + 状态徽标）
-//     ② 次行（cron 原文 + 下次运行 + 运行指标）③ 任务内容 ④ 操作条
-//     （主操作互斥显示 + 历史 + ⋯ 菜单收编辑/删除）。
-//     运行中的任务置顶；运行历史/编辑表单按需展开。
-//     状态与操作集由纯函数 cronJobStatus / cronStatusBadge / cronJobActions
-//     推导，卡片渲染只消费推导结果（纯函数可表驱动测试）。
 package frontend
 
 import (
@@ -293,7 +281,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	acts := cronJobActions(j, running)
 
 	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
-		// ① 调度头：状态图标 + 人类可读描述 + 一次性徽标；右侧单一状态徽标
+		// ① 调度头：状态图标 + 人类可读描述 + 一次性徽标；右侧单一状态徽标。
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			statusIcon, statusColor := lucide.AlarmClock(), t.Accent
 			switch kind {
@@ -313,7 +301,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 			}
 		})
 
-		// ② 次行：调度原文 + 下次运行 + 运行指标（一行次要文字）
+		// ② 次行：调度原文 + 下次运行 + 运行指标（一行次要文字）。
 		var meta []string
 		if j.Kind == backend.CronKindRecurring && j.Cron != "" {
 			meta = append(meta, j.Cron)
@@ -327,10 +315,10 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		components.Text(c, strings.Join(meta, "   ·   ")).
 			FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 
-		// ③ 任务内容（主视觉）
+		// ③ 任务内容（主视觉）。
 		components.Text(c, j.Prompt).FontSize(fontSmall).Selectable().Grow(1)
 
-		// ④ 操作条：主操作在左（互斥），历史与「⋯」菜单靠右
+		// ④ 操作条：主操作在左（互斥），历史与「⋯」菜单靠右。
 		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).
 			Background(t.Background.Mix(t.Text, .03)).Children(func() {
 			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -358,7 +346,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 						}
 					}
 				}
-				// 启停即时生效并落盘；本地乐观更新，轮询以后端快照为准覆盖
+				// 启停即时生效并落盘；本地乐观更新，轮询以后端快照为准覆盖。
 				if acts.enable {
 					if btn := components.Button(c, "启用", components.ButtonOutline); btn.Clicked() {
 						if a.backend.PauseCronJob(j.ID, false) {
@@ -431,8 +419,7 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 	}, ui.PopoverMenuButtonOptions{})
 }
 
-// cronRunningBanner 渲染卡片下方的就地运行状态提示：
-// 任务正在执行时明确展示，不再只靠侧栏底部那行全局指示。
+// cronRunningBanner 渲染卡片下方的就地运行状态提示，任务执行时明确展示。
 func (a *chatApp) cronRunningBanner(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Padding(12, 14).Radius(10).
@@ -509,8 +496,7 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 	}
 	n, limit := 1, 80
 	if a.cron.expanded[jobID] {
-		// 展开后不再二次截断：后端落盘已把输出压到 cronOutputLimit，
-		// 前端全量展示即可（且复制走选择文本，不需要按钮）。
+		// 展开后全量展示：后端落盘已把输出压到 cronOutputLimit，复制走选择文本即可。
 		n, limit = 10, 4096
 	}
 	if len(runs) < n {
@@ -553,7 +539,7 @@ func cronRunStatusText(status string) string {
 		if status == "" {
 			return "未知状态"
 		}
-		return status // 未知状态原样显示，不再伪装成「跳过」
+		return status // 未知状态原样显示。
 	}
 }
 
@@ -676,8 +662,7 @@ func cronJoinTime(hours, mins string) string {
 	return strings.Join(parts, "、")
 }
 
-// 以下为定时任务的草稿/时间格式化辅助：与任务卡片同属本文件，
-// 不再散落在 frontend.go 的总装配区。
+// 以下是定时任务的草稿与时间格式化辅助函数。
 
 // sameDay 判断两个时刻是否同一天（自然日，非 24 小时窗口）。
 func sameDay(a, b time.Time) bool {

@@ -1,5 +1,3 @@
-// LLM 错误恢复、上下文压缩与请求消息构造。
-// 恢复阶梯与状态落档口径集中在此，回合编排见 turn.go。
 package agent
 
 import (
@@ -13,12 +11,9 @@ import (
 )
 
 // handleLLMError 处理一次 LLM 调用失败。
-// 用户取消优先于错误上报：Stop 落在 LLM 流式调用期间时 withRetry
-// 透传 ctx.Err()，走 cancelled() 让取消事件（EventTurnCancel）照常
-// 发出——直接 return 会既不取消也不报错，前端把回合渲染成「完成」
-// 并借用上一回合的文本。
-// 其余错误按超长恢复阶梯重试或按错误终止回合。
-// 返回 true 表示回合已终止（调用方立即返回），false 表示已安排重试。
+// 用户取消优先于错误上报：Stop 落在流式调用期间时透传 ctx.Err()，由 cancelled 上报取消事件。
+// 其余错误按超长恢复阶梯重试，或按错误终止回合。
+// 返回 true 表示回合已终止，false 表示已安排重试。
 func (a *Agent) handleLLMError(ctx context.Context, st *turnState, err error) bool {
 	if a.cancelled(st, ctx) {
 		return true

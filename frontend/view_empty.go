@@ -1,4 +1,3 @@
-// view_empty.go：共享空状态组件（各面板「还没有内容」时的占位渲染）。
 package frontend
 
 import (

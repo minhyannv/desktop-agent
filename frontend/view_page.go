@@ -1,5 +1,3 @@
-// view_page.go：全页面共用的内容优先骨架与排版组件。
-// 统一 720 栅格，与 onevra 对话流 ContentWidth 对齐，避免逐页宽度漂移。
 package frontend
 
 import (

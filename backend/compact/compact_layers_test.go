@@ -15,10 +15,6 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
-// 本文件补齐 L2/L3/L4 尚未覆盖的分支，重点锁住两类不能回归的语义：
-//   - 压缩失败 = 保留原历史（绝不能用错误占位文本替换掉整段对话）；
-//   - 在飞 assistant(tool_calls) 压缩后必须接回，否则后续 tool result 成为孤儿。
-
 // stubClientWith 返回固定状态码与响应体的 LLM 客户端。
 func stubClientWith(t *testing.T, status int, body string) openai.Client {
 	t.Helper()
@@ -51,9 +47,9 @@ func TestMicroOnlyCompactsOldLargeToolResults(t *testing.T) {
 	msgs := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("start"),
 		openai.ToolMessage(long, "c1"),
-		openai.ToolMessage("short", "c2"), // 旧但短：不该被动
+		openai.ToolMessage("short", "c2"), // 旧但短，不该被动。
 		openai.ToolMessage(long, "c3"),
-		openai.ToolMessage(long, "c4"), // 最近 KeepRecent 条：不该被动
+		openai.ToolMessage(long, "c4"), // 最近 KeepRecent 条，不该被动。
 		openai.ToolMessage(long, "c5"),
 		openai.ToolMessage(long, "c6"),
 	}
@@ -144,7 +140,7 @@ func TestToolResultBudgetOnlyTrimsTrailingBatch(t *testing.T) {
 	t.Run("只压缩末尾连续批次", func(t *testing.T) {
 		msgs := []openai.ChatCompletionMessageParamUnion{
 			openai.UserMessage("u1"),
-			openai.ToolMessage(big, "old"), // 前面还有 user，不属于末尾批次
+			openai.ToolMessage(big, "old"), // 前面还有 user，不属于末尾批次。
 			openai.UserMessage("u2"),
 			openai.ToolMessage(big, "t1"),
 			openai.ToolMessage(big, "t2"),

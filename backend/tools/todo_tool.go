@@ -1,7 +1,5 @@
 package tools
 
-// todo_write 工具
-
 import (
 	"fmt"
 	"log/slog"
@@ -19,7 +17,7 @@ type TodoWriteTool struct {
 
 // todoWriteParams 定义 todo_write 工具接收的参数。
 // Todos 用指针区分「键缺失」与「显式空数组」：schema 声明 todos 必填，
-// 漏传若被当作空表会静默清空整个待办列表，必须报错；
+// 漏传若被当作空表会静默清空整个待办列表，必须报错。
 // 显式空数组（清空全部）仍是描述允许的整表替换。
 type todoWriteParams struct {
 	Todos *[]plan.Todo `json:"todos"` // 待办事项列表
@@ -81,7 +79,7 @@ func (t *TodoWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 解析参数并更新待办列表，返回结果字符串与执行状态。
 func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
-	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争
+	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
 	params, errMsg, errSt := parseToolArgs[todoWriteParams](args)
 	if errSt == ToolStatusError {
 		return errMsg, errSt
@@ -93,12 +91,12 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	}
 	todos := *params.Todos
 
-	// 验证
+	// 校验每个待办项。
 	if errMsg := validateTodos(todos); errMsg != "" {
 		return errMsg, ToolStatusError
 	}
 
-	// 存储端口缺失时直接报错，避免对 nil Store 调用 Set 触发 panic
+	// 存储端口缺失时直接报错，避免对 nil Store 调用 Set 触发 panic。
 	if t.store == nil {
 		return "Error: todo store unavailable", ToolStatusError
 	}
@@ -106,7 +104,7 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	// 写入外部可读存储（跨回合留存，UI 计划面板轮询读取）
 	t.store.Set(append([]plan.Todo(nil), todos...))
 
-	// 记录待办列表（终端 UI 残留输出改走 slog 落盘）
+	// 通过 slog 记录待办列表。
 	slog.Info("todo: current tasks")
 	for _, todo := range todos {
 		slog.Info("todo: item", "content", todo.Content, "status", todo.Status)

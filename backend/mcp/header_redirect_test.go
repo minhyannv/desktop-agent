@@ -6,9 +6,7 @@ import (
 	"testing"
 )
 
-// 跨主机重定向不得携带任何 MCP 自定义头。修复前（P1-4 现状）：
-// headerRoundTripper 在每个请求上无条件 Set 回来，抵消了 Go 对
-// Authorization 等敏感头的重定向剥离，配置的 token 随 302 到达任意主机。
+// 跨主机重定向时 headerRoundTripper 主动删除全部自定义头，避免配置的凭据随 302 到达任意主机。
 func TestHeaderRoundTripperDropsHeadersOnCrossHostRedirect(t *testing.T) {
 	var gotAuth, gotAPIKey string
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,8 +74,7 @@ func TestHeaderRoundTripperStripsPresetHeadersOnCrossHostRedirect(t *testing.T) 
 	}
 }
 
-// B 类契约：同主机重定向（只换路径）属于合法场景，自定义头必须保留。
-// 修 P1-4 时不得把这条一起禁掉，否则 MCP 服务器的内部跳转会丢认证。
+// B 类契约：同主机重定向（只换路径）属合法场景，自定义头必须保留，否则内部跳转会丢认证。
 func TestHeaderRoundTripperKeepsHeadersOnSameHostRedirect(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -106,7 +106,7 @@ func redactAttr(a slog.Attr) slog.Attr {
 }
 
 // Close 释放日志文件句柄（优雅退出路径的最后一步）。
-// lumberjack 直接写文件无缓冲，无需 flush；幂等，未初始化时为空操作。
+// lumberjack 直接写文件无缓冲，无需 flush，幂等，未初始化时为空操作。
 func Close() {
 	if defaultWriter != nil {
 		_ = defaultWriter.Close()

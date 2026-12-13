@@ -12,7 +12,7 @@ func TestCronScheduleText(t *testing.T) {
 		expr string
 		want string
 	}{
-		// 描述符
+		// 描述符。
 		{"@yearly", "每年 1 月 1 日 00:00"},
 		{"@annually", "每年 1 月 1 日 00:00"},
 		{"@monthly", "每月 1 日 00:00"},
@@ -21,23 +21,23 @@ func TestCronScheduleText(t *testing.T) {
 		{"@midnight", "每天 00:00"},
 		{"@hourly", "每小时整点"},
 		{"@every 1h30m", "@every 1h30m"},
-		// 频率
+		// 频率。
 		{"* * * * *", "每分钟"},
 		{"*/5 * * * *", "每 5 分钟"},
 		{"0 */2 * * *", "每 2 小时"},
-		// 每天（含多时间点、前后空格）
+		// 每天（含多时间点、前后空格）。
 		{"0 9 * * *", "每天 09:00"},
 		{"30 8 * * *", "每天 08:30"},
 		{"0,30 9,18 * * *", "每天 09:00、09:30、18:00、18:30"},
 		{"  0 7 * * *  ", "每天 07:00"},
-		// 工作日 / 每周 / 每月
+		// 工作日 / 每周 / 每月。
 		{"0 9 * * 1-5", "工作日 09:00"},
 		{"0 9 * * MON-FRI", "工作日 09:00"},
 		{"0 9 * * 0", "每周日 09:00"},
 		{"0 9 * * 1", "每周一 09:00"},
 		{"0 9 1 * *", "每月 1 日 09:00"},
 		{"0 9 15 * *", "每月 15 日 09:00"},
-		// 复杂表达式安全回退（原样返回）
+		// 复杂表达式安全回退（原样返回）。
 		{"0 9 * 1,6 *", "0 9 * 1,6 *"},
 		{"5-10 8 * * *", "5-10 8 * * *"},
 		{"0 9 L * *", "0 9 L * *"},
@@ -156,22 +156,22 @@ func TestCronJobsOrdered(t *testing.T) {
 			t.Fatalf("顺序 = %v, want %v", []string{got[0].ID, got[1].ID, got[2].ID, got[3].ID}, want)
 		}
 	}
-	// 全部空闲保持原序
+	// 全部空闲保持原序。
 	got = cronJobsOrdered(jobs, nil)
 	for i := range jobs {
 		if got[i].ID != jobs[i].ID {
 			t.Errorf("无运行任务应保持原序: %v", got)
 		}
 	}
-	// 短列表原样返回
+	// 短列表原样返回。
 	single := []backend.CronJob{{ID: "x"}}
 	if got := cronJobsOrdered(single, nil); len(got) != 1 || got[0].ID != "x" {
 		t.Errorf("单任务应原样返回: %v", got)
 	}
 }
 
-// TestCronRunStatusPresentation 覆盖状态文案：只认当前版本会落盘的状态，
-// 其余（含旧状态 skipped）一律原样显示，空串显示「未知状态」。
+// TestCronRunStatusPresentation 覆盖状态文案：只认当前落盘的状态，
+// 其余一律原样显示，空串显示「未知状态」。
 func TestCronRunStatusPresentation(t *testing.T) {
 	cases := []struct {
 		status string
@@ -234,7 +234,7 @@ func TestSaveCronEdit(t *testing.T) {
 		t.Errorf("本地乐观更新 = %+v", app.cron.jobs[0])
 	}
 
-	// 空内容就地报错，不落盘
+	// 空内容就地报错，不落盘。
 	app.cron.editDraft["j2"] = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: defaultCronKindDraft()}
 	app.cron.jobs = append(app.cron.jobs, backend.CronJob{ID: "j2"})
 	app.saveCronEdit(app.cron.jobs[1])

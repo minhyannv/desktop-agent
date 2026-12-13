@@ -5,10 +5,9 @@ import (
 	"testing"
 )
 
-// RedactSecretPatterns 用于记忆正文等必须保留全文的场景：
-// 只遮蔽凭据，不能像 RedactSecrets 那样截到 512 字节。
+// TestRedactSecretPatternsKeepsFullText 断言记忆正文等场景只遮蔽凭据、不截断文本，区别于 RedactSecrets 的 512 字节上限。
 func TestRedactSecretPatternsKeepsFullText(t *testing.T) {
-	long := strings.Repeat("用户偏好使用空格缩进。", 200) // 远超 512 字节
+	long := strings.Repeat("用户偏好使用空格缩进。", 200) // 远超 512 字节。
 	got := RedactSecretPatterns(long)
 	if got != long {
 		t.Error("无凭据的普通文本应原样返回，不得截断")

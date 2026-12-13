@@ -1,10 +1,5 @@
 package mcp
 
-// MCP 子系统（backend.System 的 MCP 组件，官方 SDK）
-// 使用 github.com/modelcontextprotocol/go-sdk 实现真实 MCP 客户端。
-// MCPManager 管理多个 MCPClient，支持 stdio（本地子进程）与
-// sse / http（远程端点）传输。
-
 import (
 	"context"
 	"desktop-agent/backend/config"
@@ -183,7 +178,7 @@ func uniqueToolName(base string, taken map[string]bool) string {
 }
 
 // MCPManager 管理所有已连接的 MCP 客户端。
-// 服务器配置来自 config.Config（可持久化、可热更新），不再硬编码。
+// 服务器配置来自 config.Config（可持久化、可热更新）。
 type MCPManager struct {
 	cfg        *config.Config
 	clients    map[string]*MCPClient
@@ -239,16 +234,10 @@ func normalizeMCPName(name string) string {
 	return disallowedChars.ReplaceAllString(name, "_")
 }
 
-// buildTransport 按配置构建 MCP 传输层（stdio / sse / http 三分支），
-// 返回 (传输, stdio 子进程的 stderr 缓冲, 错误)。
-// stdio 分支接管子进程 stderr（启动失败的全部诊断信息不再被丢弃，
-// 由失败分支拼进返回给 UI 的错误文本），父环境打底合并用户配置
-// 环境变量；sse / http 分支把配置的 Headers 注入每个 HTTP 请求
-// （go-sdk 未暴露 Header 字段，经 RoundTripper 包装实现），
-// 无 stderr，返回 nil。
-// ctx 为管理器的生命周期 ctx（不是单次握手的 30s 超时 ctx —— 连接成功后
-// session 会超出 Connect 的生命周期，绑到握手超时上会把在线子进程杀掉）：
-// ctx 结束（Shutdown、CloseAll）时 stdio 子进程即被回收，不会在父进程退出后成为孤儿。
+// buildTransport 按配置构建 MCP 传输层（stdio / sse / http 三分支），返回传输、stderr 缓冲与错误。
+// stdio 分支接管子进程 stderr 用于失败诊断，父环境打底后合并用户配置环境变量。
+// sse / http 分支经 RoundTripper 把配置的 Headers 注入每个请求，无 stderr 缓冲。
+// ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
 func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string) (mcp.Transport, *stderrBuf, error) {
 	switch cfg.NormalizedTransport() {
 	case config.TransportSSE:
@@ -272,14 +261,10 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
-		// 父环境打底、用户配置覆盖同名项：
-		// cmd.Env 非 nil 即整体替换，若只写 cfg.Env 会丢 PATH/HOME/SystemRoot，
-		// npx 拉起 node、npm 缓存等全部失效。
-		// 打底前统一剥离主机凭据（AWS_SECRET_ACCESS_KEY / GH_TOKEN 等），
-		// MCP 服务器进程不应默认获得主机秘密；无论 cfg.Env 是否为空都执行，
-		// 否则 cfg.Env 空时 cmd.Env 保持 nil、子进程直接继承父进程全部秘密。
-		// 用户为该服务器显式配置的 cfg.Env 属于有意授意（常含该服务器自己的
-		// API key），不做过滤。
+		// 父环境打底、用户配置覆盖：cmd.Env 非 nil 即整体替换，只写 cfg.Env 会丢 PATH/HOME 等。
+		// 打底前剥离主机凭据（AWS_SECRET_ACCESS_KEY / GH_TOKEN 等），无论 cfg.Env 是否为空都执行，
+		// 否则子进程会继承父进程全部秘密。
+		// 用户为服务器显式配置的 cfg.Env 属有意授权（常含该服务器自己的 API key），不做过滤。
 		base, stripped := safeenv.Filter(os.Environ())
 		if len(stripped) > 0 {
 			slog.Debug("mcp: stripped sensitive env vars for stdio server",
@@ -292,12 +277,9 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 	}
 }
 
-// headerRoundTripper 在请求上补注入配置的 HTTP 头
-// （Authorization、X-Api-Key 等，SSE 与 Streamable HTTP 通用）。
-// originHost 锁住首次请求的目标主机：跨主机重定向时不注入，并主动删除这些头。
-// why: 初始请求可能已由 SDK / 调用方带上同名头（此时 Client 的 header 快照里
-// 就有值，Go 只会剥离 Authorization/Cookie 等敏感头），仅「本次不注入」
-// 无法保证第二个请求里没有凭据；删除才是确定的保证。
+// headerRoundTripper 在请求上补注入配置的 HTTP 头（Authorization、X-Api-Key 等）。
+// originHost 锁住首次请求主机：跨主机重定向不注入，并主动删除这些头。
+// 初始请求可能已由 SDK 或调用方带上同名头，Go 仅剥离少数敏感头，故主动删除才是确定的保证。
 type headerRoundTripper struct {
 	base       http.RoundTripper
 	headers    map[string]string
@@ -365,7 +347,7 @@ func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		// 退出后不再发起新连接：自动重连循环等调用方据此逐个停下
+		// 退出后拒绝新连接：自动重连循环等调用方据此逐个停下
 		return nil, fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
 	}
 	if _, ok := m.clients[name]; ok {
@@ -444,16 +426,10 @@ func (m *MCPManager) registerLocked(name string, mcpClient *MCPClient, session *
 	return ""
 }
 
-// Connect 连接一个 MCP 服务器并发现工具。
-// 支持三种传输：stdio（本地子进程）/ sse / http（Streamable HTTP，远程端点）。
-// 锁粒度：仅「校验 + 标记 connecting」（beginConnect）与「登记结果」
-// （registerLocked）两个短临界区持锁，网络连接与工具发现（最长 30s）
-// 在锁外进行——不阻塞工具池组装、状态查询、断开与退出清理；
-// 同服务器的并发 Connect 由 connecting 标记串行化。
-//
-// 退出管控：握手 ctx 由管理器生命周期 ctx 派生（CloseAll 取消即中止），
-// 在飞连接计入 connWg（CloseAll 等其收尾）——本函数的全部调用方
-// （启动自动重连、启用服务器、UI 连接按钮）因此都在 Shutdown 管控之内。
+// Connect 连接一个 MCP 服务器并发现工具，支持 stdio / sse / http 三种传输。
+// 仅 beginConnect 校验标记与 registerLocked 登记两处短临界区持锁，网络与工具发现在锁外进行。
+// 同服务器并发 Connect 由 connecting 标记串行化。
+// 握手 ctx 由管理器生命周期派生、在飞连接计入 connWg，全部调用方都在 Shutdown 管控之内。
 func (m *MCPManager) Connect(name string) string {
 	cfg, msg := m.beginConnect(name)
 	if msg != "" {
@@ -646,9 +622,8 @@ func (m *MCPManager) poolTools(reserved map[string]bool) []poolTool {
 				continue // 该工具已被禁用
 			}
 			prefixed := fmt.Sprintf("mcp__%s__%s", safeServer, normalizeMCPName(toolDef.Name))
-			// normalize 后撞名（跨服务器或同服务器重名工具）：
-			// 不覆盖既有 handler，追加确定性序号后缀，
-			// 保证工具名 → handler 映射单射且可复现
+			// normalize 后撞名（跨服务器或同服务器重名工具）时追加确定性序号后缀，
+			// 不覆盖既有 handler，保证工具名到 handler 的映射单射且可复现。
 			if taken[prefixed] {
 				slog.Warn("mcp tool name conflict, suffix appended",
 					"server", serverName, "tool", toolDef.Name, "name", prefixed)
@@ -693,8 +668,8 @@ func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUni
 			Parameters:  shared.FunctionParameters(t.def.InputSchema),
 		}))
 
-		// handler 闭包：捕获客户端 + 原始工具名；
-		// ctx 为回合 ctx，CallTool 内部叠加超时（取消/挂起均即时返回）
+		// handler 闭包：捕获客户端与原始工具名。
+		// ctx 为回合 ctx，CallTool 内部叠加超时，取消或挂起均即时返回。
 		handlers[t.name] = func(ctx context.Context, args map[string]any) string {
 			return t.client.CallTool(ctx, t.def.Name, args)
 		}

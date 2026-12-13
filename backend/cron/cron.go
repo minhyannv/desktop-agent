@@ -1,15 +1,5 @@
 package cron
 
-// Cron 调度器：定时任务注册、匹配、持久化。
-// CronJob 是任务定义（唯一事实源，持久化到 .scheduled_tasks.json）；
-// CronScheduler 在定义之上维护活跃调度（gocron v2）：
-// 只有 State=active 的任务参与调度，其余状态只保留定义、不再计时，
-// 恢复或重启时按定义现值重新推导活跃集。
-//
-// 调度语义分两类，由 Kind 显式区分：
-//   - Kind=once：绝对时刻触发一次，触发后置 completed；时刻已过且未执行为 missed。
-//   - Kind=recurring：按 cron 表达式周期触发，直到被停用或删除。
-
 import (
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/textutil"
@@ -36,7 +26,7 @@ const (
 	KindRecurring Kind = "recurring" // 周期性：按 cron 表达式重复触发
 )
 
-// State 是任务的调度生命周期状态（显式表达，不再靠字段推断）。
+// State 是任务的调度生命周期状态（显式枚举）。
 type State string
 
 const (
@@ -75,11 +65,8 @@ type JobSpec struct {
 }
 
 // FireHandle 是调度器向执行器申请一次触发的回执。
-//
-// Accepted=false：执行器拒绝（已关门 / 同任务正在执行），任务不得记账，
-// 保留调度让下次到点重试；Reason 只用于日志，模型与用户都看不到。
-// Accepted=true：start 是已占好执行名额的启动器，调度器完成记账后
-// 必须在锁外调用一次；不调用会永久占用名额。
+// Accepted=false 表示执行器拒绝（已关门或同任务执行中）：任务不记账、保留调度待下次重试，Reason 仅供日志。
+// Accepted=true 时 start 是已占好名额的启动器，调度器记账后须在锁外调用一次，否则永久占用名额。
 type FireHandle struct {
 	Accepted bool
 	Reason   string
@@ -116,8 +103,8 @@ type CronScheduler struct {
 func NewCronScheduler(workDir string) *CronScheduler {
 	s, err := gocron.NewScheduler()
 	if err != nil {
-		// NewScheduler 仅因非法 Option 报错，此处未传 Option；
-		// 真发生时调度层不可用，任务定义仍可加载（仅不再触发）
+		// NewScheduler 仅因非法 Option 报错，此处未传 Option。
+		// 真发生时调度层不可用，任务定义仍可加载，仅不再触发。
 		slog.Error("cron: gocron scheduler init failed", "error", err)
 	}
 	cs := &CronScheduler{
@@ -204,7 +191,7 @@ func (cs *CronScheduler) saveJobs() {
 // 否则会对 sync.Mutex 二次加锁造成自死锁。
 func (cs *CronScheduler) saveJobsLocked() {
 	// 加载失败时不得用「0 个任务」覆盖现场：原文件已另行备份，
-	// 但用户尚未修复前，任何任务变更都只能报错，不能静默清空定义。
+	// 加载降级期间任何任务变更都只能报错，不能静默清空定义。
 	if cs.loadDegraded {
 		slog.Error("cron: jobs load degraded, refuse to overwrite file",
 			"path", cs.jobsPath, "reason", cs.degradedReason)
@@ -511,7 +498,7 @@ func (cs *CronScheduler) List() string {
 	return strings.Join(lines, "\n")
 }
 
-// Start 启动 gocron 调度器：此前注册的任务开始计时。
+// Start 启动 gocron 调度器：已注册的任务开始计时。
 func (cs *CronScheduler) Start() {
 	cs.sched.Start()
 	slog.Info("cron: scheduler started")

@@ -1,16 +1,5 @@
 package cron
 
-// Runner 实现定时任务的执行域。
-//
-// cron 领域的语言统一（读代码时按此追）：
-//   - cron.CronScheduler（同包）：调度域——到点触发、任务定义/状态持久化、
-//     活跃集管理；
-//   - cron.Runner（本文件）：执行域——超时终止、
-//     运行历史落盘、结果播报与邮件通知；
-//   - JobExecutor / EventSink / Notifier：执行域的三个端口（依赖倒置）——
-//     真正「用一个 Agent 跑一条提示」的细节、事件协议表示与 SMTP 发信
-//     都在实现侧，由组装根注入，本包不依赖 agent/mailer。
-
 import (
 	"context"
 	"desktop-agent/backend/fileutil"
@@ -58,15 +47,9 @@ type Notifier interface {
 	NotifyResult(subject, body string) error
 }
 
-// Runner：定时任务执行器。每个任务由 JobExecutor 执行（与主对话隔离）：
-//   - 并发控制：gocron 的 singleton mode 处理到点触发的重叠跳过
-//     （上次未跑完又到点 → 本次触发由 gocron 直接跳过，不产生记录）；
-//     手动触发（上层 RunCronNow）同样走 Execute，由 Runner 检查运行态拦截；
-//   - 超时：全局默认 600 秒，超时经 ctx 检查点终止回合；
-//   - 结果播报：经 EventSink 播报供 UI 即时更新运行态与活动详情；
-//     通知属于全局策略，由 Notifier 实现按 SMTP 配置决定是否发信。
-//
-// errCronCancelled 是手动取消运行的 cause 标记（区别于超时 DeadlineExceeded）。
+// errCronCancelled 是手动取消运行的 cause 标记，区别于超时 DeadlineExceeded。
+// Runner 由 JobExecutor 隔离执行每个任务，并发重叠由 gocron 的 singleton mode 跳过，
+// 超时默认 600 秒经 ctx 终止回合，结果经 EventSink 播报、由 Notifier 按配置决定是否发信。
 var errCronCancelled = errors.New("cron run cancelled by user")
 
 const (
@@ -190,7 +173,7 @@ func (r *Runner) admit(job CronJob) (*cronRun, string) {
 	r.inflight.Add(1)
 	r.admission.Unlock()
 
-	// 单次超时是全局执行策略，不再按任务配置。
+	// 单次超时为全局执行策略。
 	timeout := cronRunTimeoutDefault
 	// WithCancelCause 区分三种终止：超时（DeadlineExceeded）、手动取消
 	//（errCronCancelled cause）、正常完成（cancel(nil)）
@@ -238,7 +221,7 @@ func (r *Runner) executeAdmitted(job CronJob, run *cronRun) {
 }
 
 // releaseRun 归还执行名额与运行态。只清自己那一次 run，
-// 避免旧执行的延迟收尾误清同一任务后来新建的 run。
+// 避免上一次执行的延迟收尾误清同一任务后来新建的 run。
 func (r *Runner) releaseRun(run *cronRun) {
 	r.mu.Lock()
 	if r.running[run.jobID] == run {
@@ -361,8 +344,7 @@ func classifyCronRun(t runTermination) (status, errText string) {
 	case t.ctxErr != nil:
 		return CronStatusCancelled, "应用退出或外部中断，运行已终止"
 	case t.turnStatus == "":
-		// 执行器没记录结局（异常路径）。旧实现把它当成 done：
-		// 会写入 Output 并发出结果邮件，把「没跑出结果」记成成功。
+		// 执行器没记录结局（异常路径），按未记录结局归档失败，不产出结果邮件。
 		return CronStatusFailed, "回合未记录结局状态"
 	default:
 		errText = textutil.TruncateStr(t.turnErr, 500)

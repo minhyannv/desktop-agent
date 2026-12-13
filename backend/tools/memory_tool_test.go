@@ -162,7 +162,7 @@ func TestMemoryWriteDeleteByTitle(t *testing.T) {
 	if st != ToolStatusSuccess || mem.deleteCalls != 1 || mem.saveCalls != 0 {
 		t.Fatalf("delete 应只调用 DeleteMemory, status=%s out=%q", st, out)
 	}
-	// 标题即标识：工具原样传递标题，存储主键如何推导是 memory 包的内部细节
+	// 标题即标识：工具原样传递标题，存储主键如何推导是 memory 包的内部细节。
 	if mem.deleteID != "User Preference Indentation" {
 		t.Errorf("应按原始标题定位, got %q", mem.deleteID)
 	}
@@ -199,7 +199,7 @@ func TestMemoryWriteUnknownAction(t *testing.T) {
 	}
 }
 
-// 工具层契约：title/body 原样透传给 MemoryWriter，不做任何脱敏；
+// 工具层契约：title/body 原样透传给 MemoryWriter，不做任何脱敏。
 // 凭据遮蔽由 memory 包 SaveMemory 单点负责（见 memory 包 TestSaveMemoryRedactsSecrets）。
 func TestMemoryWritePassesSecretsThrough(t *testing.T) {
 	mem := &fakeMemoryWriter{}

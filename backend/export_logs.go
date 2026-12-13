@@ -1,8 +1,5 @@
 package backend
 
-// 日志导出：把日志文件夹（logs/ 下全部 slog 运行日志）打包为 zip。
-// 仅包含 slog 落盘日志，不含其他内容。
-
 import (
 	"archive/zip"
 	"fmt"
@@ -40,7 +37,7 @@ func (s *System) ExportLogs() string {
 	}
 	w := zip.NewWriter(tmp)
 
-	// 只打包日志文件夹（zip 本身已压缩）
+	// 只打包日志文件夹（zip 本身已压缩）。
 	files := logger.Files(s.dataDir)
 	written := 0
 	for _, lp := range files {
@@ -55,7 +52,7 @@ func (s *System) ExportLogs() string {
 			continue
 		}
 		if _, err := f.Write(data); err != nil {
-			// 该文件视为失败可跳过，但必须留痕，导出残缺可核对
+			// 该文件视为失败可跳过，但必须留痕，导出残缺可核对。
 			slog.Warn("export logs: write zip entry failed", "file", lp, "error", err)
 			continue
 		}

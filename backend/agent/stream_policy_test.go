@@ -7,8 +7,8 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// 只有端点能力问题才允许永久关闭流式；密钥错误、断网等一次性故障
-// 不能让修好配置后也永远不走流式。
+// TestStreamUnsupportedClassification 断言只有端点不支持流式的错误才永久关闭流式，
+// 密钥错误、断网等一次性故障不关闭。
 func TestStreamUnsupportedClassification(t *testing.T) {
 	cases := []struct {
 		name string

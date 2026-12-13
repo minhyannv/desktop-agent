@@ -15,8 +15,6 @@ import (
 	"desktop-agent/backend/tools"
 )
 
-// ── 对话与会话 ──────────────────────────────────────────────
-
 func toTodos(ts []plan.Todo) []Todo {
 	out := make([]Todo, len(ts))
 	for i, t := range ts {
@@ -69,8 +67,6 @@ func toAgentEvent(e agent.AgentEvent) AgentEvent {
 	}
 }
 
-// ── 权限 ───────────────────────────────────────────────────
-
 func fromPermissionAsker(fn PermissionAsker) hooks.PermissionAsker {
 	if fn == nil {
 		return nil
@@ -100,15 +96,12 @@ func fromUserAsker(fn UserAsker) hooks.UserAsker {
 	}
 }
 
-// ── 权限：审批策略端口 ─────────────────────────────────────
-
 // permissionPolicy 把配置中心适配为 hooks 的审批策略端口。
 // 配置里的非法模式值在加载时已被规范化；适配层再做一次兜底，未知值按每次审批。
 type permissionPolicy struct{ cfg *config.Config }
 
 // toPermissionMode 把配置中的审批模式字符串转为 hooks 的枚举。
-// 取值已由 config 复用 hooks 常量保证一致，未知值在 pendingGates 中
-// 自然按「每次审批」处理，无需在此再兜底。
+// 取值由 config 复用 hooks 常量保证一致，未知值在 pendingGates 中按「每次审批」处理。
 func toPermissionMode(mode string) hooks.PermissionMode {
 	return hooks.PermissionMode(mode)
 }
@@ -125,8 +118,6 @@ func (p permissionPolicy) ToolMode(tool string) hooks.PermissionMode {
 func (p permissionPolicy) OutsideWorkspaceMode() hooks.PermissionMode {
 	return toPermissionMode(p.cfg.Permissions().OutsideWorkspace)
 }
-
-// ── 定时任务 ───────────────────────────────────────────────
 
 func toCronJob(j cron.CronJob) CronJob {
 	view := CronJob{
@@ -176,8 +167,6 @@ func toCronRunRecords(rs []cron.CronRunRecord) []CronRunRecord {
 	}
 	return out
 }
-
-// ── 能力 ───────────────────────────────────────────────────
 
 func toToolInfos(is []tools.ToolInfo) []ToolInfo {
 	out := make([]ToolInfo, len(is))
@@ -236,8 +225,6 @@ func toMemoryEntry(e memory.MemoryEntry) MemoryEntry {
 		Body:  e.Body,
 	}
 }
-
-// ── 配置 ───────────────────────────────────────────────────
 
 func toSMTP(c config.SMTPConfig) SMTPConfig {
 	return SMTPConfig{

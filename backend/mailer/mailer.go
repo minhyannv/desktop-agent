@@ -1,7 +1,3 @@
-// Package mailer 提供定时任务邮件通知所需的 SMTP 发信能力。
-// 仅用 Go 标准库（net/smtp、crypto/tls、mime），不引入第三方依赖。
-// 发信配置类型 config.SMTPConfig 定义在配置域（config 包），
-// 本包只消费配置做发信。
 package mailer
 
 import (
@@ -50,7 +46,7 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 		return fmt.Errorf("收件人为空")
 	}
 	// 拒绝 CRLF：to/from 直接拼进邮件头，含换行的地址可注入任意头
-	//（如向第三方 BCC 抄送），属于头注入通道
+	// （如向第三方 BCC 抄送），属于头注入通道。
 	if err := validateAddr("收件人", to); err != nil {
 		return err
 	}
@@ -71,7 +67,7 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 	}
 	defer func() { _ = client.Quit() }()
 
-	// 465 之外的端口走 STARTTLS（服务器声明支持才升级）；PlainAuth 要求加密通道。
+	// 465 之外的端口走 STARTTLS（服务器声明支持才升级），PlainAuth 要求加密通道。
 	if !implicitTLSPort(c.Port) {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(&tls.Config{ServerName: strings.TrimSpace(c.Host), MinVersion: tls.VersionTLS12}); err != nil {
@@ -104,10 +100,9 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 }
 
 // dial 按端口选择连接方式：465 隐式 TLS，其余明文连接（随后 STARTTLS）。
-// 统一先拨号并设 deadline：TCP 与 TLS 握手挂起都会按超时失败
-// （tls.Dial 内部无超时，显式 DialTimeout + tls.Client 补齐）；
-// 连接建立后所有 SMTP 往返共用剩余额度（STARTTLS 在同一 conn 上
-// 升级，deadline 随之保留），服务器挂起时按超时失败而非永久阻塞。
+// 统一先拨号并设 deadline，覆盖 TCP 与 TLS 握手挂起（tls.Dial 内部无超时）。
+// 连接建立后所有 SMTP 往返共用剩余额度，STARTTLS 在同一 conn 上升级，deadline 随之保留。
+// 服务器挂起时按超时失败而非永久阻塞。
 func (m *SMTPMailer) dial(addr string) (*smtp.Client, error) {
 	host := strings.TrimSpace(m.cfg.Host)
 	raw, err := net.DialTimeout("tcp", addr, dialTimeout)
@@ -129,7 +124,7 @@ func (m *SMTPMailer) dial(addr string) (*smtp.Client, error) {
 	return smtp.NewClient(raw, host)
 }
 
-// implicitTLSPort 判定端口是否走隐式 TLS（465 = SMTPS）；其余端口先明文再 STARTTLS。
+// implicitTLSPort 判定端口是否走隐式 TLS（465 = SMTPS），其余端口先明文再 STARTTLS。
 func implicitTLSPort(port int) bool {
 	return port == 465
 }

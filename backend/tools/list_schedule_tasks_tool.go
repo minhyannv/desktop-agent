@@ -1,8 +1,5 @@
 package tools
 
-// list_schedule_tasks 工具：列出全部定时任务（含 kind 与状态）。
-// 任务定义与调度在 cron 包，本文件只是工具入口。
-
 import (
 	"desktop-agent/backend/cron"
 

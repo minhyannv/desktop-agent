@@ -1,15 +1,5 @@
 package memory
 
-// 跨会话知识的持久化与自动注入，存储为纯 Go SQLite（modernc.org/sqlite）。
-//
-// 写入收口：唯一写入口是 memory_write 工具（模型决定何时写、写真什么），
-// 程序侧没有后台提取/合并流水线——模型自己掌握写入判断，程序只做存储。
-// 读取自动化：每回合用当前用户输入做 BM25 检索，选中的记忆注入 prompt，
-// 模型不需要「记得去查记忆」。
-//
-// 标识：标题即唯一键，没有独立 id。同标题（忽略首尾空白与 ASCII 大小写）
-// 即同一条记忆，保存按标题覆盖、删除按标题定位。存储主键直接是标题文本。
-
 import (
 	"errors"
 	"fmt"
@@ -40,8 +30,8 @@ const (
 	maxIndex    = 30 // 系统提示索引最多列 30 条，防提示随记忆数线性膨胀
 )
 
-// 写入侧上限：超限一律拒绝而不是截断——截断会让调用方以为原样保存成功。
-// 标题进系统提示索引并作主键，按字符数计；正文按字节计。
+// 写入侧上限：超限一律拒绝而不是截断，截断会让调用方以为原样保存成功。
+// 标题进系统提示索引并作主键，按字符数计，正文按字节计。
 const (
 	maxTitleRunes = 100
 	maxBodyBytes  = 32 * 1024
@@ -57,11 +47,9 @@ type MemoryEntry struct {
 }
 
 // MemorySystem 管理记忆库读写与每回合的自动注入。
-// st 为 nil 表示记忆库不可用（打开失败降级，或 Close 之后）：写返回错误、
-// 检索返回空，进程不因记忆故障而中断。
-// st 由 mu 保护：主回合、UI 与 Shutdown 来自不同 goroutine，Close 置空 st
-// 与其余方法的读写并发，裸读写是数据竞争。各读写方法全程持读锁，
-// Close 持写锁，因此关闭会等在途读写结束后才生效。
+// st 为 nil 表示记忆库不可用（打开失败降级或 Close 之后）：写返回错误、检索返回空，进程不因记忆故障中断。
+// st 由 mu 保护：主回合、UI、Shutdown 来自不同 goroutine，裸读写是数据竞争。
+// 各读方法全程持读锁，Close 持写锁，关闭会等在途读写结束后生效。
 type MemorySystem struct {
 	mu sync.RWMutex // 保护 st 及其在途的存储操作
 	st *store       // 记忆库；nil 表示不可用
@@ -79,9 +67,8 @@ func NewMemorySystem(memoryDir string) *MemorySystem {
 	return &MemorySystem{st: st}
 }
 
-// Close 关闭记忆库连接并释放数据库句柄（进程退出时由 Shutdown 调用，
-// 测试用它释放 Windows 上的文件句柄）。等待在途读写结束后才关闭；
-// 关闭后写返回 ErrStoreUnavailable、读取返回空值，与打开失败的降级行为一致。
+// Close 关闭记忆库连接并释放数据库句柄（进程退出时由 Shutdown 调用，测试用它释放 Windows 文件句柄）。
+// 等待在途读写结束后才关闭，关闭后写返回 ErrStoreUnavailable、读取返回空值，与打开失败的降级行为一致。
 // 幂等，重复调用无副作用。
 func (ms *MemorySystem) Close() {
 	ms.mu.Lock()
@@ -160,8 +147,7 @@ func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	return entries
 }
 
-// LookupMemory 按标题返回记忆正文，供模型按需读取（memory_read 工具）；
-// 标题不存在返回 false。
+// LookupMemory 按标题返回记忆正文，供模型按需读取（memory_read 工具），标题不存在返回 false。
 func (ms *MemorySystem) LookupMemory(title string) (string, bool) {
 	e, ok := ms.GetMemory(title)
 	return e.Body, ok
@@ -199,8 +185,7 @@ func normTitle(title string) string {
 }
 
 // LoadMemories 每回合自动检索并组装 <relevant_memories> 注入块。
-// 检索词只取最新一条用户消息（BM25 排序）；无命中返回空串——
-// 无相关记忆时不注入任何噪音，模型无需「记得去查记忆」。
+// 检索词只取最新一条用户消息（BM25 排序），无命中返回空串，不注入噪音。
 func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessageParamUnion) string {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
@@ -232,8 +217,8 @@ func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessagePara
 }
 
 // searchTermsFromMessages 只取最新一条用户消息，切成 BM25 检索词。
-// 检索命中与否完全取决于当前输入：查不到就不注入，不回看更早的输入。
-// Tokenize 返回词频 map，检索只需去重后的 key；排序保证结果可测。
+// 检索命中与否完全取决于当前输入，查不到就不注入，不回看更早的输入。
+// Tokenize 返回词频 map，检索只需去重后的 key，排序保证结果可测。
 func searchTermsFromMessages(messages []openai.ChatCompletionMessageParamUnion) []string {
 	var text string
 	for i := len(messages) - 1; i >= 0; i-- {
@@ -265,13 +250,9 @@ func messageText(m openai.ChatCompletionMessageParamUnion) string {
 	return ""
 }
 
-// Tokenize 把文本切成词频 map，索引与检索共用同一分词口径：
-//   - ASCII 字母/数字连续段取整词（统一小写）；
-//   - 中文等 CJK 连续段切相邻二元组（bigram），孤立单字保留单字；
-//   - 其余字符只作分隔符。
-//
-// 二元组能命中「数据库连接」与「连接数据库」这类邻近语序，
-// 又不像逐字匹配那样噪音大。
+// Tokenize 把文本切成词频 map，索引与检索共用同一分词口径：ASCII 字母数字
+// 连续段取整词（统一小写），CJK 连续段切相邻二元组（bigram），孤立单字保留，
+// 其余字符只作分隔符。二元组能命中邻近语序，又不像逐字匹配那样噪音大。
 func Tokenize(text string) map[string]int {
 	freq := make(map[string]int)
 	var word []rune // ASCII 字母数字段缓冲
@@ -286,7 +267,7 @@ func Tokenize(text string) map[string]int {
 		switch len(cjk) {
 		case 0:
 		case 1:
-			freq[string(cjk)]++ // 孤立单字保留单字
+			freq[string(cjk)]++ // 孤立单字保留单字。
 			cjk = cjk[:0]
 		default:
 			for i := 0; i+1 < len(cjk); i++ {

@@ -14,8 +14,8 @@ func insideWorkspace(root, target string) bool {
 	return ok
 }
 
-// resolveUserDataDir 本身只解析 home，不感知工作区；隔离由 userDataDir 层的
-// dataDirOutsideWorkspace 完成。这个分层保证原有 home/fallback 语义不变。
+// resolveUserDataDir 只解析 home，不感知工作区，隔离由 userDataDir 层的
+// dataDirOutsideWorkspace 完成。未解析到 home 时回退系统临时目录。
 func TestResolveUserDataDirUsesHomeUnchanged(t *testing.T) {
 	home := t.TempDir()
 	dataDir := resolveUserDataDir(home, nil)
@@ -27,8 +27,8 @@ func TestResolveUserDataDirUsesHomeUnchanged(t *testing.T) {
 	}
 }
 
-// P1-7 修复：在 home 目录启动程序时（workDir == home），数据根必须被移出
-// 工作区，否则 read_file(".desktop-agent/config.json") 能默认读出密钥。
+// 在 home 目录启动程序时（workDir == home），数据根必须移出工作区，
+// 否则 read_file(".desktop-agent/config.json") 能默认读出密钥。
 func TestDataDirOutsideWorkspaceWhenLaunchedFromHome(t *testing.T) {
 	home := t.TempDir()
 	dataDir := dataDirOutsideWorkspace(resolveUserDataDir(home, nil), home)

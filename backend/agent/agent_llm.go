@@ -15,15 +15,10 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
-// callLLM 向 LLM 发送对话历史（动态附加 system 消息），返回完整响应。
-// 使用 withRetry 处理瞬态错误；模型与客户端取 Run 开头绑定的回合级快照，
-// maxTokens 从 recovery state 获取。toolDefs 支持动态工具池（builtin + MCP）。
-//
-// 流式优先：文本增量经 EventTextDelta 实时上报，流成功结束后以 EventTextCommit
-// 给出本轮全文（与持久化历史一致）。每次尝试分配新 StreamID，重试或多轮工具的
-// 半截文本由前端按 ID 区分，不会串进最终回复。
-// 部分 OpenAI 兼容端点不支持 stream：首次遇到非瞬态失败即永久降级为非流式 New，
-// 且当次请求仍立即用非流式拿到结果，不丢这一轮。
+// callLLM 向 LLM 发送对话历史（动态附加 system 消息）并返回完整响应，瞬态错误经 withRetry 处理。
+// 模型与客户端取 Run 绑定的回合快照，maxTokens 取自 recovery state，toolDefs 为动态工具池。
+// 流式优先：增量经 EventTextDelta 上报，成功后以 EventTextCommit 定稿；每次尝试换新 StreamID，前端据此丢弃失败轮预览。
+// 端点不支持流式时永久降级为非流式 New，当次仍用非流式补齐，不丢这一轮。
 func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
 	maxTokens := recovery.DefaultMaxTokens
 	if a.recoveryState.HasEscalated() {
@@ -58,9 +53,9 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 			if ctx.Err() != nil || recovery.IsTransient(err) {
 				return nil, err
 			}
-			// 只有「端点确实不支持流式」才永久降级。密钥错误(401)、
-			// 断网、临时 SSE 解析错误等一次性故障不关闭流式，
-			// 当次仍用非流式补齐这一轮，配置修复后 ApplyConfig 也会复位。
+			// 只有端点确实不支持流式才永久降级。
+			// 密钥错误（401）、断网、临时 SSE 解析错误等一次性故障不关闭流式，
+			// 当次仍用非流式补齐这一轮，ApplyConfig 复位后重新尝试。
 			if streamUnsupported(err) {
 				a.streamDisabled.Store(true)
 				slog.Warn("streaming unavailable, falling back to non-streaming", "error", err)

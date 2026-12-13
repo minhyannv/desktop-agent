@@ -1,5 +1,3 @@
-// 一个回合的完整生命周期都在这个文件里：Run 是编排骨架，
-// 下面按「准备 → 单轮 → 收尾」分层展开。读代码从 Run 开始往下即可。
 package agent
 
 import (
@@ -27,15 +25,9 @@ const (
 )
 
 // Run 执行一个回合：准备 → 循环（LLM / 工具）→ 收尾落盘。
-//
-// defer 按注册逆序执行：
-//
-//	resetTurnCtx → clearTurnLLM → finishTurn → EventTurnEnd → turnActive=false
-//
-// 关键契约只有一条：finishTurn 必须早于 EventTurnEnd。前端收到「回合结束」
-// 就可能立刻发起下一回合，届时会话必须已落盘、悬挂的 tool_use 必须已清理。
-// 模型/客户端在回合起点绑定为快照，用户中途切换模型只影响下一回合，
-// 不会出现「新客户端 + 旧模型名」的错配请求。
+// defer 按注册逆序执行：resetTurnCtx → clearTurnLLM → finishTurn → EventTurnEnd → turnActive=false。
+// 关键契约：finishTurn 必须先于 EventTurnEnd，前端收到「回合结束」即可发起下一回合，此时会话须已落盘、悬挂 tool_use 已清理。
+// 模型与客户端在回合起点绑定为快照，中途切换模型只影响下一回合，不产生错配请求。
 func (a *Agent) Run(ctx context.Context, userInput string) {
 	a.turnActive.Store(true)
 	defer a.turnActive.Store(false)
@@ -82,7 +74,7 @@ func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
 // 返回 false 表示回合未真正开始（未配置模型），此时不注册清理用的 defer。
 func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput string) bool {
 	a.msgsAppend(openai.UserMessage(userInput))
-	// 入史后立刻落盘：崩溃窗口从「整个回合」收敛到 append 与本次落盘之间的毫秒级。
+	// 入史后立即落盘，此后崩溃也能恢复用户输入。
 	a.persistTurnInput()
 
 	llm := a.cfg.LLMInfo()

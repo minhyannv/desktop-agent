@@ -1,11 +1,5 @@
 package frontend
 
-// view_shell.go：原生窗口骨架渲染（onevra Sidebar Shell）。
-//
-// 骨架三层：view 是内容区入口（全局快捷键 + 顶部提示条 + 导航分派 +
-// 全局浮层），leftNav 是左侧导航（工作区/能力两组），noticeBar 是
-// 内容区顶部的限时提示条。各导航页的渲染在 view_*.go。
-
 import (
 	"fmt"
 	"time"
@@ -41,7 +35,7 @@ func (a *chatApp) view(c *ui.Context) {
 			a.chatView(c)
 		}
 	})
-	// 全局浮层在所有导航页之上渲染：权限确认、模型选择题、危险操作确认、技能/记忆编辑与设置弹窗
+	// 全局浮层在所有导航页之上渲染：权限确认、模型选择题、危险操作确认、技能/记忆编辑与设置弹窗。
 	a.permissionDialog(c)
 	a.userQuestionDialog(c)
 	a.confirmDialog(c)
@@ -72,18 +66,16 @@ func (a *chatApp) noticeBar(c *ui.Context) {
 	})
 }
 
-// leftNav 渲染左侧导航（onevra Sidebar）：上部为工作区（对话 / 定时任务）
-// 与能力（工具 / 技能 / 记忆）两个分组；设置作为独立顶层入口固定在侧栏底部，
-// 与两个分组并列，不再挂在工作区组下。选中项图标与文字变强调色并加粗，
-// 悬停显示快捷键提示；任务数以徽标展示；活动即对话流本身，
-// 不设独立的活动导航项。
+// leftNav 渲染左侧导航：上部为工作区（对话 / 定时任务）与能力（工具 / 技能 / 记忆）两组，
+// 设置作为独立顶层入口固定在侧栏底部。选中项强调色加粗，悬停显示快捷键提示。
+// 任务数以徽标展示；活动即对话流本身，不设独立导航项。
 func (a *chatApp) leftNav(c *ui.Context) {
 	t := c.Theme()
 	// build 构建单个导航项元素；调用方负责 Tooltip 与 OnClick。
 	build := func(label string, selected bool, icon *ui.SVG, count int) ui.Element {
 		return components.SidebarItemWithContent(c, label, selected,
 			func(c *ui.Context, size float32) {
-				// 图标随选中态变色：当前页强调色、其余弱化
+				// 图标随选中态变色：当前页强调色、其余弱化。
 				color := t.TextMuted
 				if selected {
 					color = t.Accent
@@ -91,7 +83,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				components.Icon(c, icon).Size(size, size).TextColor(color)
 			},
 			func(c *ui.Context) ui.Element {
-				// 文字随选中态变色加粗，与图标一起标识当前页
+				// 文字随选中态变色加粗，与图标一起标识当前页。
 				text := components.Text(c, label).SingleLine()
 				if selected {
 					text.TextColor(t.Accent).Bold()
@@ -113,10 +105,10 @@ func (a *chatApp) leftNav(c *ui.Context) {
 		el.OnClick(func() { a.setNav(id) })
 	}
 	ui.Column(c).Fill().Padding(shell.HeaderHeight(c), 0, 0, 0).
-		// 极浅暖灰：侧栏与白色内容区拉开层次
+		// 极浅暖灰：侧栏与白色内容区拉开层次。
 		Background(t.Background.Mix(t.Text, .03)).
 		Children(func() {
-			// 上部两个分组占满剩余高度，把设置入口推到侧栏底部
+			// 上部两个分组占满剩余高度，把设置入口推到侧栏底部。
 			ui.Column(c).FillWidth().Grow(1).Children(func() {
 				components.Sidebar(c).Children(func() {
 					a.navSection(c, "工作区", func() {
@@ -130,7 +122,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 					})
 				})
 			})
-			// 底部：设置作为独立顶层入口，点击打开设置弹窗（不切换导航页）
+			// 底部：设置作为独立顶层入口，点击打开设置弹窗（不切换导航页）。
 			components.Sidebar(c).Children(func() {
 				el := build("设置", a.settings.open, lucide.Settings(), 0)
 				el = el.Tooltip("Ctrl+, 打开设置")

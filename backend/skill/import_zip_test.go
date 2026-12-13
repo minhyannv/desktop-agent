@@ -36,7 +36,7 @@ func makeZip(t *testing.T, files map[string]string) string {
 	return path
 }
 
-// 解压落盘即按 0600/0700：数据文件权限不依赖启动后的补收紧。
+// 解压落盘即按 0600、0700，数据文件权限不依赖启动后的补收紧。
 func TestExtractZipFileWritesPrivateFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 无 POSIX 权限位")
@@ -83,7 +83,7 @@ func TestExtractZipFileEnforcesActualBudget(t *testing.T) {
 		t.Fatalf("zip 条目数=%d", len(r.File))
 	}
 
-	remaining := uint64(16) // 远小于真实内容 128B
+	remaining := uint64(16) // 远小于真实内容 128B。
 	dest := filepath.Join(t.TempDir(), "SKILL.md")
 	if err := extractZipFile(r.File[0], dest, &remaining); err == nil {
 		t.Fatal("实际解压超出剩余额度时应报错")
@@ -117,7 +117,7 @@ func TestImportSkillZipNestedLayout(t *testing.T) {
 	if s, ok := c.Get("demo"); !ok || s.Description != "演示技能" {
 		t.Errorf("导入后注册表不符: %+v", s)
 	}
-	// 资源可经 LoadResource 读取
+	// 资源可经 LoadResource 读取。
 	if _, err := c.LoadResource("demo", "references/guide.md"); err != nil {
 		t.Errorf("LoadResource 失败: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestImportSkillZipRejections(t *testing.T) {
 		t.Error("目录名与 name 不一致应报错")
 	}
 
-	// 无 SKILL.md
+	// 无 SKILL.md。
 	zipPath = makeZip(t, map[string]string{"dir/readme.txt": "x"})
 	if _, err := c.ImportSkillZip(zipPath); err == nil {
 		t.Error("缺 SKILL.md 应报错")
@@ -245,7 +245,7 @@ func TestCleanZipPath(t *testing.T) {
 			t.Errorf("cleanZipPath(%q)=%q, want %q", in, got, want)
 		}
 	}
-	// 反斜杠统一为斜杠后按正斜杠规则处理
+	// 反斜杠统一为斜杠后按正斜杠规则处理。
 	if got := cleanZipPath(`dir\file.txt`); got != "dir/file.txt" {
 		t.Errorf("反斜杠路径=%q", got)
 	}

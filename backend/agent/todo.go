@@ -1,5 +1,3 @@
-// 回合末 todo 收尾提醒：最终文本已给出但仍有未完成项时要求模型继续。
-// 超过提醒上限即放行，避免回合无法结束。
 package agent
 
 import (
@@ -14,12 +12,9 @@ import (
 const maxTodoFinishNags = 3
 
 // unfinishedTodoReminder 在回合给出最终文本时检查 todo 收尾情况。
-// 返回空串表示可以正常结束；否则返回注入给模型的提醒文本：
-//   - 无 todo / 全部 completed：放行。
-//   - 有 pending / in_progress 且未到提醒上限：列出未完成项，要求收尾。
-//   - 到达上限：放行并记一条 warn，防止模型无视提醒时回合无法结束。
-//
-// 参数 st 只读其 todoFinishNags（自增由调用方完成），便于独立测试。
+// 返回空串表示放行；否则返回提醒文本：列出未完成项，要求调用 todo_write 收尾。
+// 无 todo 或全部完成、以及到达提醒上限时放行，避免回合无法结束。
+// st 只读其 todoFinishNags，自增由调用方完成，便于独立测试。
 func unfinishedTodoReminder(a *Agent, st *turnState) string {
 	if a.todos == nil {
 		return ""

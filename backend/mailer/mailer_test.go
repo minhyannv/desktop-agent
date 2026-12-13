@@ -20,14 +20,14 @@ func TestBuildMessageHeaders(t *testing.T) {
 			t.Errorf("报文缺少 %q；msg=%q", want, msg)
 		}
 	}
-	// 中文主题必须 RFC 2047 编码，不能裸写（部分 SMTP 服务器会拒收非 ASCII 头）
+	// 中文主题必须 RFC 2047 编码，不能裸写（部分 SMTP 服务器会拒收非 ASCII 头）。
 	if strings.Contains(msg, "Subject: 定时任务完成\r\n") {
 		t.Errorf("主题未做 RFC 2047 编码")
 	}
 	if !strings.Contains(strings.ToUpper(msg), "SUBJECT: =?UTF-8?Q?") {
 		t.Errorf("主题缺少 RFC 2047 Q 编码前缀；msg=%q", msg)
 	}
-	// 头与正文之间必须有空行分隔
+	// 头与正文之间必须有空行分隔。
 	if !strings.Contains(msg, "\r\n\r\n") {
 		t.Errorf("缺少头/正文分隔空行")
 	}

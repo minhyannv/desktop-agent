@@ -36,7 +36,7 @@ func TestWriteFileIsAtomicAndPrivate(t *testing.T) {
 		}
 	}
 
-	// 覆盖已存在文件：内容完整替换，且不留临时文件
+	// 覆盖已存在文件：内容完整替换，且不留临时文件。
 	if err := WriteFile(path, []byte("second")); err != nil {
 		t.Fatalf("覆盖写失败: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestCleanTempFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 残留临时文件（含嵌套目录里的）应删除；正常文件与名字相近但不符合约定的应保留
+	// 残留临时文件（含嵌套目录里的）应删除，正常文件与名字相近但不符合约定的应保留。
 	residue := map[string]bool{
 		filepath.Join(root, ".config.json.tmp-1234567890"): true,
 		filepath.Join(nested, ".session.json.tmp-42"):      true,

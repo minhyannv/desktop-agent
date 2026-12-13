@@ -26,7 +26,7 @@ func TestFilter(t *testing.T) {
 	}
 	clean, stripped := Filter(env)
 
-	// 系统变量与普通变量必须保留且顺序不变
+	// 系统变量与普通变量必须保留且顺序不变。
 	wantKeep := []string{
 		"PATH=/usr/local/bin:/usr/bin",
 		"HOME=/home/user",
@@ -42,7 +42,7 @@ func TestFilter(t *testing.T) {
 		}
 	}
 
-	// 凭据类与内嵌凭据的代理地址必须剥离
+	// 凭据类与内嵌凭据的代理地址必须剥离。
 	wantStrip := []string{
 		"AWS_SECRET_ACCESS_KEY",
 		"aws_session_token",

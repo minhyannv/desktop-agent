@@ -1,4 +1,3 @@
-// view_skills.go：技能面板 —— 技能列表、开关、搜索与新建/编辑/导入/删除。
 package frontend
 
 import (
@@ -16,13 +15,11 @@ import (
 // skillsView 渲染技能面板：skills/ 目录下全部技能的名称、描述与启用开关，
 // 并支持新建 / 编辑 / 删除（经 skillDialog）；顶部搜索框按名称/描述过滤。
 func (a *chatApp) skillsView(c *ui.Context) {
-	// 搜索过滤：列表长时快速定位（名称 + 描述，大小写不敏感）
+	// 搜索过滤：列表长时快速定位（名称 + 描述，大小写不敏感）。
 	skills := filterByKey(a.snapshots.skills, a.lists.skillSearch, func(s backend.SkillEntry) string {
 		return s.Name + " " + s.Description
 	})
-	// Key 必须绑定 List 实际渲染的切片（即过滤结果）：
-	// 旧实现绑定全量 a.skills，输入搜索词后行数与 Key 序列错位，
-	// 行身份与滚动状态张冠李戴。
+	// Key 绑定 List 实际渲染的切片（过滤结果），保证行身份与滚动状态对应。
 	a.lists.skillList.Key = func(i int) any { return skills[i].Name }
 
 	pageLayout(c, func() {
@@ -134,7 +131,7 @@ func (a *chatApp) saveSkill() {
 		}
 		a.skillEdit.open = false
 		a.skillEdit.err = ""
-		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容
+		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 		a.skillEdit.body = ""
 		a.pollSnapshotsAsync()
 	}
@@ -167,7 +164,7 @@ func (a *chatApp) importSkill() {
 		case err != nil:
 			notice = "打开文件选择框失败：" + err.Error()
 		case len(paths) == 0:
-			// 用户取消：不打扰
+			// 用户取消：不打扰。
 		default:
 			name, err := a.backend.ImportSkillZip(paths[0])
 			if err != nil {

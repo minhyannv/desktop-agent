@@ -1,6 +1,3 @@
-// Package plan 提供 todo 计划的数据类型与外部可读存储。
-// todo_write 工具写入本存储，会话摘要落盘计划快照，UI 计划面板轮询读取。
-// 该包不依赖任何领域包，作为 plan 类型的唯一归属地，避免持久化层反向依赖工具实现。
 package plan
 
 import "sync"

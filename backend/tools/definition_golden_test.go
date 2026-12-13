@@ -1,10 +1,5 @@
 package tools
 
-// Definition 的 schema 逐字节基线：18 个内置工具只有名称/描述/参数表不同，
-// 骨架原本逐字重复 15 遍。收敛成 functionTool() 后，用这份 golden 锁住
-// 发给模型的 JSON 一字未变——包括 map key 的排序与 required 顺序。
-// 新增工具时必须同步登记，否则下面的数量断言会失败。
-
 import (
 	"encoding/json"
 	"regexp"

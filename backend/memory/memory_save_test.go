@@ -1,9 +1,5 @@
 package memory
 
-// 记忆子系统的行为测试：全部跑真实 SQLite（t.TempDir 下的 memory.db），
-// 覆盖新建/同标题覆盖/删除、保留名守卫、凭据遮蔽、并发写、索引上限、
-// BM25 注入链路、分词口径与 UTF-8 截断。
-
 import (
 	"errors"
 	"fmt"
@@ -36,7 +32,7 @@ func TestSaveMemoryCreateAndGet(t *testing.T) {
 	if err := ms.SaveMemory("My Pref", "正文"); err != nil {
 		t.Fatalf("SaveMemory 失败: %v", err)
 	}
-	// 标题即标识：按标题读取，大小写与首尾空白不影响定位
+	// 标题即标识：按标题读取，大小写与首尾空白不影响定位。
 	for _, title := range []string{"My Pref", "  my pref  ", "MY PREF"} {
 		m, ok := ms.GetMemory(title)
 		if !ok {
@@ -51,8 +47,7 @@ func TestSaveMemoryCreateAndGet(t *testing.T) {
 	}
 }
 
-// id 由 title 派生且创建后不可改：同 title 编辑原地覆盖，
-// 微调 title 即新记忆；要换 title 只能由调用方显式删旧建新。
+// 标题即标识，同标题编辑原地覆盖，微调标题即新记忆，换标题需显式删旧建新。
 func TestSaveMemoryEditOverwritesByTitle(t *testing.T) {
 	ms := newTestMemory(t)
 
@@ -60,7 +55,7 @@ func TestSaveMemoryEditOverwritesByTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 同 title 编辑：内容覆盖
+	// 同 title 编辑：内容覆盖。
 	if err := ms.SaveMemory("My Pref", "b2"); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +66,7 @@ func TestSaveMemoryEditOverwritesByTitle(t *testing.T) {
 		t.Errorf("同 title 覆盖后 ListEntries 长度 = %d, want 1", len(got))
 	}
 
-	// 微调 title 写入是两条独立记忆，旧条目不受影响
+	// 微调 title 写入是两条独立记忆，旧条目不受影响。
 	if err := ms.SaveMemory("My Pref Renamed", "b3"); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +77,7 @@ func TestSaveMemoryEditOverwritesByTitle(t *testing.T) {
 		t.Errorf("两个 title 应有两条记忆, got %d", len(got))
 	}
 
-	// 显式删旧建新后，旧条目消失
+	// 显式删旧建新后，旧条目消失。
 	if err := ms.DeleteMemory("My Pref"); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +87,7 @@ func TestSaveMemoryEditOverwritesByTitle(t *testing.T) {
 }
 
 // 空白标题拒绝：标题即主键，空标题无法定位。
-// 没有保留字：曾经因 slug 回退而被拦的 memory、..、纯标点都是合法标题。
+// memory、..、纯标点都是合法标题。
 func TestSaveMemoryRejectsBlankTitle(t *testing.T) {
 	ms := newTestMemory(t)
 	for _, title := range []string{"", "   ", "\t\n"} {
@@ -112,7 +107,7 @@ func TestSaveMemoryRejectsBlankTitle(t *testing.T) {
 }
 
 // 标题与正文有长度上限：超限拒绝而不是截断（截断会让调用方以为原样保存成功），
-// 且不留半条数据；边界值本身允许写入。
+// 且不留半条数据，边界值本身允许写入。
 func TestSaveMemoryRejectsOverlong(t *testing.T) {
 	ms := newTestMemory(t)
 
@@ -135,7 +130,7 @@ func TestSaveMemoryRejectsOverlong(t *testing.T) {
 		t.Errorf("被拒写入后记忆数 = %d, want 1", len(got))
 	}
 
-	// 被拒的写入不得覆盖已有记忆
+	// 被拒的写入不得覆盖已有记忆。
 	if e, ok := ms.GetMemory(strings.Repeat("标", maxTitleRunes)); !ok || len(e.Body) != maxBodyBytes {
 		t.Errorf("超限写入不应落库或覆盖: ok=%v len(body)=%d", ok, len(e.Body))
 	}
@@ -154,7 +149,7 @@ func injectedTitles(t *testing.T, ms *MemorySystem, query string) []string {
 	return titles
 }
 
-// 相关性下限：长查询只命中一个虚词片段（「一下」，且不在标题里）的记忆不注入；
+// 相关性下限：长查询只命中一个虚词片段（「一下」，且不在标题里）的记忆不注入，
 // 只命中一个词但该词是标题里的主题词（「重启」）时照常注入。
 func TestSearchRelevanceFloor(t *testing.T) {
 	ms := newTestMemory(t)
@@ -194,7 +189,7 @@ func TestSearchDropsFarBelowTop(t *testing.T) {
 	}
 }
 
-// 注入预算：超出 injectedBodyBudget 的正文截断并标注，不再整篇塞进请求。
+// 注入预算：超出 injectedBodyBudget 的正文截断并标注，完整内容由模型按需读取。
 func TestLoadMemoriesTruncatesLongBody(t *testing.T) {
 	ms := newTestMemory(t)
 	if err := ms.SaveMemory("长记忆", strings.Repeat("长", 5000)); err != nil {
@@ -219,7 +214,7 @@ func TestSaveMemoryRedactsSecrets(t *testing.T) {
 	if err := ms.SaveMemory(title, body); err != nil {
 		t.Fatal(err)
 	}
-	// 遮蔽改写了标题，但按原始标题仍能定位到这条记忆（查找前同样遮蔽）
+	// 遮蔽改写了标题，但按原始标题仍能定位到这条记忆（查找前同样遮蔽）。
 	m, ok := ms.GetMemory(title)
 	if !ok {
 		t.Fatal("按原始标题读回失败：保存与查找的标题归一方式不一致")
@@ -237,7 +232,7 @@ func TestSaveMemoryRedactsSecrets(t *testing.T) {
 	}
 }
 
-// 按标题删除：大小写与空白不敏感；标题不存在返回 ErrNotFound，空标题拒绝。
+// 按标题删除：大小写与空白不敏感，标题不存在返回 ErrNotFound，空标题拒绝。
 func TestDeleteMemory(t *testing.T) {
 	ms := newTestMemory(t)
 
@@ -254,14 +249,14 @@ func TestDeleteMemory(t *testing.T) {
 		t.Errorf("删除后 ListEntries 长度 = %d, want 0", len(got))
 	}
 
-	// 标题即标识：写错标题必须报错，否则调用方会把「没删掉」当成已遗忘
+	// 标题即标识：写错标题必须报错，否则调用方会把「没删掉」当成已遗忘。
 	for _, title := range []string{"Some Mem", "ghost", "some mem renamed"} {
 		if err := ms.DeleteMemory(title); !errors.Is(err, ErrNotFound) {
 			t.Errorf("DeleteMemory(%q) 错误 = %v, want ErrNotFound", title, err)
 		}
 	}
 
-	// 空标题拒绝
+	// 空标题拒绝。
 	for _, title := range []string{"", "   "} {
 		if err := ms.DeleteMemory(title); !errors.Is(err, os.ErrInvalid) {
 			t.Errorf("DeleteMemory(%q) 错误 = %v, want os.ErrInvalid", title, err)
@@ -270,7 +265,7 @@ func TestDeleteMemory(t *testing.T) {
 }
 
 // Close 之后全部入口走「记忆库不可用」降级：写报错、读返回空值，
-// 与打开失败的降级行为一致；重复 Close 幂等。
+// 与打开失败的降级行为一致，重复 Close 幂等。
 func TestCloseDegradesGracefully(t *testing.T) {
 	ms := newTestMemory(t)
 	if err := ms.SaveMemory("关闭前写入", "b"); err != nil {
@@ -297,11 +292,11 @@ func TestCloseDegradesGracefully(t *testing.T) {
 		t.Errorf("关闭后不应注入记忆: %q", got)
 	}
 
-	ms.Close() // 幂等：重复关闭不 panic
+	ms.Close() // 幂等，重复关闭不 panic。
 }
 
 // Close 与读写并发：关闭与在途读写交替进行，全程不得出现数据竞争
-// （由 -race 判定）；读写结果只能是成功或「记忆库不可用」，不得是其他错误。
+// （由 -race 判定），读写结果只能是成功或「记忆库不可用」，不得是其他错误。
 func TestCloseConcurrentWithAccessors(t *testing.T) {
 	ms := newTestMemory(t)
 	if err := ms.SaveMemory("并发关闭", "b"); err != nil {

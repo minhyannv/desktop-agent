@@ -30,7 +30,7 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 		t.Fatalf("应写出整体快照: %v", err)
 	}
 
-	// 模拟残留垃圾文件：读取必须只认 session.json
+	// 模拟残留垃圾文件：读取必须只认 session.json。
 	if err := os.WriteFile(filepath.Join(s.dir, id, "messages.jsonl"), []byte("{broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +73,6 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	}
 }
 
-// 删除索引里的最后一个会话时，仍必须报告「找到了」：found 表示 id 是否
-// 存在，而不是删除后是否还剩其他会话。否则上层会认为删除失败。
 func TestLoadIndexReturnsCopy(t *testing.T) {
 	s := NewStore(t.TempDir())
 	s.UpdateIndex("s-1", "标题")
@@ -87,6 +85,7 @@ func TestLoadIndexReturnsCopy(t *testing.T) {
 	}
 }
 
+// TestDeleteIndexReportsFoundForLastSession 断言删除最后一个会话仍报告 found=true，found 表示 id 是否存在。
 func TestDeleteIndexReportsFoundForLastSession(t *testing.T) {
 	s := NewStore(t.TempDir())
 	s.UpdateIndex("s-1", "唯一会话")
@@ -99,8 +98,7 @@ func TestDeleteIndexReportsFoundForLastSession(t *testing.T) {
 	}
 }
 
-// 删除不存在的 id 必须报告 found=false，并且不得改写索引；
-// 否则上层会假成功，把「什么都没删」当成删除完成。
+// TestDeleteIndexReportsMissingID 断言删除不存在的 id 报告 found=false 且不改写索引。
 func TestDeleteIndexReportsMissingID(t *testing.T) {
 	s := NewStore(t.TempDir())
 	s.UpdateIndex("s-2", "保留会话")
@@ -113,7 +111,7 @@ func TestDeleteIndexReportsMissingID(t *testing.T) {
 	}
 }
 
-// 空计划必须写成 []（而不是被 omitempty 丢掉）：切到空会话时才能清掉上次的待办条。
+// 空计划必须写成 []（不被 omitempty 丢掉），切到空会话时才能清掉上次的待办条。
 func TestTurnSummaryEmptyTodosPersists(t *testing.T) {
 	data, err := json.Marshal(TurnSummary{Todos: []plan.Todo{}})
 	if err != nil {

@@ -52,7 +52,7 @@ func TestParseSKILLMDOptionalFields(t *testing.T) {
 	if fm.Metadata["author"] != "someone" {
 		t.Errorf("Metadata 不符: %v", fm.Metadata)
 	}
-	// allowed-tools 标量形态：括号表达式内的分隔符保留
+	// allowed-tools 标量形态：括号表达式内的分隔符保留。
 	if len(fm.AllowedTools) != 2 || fm.AllowedTools[0] != "Bash" || fm.AllowedTools[1] != "Read(file.txt)" {
 		t.Errorf("AllowedTools 不符: %v", fm.AllowedTools)
 	}
@@ -96,11 +96,11 @@ func TestValidateFrontmatter(t *testing.T) {
 			t.Errorf("%s: 应报错", tc.name)
 		}
 	}
-	// 64 字符 name 恰好合法
+	// 64 字符 name 恰好合法。
 	if err := ValidateFrontmatter(&Frontmatter{Name: strings.Repeat("a", 64), Description: "d"}); err != nil {
 		t.Errorf("64 字符 name 应合法: %v", err)
 	}
-	// 1024 rune description 恰好合法（中文按 rune 计）
+	// 1024 rune description 恰好合法（中文按 rune 计）。
 	if err := ValidateFrontmatter(&Frontmatter{Name: "a", Description: strings.Repeat("中", 1024)}); err != nil {
 		t.Errorf("1024 rune description 应合法: %v", err)
 	}

@@ -1,5 +1,3 @@
-// 配置热切换、系统提示上下文、回合 ctx。
-// cfgMu / turnCtxMu 保护的读写都集中在这里。
 package agent
 
 import (
@@ -9,20 +7,17 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// persistTurnInput 在回合开始把输入消息先行落盘（纯消息快照，不含回合
-// 摘要）：入史并持久化后才算完成 ack——此后无论回合失败、取消还是进程
-// 崩溃，用户输入都可恢复；崩溃窗口从「整个回合」收敛到 append 与本次
-// 落盘之间的毫秒级。
+// persistTurnInput 在回合开始把输入消息先行落盘（纯消息快照，不含摘要）。
+// 入史并持久化后即完成 ack，此后无论失败、取消还是崩溃，用户输入都可恢复。
 func (a *Agent) persistTurnInput() {
 	if err := a.sessions.Save(a.currentSessionID(), a.msgsSnapshot(), a.turnsSnapshot()); err != nil {
 		slog.Warn("session: persist failed", "err", err)
 	}
 }
 
-// setTurnCtx 暴露回合 ctx 给子代理/压缩等辅助 LLM 调用，
-// Stop 即全线中止；resetTurnCtx 在回合结束复位 nil：回合外调用
-// auxCtx 回退 Background，否则残留读者会继承已取消的 ctx
-// （调用瞬间失败且难排查）。
+// setTurnCtx 暴露回合 ctx 给子代理/压缩等辅助 LLM 调用，Stop 即全线中止。
+// resetTurnCtx 在回合结束复位 nil，使回合外的 auxCtx 回退 Background，
+// 避免残留读者继承已取消的 ctx。
 func (a *Agent) setTurnCtx(ctx context.Context) {
 	a.turnCtxMu.Lock()
 	a.turnCtx = ctx

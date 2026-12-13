@@ -1,4 +1,3 @@
-// view_memory.go：记忆面板 —— 跨会话记忆的列表、搜索与新建/编辑/删除。
 package frontend
 
 import (
@@ -16,13 +15,11 @@ import (
 // memoryView 渲染记忆面板：全部跨会话记忆的列表，
 // 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题/正文过滤。
 func (a *chatApp) memoryView(c *ui.Context) {
-	// 搜索过滤：记忆条目多时快速定位
+	// 搜索过滤：记忆条目多时快速定位。
 	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryEntry) string {
 		return m.Title + " " + m.Body
 	})
-	// Key 与 skillsView 同理：必须绑定过滤后的切片，
-	// 旧实现绑定全量 a.memories，输入搜索词后行数与 Key 序列错位。
-	// 标题即标识，直接作列表 Key。
+	// Key 绑定过滤后的切片，与 skillsView 同理；标题即标识，直接作列表 Key。
 	a.lists.memList.Key = func(i int) any { return memories[i].Title }
 
 	pageLayout(c, func() {
@@ -120,7 +117,7 @@ func (a *chatApp) saveMemory() {
 		}
 		a.memEdit.open = false
 		a.memEdit.err = ""
-		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容
+		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 		a.memEdit.title, a.memEdit.body = "", ""
 		a.pollSnapshotsAsync()
 	}

@@ -1,11 +1,5 @@
 package hooks
 
-// Hook 系统：事件 -> 有序回调，返回非空字符串即短路。
-//
-// 每类事件有严格的回调签名；
-// 需要用户决策的权限确认不读 stdin（原生 UI 无控制台），
-// 经 SetAsker 注入的 UI 询问通道完成，未注册时一律安全拒绝。
-
 import (
 	"context"
 	"sync"

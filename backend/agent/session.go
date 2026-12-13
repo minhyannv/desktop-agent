@@ -1,14 +1,5 @@
 package agent
 
-// 多会话状态管理：Agent 持 session.Store（组装根注入，跨 Agent 共享），
-// 负责会话绑定/切换/删除的回合状态与锁内字段置换；
-// 文件 IO（session.json 快照、index.json 索引）全部委托 store。
-//
-// 并发约束：
-//   - messages/sessionTurns/sessionID 由 Agent.mu 保护（见 agent.go）
-//   - 会话切换/新建/删除在回合进行中拒绝（turnActive 守卫），
-//     避免进行中回合的历史被写入新会话
-
 import (
 	"desktop-agent/backend/session"
 	"log/slog"
@@ -36,9 +27,7 @@ func (a *Agent) bindSession(id string, msgs []openai.ChatCompletionMessageParamU
 	a.restoreTodos(turns)
 }
 
-// loadSession 统一「载入 → 清理悬挂 tool_use → 绑定」三步顺序：
-// initSessions 与 SwitchSession 原先是逐字复制的两份。
-// 返回绑定后的消息历史，供调用方记录恢复条数。
+// loadSession 统一「载入 → 清理悬挂 tool_use → 绑定」三步顺序，返回绑定后的消息历史。
 func (a *Agent) loadSession(id string) []openai.ChatCompletionMessageParamUnion {
 	msgs, turns := a.sessions.Load(id)
 	msgs = trimDanglingToolUse(msgs)
@@ -116,9 +105,8 @@ func (a *Agent) saveSession(userInput, result, errText string) {
 	a.sessions.UpdateIndex(id, session.Title(turns[0].Prompt))
 }
 
-// lastTurnOutcome 是本回合结局快照。sessionTurns 只对「落档」的回合追加摘要，
-// 提交被拦截的回合不落档；下游若回读历史，会拿到上一次触发的结果（C3）。
-// 因此收尾时无条件记录本回合结局，与是否落盘无关。
+// lastTurnOutcome 是本回合结局快照。sessionTurns 只对落档回合追加摘要，被拦截的回合不落档；
+// 下游若回读历史会拿到上一次的结果，因此收尾时无条件记录本回合结局，与是否落盘无关。
 type lastTurnOutcome struct {
 	status  string
 	errText string

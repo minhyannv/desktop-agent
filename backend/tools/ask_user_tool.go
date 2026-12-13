@@ -1,9 +1,5 @@
 package tools
 
-// ask_user 工具：模型拿不准时给用户出一道选择题（2~4 个选项，无自由文本）。
-// 这是唯一需要等待人回复的内置工具，因此实现 ContextTool 拿回合 ctx：
-// Stop / Shutdown / 关窗时必须立即解除阻塞，不能把回合 goroutine 挂死。
-
 import (
 	"context"
 	"errors"

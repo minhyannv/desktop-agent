@@ -1,13 +1,5 @@
 package safeenv
 
-// 子进程环境变量过滤：bash 工具与 MCP stdio 子进程 spawn 前统一过一层，
-// 剥离主机侧敏感凭据（云密钥、令牌、密码等），防止一条 `env` 命令即可
-// 取走 AWS_SECRET_ACCESS_KEY / GH_TOKEN 等主机秘密并经命令输出落入日志。
-//
-// 设计取舍：采用敏感键名黑名单而非白名单——全量白名单会让任意第三方
-// MCP 服务器（需要各自的专有环境变量）无法工作；黑名单只挡凭据类键名，
-// PATH/HOME/SystemRoot 等系统变量原样保留，兼顾安全与兼容。
-
 import (
 	"regexp"
 	"strings"

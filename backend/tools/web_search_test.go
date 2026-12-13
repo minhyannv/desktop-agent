@@ -1,8 +1,5 @@
 package tools
 
-// web_search 的契约测试：三种后端各用本地 httptest 服务器验证
-// 请求构造（URL / header / body）与响应解析，不触碰生产安全拨号规则。
-
 import (
 	"encoding/json"
 	"fmt"
@@ -171,7 +168,7 @@ func TestWebSearchFailurePaths(t *testing.T) {
 	})
 }
 
-// 构造期把非法 provider 与越界结果数收敛到确定值。
+// 构造期将非法 provider 回退为 duckduckgo，并将结果数限定在默认值与上限之间。
 func TestNewWebSearchToolDefaults(t *testing.T) {
 	tool := NewWebSearchTool(WebSearchOptions{Provider: "bogus", MaxResults: 999})
 	if tool.opts.Provider != "duckduckgo" {

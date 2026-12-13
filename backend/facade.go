@@ -11,9 +11,6 @@ import (
 	"sort"
 )
 
-// 本文件是 System 对 UI 的门面层：前端（frontend.Backend 接口）只依赖
-// 这些稳定入口，不直接触碰 System 的内部组件装配。
-
 // Submit 尝试开始一个异步 agent 回合（见 TurnEngine.Submit）。
 func (s *System) Submit(input string) bool { return s.engine.Submit(input) }
 
@@ -175,7 +172,7 @@ func (s *System) WriteMemory(title, body string) error {
 	if err := s.memory.SaveMemory(title, body); err != nil {
 		return err
 	}
-	// 成功后才记日志：写失败时不得谎报成功
+	// 成功后才记日志：写失败时不得谎报成功。
 	slog.Info("memory written", "title", title)
 	s.agent.RefreshContext()
 	return nil
@@ -187,7 +184,7 @@ func (s *System) DeleteMemory(title string) error {
 	if err := s.memory.DeleteMemory(title); err != nil {
 		return err
 	}
-	// 成功后才记日志：删除失败时不得谎报成功
+	// 成功后才记日志：删除失败时不得谎报成功。
 	slog.Info("memory deleted", "title", title)
 	s.agent.RefreshContext()
 	return nil
@@ -269,9 +266,7 @@ func (s *System) Config() ConfigInfo {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 运行时配置修改（全部持久化到 config.json，下一回合生效）
-// ---------------------------------------------------------------------------
+// 运行时配置修改全部持久化到 config.json，下一回合生效。
 
 // SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
 func (s *System) SetActiveModel(name string) error {
@@ -424,7 +419,7 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 		return err
 	}
 	if enabled {
-		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果
+		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果。
 		safego.Go("mcp.enable", func() {
 			if msg := s.mcp.Connect(name); msg != "" {
 				slog.Warn("mcp: connect on enable failed", "server", name, "msg", msg)

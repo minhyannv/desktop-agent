@@ -8,10 +8,6 @@ import (
 	"desktop-agent/backend/skill"
 )
 
-// 本文件定义 UI 门面的视图类型。frontend 只依赖 backend 包，
-// 不直接引用领域包（agent/cron/mcp/...）的内部结构；
-// 领域的演进通过本文件的显式转换对 UI 屏蔽。
-
 // ContextUsage 是一次上下文占用的只读快照。
 // 直接复用领域类型，避免在每个字段上维护一份镜像结构。
 type ContextUsage = agent.ContextUsage

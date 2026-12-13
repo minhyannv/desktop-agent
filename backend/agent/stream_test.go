@@ -12,8 +12,8 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
-// commitStreamText 只在输出完整定稿时上报全文：nil / 空 choices /
-// finish_reason=length 的截断输出 / 空文本都不该进入前端 final。
+// TestCommitStreamText 断言 commitStreamText 只在输出完整定稿时上报全文。
+// nil、空 choices、finish_reason=length 的截断输出与空文本都不进入前端 final。
 func TestCommitStreamText(t *testing.T) {
 	ag := &Agent{}
 	var events []AgentEvent
@@ -45,8 +45,8 @@ func TestCommitStreamText(t *testing.T) {
 	}
 }
 
-// streamCompletion 逐块上报文本增量，并用 accumulator 把分片到达的
-// tool_calls 参数拼回完整 JSON，返回与非流式 New 等价的响应。
+// TestStreamCompletionAccumulatesDeltasAndToolCalls 断言流式逐块上报文本增量，
+// 并把分片到达的 tool_calls 参数拼回完整 JSON，返回与非流式等价的响应。
 func TestStreamCompletionAccumulatesDeltasAndToolCalls(t *testing.T) {
 	const sse = `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"},"finish_reason":null}]}
 

@@ -1,4 +1,3 @@
-// view_chat.go：对话面板 —— 回合流、欢迎页、输入区与发送逻辑。
 package frontend
 
 import (
@@ -42,7 +41,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 				}
 			})
 		}
-		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）
+		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
 		a.todoSection(c)
 		a.composer(c)
 		a.contextBar(c)
@@ -84,7 +83,7 @@ func (a *chatApp) sessionBar(c *ui.Context) {
 			Disabled(a.runningNow()); btn.Clicked() {
 			a.newSessionAction(false)
 		}
-		// 历史对话：全窗口遮罩 + 右侧全高抽屉（Esc / 遮罩点击收起）
+		// 历史对话：全窗口遮罩 + 右侧全高抽屉（Esc / 遮罩点击收起）。
 		if histBtn := components.Button(c, "历史对话", components.ButtonGhost); histBtn.Clicked() {
 			a.refreshSessions() // 打开时即时刷新，避免显示旧列表
 			a.session.historyExpanded = !a.session.historyExpanded
@@ -97,10 +96,8 @@ func (a *chatApp) sessionBar(c *ui.Context) {
 const historyDrawerWidth = 400
 
 // historyDrawer 渲染右侧历史抽屉（全窗口遮罩 + 滑入动画）。
-// 状态机只用两个 bool：historyExpanded 是打开意图，historyOpen 是
-// DialogBase 的 open 指针。Esc / 遮罩点击由 DialogBase 置 open=false，
-// 这里同步清掉意图即完成关闭。旧实现用四个标志互相覆写来模拟退场动画，
-// 动画未 settle 时会卡住抽屉、或导致下次点击打不开。
+// 状态机用两个 bool：historyExpanded 是打开意图，historyOpen 是 DialogBase 的 open 指针。
+// Esc / 遮罩点击由 DialogBase 置 open=false，这里同步清掉意图即完成关闭。
 func (a *chatApp) historyDrawer(c *ui.Context) {
 	if !a.session.historyExpanded {
 		a.session.historyOpen = false
@@ -111,7 +108,7 @@ func (a *chatApp) historyDrawer(c *ui.Context) {
 		t := c.Theme()
 		progress := panel.AnimateTo("history-drawer", 1, ui.Snappy)
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.32*progress))
-		// 面板绝对定位钉在窗口右缘，避免受遮罩居中布局影响
+		// 面板绝对定位钉在窗口右缘，避免受遮罩居中布局影响。
 		panel.Absolute().Top(0).Right(0).Bottom(0)
 		panel.Translate((1-progress)*historyDrawerWidth, 0)
 		panel.Column().Width(historyDrawerWidth).Background(t.Background).
@@ -120,7 +117,7 @@ func (a *chatApp) historyDrawer(c *ui.Context) {
 			a.historyList(c)
 		})
 	})
-	// Esc / 遮罩点击：DialogBase 已把 open 置 false，同步关闭意图
+	// Esc / 遮罩点击：DialogBase 已把 open 置 false，同步关闭意图。
 	if !a.session.historyOpen {
 		a.session.historyExpanded = false
 	}
@@ -130,14 +127,14 @@ func (a *chatApp) historyDrawer(c *ui.Context) {
 // 点击切换会话，逐条删除（当前会话删除后后端自动切到最近会话）。
 func (a *chatApp) historyList(c *ui.Context) {
 	t := c.Theme()
-	// 标题栏：标题 + 关闭按钮
+	// 标题栏：标题 + 关闭按钮。
 	ui.Row(c).FillWidth().Padding(14, 16).AlignItems(ui.Center).Children(func() {
 		components.Text(c, "历史对话").FontSize(fontBody).Bold().Grow(1)
 		if btn := components.Button(c, "关闭", components.ButtonGhost); btn.Clicked() {
 			a.session.historyExpanded = false
 		}
 	})
-	// 会话列表：可滚动，占满抽屉剩余高度
+	// 会话列表：可滚动，占满抽屉剩余高度。
 	components.ScrollView(c, components.ScrollViewOptions{}).
 		FillWidth().Grow(1).Padding(0, 4).Gap(2).Children(func() {
 		if len(a.session.sessions) == 0 {
@@ -191,9 +188,8 @@ func (a *chatApp) historyList(c *ui.Context) {
 	})
 }
 
-// syncSessionID 把当前会话与后端对齐。后端在删除当前会话后会自动切到最近
-// 会话，前端必须跟随并按新会话重建对话流；旧实现只在初始化时设一次 ID，
-// 之后永不更新，会导致抽屉里「当前会话」判断错误、显示旧会话内容。
+// syncSessionID 把当前会话与后端对齐：后端删除当前会话后会自动切到最近会话，
+// 前端跟随并按新会话重建对话流。
 func (a *chatApp) syncSessionID(id string) {
 	if id == "" || id == a.session.sessionID {
 		return
@@ -226,8 +222,7 @@ func (a *chatApp) welcome(c *ui.Context) {
 		components.Text(c, "有什么可以帮你？").FontSize(fontPage).Bold()
 		if len(a.model.models) == 0 {
 			components.Text(c, "尚未配置模型").FontSize(fontSmall).TextColor(t.TextMuted)
-			// 设置是全局弹窗，不占导航页：这里必须走 openSettings，
-			// 早期 setNav("settings") 已失效（view 无该分支，点了没反应）。
+			// 设置是全局弹窗，不占导航页：必须走 openSettings。
 			if btn := components.Button(c, "去设置", components.ButtonPrimary); btn.Clicked() {
 				a.openSettings()
 			}
@@ -274,8 +269,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 			}
 			switch {
 			case len(tc.subs) > 0:
-				// 子代理进度嵌在 task 工具行内部：展开即见轮次与工具，
-				// 不再单独成组排到工具列表之后。汇总输出附在步骤末尾。
+				// 子代理进度嵌在 task 工具行内部：展开即见轮次与工具，汇总输出附在步骤末尾。
 				subs := tc.subs
 				output := tc.output
 				act.Mono = false
@@ -316,7 +310,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	}
 	switch {
 	case tr.status == chat.Cancelled:
-		// 主动停止是中性状态：不用红色错误样式
+		// 主动停止是中性状态：不用红色错误样式。
 		note := tr.stopNote
 		opts.Footer = func(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -420,13 +414,13 @@ func (a *chatApp) contextBar(c *ui.Context) {
 		text := "上下文 ~" + tokens + " tokens（" + fmt.Sprint(u.Percent) + "%）"
 		color := t.TextMuted
 		if u.Compacting || a.compactingNow {
-			// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间
+			// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间。
 			text = "正在压缩上下文… " + text
 			color = t.Accent
 		} else if u.NearLimit {
 			color = t.Warning
 		}
-		// 占用进度条：组件库标准 Progress，颜色跟随主题强调色
+		// 占用进度条：组件库标准 Progress，颜色跟随主题强调色。
 		ui.Box(c).Width(80).Children(func() {
 			components.Progress(c, float64(u.Percent)/100)
 		})
@@ -505,7 +499,7 @@ func (a *chatApp) send() {
 		a.showNotice("上一回合尚未结束，请稍后再发送", false)
 		return
 	}
-	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入
+	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入。
 	if !a.backend.Submit(text) {
 		a.showNotice("上一回合尚未结束，请稍后再发送", false)
 		return
@@ -520,7 +514,7 @@ func (a *chatApp) send() {
 // 系统提示行与计划快照，避免重启后只剩光秃秃的 Prompt/Final。
 func (a *chatApp) restoreHistory() {
 	for _, ts := range a.backend.HistoryTurns() {
-		// 回合内系统提示行在回合卡之前（与实时事件顺序一致）
+		// 回合内系统提示行在回合卡之前（与实时事件顺序一致）。
 		for _, line := range ts.Notices {
 			a.entries = append(a.entries, convEntry{system: line})
 		}

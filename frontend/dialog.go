@@ -1,16 +1,5 @@
 package frontend
 
-// dialog.go：全局模态浮层（权限确认 / 模型选择题 / 危险操作二次确认）。
-//
-// 交接协议：
-//   - askPermission / askUserQuestion 由回合 goroutine 阻塞调用（后端注入），
-//     决策经 channel 回传；Esc / 遮罩点击 / Stop 都按拒绝或未作答结算，
-//     回合 goroutine 绝不悬挂
-//   - askConfirm / resolveConfirm 在 UI 主线程成对使用（危险操作点按后弹层）
-//
-// 三者渲染经 frameDialog 共用一套遮罩 + 居中面板样式。
-// 技能/记忆编辑浮层在 view_capabilities.go，此处只管确认类。
-
 import (
 	"context"
 	"desktop-agent/backend"
@@ -201,7 +190,7 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 			})
 		})
 	})
-	// Esc / 背景点击：DialogBase 置 open=false，按取消处理
+	// Esc / 背景点击：DialogBase 置 open=false，按取消处理。
 	if !a.confirm.open && a.confirm.pending != nil {
 		a.resolveConfirm(false)
 	}
@@ -252,7 +241,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 			components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
-	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）
+	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）。
 	if !a.perm.open && a.perm.pending != nil {
 		a.resolvePermission(backend.PermissionDeny)
 	}

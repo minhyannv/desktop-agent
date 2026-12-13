@@ -1,16 +1,5 @@
 package frontend
 
-// events.go：后端事件处理（UI 主线程）。
-//
-// 事件从 SetOnEvent 单通道进入 handleEvent，按类型分派到四个处理器：
-//   - handleTurnEvent：主对话回合（回合状态/工具步骤/流式文本/收尾）
-//   - handleSubEvent：子代理进度（归到父 task 工具卡下）
-//   - handleCronEvent：定时任务触发/结束（运行态与快照刷新）
-//   - handleNoticeEvent：压缩的系统提示行
-//
-// 回合数据模型（turnRecord/toolCall/subStep）定义在 frontend.go；
-// 渲染在 view_chat.go。本文件只做状态更新，不做 IO。
-
 import (
 	"desktop-agent/backend"
 	"fmt"
@@ -21,11 +10,8 @@ import (
 )
 
 // liveTurn 返回事件应归属的当前回合。
-// 优先使用显式引用 currentTurn：它只在 EventTurnEnd 时清空，因此回合变成
-// Failed/Cancelled 之后，收尾事件仍能正确归属。旧实现靠状态倒序查找，
-// 一旦置 Failed 就再也找不到该回合，TurnEnd 的收尾分支成为死代码。
-// 引用缺失时（测试直接构造 entries、或无前置卡片回合补建前）回退到倒序扫描，
-// 跳过系统提示行，并把找到的回合缓存为当前引用。
+// 优先用显式引用 currentTurn：它在 EventTurnEnd 才清空，失败或取消后收尾事件仍能归属。
+// 引用缺失时倒序扫描并跳过系统提示行，把找到的回合缓存为当前引用。
 func (a *chatApp) liveTurn() *turnRecord {
 	if a.currentTurn != nil {
 		return a.currentTurn
@@ -44,10 +30,8 @@ func (a *chatApp) liveTurn() *turnRecord {
 	return nil
 }
 
-// runningNow 回合是否进行中：从 currentTurn 引用派生（send/EventTurnStart
-// 经 appendTurn 置引用、EventTurnEnd 清引用），不再与 bool 字段双轨同步——
-// 旧实现在五处成对维护 running/currentTurn，漏一处就出现「引用已清、
-// 按钮仍显示停止中」之类的错位。
+// runningNow 报告回合是否进行中：从 currentTurn 引用派生（send/EventTurnStart
+// 经 appendTurn 置引用、EventTurnEnd 清引用）。
 func (a *chatApp) runningNow() bool { return a.currentTurn != nil }
 
 // appendTurn 追加一个回合并设为当前活跃回合。
@@ -111,12 +95,12 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 		}
 	case backend.EventToolEnd:
 		if tr := a.liveTurn(); tr != nil {
-			// 从后往前找同名且仍在运行的工具调用（同一工具可多次调用）
+			// 从后往前找同名且仍在运行的工具调用（同一工具可多次调用）。
 			for i := len(tr.tools) - 1; i >= 0; i-- {
 				if tr.tools[i].action == ev.Tool && tr.tools[i].status == chat.Running {
 					tr.tools[i].status = toolEndStatus(ev.Status)
 					tr.tools[i].output = ev.Text // 后端 ToolEnd 把输出预览放 Text（协议注释语义）
-					// Detail 带本次完整输出：展开工具卡时看全文，而非只有 80 字。
+					// Detail 带本次完整输出，展开工具卡可看全文。
 					tr.tools[i].fullOutput = ev.Detail
 					break
 				}
@@ -130,7 +114,7 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 	case backend.EventTextDelta:
 		if tr := a.liveTurn(); tr != nil {
 			if tr.streamID != ev.StreamID {
-				// 新一次 LLM 输出尝试：丢弃上一轮（可能是失败重试）的半截文本
+				// 新一次 LLM 输出尝试：丢弃上一轮（可能是失败重试）的半截文本。
 				tr.stream = ""
 				tr.streamID = ev.StreamID
 			}
@@ -158,7 +142,7 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 			tr.errText = ev.Text
 		}
 	case backend.EventTurnCancel:
-		// 用户主动停止：中性「已停止」，不是红色失败；引用仍在，TurnEnd 可正常收尾
+		// 用户主动停止：中性「已停止」，不是红色失败；引用仍在，TurnEnd 可正常收尾。
 		a.cancelLiveTurn(ev.Text)
 	case backend.EventTurnEnd:
 		a.finishTurn()
@@ -273,7 +257,7 @@ func (a *chatApp) cancelLiveTurn(note string) {
 // 清空活跃引用。压缩标志一并复位（回合结束不可能仍在压缩）。
 func (a *chatApp) finishTurn() {
 	if tr := a.liveTurn(); tr != nil {
-		// 兜底：后端任何漏发的 ToolEnd 都不能让工具卡永久停在「运行中」
+		// 兜底：后端任何漏发的 ToolEnd 都不能让工具卡永久停在「运行中」。
 		for i := range tr.tools {
 			if tr.tools[i].status == chat.Running {
 				tr.tools[i].status = chat.Cancelled
@@ -317,7 +301,7 @@ func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 		delete(a.cron.pending, ev.Tool)
 		delete(a.cron.running, ev.Tool)
 		a.cron.runningSeq = a.snapshotSeq.Load()
-		// 结果即时落地：运行历史、运行次数经快照通道刷新
+		// 结果即时落地：运行历史、运行次数经快照通道刷新。
 		a.pollSnapshotsAsync()
 	}
 }

@@ -229,7 +229,7 @@ func (f *fakeBackend) WriteSkill(srcName, content string) error {
 		f.existingSkills = map[string]backend.Skill{}
 	}
 	f.existingSkills[name] = backend.Skill{}
-	// 与真实后端一致：编辑改名时写新目录成功后删旧目录
+	// 与真实后端一致：编辑改名时写新目录成功后删旧目录。
 	if srcName != "" && srcName != name {
 		f.skillCalls = append(f.skillCalls, "delete:"+srcName)
 		delete(f.existingSkills, srcName)
@@ -320,7 +320,7 @@ func TestCronEventsNotInConversation(t *testing.T) {
 }
 
 // 主对话回合运行中插入系统行后，liveTurn 倒序遍历仍能找到主对话回合，
-// 后续工具事件不丢失（旧实现只看最后一条会丢失归属）。
+// 后续工具事件不丢失归属。
 func TestLiveTurnSkipsSystemEntries(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
@@ -342,8 +342,7 @@ func TestToolEventsUpdateLiveTurn(t *testing.T) {
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", prompt: "查一下", status: chat.Running,
 	}})
-	// fake 事件字段与后端真实 emit 对齐：ToolStart 参数在 Detail，
-	// ToolEnd 输出在 Text（此前 fake 自填反侧字段，掩盖了前端读反的错配）
+	// fake 事件字段与后端 emit 对齐：ToolStart 参数在 Detail，ToolEnd 输出在 Text。
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "list_files", Detail: "列出文件"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取 README"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取 main.go"})
@@ -378,7 +377,7 @@ func TestTurnStartCreatesCard(t *testing.T) {
 		t.Errorf("回合卡 = %q %v running=%v", tr.prompt, tr.status, app.runningNow())
 	}
 
-	// 工具事件应归属补建的卡片
+	// 工具事件应归属补建的卡片。
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取结果"})
 	if len(tr.tools) != 1 || tr.tools[0].action != "read_file" {
 		t.Fatalf("工具卡 = %+v, want 归属补建回合", tr.tools)
@@ -451,7 +450,7 @@ func TestCancelErrorRendersAsCancelled(t *testing.T) {
 	}
 }
 
-// 中途报错后仍持有回合引用：TurnEnd 可以收尾（旧实现靠状态倒序查找会失效）。
+// 中途报错后仍持有回合引用，TurnEnd 可以正常收尾。
 func TestTurnEndAfterErrorFinalizes(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
@@ -470,7 +469,7 @@ func TestTurnEndAfterErrorFinalizes(t *testing.T) {
 	}
 }
 
-// 历史恢复保留 Result/Error：失败与取消不再被美化成「成功完成」。
+// 历史恢复保留 Result/Error：失败与取消按原状态还原。
 func TestRestoreHistoryPreservesResult(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{
@@ -556,8 +555,7 @@ func TestSaveConfigReportsResult(t *testing.T) {
 		fake.cfg.ActiveModel != "new" {
 		t.Errorf("配置未生效 = %+v", fake.cfg)
 	}
-	// 保存后只重建「模型」面板草稿：loaded 保持 true，
-	// 其它面板未保存的编辑不再被全量 initCfgDraft 冲掉。
+	// 保存后只重建「模型」面板草稿，loaded 保持 true，其它面板未保存的编辑保留。
 	if !app.settings.loaded {
 		t.Error("保存后应保持其它面板草稿，不做全量重建")
 	}
@@ -568,7 +566,7 @@ func TestSaveConfigReportsResult(t *testing.T) {
 		t.Errorf("保存后选择器应即时同步，models=%+v active=%q", app.model.models, app.model.activeModel)
 	}
 
-	// 模拟写盘失败：内存不变并明确报失败
+	// 模拟写盘失败：内存不变并明确报失败。
 	fake.cfgReadOnly = true
 	app.settings.loaded = true
 	app.settings.draft = cfgDraft{
@@ -692,7 +690,7 @@ func TestTodoRefreshesOnToolEnd(t *testing.T) {
 	}
 }
 
-// cron 触发/结束事件即时更新运行态（以前只靠 2 秒轮询，快任务完全看不见）。
+// cron 触发/结束事件即时更新运行态，使快任务可见。
 // 运行历史与运行次数经统一快照通道后台刷新（窗口未就绪时静默跳过），
 // 事件处理器只做纯内存更新 + 触发补拉，不在 UI 线程读磁盘。
 func TestCronEventsUpdateStateImmediately(t *testing.T) {
@@ -717,7 +715,7 @@ func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 		Status: backend.CronStatusCompleted, Text: "完成"})
 	seqAtEnd := app.snapshotSeq.Load()
 
-	// 在途旧快照（序号不晚于结束事件）携带 stale 的 running=true
+	// 在途旧快照（序号不晚于结束事件）携带 stale 的 running=true。
 	app.applyStateSnapshots(stateSnapshots{
 		seq:         seqAtEnd,
 		cronRunning: map[string]bool{"j1": true},
@@ -726,7 +724,7 @@ func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 		t.Error("旧快照不应把已结束任务写回运行中")
 	}
 
-	// 新快照可覆盖，但必须保留尚未收到 end 的乐观态
+	// 新快照可覆盖，但必须保留尚未收到 end 的乐观态。
 	app.cron.pending["j2"] = true
 	app.applyStateSnapshots(stateSnapshots{
 		seq:         seqAtEnd + 1,
@@ -737,7 +735,7 @@ func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 	}
 }
 
-// cron 结束事件不进对话流：完成通知已改走邮件，对话流不再注入 cron 系统行。
+// cron 结束事件不进对话流：完成通知走邮件。
 func TestCronEndNeverAddsSystemLine(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
@@ -941,8 +939,7 @@ func TestCronKindDraftConversion(t *testing.T) {
 	}
 }
 
-// 权限确认结算：清理待决状态并把决策经 perm.result 回传回合 goroutine，
-// 不再依赖已移除的活动记录通道。
+// 权限确认结算：清理待决状态并把决策经 perm.result 回传回合 goroutine。
 func TestResolvePermissionClearsPending(t *testing.T) {
 	app, _ := newTestApp("chat")
 	ch := make(chan backend.PermissionDecision, 1)
@@ -1022,13 +1019,13 @@ func TestPermissionSelectCommit(t *testing.T) {
 	}
 	app.settings.permSel.replace(permSelectValues(fake.perm))
 
-	// 未变化的下拉不提交
+	// 未变化的下拉不提交。
 	app.commitPermission("bash")
 	if len(fake.permCalls) != 0 {
 		t.Fatalf("未变化不应提交，got %v", fake.permCalls)
 	}
 
-	// 工具改选「无需审批」：提交 target=工具名
+	// 工具改选「无需审批」：提交 target=工具名。
 	*app.settings.permSel.ptr("bash", "") = backend.PermissionModeAllow
 	app.commitPermission("bash")
 	if len(fake.permCalls) != 1 || fake.permCalls[0] != [2]string{"bash", backend.PermissionModeAllow} {
@@ -1038,14 +1035,14 @@ func TestPermissionSelectCommit(t *testing.T) {
 		t.Errorf("保存成功应有回执: %q ok=%v", app.settings.permStatus, app.settings.permStatusOK)
 	}
 
-	// 工具改回「跟随默认」：提交空 mode
+	// 工具改回「跟随默认」：提交空 mode。
 	*app.settings.permSel.ptr("bash", "") = ""
 	app.commitPermission("bash")
 	if last := fake.permCalls[len(fake.permCalls)-1]; last != [2]string{"bash", ""} {
 		t.Fatalf("跟随默认应提交空 mode，got %v", last)
 	}
 
-	// 写盘失败：回执为失败，下拉拨回已提交值
+	// 写盘失败：回执为失败，下拉拨回已提交值。
 	fake.permErr = errors.New("写盘失败：配置文件只读")
 	defPtr := app.settings.permSel.ptr(backend.PermissionTargetDefault, backend.PermissionModeAsk)
 	*defPtr = backend.PermissionModeAllow
@@ -1074,26 +1071,26 @@ func TestSMTPSettings(t *testing.T) {
 		t.Errorf("SMTP 未正确下发: %+v", fake.smtpSet)
 	}
 
-	// 非法端口就地报错并阻止保存（不再静默回退 465）
+	// 非法端口就地报错并阻止保存。
 	app.settings.smtpPortDraft = "not-a-port"
 	app.saveSMTP()
 	if app.settings.smtpStatusOK || len(fake.smtpSet) != 1 {
 		t.Errorf("非法端口应报错且不落盘: status=%q set=%d", app.settings.smtpStatus, len(fake.smtpSet))
 	}
-	// 越界端口同样拦下：超出 1-65535 的数字必须被指出
+	// 越界端口同样拦下：超出 1-65535 的数字必须被指出。
 	app.settings.smtpPortDraft = "65536"
 	app.saveSMTP()
 	if app.settings.smtpStatusOK || len(fake.smtpSet) != 1 {
 		t.Errorf("越界端口应报错且不落盘: status=%q set=%d", app.settings.smtpStatus, len(fake.smtpSet))
 	}
-	// 空端口 = 默认 465（隐式 TLS）
+	// 空端口 = 默认 465（隐式 TLS）。
 	app.settings.smtpPortDraft = ""
 	app.saveSMTP()
 	if !app.settings.smtpStatusOK || len(fake.smtpSet) != 2 || fake.smtpSet[1].Port != 465 {
 		t.Errorf("空端口应按默认 465 保存: %+v", fake.smtpSet)
 	}
 
-	// 测试发信：空收件人与非法端口本地拦截；失败/成功回执
+	// 测试发信：空收件人与非法端口本地拦截；失败/成功回执。
 	app.settings.smtpTestTo = ""
 	app.testSMTP()
 	if app.settings.smtpStatusOK || fake.smtpTestCalls != 0 {
@@ -1141,7 +1138,7 @@ func TestWebSearchSettings(t *testing.T) {
 		t.Errorf("草稿未从配置回填: %+v %q", app.settings.webSearchDraft, app.settings.webSearchResultsDraft)
 	}
 
-	// 正常保存：provider + Key + 结果数落到后端并回读成功
+	// 正常保存：provider + Key + 结果数落到后端并回读成功。
 	app.settings.webSearchDraft = backend.WebSearchConfig{Provider: "brave", BraveAPIKey: "bk"}
 	app.settings.webSearchResultsDraft = "8"
 	app.saveWebSearch()
@@ -1152,7 +1149,7 @@ func TestWebSearchSettings(t *testing.T) {
 		t.Errorf("联网搜索未正确下发: %+v", fake.webSearchSet)
 	}
 
-	// 非法结果数就地报错并阻止保存
+	// 非法结果数就地报错并阻止保存。
 	for _, bad := range []string{"0", "11", "abc"} {
 		app.settings.webSearchResultsDraft = bad
 		app.saveWebSearch()
@@ -1161,7 +1158,7 @@ func TestWebSearchSettings(t *testing.T) {
 		}
 	}
 
-	// 写盘失败：失败回执
+	// 写盘失败：失败回执。
 	fake.cfgReadOnly = true
 	app.settings.webSearchResultsDraft = "5"
 	app.saveWebSearch()
@@ -1185,7 +1182,7 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 		t.Error("保存成功应关闭对话框")
 	}
 
-	// 写失败：旧技能不删（非破坏），对话框保留并就地报错
+	// 写失败：旧技能不删（非破坏），对话框保留并就地报错。
 	fake.skillCalls = nil
 	fake.existingSkills["old"] = backend.Skill{Content: "---\nname: old\ndescription: d\n---\n\nb"}
 	fake.writeSkillErr = errors.New("磁盘已满")
@@ -1202,7 +1199,7 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 		t.Error("写失败时旧技能必须原样保留")
 	}
 
-	// 撞名：就地报错，不写入
+	// 撞名：就地报错，不写入。
 	fake.skillCalls = nil
 	fake.writeSkillErr = nil
 	fake.existingSkills["taken"] = backend.Skill{}
@@ -1213,7 +1210,7 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 		t.Fatalf("撞名应就地报错且不写入，calls = %v err = %q", fake.skillCalls, app.skillEdit.err)
 	}
 
-	// frontmatter 不合规（name 含大写）：后端校验错误就地展示
+	// frontmatter 不合规（name 含大写）：后端校验错误就地展示。
 	app.skillEdit.body = "---\nname: BadName\ndescription: d\n---\n\nb"
 	app.saveSkill()
 	if app.skillEdit.open == false || app.skillEdit.err == "" {
@@ -1221,15 +1218,10 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 	}
 }
 
-// TestApplyStateSnapshotsKeyMergeBranches 表驱动覆盖 applyStateSnapshots
-// 的三个关键合并分支：
-//   - 缓存沿用：快照未变化时跳过重赋值与开关图重建（Switch 绑定的
-//     开关指针跨快照稳定）；快照变化时开关图按新内容重建，
-//     防止「跳过」误伤「更新」
-//   - cronRunning 兜底：后端快照未带运行态（nil）时沿用前端
-//     乐观置位的运行态；带了则按后端整体覆盖
-//   - 空 activeModel：后端无活跃模型时不覆盖前端当前选中模型；
-//     前后端均无活跃模型时，输入框左下角的模型选择器显示「选择模型」
+// TestApplyStateSnapshotsKeyMergeBranches 表驱动覆盖 applyStateSnapshots 的三个合并分支：
+//   - 缓存沿用：快照未变化时跳过开关图重建，保持 *bool 指针跨帧稳定；
+//   - cronRunning 兜底：快照未带运行态时沿用前端乐观态，带了则整体覆盖；
+//   - 空 activeModel：不覆盖当前选中，前后端均无选中时显示「选择模型」。
 func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -1245,7 +1237,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立技能开关，skillOn = %+v", app.toggles.skillOn)
 				}
-				// 相同内容的新快照：开关指针必须稳定（Switch 跨帧绑定同一 *bool）
+				// 相同内容的新快照：开关指针必须稳定（Switch 跨帧绑定同一 *bool）。
 				app.applyStateSnapshots(stateSnapshots{seq: 2, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}})
 				if p2 := app.toggles.skillOn.on["s1"]; p2 != p1 {
 					t.Error("未变化的技能快照不应重建开关指针")
@@ -1285,7 +1277,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立工具开关，toolOn = %+v", app.toggles.toolOn)
 				}
-				// 变化快照：禁用 t1、新增 t2 —— 开关图内容必须跟上
+				// 变化快照：禁用 t1、新增 t2 —— 开关图内容必须跟上。
 				app.applyStateSnapshots(stateSnapshots{seq: 2, tools: []backend.ToolInfo{
 					{Name: "t1", Enabled: false}, {Name: "t2", Enabled: true},
 				}})
@@ -1304,7 +1296,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 		{
 			name: "后端快照未带 cron 运行态：沿用事件置位的乐观运行态",
 			setup: func(app *chatApp, _ *fakeBackend) {
-				// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间
+				// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间。
 				app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1"})
 			},
 			snap: stateSnapshots{seq: 1}, // cronRunning 为 nil：本轮快照未带运行态
@@ -1397,13 +1389,13 @@ func TestJobLocalUpdateBlocksStaleSnapshot(t *testing.T) {
 	if app.cron.jobs[0].State != backend.CronStateActive {
 		t.Fatal("乐观更新未生效")
 	}
-	// 发起于点击之前的在途旧快照（序号已在发起时分配 = jobsSeq）
+	// 发起于点击之前的在途旧快照（序号已在发起时分配 = jobsSeq）。
 	app.applyStateSnapshots(stateSnapshots{seq: 2,
 		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}})
 	if app.cron.jobs[0].State != backend.CronStateActive {
 		t.Error("在途旧快照把刚启用的任务打回旧值")
 	}
-	// 点击后发起的补拉序号更大，应正常生效
+	// 点击后发起的补拉序号更大，应正常生效。
 	app.applyStateSnapshots(stateSnapshots{seq: 3,
 		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStateActive}}})
 	if app.cron.jobs[0].State != backend.CronStateActive {

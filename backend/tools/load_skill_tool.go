@@ -1,8 +1,5 @@
 package tools
 
-// load_skill 工具：按名称加载技能的指令与 frontmatter。
-// 技能目录与检索在 skill 包，本文件只是工具入口。
-
 import (
 	"encoding/json"
 

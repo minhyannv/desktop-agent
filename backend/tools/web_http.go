@@ -1,14 +1,5 @@
 package tools
 
-// web_http.go：web 工具（web_fetch / web_search）共用的 HTTP 外发边界。
-//
-// URL 由模型给出，属于不可信输入：网页里的提示词注入可以把它指向内网，
-// DNS rebinding 还能让「刚校验过的域名」在真正连接时解析成内网 IP。
-// 因此校验分成两层：请求前只查语法（scheme / userinfo / host），
-// 目标是否允许访问一律放在拨号层 DialContext —— 解析出的 IP 立即判定，
-// 并且把通过校验的那个 IP 直接用于连接，不解析第二次（TOCTOU）。
-// net/http 每次重定向都会新建请求并重新拨号，所以每跳自动重跑校验。
-
 import (
 	"context"
 	"fmt"

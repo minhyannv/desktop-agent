@@ -1,9 +1,5 @@
 package tools
 
-// web_search 工具：把查询词交给联网搜索后端，返回标题 + 链接 + 摘要。
-// 支持三种后端：DuckDuckGo（抓 html 页面，零配置）、Brave、Tavily（需 API Key）。
-// 外发统一复用 web_http.go 的 newWebFetchClient()，SSRF / 端口 / 重定向约束与 web_fetch 一致。
-
 import (
 	"encoding/json"
 	"errors"
@@ -74,7 +70,7 @@ type WebSearchTool struct {
 }
 
 // NewWebSearchTool 创建联网搜索工具；provider 非法时回退 DuckDuckGo，
-// 结果数收敛到默认值与上限之间。
+// 结果数限定在默认值与上限之间。
 func NewWebSearchTool(opts WebSearchOptions) *WebSearchTool {
 	opts.Provider = strings.ToLower(strings.TrimSpace(opts.Provider))
 	switch opts.Provider {

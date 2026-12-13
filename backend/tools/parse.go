@@ -1,9 +1,5 @@
 package tools
 
-// 工具层的两个公共入口：参数解析与错误返回。各内置工具的 Execute
-// 开头共用同一套 Unmarshal 样板；错误文案统一为 "Error: <原因>"，
-// 由 toolError 单点产生，避免每个工具各写一份前缀和状态组合。
-
 import (
 	"encoding/json"
 	"fmt"

@@ -9,10 +9,6 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// 本包原本零测试，而 Run 的错误恢复阶梯依赖它。
-// 这些用例锁住状态机复位语义、错误分类与重试边界，
-// 供后续拆分 Run 的错误处理分支时验证行为不变。
-
 func TestStateResetTurnScopes(t *testing.T) {
 	r := &State{}
 	r.SetEscalated()

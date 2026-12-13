@@ -18,11 +18,6 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// 本文件是 Run 的表征测试：锁住回合的可观察行为契约
-// （回合摘要、消息协议配对、拦截与失败路径、回合级状态复位）。
-// Run 已拆到 turn.go 的分层方法里，改任何一层都先跑这里。
-// 断言的是「现在实际怎么做」，不是「理想中应该怎么做」。
-
 const emptyChoicesResponse = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[],"usage":{}}`
 
 // finalAnswerServer 返回总是给出固定最终回复的 LLM 桩。
@@ -93,8 +88,8 @@ func characterizationRoles(msgs []openai.ChatCompletionMessageParamUnion) []stri
 	return out
 }
 
-// 正常回合：一次 LLM 调用、落一条 done 摘要、历史消息顺序固定、
-// 回合级状态（turnActive / turnModel / turnCtx）在返回前全部复位。
+// TestRunHappyPathLocksDownTurnContract 断言正常回合落一条 done 摘要、消息顺序固定，
+// 且回合级状态（turnActive / turnModel / turnCtx）在返回前全部复位。
 func TestRunHappyPathLocksDownTurnContract(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("完成")
 	defer mainSrv.Close()
@@ -128,8 +123,8 @@ func TestRunHappyPathLocksDownTurnContract(t *testing.T) {
 	}
 }
 
-// 多轮工具调用：assistant(tool_calls) 与 tool result 必须严格交替配对，
-// 工具步骤落进回合摘要。这是拆分 Run 循环时最容易破坏的协议契约。
+// TestRunToolLoopKeepsMessagePairing 断言多轮工具调用中 assistant(tool_calls) 与 tool result 严格交替配对，
+// 且工具步骤落入回合摘要。
 func TestRunToolLoopKeepsMessagePairing(t *testing.T) {
 	var calls atomic.Int32
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,8 +157,7 @@ func TestRunToolLoopKeepsMessagePairing(t *testing.T) {
 	if len(turns[0].Steps) != 2 {
 		t.Errorf("工具步骤数=%d, want 2", len(turns[0].Steps))
 	}
-	// toolEventStatus 把 ToolStatusSuccess 映射成前端事件口径的 "completed"，
-	// 不是 "success"：记录实际行为，重构后不得悄悄改名。
+	// toolEventStatus 把 ToolStatusSuccess 映射为前端口径的 completed，而非 success。
 	for i, step := range turns[0].Steps {
 		if step.Status != "completed" {
 			t.Errorf("步骤 %d 状态=%q, want completed", i, step.Status)
@@ -171,7 +165,7 @@ func TestRunToolLoopKeepsMessagePairing(t *testing.T) {
 	}
 }
 
-// 提交时拦截：输入既不发给模型，也不入历史、不落回合摘要。
+// TestRunBlockedPromptLeavesNoTrace 断言被拦截输入不发给模型、不入历史、不落回合摘要。
 func TestRunBlockedPromptLeavesNoTrace(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
@@ -195,7 +189,7 @@ func TestRunBlockedPromptLeavesNoTrace(t *testing.T) {
 	}
 }
 
-// 未配置模型：在发出任何请求之前以 error 结束，并给出可读提示。
+// TestRunNoModelFailsWithoutCallingLLM 断言未配置模型时在发出请求前以 error 结束并给出可读提示。
 func TestRunNoModelFailsWithoutCallingLLM(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
@@ -218,7 +212,7 @@ func TestRunNoModelFailsWithoutCallingLLM(t *testing.T) {
 	}
 }
 
-// 200 + 空 choices 的异常端点：以 error 收尾而不是 panic 拖垮进程。
+// TestRunEmptyChoicesFailsGracefully 断言空 choices 响应以 error 收尾而非 panic。
 func TestRunEmptyChoicesFailsGracefully(t *testing.T) {
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -240,8 +234,7 @@ func TestRunEmptyChoicesFailsGracefully(t *testing.T) {
 	}
 }
 
-// 回合级恢复状态在每回合起点复位：跨回合携带会让升级态永久化、
-// 续写额度提前耗尽、应急裁剪终身失效。拆 Run 时这行很容易被漏掉。
+// TestRunResetsRecoveryScopesAtTurnStart 断言回合级恢复状态在每回合起点复位，不跨回合携带。
 func TestRunResetsRecoveryScopesAtTurnStart(t *testing.T) {
 	mainSrv := finalAnswerServer()
 	defer mainSrv.Close()

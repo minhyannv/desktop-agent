@@ -1,20 +1,3 @@
-// Package session 实现多会话持久化。
-//
-// .sessions/<id>/session.json 是一个会话的权威整体快照：
-//   - messages：完整对话历史，恢复 agent 上下文；
-//   - turns：回合摘要（用户输入 + 最终回复 + 结束状态 + 工具步骤 +
-//     系统提示行 + 计划快照），恢复 UI 对话展示与待办条。
-//
-// .sessions/index.json 是会话索引（id/标题/更新时间），标题取首回合
-// prompt 截断 ~40 字符。
-//
-// 每回合结束整体重写当前会话文件（临时文件 + 原子替换，幂等；崩溃最多丢当前回合）。
-// messages 与 turns 写在同一文件里一次原子替换，杜绝分别写导致的
-// 崩溃半写与模型上下文/UI 摘要错位。
-//
-// 并发约束：index.json 是跨 Agent 共享文件（主 Agent 与每个 cron 任务
-// Agent 并发维护），读-改-写序列由 Store.mu 互斥，防止互相覆盖丢条目；
-// 全部 Agent 共享同一 Store 实例（组装根构造后经 Params 注入）。
 package session
 
 import (
@@ -45,10 +28,9 @@ type TurnStep struct {
 }
 
 // TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
-// Prompt/Final 是 UI 对话展示的主字段；Result/Error 记录回合结束状态。
-// Steps/Notices 还原工具步骤与回合内系统提示行；Todos 是该回合结束时的
-// 计划快照，用于会话切换与重启后恢复待办条（不用 omitempty：空切片必须
-// 落盘，切到空计划会话时才能清掉上次的待办条）。
+// Prompt/Final 是 UI 展示主字段，Result/Error 记录回合结束状态，Steps/Notices 还原工具步骤与系统提示行。
+// Todos 是回合结束时的计划快照，用于会话切换与重启后恢复待办条。
+// 不用 omitempty，空切片必须落盘，切到空计划会话时才能清掉上次的待办条。
 type TurnSummary struct {
 	Prompt  string      `json:"prompt"`            // 本回合用户输入（或注入来源标记）
 	Final   string      `json:"final"`             // 最后一条助手文本
@@ -77,11 +59,10 @@ type snapshot struct {
 type Store struct {
 	dir string
 	mu  sync.Mutex
-	// index 是 index.json 的内存快照。UI 每 2 秒轮询会话列表，
-	// 每次读文件既慢又会与写侧争用；写入成功后同步更新缓存。
+	// index 是 index.json 的内存快照。UI 每 2 秒轮询会话列表，每次读文件既慢又会与写侧争用，写入成功后同步更新缓存。
 	index       []SessionMeta
 	indexLoaded bool
-	// 加载失败/损坏时内存里是空状态，写回去等于覆盖用户原有数据：
+	// 加载失败、损坏时内存里是空状态，写回去等于覆盖用户原有数据。
 	// 置降级标志禁止相应的 Save / writeIndex，直到 Recover* 成功。
 	indexDegraded   bool
 	sessionDegraded map[string]bool
@@ -124,7 +105,7 @@ func Title(prompt string) string {
 	return string(r)
 }
 
-// LoadIndex 读取会话索引（按更新时间倒序；文件缺失/损坏时返回空）。
+// LoadIndex 读取会话索引（按更新时间倒序，文件缺失、损坏时返回空）。
 // 首次读取后走内存缓存，返回副本，调用方修改不会污染缓存。
 func (s *Store) LoadIndex() []SessionMeta {
 	s.mu.Lock()
@@ -140,7 +121,7 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 	data, err := os.ReadFile(filepath.Join(s.dir, "index.json"))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			// 读不到原文，无法备份：保持现场不动，只置降级标志。
+			// 读不到原文，无法备份，保持现场不动，只置降级标志。
 			s.indexDegraded = true
 			slog.Error("session: index load degraded, refuse to overwrite", "error", err)
 		}
@@ -177,7 +158,7 @@ func (s *Store) writeIndexLocked(metas []SessionMeta) {
 	s.indexLoaded = true
 }
 
-// UpdateIndex 更新一个会话的标题/更新时间并落盘；索引缺失时补一条。
+// UpdateIndex 更新一个会话的标题、更新时间并落盘，索引缺失时补一条。
 // 标题只在为空时写入（保持首回合标题不变）。
 func (s *Store) UpdateIndex(id, title string) {
 	s.mu.Lock()
@@ -217,7 +198,7 @@ func (s *Store) DeleteIndex(id string) bool {
 }
 
 // Load 从目录读取会话历史（消息 + 回合摘要）。
-// 只读整体快照 session.json；缺失/损坏时按空会话处理（不阻塞启动）。
+// 只读整体快照 session.json，缺失、损坏时按空会话处理（不阻塞启动）。
 func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
 	path := filepath.Join(s.dir, id, "session.json")
 	data, err := os.ReadFile(path)
@@ -248,8 +229,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	return fileutil.WriteFile(filepath.Join(s.dir, id, "session.json"), append(data, '\n'))
 }
 
-// RecoverSession 在用户修复会话文件后校验并解除降级；
-// 文件仍不可读时保持降级，保证 Save 继续被拒绝。
+// RecoverSession 在用户修复会话文件后校验并解除降级，文件仍不可读时保持降级，保证 Save 继续被拒绝。
 func (s *Store) RecoverSession(id string) error {
 	data, err := os.ReadFile(filepath.Join(s.dir, id, "session.json"))
 	if err != nil {
@@ -265,7 +245,7 @@ func (s *Store) RecoverSession(id string) error {
 	return nil
 }
 
-// RecoverIndex 校验索引文件后解除降级（调用方须已持 s.mu 之外）。
+// RecoverIndex 校验索引文件后解除降级（调用方不得持有 s.mu）。
 func (s *Store) RecoverIndex() error {
 	data, err := os.ReadFile(filepath.Join(s.dir, "index.json"))
 	if err != nil {

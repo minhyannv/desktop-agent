@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// 无人值守调用（cron 及其子代理）即使全局注入了 UI 询问通道也绝不能弹窗：
-// 曾出现定时任务派子代理后弹主界面审批框、无人处理且取消不掉的问题。
+// 无人值守调用（cron 及其子代理）即使全局注入 UI 询问通道也绝不弹窗，需确认时安全拒绝。
 func TestUnattendedPermissionNeverAsks(t *testing.T) {
 	h, asked := recordingHook(PermissionAllowOnce)
 	hook := NewPermissionHook(h, fakePolicy{})
@@ -37,8 +36,7 @@ func TestUnattendedPermissionNeverAsks(t *testing.T) {
 	}
 }
 
-// deny list 必须覆盖 $()、反引号与解释器 -c 内联命令——
-// 这些此前是「首词判定」的盲区，可绕过 sudo/shutdown/mkfs 的硬拒绝。
+// deny list 覆盖 $()、反引号与解释器 -c 内联命令，防止绕过 sudo/shutdown/mkfs 硬拒绝。
 func TestCheckBashCommandDenyListCoversNestedCommands(t *testing.T) {
 	cases := []struct {
 		name string
@@ -61,8 +59,7 @@ func TestCheckBashCommandDenyListCoversNestedCommands(t *testing.T) {
 	}
 }
 
-// 命令位可被赋值、包装命令、分开写的 -r/-f 与等价路径写法遮蔽，
-// 这些此前都是硬拒绝的盲区（实跑可绕过）。
+// 命令位判定剥离赋值与包装命令，并累加 -r/-f 标志、规整等价路径写法以命中硬拒绝。
 func TestCheckBashCommandDenyListCoversCommandPositions(t *testing.T) {
 	cases := []struct{ name, cmd string }{
 		{"赋值前缀", "X=1 sudo shutdown"},

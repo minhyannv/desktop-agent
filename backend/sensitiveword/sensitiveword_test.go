@@ -68,8 +68,8 @@ func TestCustomDictHotReload(t *testing.T) {
 		t.Fatal("初始自定义词应命中")
 	}
 
-	// 热更新：替换词库内容（mtime 变化）
-	time.Sleep(1100 * time.Millisecond) // Windows mtime 精度兜底
+	// 热更新：替换词库内容（mtime 变化）。
+	time.Sleep(1100 * time.Millisecond) // Windows mtime 精度兜底。
 	if err := os.WriteFile(path, []byte("新词beta\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestReadWordsFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 行尾注释不剥离：一行一词的朴素语义
+	// 行尾注释不剥离：一行一词的朴素语义。
 	want := []string{"词一", "词二", "词三 # 行尾注释保留原词"}
 	if len(words) != len(want) {
 		t.Fatalf("got %v, want %v", words, want)

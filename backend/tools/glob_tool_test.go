@@ -22,7 +22,7 @@ func dirLinkers() map[string]func(t *testing.T, link, target string) {
 		},
 	}
 	if runtime.GOOS == "windows" {
-		// junction 不需要特权，是 Windows 上最常见的目录链接形态
+		// junction 不需要特权，是 Windows 上最常见的目录链接形态。
 		m["junction"] = func(t *testing.T, link, target string) {
 			if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
 				t.Skipf("无法创建 junction：%v %s", err, out)
@@ -45,7 +45,7 @@ func TestGlobDoesNotFollowLinksOutsideWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 			outside := t.TempDir()
-			// 外部目录里再嵌一层目录：验证链接之后的子目录也不会被继续枚举
+			// 外部目录里再嵌一层目录：验证链接之后的子目录也不会被继续枚举。
 			if err := os.MkdirAll(filepath.Join(outside, "deep"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestGlobLimitsResultCount(t *testing.T) {
 		t.Fatal("超出条数上限应提示截断")
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	// 最后一行是截断提示
+	// 最后一行是截断提示。
 	if len(lines)-1 > globMaxResults {
 		t.Errorf("返回条数=%d，超过上限 %d", len(lines)-1, globMaxResults)
 	}

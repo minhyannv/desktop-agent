@@ -113,8 +113,7 @@ func TestSubagentProgressRenders(t *testing.T) {
 	tt.Frame() // 冒烟：含子步骤的回合渲染不 panic
 }
 
-// 回归：完成后「task 工具行」必须能点开看到子代理步骤。
-// 子代理不再是独立步骤组，而是 task 活动行内的展开内容。
+// 完成后「task 工具行」可点开查看子代理步骤，步骤作为 task 活动行的展开内容呈现。
 func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
@@ -134,7 +133,7 @@ func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 800, 600)
 	tt.Frame()
-	// 完成态步骤区整体折叠，先点顶部摘要展开
+	// 完成态步骤区整体折叠，先点顶部摘要展开。
 	if err := tt.Click("执行了 1 个工具"); err != nil {
 		t.Fatalf("展开步骤区失败: %v", err)
 	}

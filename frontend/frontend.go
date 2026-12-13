@@ -1,34 +1,3 @@
-// Package frontend 提供 desktop-agent 的原生 UI（native UI）前端。
-//
-// 基于 github.com/egoist/mygo 的 ui 包与 github.com/oneo-me/onevra 组件库：
-// 窗口骨架用 onevra 的 shells/sidebar（Mica 材质 + 可折叠侧栏 + 主题装），
-// 对话面板用 components/chat（回合折叠、工具活动卡、Composer 输入区）；
-// 列表与徽标通用控件来自 components 包；界面不使用 WebView。
-//
-// 架构（端口-适配器）：
-//   - Backend 接口是前端对后端的全部依赖（端口）；
-//   - backend.System + TurnEngine 是该接口的唯一适配器；
-//   - 请求-响应用 Backend 方法；过程性数据统一走 SetOnEvent 的
-//     backend.AgentEvent 单一事件通道（turn/tool/text/cron/compact/memory/sub
-//     全阶段可见）；
-//   - 事件一经 win.Update 回到 UI 主线程；状态只在主线程读写，无并发改状态。
-//
-// 包内文件：
-//   - frontend.go   本文件：文档、Backend 接口、chatApp 状态结构体、
-//     util、newChatApp、Run、setNav/syncConfigNow/currentNav；
-//   - events.go     事件处理（回合/子代理/cron/系统提示）；
-//   - snapshots.go  状态快照轮询（唯一的后台拉取通道）；
-//   - dialog.go     权限确认与危险操作确认对话框；
-//   - theme_content.go 内容优先主题（间距/字号/圆角/滚动条）；
-//   - view_shell.go Shell 骨架：view / noticeBar / leftNav / navSection；
-//   - view_chat.go  对话页（对话流/输入区/历史抽屉）；
-//   - view_cron.go  定时任务面板；
-//   - view_tools.go 工具面板（内置工具 / MCP 服务器）；
-//   - view_skills.go 技能面板；
-//   - view_memory.go 记忆面板；
-//   - view_capability_shared.go 能力面板共享组件（卡片/搜索/表单浮层）；
-//   - view_page.go  统一页面骨架（页头/区块/卡片，720 栅格）；
-//   - view_settings.go 设置页（模型/SMTP/工具开关）。
 package frontend
 
 import (
@@ -54,7 +23,6 @@ import (
 // 实现该接口；测试时可替换为任意实现。
 // 接口定义在消费方；不拆成无独立消费者的子接口（分组用注释表达）。
 type Backend interface {
-	// ---- 对话与会话 ----
 	Submit(input string) bool                      // 提交用户输入开始回合；忙时返回 false
 	Cancel()                                       // 请求中断当前进行中的回合（幂等）
 	LastAssistantText() string                     // 最近一条助手文本回复
@@ -70,7 +38,6 @@ type Backend interface {
 	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
 	SetUserAsker(fn backend.UserAsker)             // 注册选择题询问通道（未注册时 ask_user 自动降级）
 
-	// ---- 定时任务 ----
 	ListCronJobs() []backend.CronJob                             // cron 任务快照
 	CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) // 创建定时任务
 	UpdateCronJob(id string, spec backend.JobSpec) error         // 修改定时任务（保 ID；调度定义/内容）
@@ -81,7 +48,6 @@ type Backend interface {
 	PauseCronJob(id string, paused bool) bool                    // 停用/启用定时任务（落盘持久化）
 	CancelCronRun(jobID string) bool                             // 取消任务正在执行中的运行
 
-	// ---- 能力：工具 / MCP / 技能 / 记忆 ----
 	ListTools() []backend.ToolInfo                      // 内置工具快照
 	ListMCPServers() []backend.MCPServerStatus          // MCP 服务器状态快照
 	ListSkills() []backend.SkillEntry                   // 技能快照
@@ -96,7 +62,6 @@ type Backend interface {
 	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；返回结果/失败原因）
 	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
 
-	// ---- 运行时配置（全部持久化到 config.json）----
 	Config() backend.ConfigInfo                                                                             // 配置快照
 	ExportLogs() string                                                                                     // 导出日志文件夹为 zip
 	SetActiveModel(name string) error                                                                       // 切换当前模型
@@ -189,7 +154,7 @@ type toolsPanelState struct {
 	tab        string          // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
 	connecting map[string]bool // 正在连接中的 MCP 服务器（key: 服务器名）
 
-	// 新增 MCP 服务器表单草稿
+	// 新增 MCP 服务器表单草稿。
 	draftName      string
 	draftCmd       string
 	draftArgs      string // 空格分隔的参数（stdio）
@@ -418,13 +383,9 @@ type listStates struct {
 	memSearch   string               // 记忆页搜索词（按名称/描述过滤）
 }
 
-// chatApp 持有 UI 的全部状态。
-// 状态只在主线程（视图构建 / win.Update 回调）中读写；
-// agent 回合事件从回合 goroutine 经 win.Update 回到主线程。
-// 面板与浮层状态按子结构分组（cron/toolPanel/settings/skillEdit/memEdit/
-// perm/confirm/session/notice/model/snapshots/lists/toggles），
-// 顶层只留对话核心（对话流/回合/输入区/渲染状态）与轮询运行必需字段；
-// 全部 map 在 newChatApp 统一初始化。
+// chatApp 持有 UI 的全部状态，只在主线程（视图构建 / win.Update 回调）读写。
+// 面板与浮层状态按子结构分组，顶层只留对话核心与轮询运行必需字段。
+// 回合事件从回合 goroutine 经 win.Update 回到主线程；全部 map 在 newChatApp 初始化。
 type chatApp struct {
 	backend Backend
 	win     *mygo.Window
@@ -470,8 +431,7 @@ type chatApp struct {
 }
 
 // cfgDraft 是设置页「模型列表」的编辑草稿。
-// 所有字段都是「所见即所得」：草稿初始化时带入当前值（含密钥，界面用掩码输入），
-// 提交时空值就是最终值，不再有「留空＝保持不变」的隐式语义。
+// 字段所见即所得：初始化带入当前值（含密钥，界面掩码显示），提交时空值即最终值。
 type cfgDraft struct {
 	models []modelDraftRow
 }
@@ -651,13 +611,12 @@ func fmtRelative(t time.Time) string {
 }
 
 // newChatApp 构造带完整初始状态的 chatApp：全部 map 在此统一初始化，
-// 渲染与事件路径不再散落 nil 检查；生产 Run 与测试共用同一构造路径，
-// 保证初始化防御只此一处。
+// 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
 func newChatApp(bk Backend) *chatApp {
 	return &chatApp{
 		backend: bk,
 		nav:     "chat",
-		// 代码块按行换行展示，不再需要横向滚动才能读全一行。
+		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
 			running:   map[string]bool{},
@@ -690,7 +649,7 @@ func Run(bk Backend) error {
 	app.restoreHistory()
 	app.navForPoll.Store("chat")
 	if len(cfg.Models) == 0 {
-		// 未配置模型：启动直接打开设置弹窗补齐连接信息（OpenAI API 兼容格式）
+		// 未配置模型：启动直接打开设置弹窗补齐连接信息（OpenAI API 兼容格式）。
 		app.openSettings()
 	}
 
@@ -705,11 +664,11 @@ func Run(bk Backend) error {
 			Theme:    contentTheme,
 		})
 		app.win = app.sh.Window()
-		// 订阅回合事件：回合 goroutine → win.Update → 主线程状态
+		// 订阅回合事件：回合 goroutine → win.Update → 主线程状态。
 		bk.SetOnEvent(func(ev backend.AgentEvent) {
 			app.win.Update(func() { app.handleEvent(ev) })
 		})
-		// 权限确认走 UI 弹窗：回合 goroutine 阻塞等待用户决策（见 askPermission）
+		// 权限确认走 UI 弹窗：回合 goroutine 阻塞等待用户决策（见 askPermission）。
 		bk.SetPermissionAsker(app.askPermission)
 		bk.SetUserAsker(app.askUserQuestion)
 		safego.Go("ui.poller", func() { app.statePoller() })

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// Store 是 todo_write 与 UI 计划面板之间的共享存储，这里锁住它的
-// 读写契约与并发安全（go test -race 覆盖）。
-
 func TestStoreSnapshotIsIndependentCopy(t *testing.T) {
 	s := NewStore()
 	if got := s.Snapshot(); len(got) != 0 {
@@ -30,8 +27,7 @@ func TestStoreSnapshotIsIndependentCopy(t *testing.T) {
 	}
 }
 
-// Set 直接持有调用方切片的引用（不复制）。这不是理想语义，但当前实现如此：
-// 若以后改成复制，这里会失败，正好提醒检查 todo_write 是否依赖了共享行为。
+// TestStoreSetSharesCallerSlice 断言 Set 持有调用方切片的引用，修改调用方切片会反映到存储。
 func TestStoreSetSharesCallerSlice(t *testing.T) {
 	s := NewStore()
 	todos := []Todo{{Content: "原值", Status: "in_progress"}}
@@ -51,7 +47,7 @@ func TestStoreConcurrentSetSnapshot(t *testing.T) {
 		go func(n int) {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				// 每次传新切片：避免测试自身对共享切片的写构成竞态
+				// 每次传新切片，避免测试自身对共享切片的写构成竞态。
 				s.Set([]Todo{{Content: "task", Status: "pending"}})
 				_ = s.Snapshot()
 			}

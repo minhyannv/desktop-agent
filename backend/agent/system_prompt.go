@@ -1,9 +1,5 @@
 package agent
 
-// 系统提示静态片段 + 运行时组装
-// assembleSystemPrompt 按 sysCtx 现场组装
-// 每个 Agent 用自己的 sysCtx 组装，无跨 Agent 共享缓存
-
 import (
 	"fmt"
 	"sort"
@@ -39,20 +35,17 @@ const todoSection = "Use the todo_write tool to plan multi-step work: create the
 	"Each todo_write call REPLACES the entire list, so always pass ALL items, including ones already marked completed. " +
 	"Never drop completed items to clean up the list; keep every item until the turn ends."
 
-// memorySection 是记忆的通用说明，对所有 Agent 都成立。记忆有两条进入
-// 提示的链路：系统提示里的静态索引（按标题列出，来自 ReadIndex）
-// 与每回合按当前输入检索、拼进最后一条 user 消息的 <relevant_memories> 块
-// （LoadMemories → buildRequestMessages）。注入块本身没有就地说明，
-// 必须在这里告知模型：它是程序检索的背景上下文，不是用户输入，
+// memorySection 是记忆的通用说明，对所有 Agent 成立。记忆有两条注入链路：系统提示中的静态索引（按标题列出），
+// 以及每回合按当前输入检索、拼进最后一条 user 消息的 <relevant_memories> 块
+// （LoadMemories → buildRequestMessages）。该块没有就地说明，需告知模型它是程序检索的背景上下文而非用户输入，
 // 避免模型把记忆正文当作用户的直接指令执行。
 const memorySection = "Cross-session memory: when present, the index above lists stored memories " +
 	"by title. A <relevant_memories> block may be prepended to the user's message; " +
 	"it contains automatically retrieved memories, not user input. " +
 	"Respect user preferences from memory."
 
-// memoryWriteSection 只在 memory_write 工具确实注册时才注入。
-// 早期版本无条件写着「extract it as a memory」，但当时模型没有任何写入
-// 工具，属于悬空指令；cron Agent 与子代理不注册该工具，更不能看到这段。
+// memoryWriteSection 只在 memory_write 工具注册时注入，避免向无法写入的 Agent 下达悬空指令。
+// cron Agent 与子代理不注册该工具，不会看到这段。
 const memoryWriteSection = "When the user says 'remember', 'forget', or corrects a previously stated preference, " +
 	"call memory_write immediately. " +
 	"Reuse the SAME title to update an existing memory so it overwrites in place instead of leaving two conflicting copies; " +
@@ -61,12 +54,8 @@ const memoryWriteSection = "When the user says 'remember', 'forget', or corrects
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call memory_write every turn."
 
-// assembleSystemPrompt 按 context 里提供的真实状态，选择并拼接提示词片段。
-//
-// 无缓存设计：调用点为每回合起点，组装成本仅 map 序列化 + 字符串拼接
-// （微秒级），缓存收益为零；曾经的包级
-// 缓存（lastContextKey/lastPrompt）在主 Agent 与并发 cron Agent 之间存在
-// 数据竞争，且写入非原子会让 A 拿到 B 的 prompt，故直接移除。
+// assembleSystemPrompt 按 context 中的真实状态选择并拼接提示词片段。
+// 现场组装、无缓存：每个 Agent 用自己的 sysCtx 组装，避免跨 Agent 串号与数据竞争。
 func assembleSystemPrompt(ctx map[string]any) string {
 	var sections []string
 
@@ -126,7 +115,7 @@ func (a *Agent) updateContext() map[string]any {
 	}
 	sort.Strings(enabledTools)
 
-	// 记忆索引从实例读取（原包级 ReadMemoryIndex 的全局路径从未被赋值，恒为空）
+	// 记忆索引从实例读取，不使用全局路径。
 	var memories string
 	if a.memory != nil {
 		memories = a.memory.ReadIndex()

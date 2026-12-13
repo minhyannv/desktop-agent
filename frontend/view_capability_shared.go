@@ -1,5 +1,3 @@
-// view_capability_shared.go：能力面板的共享组件 —— 开关图构建、
-// 能力卡片、搜索过滤与技能/记忆共用的表单浮层。
 package frontend
 
 import (
@@ -75,8 +73,7 @@ func filterByKey[T any](items []T, q string, key func(T) string) []T {
 	return filtered
 }
 
-// formDialogOptions 是技能/记忆「新建/编辑」表单浮层的参数集
-// （此前 9 个位置参数收敛为结构体，调用处按名可读）。
+// formDialogOptions 是技能/记忆「新建/编辑」表单浮层的参数集，按名传入提升可读性。
 type formDialogOptions struct {
 	open            *bool             // 浮层开关（Esc / 取消只收起，草稿保留）
 	title           string            // 标题
@@ -90,8 +87,8 @@ type formDialogOptions struct {
 
 // formDialog 渲染技能/记忆共用的「新建/编辑」表单浮层：
 // 标题 + 自定义字段区 + 多行正文框 + 就地错误 + 取消/保存。
-// Esc / 取消只是收起且保留草稿：重开同一目标时恢复未保存内容。
-// 面板样式经 frameDialog 收敛（此前两处对话框各自复制粘贴同一套 DialogBase 样式）。
+// Esc / 取消只收起并保留草稿，重开同一目标时恢复未保存内容。
+// 面板样式统一经 frameDialog 渲染。
 func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 	frameDialog(c, opts.open, 560, func() {
 		t := c.Theme()

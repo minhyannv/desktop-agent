@@ -1,17 +1,5 @@
 package frontend
 
-// snapshots.go：状态快照轮询（唯一的后台拉取通道）。
-//
-// chatApp 依赖的跨回合状态（todos/cron 任务/工具/技能/记忆/会话/模型）
-// 不走事件推送，统一由本文件按 2 秒轮询 + 即时补拉获取：
-//   - statePoller：2 秒定时轮询；
-//   - pollSnapshotsAsync：setNav 切页 / syncConfigNow 配置变更 /
-//     cron 事件的即时补拉，共用同一条通道；
-//   - fetchStateSnapshots（后台 goroutine）→ applyStateSnapshots（主线程）。
-//
-// 快照带序号：旧快照后到被丢弃；应用前逐项对比，未变化跳过重赋值
-// 与开关图重建（指针稳定性）。渲染侧只读 chatApp 字段，本文件不渲染。
-
 import (
 	"reflect"
 	"time"
@@ -22,7 +10,7 @@ import (
 
 // pollSnapshotsAsync 分配新快照序号、后台拉取当前面板快照并回主线程应用：
 // setNav 切页补拉、syncConfigNow 配置同步、statePoller 定时轮询与
-// cron 事件的即时刷新共用这一条快照通道（此前三处复制粘贴同一模式）。
+// cron 事件即时刷新共用这一条快照通道。
 // 在途旧快照因序号更小在 applyStateSnapshots 被丢弃。
 // 只在 UI 主线程调用；窗口未就绪（测试路径）时静默跳过。
 func (a *chatApp) pollSnapshotsAsync() {
@@ -106,15 +94,10 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 	return sn
 }
 
-// applyStateSnapshots 把快照写入 UI 状态（含开关图重建），
-// 只能在 UI 主线程调用；开关提交是即时的，此处覆盖不会丢用户操作。
-// 快照带序号：单飞通常保证回包有序，此处仍按序号丢弃旧快照——
-// 直接调用本函数的路径（测试、未来并行拉取）不得回退状态。
-// 开关图相关项（tools/mcps/skills/perm）与当前状态逐项对比
-// （reflect.DeepEqual）：未变化时跳过重赋值与开关图重建——开关图每 2 秒
-// 重建会制造全新 *bool 指针，破坏 Switch 跨帧绑定的指针稳定性，也让
-// 帧间变化检测多出伪差异。纯数据项直接赋值：DeepEqual 守卫没有开关
-// 重建收益，反而多付每 2 秒的比对成本。
+// applyStateSnapshots 把快照写入 UI 状态（含开关图重建），只能在 UI 主线程调用。
+// 按序号丢弃旧快照；开关提交是即时的，此处覆盖不会丢用户操作。
+// 开关图相关项（tools/mcps/skills/perm）未变化时跳过重建，保持 *bool 指针跨帧稳定。
+// 纯数据项直接赋值，避免不必要的每 2 秒比对成本。
 func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	if sn.seq < a.appliedSeq {
 		return

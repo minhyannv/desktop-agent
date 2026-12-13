@@ -1,14 +1,3 @@
-// Package recovery 实现 LLM 调用的错误恢复。
-//
-// 职责边界：
-//   - WithRetry：瞬时错误（429/5xx/529/超时）的指数退避重试包装
-//   - State：回合内恢复状态机——max_tokens 撞顶升级、continuation
-//     续写计数、应急裁剪尝试标记（跨回合携带会导致升级态永久化、
-//     续写额度提前耗尽，因此按回合复位）
-//   - IsPromptTooLongErr：prompt 超长错误识别（触发应急压缩的信号）
-//
-// 消息层面的应急压缩手段（ReactiveTailTrim 等）在 compact 包：
-// 它们是压缩流水线的 Emergency 层，只是触发门控状态在本包。
 package recovery
 
 import (
@@ -21,13 +10,13 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// 瞬时错误最大重试次数
+// MaxRetries 是瞬时错误的最大重试次数。
 const MaxRetries = 5
 
-// max_tokens 恢复最大重试次数
+// MaxRecoveryRetries 是 max_tokens 恢复的最大重试次数。
 const MaxRecoveryRetries = 3
 
-// max_tokens 默认与升级后的取值
+// max_tokens 默认与升级后的取值。
 const (
 	DefaultMaxTokens   = 8192
 	EscalatedMaxTokens = 65536
@@ -109,7 +98,7 @@ func (r *State) ResetTurnScopes() {
 // WithRetry 包装带瞬时错误重试的 LLM 调用：429/5xx/529/超时指数退避，
 // 非瞬态错误立即返回。模型由调用方在回合开头绑定，重试期间始终不变。
 func WithRetry(ctx context.Context, fn func() (*openai.ChatCompletion, error)) (*openai.ChatCompletion, error) {
-	// 优先透传业务侧取消
+	// 优先透传业务侧取消。
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

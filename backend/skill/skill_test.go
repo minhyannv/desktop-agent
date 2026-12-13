@@ -37,7 +37,7 @@ func TestWriteSkillCreatesFileAndRegistry(t *testing.T) {
 	if s.Name != "pdf-summary" || s.Description != "总结 PDF 文档" || s.Instructions != "正文内容" {
 		t.Errorf("读回字段不符: %+v", s)
 	}
-	// 写盘时规范化尾换行，注册表内容为磁盘实际内容
+	// 写盘时规范化尾换行，注册表内容为磁盘实际内容。
 	if s.Content != content+"\n" {
 		t.Errorf("Content 应为写盘后的完整内容: %q", s.Content)
 	}
@@ -70,7 +70,7 @@ func TestWriteSkillRejectsInvalidContent(t *testing.T) {
 	}
 }
 
-// 编辑改名：新名落盘、旧目录删除；撞上既有技能报错且不覆盖。
+// 编辑改名：新名落盘、旧目录删除，撞上既有技能报错且不覆盖。
 func TestWriteSkillRenameAndConflict(t *testing.T) {
 	dir := t.TempDir()
 	c := NewSkillCatalog(dir)
@@ -81,7 +81,7 @@ func TestWriteSkillRenameAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 改名：old → renamed
+	// 改名：old → renamed。
 	if err := c.WriteSkill("old", validSkillMD("renamed", "d", "b2")); err != nil {
 		t.Fatalf("改名失败: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestWriteSkillRenameAndConflict(t *testing.T) {
 		t.Error("旧目录应被删除")
 	}
 
-	// 改名撞上 taken：报错，taken 内容不被覆盖
+	// 改名撞上 taken：报错，taken 内容不被覆盖。
 	err := c.WriteSkill("renamed", validSkillMD("taken", "d", "evil"))
 	if err == nil || !strings.Contains(err.Error(), "taken") {
 		t.Fatalf("撞名应报错, got %v", err)
@@ -105,7 +105,7 @@ func TestWriteSkillRenameAndConflict(t *testing.T) {
 		t.Error("撞名时既有技能被覆盖")
 	}
 
-	// 编辑不改名：覆盖自身
+	// 编辑不改名：覆盖自身。
 	if err := c.WriteSkill("renamed", validSkillMD("renamed", "d", "b3")); err != nil {
 		t.Fatalf("同名覆盖失败: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestWriteSkillRejectsUnregisteredSourceName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 未注册的 srcName（哪怕是相对路径逃逸）必须被拒绝
+	// 未注册的 srcName（哪怕是相对路径逃逸）必须被拒绝。
 	err := c.WriteSkill("../victim", validSkillMD("renamed", "d", "b2"))
 	if err == nil {
 		t.Fatal("未注册技能名应报错")
@@ -171,7 +171,7 @@ func TestScanSkipsInvalidSkills(t *testing.T) {
 	}
 }
 
-// 删除后注册表与磁盘目录同步消失；删除不存在的技能返回错误。
+// 删除后注册表与磁盘目录同步消失，删除不存在的技能返回错误。
 func TestDeleteSkill(t *testing.T) {
 	dir := t.TempDir()
 	c := NewSkillCatalog(dir)
@@ -190,7 +190,7 @@ func TestDeleteSkill(t *testing.T) {
 	}
 }
 
-// LoadSkill 返回 frontmatter 与指令正文；不存在与禁用都返回错误。
+// LoadSkill 返回 frontmatter 与指令正文，不存在与禁用都返回错误。
 func TestLoadSkill(t *testing.T) {
 	c := NewSkillCatalog(t.TempDir())
 	_ = c.WriteSkill("", validSkillMD("demo", "演示技能", "指令正文"))
@@ -220,7 +220,7 @@ func TestLoadResource(t *testing.T) {
 	dir := t.TempDir()
 	c := NewSkillCatalog(dir)
 	_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
-	// 直接在技能目录下放资源与一个「敏感」文件
+	// 直接在技能目录下放资源与一个「敏感」文件。
 	skillDir := filepath.Join(dir, "demo")
 	_ = os.MkdirAll(filepath.Join(skillDir, "references"), 0o755)
 	_ = os.WriteFile(filepath.Join(skillDir, "references", "guide.md"), []byte("指南"), 0o644)
@@ -240,9 +240,9 @@ func TestLoadResource(t *testing.T) {
 	}
 }
 
-// dirLinkers 返回测试覆盖的目录链接创建方式：符号链接，以及 Windows 的 junction。
-// 两者在 Go 里都报告为符号链接类型，但解析行为不同（EvalSymlinks 穿过 junction
-// 会报错），必须分别验证。创建不了对应链接的子测试跳过。
+// dirLinkers 返回测试覆盖的目录链接创建方式，符号链接以及 Windows 的 junction。
+// 两者在 Go 里都报告为符号链接类型，但解析行为不同（EvalSymlinks 穿过 junction 会报错），需分别验证。
+// 创建不了对应链接的子测试跳过。
 func dirLinkers() map[string]func(t *testing.T, link, target string) {
 	m := map[string]func(t *testing.T, link, target string){
 		"symlink": func(t *testing.T, link, target string) {
@@ -252,7 +252,7 @@ func dirLinkers() map[string]func(t *testing.T, link, target string) {
 		},
 	}
 	if runtime.GOOS == "windows" {
-		// junction 不需要特权，是 Windows 上最常见的目录链接形态
+		// junction 不需要特权，是 Windows 上最常见的目录链接形态。
 		m["junction"] = func(t *testing.T, link, target string) {
 			if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
 				t.Skipf("无法创建 junction：%v %s", err, out)
@@ -262,7 +262,7 @@ func dirLinkers() map[string]func(t *testing.T, link, target string) {
 	return m
 }
 
-// 技能目录内的链接可以把白名单子目录指到技能目录外：词法前缀检查放行，
+// 技能目录内的链接可以把白名单子目录指到技能目录外，词法前缀检查放行，
 // 必须由物理路径校验拦住（第三方技能包带一个链接即可读取主机文件）。
 func TestLoadResourceRejectsLinkEscape(t *testing.T) {
 	outside := t.TempDir()
@@ -280,13 +280,13 @@ func TestLoadResourceRejectsLinkEscape(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// 目录链接：references/outdir → 技能目录外
+			// 目录链接：references/outdir → 技能目录外。
 			makeLink(t, filepath.Join(res, "outdir"), outside)
 			if data, err := c.LoadResource("demo", "references/outdir/secret.txt"); err == nil {
 				t.Errorf("经目录链接读取技能目录外的文件应被拒绝，实际读到 %q", data)
 			}
 
-			// 技能目录内的正常资源不受影响
+			// 技能目录内的正常资源不受影响。
 			if err := os.WriteFile(filepath.Join(res, "guide.md"), []byte("指南"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -318,8 +318,7 @@ func TestLoadResourceRejectsFileLinkEscape(t *testing.T) {
 	}
 }
 
-// 资源文件不得超过 maxResourceSize（内容整体进内存与模型上下文）；
-// 目录路径不得当作资源读取。
+// 资源文件不得超过 maxResourceSize（内容整体进内存与模型上下文），目录路径不得当作资源读取。
 func TestLoadResourceSizeLimit(t *testing.T) {
 	dir := t.TempDir()
 	c := NewSkillCatalog(dir)
@@ -329,7 +328,7 @@ func TestLoadResourceSizeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 稀疏文件：只设长度不写内容，瞬时构造出超限文件
+	// 稀疏文件：只设长度不写内容，瞬时构造出超限文件。
 	big := filepath.Join(res, "big.bin")
 	f, err := os.Create(big)
 	if err != nil {
@@ -382,7 +381,7 @@ func TestListResources(t *testing.T) {
 	}
 }
 
-// ListXML 输出 available_skills XML；禁用技能不出现；无技能返回空。
+// ListXML 输出 available_skills XML，禁用技能不出现，无技能返回空。
 func TestListXML(t *testing.T) {
 	c := NewSkillCatalog(t.TempDir())
 	if c.ListXML() != "" {

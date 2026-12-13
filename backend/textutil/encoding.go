@@ -1,9 +1,5 @@
 package textutil
 
-// 编码归一：命令输出与网页正文可能来自 GBK/GB18030 等本地多字节编码
-// （中文 Windows 控制台、老站点），直接 string(b) 会产生乱码并污染
-// LLM 上下文与日志。统一转 UTF-8，已是合法 UTF-8 时原样返回。
-
 import (
 	"bytes"
 	"io"
@@ -23,8 +19,7 @@ import (
 var metaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9_\-]+)`)
 
 // DecodeText 把字节按 charset（可空）解码为 UTF-8 文本。
-// charset 为空时先嗅探 HTML meta，再以中文环境常见的 GB18030 兜底；
-// 无法解码时用替换字符兜底，绝不返回非法 UTF-8。
+// charset 为空时先嗅探 HTML meta，再以 GB18030 兜底，无法解码时用替换字符兜底，绝不返回非法 UTF-8。
 func DecodeText(b []byte, charset string) string {
 	charset = strings.ToLower(strings.Trim(strings.TrimSpace(charset), `"'`))
 	if charset == "" {
@@ -33,12 +28,12 @@ func DecodeText(b []byte, charset string) string {
 		}
 	}
 	if isUTF8(charset) || utf8.Valid(b) {
-		// 已声明 UTF-8，或内容本身已是合法 UTF-8：不要重复解码。
+		// 已声明 UTF-8，或内容本身已是合法 UTF-8，不要重复解码。
 		return strings.ToValidUTF8(string(b), "\uFFFD")
 	}
 	enc := encodingFor(charset)
 	if enc == nil {
-		enc = simplifiedchinese.GB18030 // 中文 Windows 控制台 / 未声明编码的本地页面
+		enc = simplifiedchinese.GB18030 // 中文 Windows 控制台、未声明编码的本地页面。
 	}
 	out, err := io.ReadAll(transform.NewReader(bytes.NewReader(b), enc.NewDecoder()))
 	if err != nil || !utf8.Valid(out) {
@@ -55,7 +50,7 @@ func isUTF8(cs string) bool {
 func encodingFor(cs string) encoding.Encoding {
 	switch strings.ReplaceAll(cs, "_", "-") {
 	case "gbk", "gb2312", "gb18030", "cp936", "ms936", "x-gbk":
-		return simplifiedchinese.GB18030 // 超集，兼容 GBK/GB2312
+		return simplifiedchinese.GB18030 // 超集，兼容 GBK、GB2312。
 	case "big5", "cp950":
 		return traditionalchinese.Big5
 	case "shift-jis", "shiftjis", "sjis", "cp932":
@@ -65,7 +60,7 @@ func encodingFor(cs string) encoding.Encoding {
 	case "euc-kr", "cp949":
 		return korean.EUCKR
 	case "iso-8859-1", "latin1", "latin-1":
-		return nil // 单字节编码：内容通常已合法，交给替换字符兜底
+		return nil // 单字节编码，内容通常已合法，交给替换字符兜底。
 	}
 	return nil
 }

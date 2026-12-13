@@ -2,11 +2,6 @@
 
 package tools
 
-// 超时终止整棵子进程树：Windows 上 Kill 只终止 bash 主进程，
-// 孙进程成为孤儿继续运行。把子进程树绑进 Job Object
-//（JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE）：超时关闭 Job 句柄时
-// 内核终止整棵树，孙进程持有的输出管道随之释放，Wait 得以返回。
-
 import (
 	"os/exec"
 	"unsafe"
@@ -58,7 +53,7 @@ func startTree(cmd *exec.Cmd) (func(), error) {
 			_ = windows.CloseHandle(job)
 		}
 	}
-	// 超时路径：先关 Job 杀整棵树（管道释放、Wait 可返回），再兜底 Kill
+	// 超时路径：先关 Job 杀整棵树（管道释放、Wait 可返回），再兜底 Kill。
 	cmd.Cancel = func() error {
 		closeJob()
 		if cmd.Process == nil {

@@ -17,9 +17,8 @@ import (
 	"desktop-agent/backend/tools"
 )
 
-// 子代理一轮内的工具调用必须按顺序各回填一条 ToolMessage；
-// 非 function 调用不回填（多回填会让下一轮请求出现孤儿 tool_use，被 API 400 拒绝）。
-// 这条用例锁的是发给模型的 messages 结构，事件序列由 subagent_events_test.go 守护。
+// TestSpawnSubagentToolMessageBackfill 断言子代理工具调用按顺序各回填一条 ToolMessage，非 function 调用不回填。
+// 非 function 若多回填会产生孤儿 tool_use 并被 API 拒绝。
 func TestSpawnSubagentToolMessageBackfill(t *testing.T) {
 	type request struct {
 		Messages []struct {

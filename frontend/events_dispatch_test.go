@@ -54,9 +54,8 @@ func TestHandleEventRoutesAllKnownKinds(t *testing.T) {
 	}
 }
 
-// TestHandleEventNoticeKindsProduceSystemLines 锁住 2 个压缩 notice 事件的
-// 归属：上下文压缩提示必须落系统行，不能被改分派到回合或子代理处理器。
-// 记忆注入是回合级临时内容，不产生事件，因此这里不再守护记忆事件。
+// TestHandleEventNoticeKindsProduceSystemLines 锁住 2 个压缩 notice 事件的归属：
+// 上下文压缩提示必须落系统行，不能分派到回合或子代理处理器。
 func TestHandleEventNoticeKindsProduceSystemLines(t *testing.T) {
 	app, _ := newTestApp("chat")
 	for _, kind := range []string{
@@ -70,8 +69,8 @@ func TestHandleEventNoticeKindsProduceSystemLines(t *testing.T) {
 	}
 }
 
-// TestHandleEventUnknownKindWarns 覆盖修复后的期望：未知事件必须留下带
-// kind / tool 的告警，便于定位「新增事件忘记接线」或协议串号。
+// TestHandleEventUnknownKindWarns 断言未知事件留下带 kind / tool 的告警，
+// 便于定位「新增事件忘记接线」或协议串号。
 func TestHandleEventUnknownKindWarns(t *testing.T) {
 	buf := captureWarnings(t)
 	app, _ := newTestApp("chat")

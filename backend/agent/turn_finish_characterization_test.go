@@ -13,15 +13,7 @@ import (
 	"desktop-agent/backend/session"
 )
 
-// 回合收尾 defer 的状态矩阵与端到端回归。C1/C2/C3 已修复，这里断言的是
-// **修复后的期望行为**。
-//
-// C1 blocked + 取消：终态优先，被拦截的输入不再落档。
-// C2 error / max_tokens + 取消：状态不再被覆盖成 cancelled，错误文本保留。
-// C3 blocked 不落档，但结局快照仍记录本回合，不再回读上一次触发的状态与回复。
-
-// TestFinishTurnStatusPrecedence 直接覆盖收尾 defer 的状态判定矩阵。
-// 每个用例用独立 Agent，避免会话摘要互相污染。
+// TestFinishTurnStatusPrecedence 覆盖收尾 defer 的状态判定矩阵，每个用例用独立 Agent 避免摘要互相污染。
 func TestFinishTurnStatusPrecedence(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -78,9 +70,8 @@ func TestFinishTurnStatusPrecedence(t *testing.T) {
 	}
 }
 
-// TestRunBlockedWithCancelledContextDoesNotPersist 端到端守住 C1 的修复：
-// 提交拦截发生在回合最前面，即使 ctx 已取消，收尾也不得把 blocked 改写，
-// 被拦截的输入不应留痕。
+// TestRunBlockedWithCancelledContextDoesNotPersist 断言提交拦截后即使 ctx 已取消，
+// 收尾也不把 blocked 改写，被拦截输入不留痕。
 func TestRunBlockedWithCancelledContextDoesNotPersist(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
@@ -102,9 +93,8 @@ func TestRunBlockedWithCancelledContextDoesNotPersist(t *testing.T) {
 	}
 }
 
-// TestRunErrorWithCancelledContextKeepsStatus 端到端守住 C2 的修复：
-// 未配置模型在 prepareTurn 里以 error 终止，已取消的 ctx 不得把状态覆盖成
-// cancelled，错误态与错误文本都要保留。
+// TestRunErrorWithCancelledContextKeepsStatus 断言未配置模型以 error 终止后，
+// 已取消的 ctx 不覆盖该状态，错误态与错误文本均保留。
 func TestRunErrorWithCancelledContextKeepsStatus(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
@@ -132,9 +122,8 @@ func TestRunErrorWithCancelledContextKeepsStatus(t *testing.T) {
 	}
 }
 
-// TestBlockedTurnDoesNotReusePreviousOutcome 守住 C3 的修复：
-// blocked 不落档，但本回合结局快照仍记录 blocked 与拦截原因；
-// 最终回复必须是空串，绝不借用上一次触发的回复。
+// TestBlockedTurnDoesNotReusePreviousOutcome 断言 blocked 回合不落档，
+// 但结局快照记录 blocked 与拦截原因，且最终回复为空串，不借用上一次的回复。
 func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	firstSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -172,7 +161,7 @@ func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	if _, _, got, _ := ag.LastTurnSnapshot(); got != "" {
 		t.Errorf("被拦截回合不应有最终回复, got %q", got)
 	}
-	// 历史本身仍保留第一次的回复（UI 回显用），只是下游不再借它当本回合结果。
+	// 历史保留第一次的回复供 UI 回显，下游不借它当本回合结果。
 	if got := ag.LastAssistantText(); got != "第一次的最终回复" {
 		t.Errorf("历史最近回复 = %q, want %q", got, "第一次的最终回复")
 	}

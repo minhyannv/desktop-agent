@@ -1,5 +1,3 @@
-// 前后端事件协议：事件类型、唯一 ID 分配器与派发通道。
-// 可从任意 goroutine 调用 Emit；回调在产生事件的 goroutine 内执行。
 package agent
 
 import "sync/atomic"
@@ -24,6 +22,7 @@ type AgentEvent struct {
 // 只用于事件分组，不参与业务逻辑；重试时换新 ID 是前端回滚预览的依据。
 var streamSeq atomic.Uint64
 
+// AgentEventKind 标识前后端事件的类型。
 type AgentEventKind string
 
 const (

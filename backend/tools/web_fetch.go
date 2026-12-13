@@ -1,7 +1,5 @@
 package tools
 
-// web_fetch 工具：把公开网页抓成可读文本，零配置、不需要搜索服务或 API Key。
-
 import (
 	"errors"
 	"net/http"
@@ -17,7 +15,7 @@ type webFetchParams struct {
 	URL string `json:"url"`
 }
 
-// WebFetchTool 抓取公开网页。client 单独持有，便于测试替换传输层；
+// WebFetchTool 抓取公开网页。client 单独持有，便于测试替换传输层。
 // 校验规则始终在 web_http.go，不随 client 变化。
 type WebFetchTool struct {
 	client *http.Client

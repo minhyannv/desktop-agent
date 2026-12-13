@@ -58,8 +58,7 @@ func TestRejectedFireKeepsJobConsumable(t *testing.T) {
 	}
 }
 
-// 同一任务第一次被拒、第二次被接纳：一次性任务仍有运行机会。
-// 这一条锁住「不能再用 gocron.WithLimitedRuns(1)」——那会让拒绝也耗掉唯一额度。
+// 同一任务首次被拒、再次被接纳：一次性任务的触发额度只由接纳消耗，拒绝不影响后续触发。
 func TestRejectedOneShotCanFireAgain(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
 	job, err := cs.Schedule(onceSpec("重试"))

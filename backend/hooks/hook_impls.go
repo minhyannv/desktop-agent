@@ -1,20 +1,10 @@
 package hooks
 
-// Hook 实现：权限、日志、大输出告警、上下文注入、会话摘要。
-//
-// 权限确认经 HookSystem 的 UI 询问通道（SetAsker）完成：
-// 原生 UI 是唯一运行模式、无控制台可读，未接入通道时一律安全拒绝
-// （无人值守的定时任务/子代理因此只能执行「无需审批」的工具）。
-//
-// 权限模型分三层：
-//   - 硬拒绝（不可配置）：bash 的 deny list 命令与 rm -rf 根目录/家目录，
-//     出现即拒绝，任何审批模式都不放行；
-//   - 工具审批（配置驱动）：每次工具调用按「工具名」查审批模式，
-//     每次审批 / 本会话审批一次 / 无需审批；
-//   - 越过工作区（单独审批）：调用触及工作区外路径时加一道独立闸门，
-//     按「越过工作区」配置的模式审批 —— 文件工具的 path、bash 的 cp/mv 参数
-//     与重定向目标。bash 侧是静态检查，不是沙箱：cd 后相对写入、解释器内联
-//     代码等无法覆盖，属已知且接受的边界。
+// Hook 实现：权限、日志、大输出告警、上下文注入与会话摘要。
+// 权限确认经 SetAsker 注入的 UI 通道完成，未接入时一律安全拒绝。
+// 权限模型三层：硬拒绝（bash deny list 与 rm -rf 根/家目录，不可配置）、
+// 工具审批（按工具名取模式）、越过工作区（触及工作区外路径时独立审批）。
+// bash 越界检查为静态检查而非沙箱，cd 后相对写入与解释器内联代码属已知边界。
 
 import (
 	"desktop-agent/backend/sensitiveword"
@@ -335,7 +325,7 @@ func deniedCommand(name string) string {
 
 // bashSegments 把命令展开为需要逐段检查的子命令：
 // 除 ; | & 换行切分外，还递归展开 $(...) / 反引号，以及 sh -c / python -c
-// 等内联命令。此前只按控制符切分，$() 与解释器内联是硬拒绝的盲区。
+// 等内联命令，避免 $() 与解释器内联绕过硬拒绝。
 func bashSegments(cmd string) []string {
 	segs := splitShellControl(cmd)
 	// 命令替换中的子命令必须单独检查
@@ -364,8 +354,7 @@ func bashSegments(cmd string) []string {
 	return segs
 }
 
-// splitShellControl 按 shell 控制符切分，但忽略引号内与 $(...) 内的分隔符。
-// 之前用 strings.FieldsFunc 会把 python -c "a; sudo b" 切成两段，漏掉内联命令。
+// splitShellControl 按 shell 控制符切分，忽略引号与 $() 内的分隔符。
 func splitShellControl(cmd string) []string {
 	var segs []string
 	var cur strings.Builder
@@ -520,18 +509,9 @@ func expandHome(p string) string {
 // driveRootRe 匹配 Windows 盘符根及其通配：C:、C:\、C:/、C:\\、C:\*、C:/*。
 var driveRootRe = regexp.MustCompile(`^[a-zA-Z]:[/\\]{0,2}\*?$`)
 
-// isRootOrHomeTarget 判断 rm 的目标 token 是否指向根目录/家目录。
-// 展开前后双重判定：
-//   - 原始 token："~"、"~/"、"~\"、"~/*"、"~\*"（UserHomeDir 失败时展开不可用，
-//     原始形态命中即直接拒绝）；
-//   - ~ 展开后恰等于家目录，或家目录下的顶层通配（rm -rf ~ 与 rm -rf ~/*
-//     等价于清空家目录）；
-//   - Unix 根与根通配：/、/*、/*/；
-//   - Windows 盘符根：C:\、C:/、C:\* 等。
-//
-// 判定前统一 Clean + 去尾部通配符/分隔符，让 `/../../`、`/./`、
-// `C:\.\` 这类「规整后就是根/家目录」的写法无法绕过。
-// 命中任一形态即置 rootTarget，配合递归+强制标志直接硬拒绝。
+// isRootOrHomeTarget 判断 rm 的目标 token 是否指向根目录或家目录。
+// 判定前统一 Clean 并去尾部通配符/分隔符，覆盖 ~ 原始形态与展开形态、Unix 根与盘符根。
+// 命中即置 rootTarget，配合递归与强制标志直接硬拒绝。
 func isRootOrHomeTarget(f string) bool {
 	switch f {
 	case "~", "~/", `~\`, "~/*", `~\*`:
@@ -601,9 +581,8 @@ func checkBashCommand(cmd string) string {
 	return ""
 }
 
-// rmForcesRootHome 判断 rm 的参数是否带递归+强制标志且目标为根目录/家目录。
-// 标志按参数累加：`rm -r -f /` 与 `rm --recursive --force /` 与 `rm -rf /` 等价，
-// 此前要求 -r 与 -f 落在同一个 token，分开写即可绕过。
+// rmForcesRootHome 判断 rm 的参数是否带递归与强制标志且目标为根目录/家目录。
+// 标志按参数累加，rm -r -f /、rm --recursive --force / 与 rm -rf / 等价。
 func rmForcesRootHome(args []string) bool {
 	recursive, force, rootTarget := false, false, false
 	for _, f := range args {
@@ -687,7 +666,7 @@ func NewLogHook() PreToolUseHook {
 			count++
 		}
 		// 按 rune 截断：工具参数普遍含中文等多字节字符，
-		// 字节截断会产生无效 UTF-8 序列，日志乱码甚至整条被丢弃
+		// 字节截断会产生无效 UTF-8 序列，导致日志乱码甚至整条被丢弃。
 		preview := textutil.RedactSecrets(fmt.Sprintf("%v", vals))
 		preview = textutil.TruncateStr(preview, 60)
 		slog.Info("hook: tool call", "tool", tc.Name, "args", preview)

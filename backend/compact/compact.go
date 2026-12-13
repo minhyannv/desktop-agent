@@ -1,14 +1,3 @@
-// Package compact 实现对话历史的四层压缩流水线。
-//
-// L1 Snip 裁剪中间消息 → L2 Micro 旧工具结果换占位符 →
-// L3 PersistLargeOutput/ToolResultBudget 大结果落盘 →
-// L4 CompactHistory LLM 完整摘要；
-// Emergency ReactiveCompact 在 API 报 prompt_too_long 时应急。
-//
-// 全部为纯函数：目录（工具结果/transcript）与 LLM 端点由调用方注入，
-// 本包不持有状态。批次完整性是全部切点逻辑的硬约束：
-// assistant(tool_calls) + 其全部 tool result 是不可分割单元，
-// 切点落在批次中间会产生孤儿消息，API 一律 400 拒绝。
 package compact
 
 import (
@@ -31,12 +20,18 @@ import (
 
 // 压缩流水线常量。
 const (
-	ContextLimit       = 50000  // 超过此字节数触发 L4 完整摘要
-	KeepRecent         = 3      // L2 保留最近 N 个工具结果不压缩
-	PersistThreshold   = 30000  // L3 超过此字节数的工具结果持久化到磁盘
-	MaxMessages        = 50     // L1 超过此消息数触发裁剪
-	BudgetMaxBytes     = 200000 // L3 工具结果总字节数预算
-	MaxReactiveRetries = 1      // 应急压缩最大重试次数
+	// ContextLimit 是触发 L4 完整摘要的消息字节数阈值。
+	ContextLimit = 50000
+	// KeepRecent 是 L2 保留不压缩的最近工具结果数量。
+	KeepRecent = 3
+	// PersistThreshold 是 L3 工具结果落盘的字节数阈值。
+	PersistThreshold = 30000
+	// MaxMessages 是 L1 触发裁剪的消息数量阈值。
+	MaxMessages = 50
+	// BudgetMaxBytes 是 L3 工具结果总字节数预算。
+	BudgetMaxBytes = 200000
+	// MaxReactiveRetries 是应急压缩的最大重试次数。
+	MaxReactiveRetries = 1
 )
 
 // reactiveTailKeep 是应急尾部裁剪保留的最后消息条数。
@@ -97,13 +92,11 @@ func Snip(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int) []open
 	headEnd := keepHead
 	tailStart := len(messages) - keepTail
 
-	// 切点必须落在 tool 批次边界（assistant tool_calls + 其全部 result 为一个
-	// 不可分割单元），否则产生孤儿消息：保留区留下无 result 的 tool_use，或
-	// tail 开头留下无 tool_calls 的 tool_result —— API 一律 400 拒绝。
-	// 多 tool_calls 批次（一次并行调用 N 个工具）是常态，不能只按单格判定。
-	//
-	// 头部 [0, headEnd)：切点在批次 assistant 上 → 向后吞全部 result（批次进保留区）；
-	// 切点在批次 result 上且批次跨过切点 → 整个批次移出保留区（headEnd 回退到 assistant）。
+	// 切点必须落在 tool 批次边界（assistant tool_calls + 全部 result 为不可分割单元），
+	// 否则产生孤儿消息：保留区留下无 result 的 tool_use，或 tail 开头留下无 tool_calls 的 tool_result，
+	// API 一律 400 拒绝。多 tool_calls 批次是常态，不能只按单格判定。
+	// 头部 [0, headEnd)：切点在 assistant 上则向后吞入全部 result；
+	// 切在跨批次的 result 上则整个批次移出保留区（headEnd 回退到 assistant）。
 	if headEnd > 0 && isToolResultMessage(messages[headEnd-1]) {
 		p := headEnd - 1
 		for p > 0 && isToolResultMessage(messages[p-1]) {
@@ -169,7 +162,7 @@ func PersistLargeOutput(dir, toolUseID, output string) string {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		if err := fileutil.WriteFile(path, []byte(output)); err != nil {
 			slog.Warn("compact: persist large output failed", "error", err)
-			return output // 落盘失败就保留原文，别返回指向不存在文件的占位符
+			return output // 落盘失败时保留原文，不返回指向不存在文件的占位符。
 		}
 	}
 	preview := output
@@ -264,7 +257,7 @@ func Summarize(ctx context.Context, client openai.Client, model string,
 	if err != nil {
 		return "", err
 	}
-	// 空 choices 防御：异常端点返回 200 + 空 choices 时不得 panic
+	// 空 choices 防御，异常端点返回 200 + 空 choices 时不得 panic。
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("empty choices in summary response")
 	}
@@ -275,9 +268,8 @@ func Summarize(ctx context.Context, client openai.Client, model string,
 	return strings.TrimSpace(text), nil
 }
 
-// summarizeConversation 把消息序列化为摘要输入，超预算时保留「头部 + 尾部」：
-// 只截前 80000 字节会让最新一轮对话完全进不了摘要，之后整段历史又被
-// 摘要替换，最新内容就此丢失。按消息边界取样，不切断单条消息。
+// summarizeConversation 序列化消息为摘要输入，超预算时按消息边界保留头部与尾部，
+// 不切断单条消息，确保最新一轮对话进入摘要。
 const (
 	summarizeHeadBytes = 60000
 	summarizeTailBytes = 20000

@@ -1,4 +1,3 @@
-// view_settings.go：设置面板 —— 多模型列表 / SMTP 邮件通知 / 联网搜索 / 日志导出。
 package frontend
 
 import (
@@ -90,20 +89,20 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	// 配置快照缓存：弹窗常驻时避免每帧重建大快照；保存/切模型后失效重建
+	// 配置快照缓存：弹窗常驻时避免每帧重建大快照；保存/切模型后失效重建。
 	if a.settings.cfg == nil {
 		cfg := a.backend.Config()
 		a.settings.cfg = &cfg
 	}
 	cfg := *a.settings.cfg
-	// 首次打开或保存后：从后端配置初始化编辑草稿（含完整密钥，界面掩码显示）
+	// 首次打开或保存后：从后端配置初始化编辑草稿（含完整密钥，界面掩码显示）。
 	if !a.settings.loaded {
 		a.initCfgDraft(cfg)
 	}
 
 	frameDialog(c, &a.settings.open, 820, func() {
 		ui.Column(c).FillWidth().Gap(14).Children(func() {
-			// 标题行：标题 + 关闭按钮
+			// 标题行：标题 + 关闭按钮。
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				components.Text(c, "设置").FontSize(fontTitle).Bold()
 				ui.Box(c).Grow(1)
@@ -123,12 +122,12 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 						FontSize(fontCaption).TextColor(t.Warning).Selectable()
 				})
 			}
-			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）
+			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）。
 			if a.runningNow() {
 				components.Text(c, "回合进行中：保存的配置下一回合生效").
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
-			// 所有配置项平铺在一个可滚动列表里（每项一张卡片）
+			// 所有配置项平铺在一个可滚动列表里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(560).Gap(16).Children(func() {
 				a.modelsPanel(c)
@@ -175,7 +174,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 					} else if btn := components.Button(c, "设为当前", components.ButtonGhost).
 						Disabled(strings.TrimSpace(r.name) == ""); btn.Clicked() {
 						// 名称未填时禁用：current 标记先行会让用户误以为设置成功，
-						// 实际保存时才被「模型名称不能为空」拦下
+						// 实际保存时才被「模型名称不能为空」拦下。
 						pendingCurrent = i
 					}
 					ui.Box(c).Grow(1)
@@ -241,7 +240,7 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 			components.Text(c, "测试收件人").FontSize(fontCaption).TextColor(t.TextMuted)
 			components.TextBox(c, &a.settings.smtpTestTo, components.TextBoxOptions{}).
 				Placeholder("me@example.com").Width(200)
-			// 发信是网络 IO（可能阻塞数秒）：后台执行，进行中禁用按钮
+			// 发信是网络 IO（可能阻塞数秒）：后台执行，进行中禁用按钮。
 			testLabel := "发送测试邮件"
 			if a.settings.smtpTesting {
 				testLabel = "发送中…"
@@ -364,7 +363,7 @@ func (a *chatApp) saveWebSearch() {
 		a.settings.wsStatus, a.settings.wsStatusOK = "保存失败："+err.Error(), false
 		return
 	}
-	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较
+	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较。
 	if after := a.backend.Config().WebSearch; after != cfg {
 		a.settings.wsStatus, a.settings.wsStatusOK = "保存未生效：请检查配置文件是否可写", false
 		return
@@ -390,14 +389,9 @@ func webSearchKeyPresent(c backend.WebSearchConfig) bool {
 	}
 }
 
-// permissionsPanel 渲染权限审批面板，分两组：
-//   - 工具调用审批：默认审批模式 + 按工具的审批模式（未单独设置跟随默认），
-//     决定「调用该工具本身」是否要确认；
-//   - 工作区边界审批：越界访问工作区外路径时，额外叠加的一道闸门。
-//
-// 两组相互独立且可叠加：工具设为「无需审批」时，越界访问仍按本组模式确认。
-// 修改即时保存，下一次工具调用即按新值判定。
-// 可单独配置的工具 = 内置工具 + 工具池内的 MCP 工具。
+// permissionsPanel 渲染权限审批面板：工具调用审批（默认模式 + 按工具模式）与工作区边界审批。
+// 两组独立可叠加：工具设为「无需审批」时，越界访问仍按边界模式确认。
+// 修改即时保存，下一次工具调用按新值判定；可配置工具含内置工具与 MCP 工具。
 func (a *chatApp) permissionsPanel(c *ui.Context) {
 	t := c.Theme()
 	sel := &a.settings.permSel
@@ -492,7 +486,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 		settingsRow(c, "Go 版本", cfg.GoVersion)
 
 		// 日志导出：打包日志文件夹（slog 落盘日志）为 zip；
-		// 压缩是磁盘 IO：后台执行，进行中禁用按钮
+		// 压缩是磁盘 IO：后台执行，进行中禁用按钮。
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			exportLabel := "导出日志"
 			if a.settings.exporting {
@@ -535,7 +529,7 @@ func (a *chatApp) validateModelDraft() string {
 			return "模型名称重复：" + name
 		}
 		seen[name] = true
-		// API 地址可选：不填默认 OpenAI 官方地址
+		// API 地址可选：不填默认 OpenAI 官方地址。
 		if strings.TrimSpace(r.apiKey) == "" {
 			return "模型 " + name + " 缺少 API Key"
 		}
@@ -594,8 +588,7 @@ func (a *chatApp) saveConfig() {
 }
 
 // smtpDraftConfig 把设置页草稿转成后端配置：端口空 = 465（隐式 TLS 默认）。
-// 非法端口（非数字 / 越界）就地报错，不再静默回退 465 ——
-// 把 587 敲成 5877 这类笔误应当被指出，而不是悄悄发往错误端口。
+// 非法端口（非数字 / 越界）就地报错，避免笔误把邮件发往错误端口。
 func (a *chatApp) smtpDraftConfig() (backend.SMTPConfig, error) {
 	cfg := a.settings.smtpDraft
 	// 与后端 SetSMTP 的规范化对齐：不去空白会让保存后的回读比对误报「未生效」。
@@ -631,7 +624,7 @@ func (a *chatApp) saveSMTP() {
 		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false
 		return
 	}
-	// Config 全部字段可比较：整结构比对，backend.SMTPConfig 新增字段不会漏比较
+	// Config 全部字段可比较：整结构比对，backend.SMTPConfig 新增字段不会漏比较。
 	if after := a.backend.Config().SMTP; after != cfg {
 		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存未生效：请检查配置文件是否可写", false
 		return

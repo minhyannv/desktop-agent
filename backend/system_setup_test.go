@@ -49,7 +49,7 @@ func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
 
 	mem := setupMemory(dir)
-	t.Cleanup(mem.Close) // Windows 上必须释放 memory.db 句柄，TempDir 才能清理
+	t.Cleanup(mem.Close) // Windows 上必须释放 memory.db 句柄，TempDir 才能清理。
 	catalog := setupSkills(dir, cfg)
 
 	if _, err := os.Stat(filepath.Join(dir, ".memory", "memory.db")); err != nil {

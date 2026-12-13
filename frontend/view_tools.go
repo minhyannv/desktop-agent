@@ -1,4 +1,3 @@
-// view_tools.go：工具面板 —— 内置工具与 MCP 服务器的展示、开关与新增。
 package frontend
 
 import (
@@ -52,7 +51,7 @@ func (a *chatApp) toolsView(c *ui.Context) {
 	pageLayout(c, func() {
 		pageHeader(c, "工具", fmt.Sprintf("%d 个内置 · %d 个 MCP 服务器", len(a.snapshots.tools), len(a.snapshots.mcps)), nil)
 
-		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组
+		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组。
 		if a.runningNow() {
 			components.Text(c, "回合进行中：开关立即保存，当前回合继续使用已组装的工具池，下一回合生效。").
 				FontSize(fontCaption).TextColor(t.Warning)
@@ -77,9 +76,7 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 		emptyState(c, lucide.Boxes(), "暂无 MCP 服务器", "", nil)
 		return
 	}
-	// 服务器数量与逐工具开关会增长，必须走 List 获得滚动与虚拟化；
-	// Grow(1) 占满剩余高度（取代按 96px/条估算的固定高度：
-	// 估算少了装不下逐工具开关，多了白占空间，且撑破 Column 时无法滚动）。
+	// 服务器与逐工具开关数量可增长，用 List 获得滚动与虚拟化；Grow(1) 占满剩余高度。
 	a.lists.mcpList.Key = func(i int) any { return a.snapshots.mcps[i].Name }
 	components.List(c, &a.lists.mcpList, len(a.snapshots.mcps), func(i int) {
 		a.mcpServerCard(c, a.snapshots.mcps[i])
@@ -116,7 +113,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				components.Text(c, s.Endpoint).FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
 			}
 			a.mcpConnBadge(c, s)
-			// 连接/断开（异步执行，完成后回主线程经快照通道刷新）
+			// 连接/断开（异步执行，完成后回主线程经快照通道刷新）。
 			if s.Connected {
 				if btn := components.Button(c, "断开", components.ButtonGhost); btn.Clicked() {
 					name := s.Name
@@ -138,12 +135,12 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					}
 					safego.Go("ui.mcpConnect", func() {
 						// 连接是网络/进程 IO（最长 30 秒）：放后台，
-						// 完成后回主线程收敛状态
+						// 完成后回主线程收敛状态。
 						result := a.backend.ConnectMCPServer(name)
 						a.win.Update(func() {
 							delete(a.toolPanel.connecting, name)
 							if result != "" {
-								// 连接结果文本以前被丢弃：失败原因现在落到全局提示
+								// 连接失败原因落到全局提示。
 								a.showNotice("MCP 连接失败："+clipText(result, 160), false)
 							}
 							a.pollSnapshotsAsync()
@@ -165,14 +162,14 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					})
 			}
 		})
-		// 连接中提示 / 连接失败原因
+		// 连接中提示 / 连接失败原因。
 		if a.toolPanel.connecting[s.Name] {
 			components.Text(c, "正在连接（最长 30 秒）…").FontSize(fontCaption).TextColor(t.TextMuted)
 		} else if !s.Connected && s.LastError != "" {
 			components.Text(c, "连接失败："+s.LastError).
 				FontSize(fontCaption).Selectable().TextColor(t.TextMuted)
 		}
-		// 逐工具开关：仅已连接且发现过工具的服务器展示
+		// 逐工具开关：仅已连接且发现过工具的服务器展示。
 		for _, tool := range s.ToolNames {
 			key := s.Name + "|" + tool
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -193,7 +190,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			}
 			if a.runningNow() && !on {
 				// 断开立即生效，但当前回合已组装的 mcpHandlers 仍持有旧连接，
-				// 下一次工具调用才会报错 —— 必须提前告诉用户，而不是静默
+				// 下一次工具调用才会报错 —— 必须提前告诉用户，而不是静默。
 				a.showNotice("已断开 "+s.Name+"；当前回合仍持有旧工具池，下一次调用可能失败", false)
 			}
 			a.pollSnapshotsAsync() // 连接状态徽标即时跟上

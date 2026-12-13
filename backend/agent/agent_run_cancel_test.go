@@ -54,8 +54,7 @@ func buildRunTestAgent(t *testing.T, llmURL string) *Agent {
 	return ag
 }
 
-// 正常完成路径：主 LLM 直接给出最终答案，回合应落档为 done。
-// 后台记忆提取已删除，本测试同时守住「Run 全循环端到端可用」的回归底线。
+// TestRunCompletesWithDone 断言主 LLM 给出最终答案时回合落档为 done，并锁定 Run 全循环端到端可用。
 func TestRunCompletesWithDone(t *testing.T) {
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -75,12 +74,9 @@ func TestRunCompletesWithDone(t *testing.T) {
 	}
 }
 
-// finalized 并发契约（单元级锁定，契约实现见 turn_state.go）：
-// 最终答案已入历史（finalized）后，收尾窗口内到达的取消不得把 done 改判成
-// cancelled——否则 cron 任务实质完成却会被记成「已手动取消」，输出清空、
-// 结果邮件不发。回合内已明确的终态（error/max_tokens/blocked）同样不允许
-// 被取消抹掉。原端到端注入缝（回合末记忆提取辅助 LLM）已随后台提取删除，
-// 该窗口内不再有 I/O，改由本测试直接锁契约。
+// TestCancellationReclassifiesContract 断言最终答案已入历史（finalized）后，
+// 收尾窗口内的取消不得把 done 改判成 cancelled，回合内已明确的终态也不受取消影响；
+// 未 finalized 的 done 则如实改判。
 func TestCancellationReclassifiesContract(t *testing.T) {
 	// finalized 后取消：不改判
 	st := &turnState{status: turnDone, finalized: true}
@@ -104,7 +100,7 @@ func TestCancellationReclassifiesContract(t *testing.T) {
 	}
 }
 
-// 对照：取消落在回合中途（首轮 LLM 调用前已取消）时，状态仍应为 cancelled。
+// TestRunCancelledMidTurnStaysCancelled 断言回合中途取消时状态为 cancelled。
 func TestRunCancelledMidTurnStaysCancelled(t *testing.T) {
 	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

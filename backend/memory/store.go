@@ -1,11 +1,5 @@
 package memory
 
-// SQLite 存储层：纯 Go（modernc.org/sqlite，无 CGO）。
-// memories 表存记忆本体（标题即主键），postings 表是自建倒排索引（term → 标题 → tf），
-// 检索在 Go 内做 BM25 打分，中文按相邻二元组切分，不依赖 FTS5 的逐字匹配。
-// 写入口只有 Save / Delete（最终只被 memory_write 工具调用），
-// 读入口 Search 供每回合自动注入 prompt。
-
 import (
 	"database/sql"
 	"fmt"
@@ -21,7 +15,7 @@ import (
 )
 
 // store 是记忆的 SQLite 存储：memories 表存记忆本体，postings 表是自建倒排索引。
-// database/sql 连接池本身线程安全；WAL + busy_timeout 让并发读写不互相阻塞。
+// database/sql 连接池本身线程安全，WAL + busy_timeout 让并发读写不互相阻塞。
 type store struct {
 	db *sql.DB
 }
@@ -53,7 +47,7 @@ func openStore(dbPath string) (*store, error) {
 	if err := mkdirParent(dbPath); err != nil {
 		return nil, err
 	}
-	// WAL 让后台写与主回合读并发不阻塞；busy_timeout 容忍短暂锁竞争。
+	// WAL 让后台写与主回合读并发不阻塞，busy_timeout 容忍短暂锁竞争。
 	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -67,8 +61,7 @@ func openStore(dbPath string) (*store, error) {
 }
 
 // Save upsert 一条记忆并重建其倒排索引，单事务保证本体与索引一致。
-// 同标题覆盖时保留 created_at；标题写法取最新一次（大小写差异也覆盖），
-// 保证本体与倒排项里的标题文本一致。
+// 同标题覆盖时保留 created_at，标题写法取最新一次（大小写差异也覆盖），保证本体与索引中的标题文本一致。
 func (s *store) Save(title, body string) error {
 	tokens := Tokenize(title + "\n" + body)
 	docLen := 0
@@ -80,7 +73,7 @@ func (s *store) Save(title, body string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback() // 已提交后是空操作
+	defer tx.Rollback() // 已提交后是空操作。
 	if _, err := tx.Exec(`INSERT INTO memories(title, body, doc_len, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(title) DO UPDATE SET
@@ -109,7 +102,7 @@ func (s *store) Delete(title string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback() // 已提交后是空操作
+	defer tx.Rollback() // 已提交后是空操作。
 	if _, err := tx.Exec(`DELETE FROM postings WHERE title = ?`, title); err != nil {
 		return false, err
 	}
@@ -168,24 +161,16 @@ const (
 )
 
 // 相关性下限：自动注入只求准不求全，命中不足的记忆不注入。
-//   - 单词命中：一条记忆只命中一个检索词时，该词必须是完整单词（ASCII 字母数字词，
-//     如 zanzibar、nginx），或出现在这条记忆的标题里。中文按两字切分，
-//     「帮我优化一下这个函数」里的「一下」只是正文里偶然重合的虚词片段，
-//     不足以说明相关；而「重启」「部署」这类主题词会出现在标题这个主题标签里。
-//   - minRelScore：得分低于最高分 minRelScore 倍的记忆丢弃，只保留与最相关
-//     结果同一档次的条目。
-//
-// 被下限挡掉的记忆并非读不到：系统提示的索引仍列出标题，模型可按标题读取。
+// 单词命中时该词须为完整 ASCII 词（如 zanzibar、nginx）或出现在标题里，
+// 中文按二元组切分，正文偶然重合的虚词片段不算相关，主题词通常在标题。
+// minRelScore 丢弃得分低于最高分该倍数的记忆，只保留同档次结果。
+// 被挡掉的记忆仍列在系统提示索引中，模型可按标题读取。
 const minRelScore = 0.5
 
-// Search 用 BM25 对 terms 检索，按相关性降序返回最多 limit 条，低于相关性下限
-// 的结果不返回；分数相同按标题升序保证结果稳定。无命中返回空（不注入噪音）。
-//
-// SQLite 侧只按 term 查倒排项（df、tf）和文档长度（doc_len），
-// 打分在 Go 内完成：
-//
-//	idf   = ln(1 + (N - df + 0.5) / (df + 0.5))
-//	score = Σ idf · tf·(k1+1) / (tf + k1·(1 - b + b·dl/avgdl))
+// Search 用 BM25 对 terms 检索，按相关性降序返回最多 limit 条，低于下限的结果不返回。
+// 分数相同按标题升序保证稳定，无命中返回空。
+// SQLite 侧只按 term 查倒排项（df、tf）与文档长度 doc_len，打分在 Go 内完成：
+// idf = ln(1 + (N - df + 0.5) / (df + 0.5))，score = Σ idf · tf·(k1+1) / (tf + k1·(1 - b + b·dl/avgdl))。
 func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 	if len(terms) == 0 || limit <= 0 {
 		return nil, nil
@@ -243,10 +228,10 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 			scores[p.title] += idf * tf * (bm25K1 + 1) /
 				(tf + bm25K1*(1-bm25B+bm25B*dl/avgdl))
 			matched[p.title]++
-			singleTerm[p.title] = term // 命中数最终为 1 时，留下的是那唯一的词
+			singleTerm[p.title] = term // 命中数最终为 1 时，留下的是那唯一的词。
 		}
 	}
-	// 相关性下限过滤
+	// 相关性下限过滤。
 	var maxScore float64
 	for _, sc := range scores {
 		if sc > maxScore {

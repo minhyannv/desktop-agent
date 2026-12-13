@@ -32,7 +32,7 @@ func (s *syncBuf) String() string {
 func TestGoSwallowsPanic(t *testing.T) {
 	done := make(chan struct{})
 	Go("test.panic", func() {
-		defer close(done) // fn 内部 defer 必须照常执行
+		defer close(done) // fn 内部 defer 必须照常执行。
 		panic("boom")
 	})
 	select {
@@ -77,8 +77,7 @@ func TestGoRunsInnerDefersOnPanic(t *testing.T) {
 	}
 }
 
-// panic 被记录：日志必须含任务名、panic 值与调用栈；以日志出现作为
-// recover 完成的同步点（fn 里的 defer 先于外层 recover 执行）。
+// panic 被记录：日志必须含任务名、panic 值与调用栈，以日志出现作为 recover 完成的同步点（fn 里的 defer 先于外层 recover 执行）。
 func TestGoLogsPanicWithNameAndStack(t *testing.T) {
 	old := slog.Default()
 	buf := &syncBuf{}

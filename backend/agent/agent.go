@@ -1,33 +1,3 @@
-// Package agent 实现桌面端 AI 编程代理的核心循环。
-//
-// 包内文件（读代码顺序）：
-//   - turn.go           回合生命周期：准备 → LLM/工具循环 → 收尾落盘（读代码先读这里）
-//   - turn_state.go     回合内可变状态、工具卡配对与取消上报
-//   - turn_recovery.go  LLM 错误恢复、上下文压缩与请求消息构造
-//   - agent.go          Agent 结构、依赖装配、消息历史并发访问与状态常量
-//   - agent_context.go  配置热切换、系统提示上下文与回合 ctx
-//   - events.go         前后端事件协议与派发
-//   - todo.go           回合末未完成 todo 的收尾提醒
-//   - agent_tools.go    工具分派、工具池组装与 todo_write 绑定
-//   - agent_llm.go      LLM 调用与流式输出（重试、流式降级、事件定稿）
-//   - system_prompt.go  系统提示组装（技能/工具/MCP/工作区上下文）
-//   - context_usage.go  上下文占用快照（token 估算，设置页展示）
-//   - subagent.go       子代理 spawn：RunID 隔离、事件桥接（task 工具的后端）
-//   - session.go        会话持久化：.sessions/<id>/session.json 唯一权威快照
-//
-// 相邻领域（各自独立包，语言统一）：
-//   - backend/compact   压缩流水线 L1-L4（纯函数）
-//   - backend/recovery  LLM 错误恢复：请求重试与降级链
-//   - backend/cron      定时任务领域：调度域 + 执行域（Runner 端口注入）
-//
-// Agent 核心循环
-// 工具在回合内同步执行，一切围绕单回合完成任务目标。
-//
-// 并发模型：
-//   - mu 保护 messages/sessionTurns：回合 goroutine 写、UI 线程读（LastAssistantText 等）
-//   - cfgMu 保护模型/客户端/sysCtx 等配置态（ApplyConfig 热切换 vs 回合内读取）
-//   - recoveryState 自带互斥锁，跨 goroutine 读写安全
-//   - turnActive 标记回合进行中：会话切换在回合进行中拒绝，避免历史串会话
 package agent
 
 import (
@@ -114,10 +84,8 @@ type Agent struct {
 	lastTurn        lastTurnOutcome                          // 与是否落档无关（blocked 不落档也要能被读到）
 }
 
-// auxCtx 返回辅助 LLM 调用（子代理/压缩摘要）应使用的 ctx：
-// 回合内为回合 ctx（响应 Stop），回合外回退 Background。
-// 当前读者（compact/subagent）均在回合 goroutine 内同步执行，与写侧天然
-// 串行；加锁是防御性设计——读者一旦移出回合 goroutine 也免于竞争。
+// auxCtx 返回辅助 LLM 调用使用的 ctx：回合内用回合 ctx 以响应 Stop，回合外回退 Background。
+// 加锁使读者移出回合 goroutine 后仍免于竞争。
 func (a *Agent) auxCtx() context.Context {
 	a.turnCtxMu.RLock()
 	ctx := a.turnCtx
@@ -138,9 +106,8 @@ const (
 	toolEndCancelled = "cancelled"
 )
 
-// 回合结束状态口径：写入 sessionTurns.Result，cron 包按字符串分类归档。
-// blocked 是提交被拦截的第五态，RunResult 的旧注释里曾漏掉它。
-// agent 与 cron 互不 import，故各自定义同名常量，字面值必须保持一致。
+// 回合结束状态口径：写入 sessionTurns.Result，cron 按字符串分类归档。
+// 这些常量与 cron 的同名常量字面值须保持一致。
 const (
 	turnDone      = "done"
 	turnError     = "error"
@@ -181,8 +148,8 @@ func NewAgent(p Params) *Agent {
 		workDir:        p.WorkDir,
 		unattended:     p.Unattended,
 	}
-	// 每个 Agent 克隆共享工具集，并覆盖 todo_write 为本 Agent 的存储：
-	// 分发层不再需要按工具名特判。
+	// 每个 Agent 克隆共享工具集并覆盖 todo_write 为本 Agent 的存储。
+	// 分发层统一按工具名分派。
 	a.tools = bindAgentTools(p.Tools, a.todos, func() {
 		a.roundsSinceTodo.Store(0)
 	})
@@ -216,8 +183,6 @@ func NewAgent(p Params) *Agent {
 
 	return a
 }
-
-// ── 消息历史并发安全访问 ────────────────────────────────────
 
 func (a *Agent) msgsAppend(msgs ...openai.ChatCompletionMessageParamUnion) {
 	a.mu.Lock()

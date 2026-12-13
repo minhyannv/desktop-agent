@@ -13,10 +13,6 @@ import (
 	"desktop-agent/backend/plan"
 )
 
-// tools 包的安全网：锁住注册表批量视图、工具 schema 自描述、工作区路径
-// 拒绝越界、读写往返，以及 bash 输出/环境脱敏。审查报告里 bash 是零测试
-// 的高危通道，这里补的是可观察行为，不是实现细节。
-
 func TestToolRegistryBulkViews(t *testing.T) {
 	dir := t.TempDir()
 	reg := NewToolRegistry()
@@ -70,7 +66,7 @@ func TestToolRegistryBulkViews(t *testing.T) {
 
 // 所有工具的 Name / Description / Definition 必须是自洽的一份声明：
 // schema 里的 function name 与 Name() 一致，描述与 Description() 一致。
-// 顺带覆盖这些单行 getter（此前全为 0%）。
+// 同时覆盖这些单行 getter。
 func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 	dir := t.TempDir()
 	cases := []Tool{
@@ -254,7 +250,7 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 		})
 	}
 
-	// todo_write 漏传 todos 不得清空既有列表
+	// todo_write 漏传 todos 不得清空既有列表。
 	if got := todoStore.Snapshot(); len(got) != 1 {
 		t.Errorf("漏传 todos 不应改动存储, got %v", got)
 	}
@@ -268,7 +264,7 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 		t.Errorf("显式空数组应清空存储, got %v", got)
 	}
 
-	// 显式空串 content 是合法写入（建空文件）；漏传才报错
+	// 显式空串 content 是合法写入（建空文件），漏传才报错。
 	out, st = NewWriteFileTool(dir).Execute(`{"path":"empty.txt","content":""}`)
 	if st != ToolStatusSuccess {
 		t.Errorf("显式空串 content 应写入空文件, got %s %q", st, out)
@@ -277,14 +273,14 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 		t.Errorf("空文件未按声明写入: %v %d bytes", err, len(data))
 	}
 
-	// write_file 漏传 content 不得创建文件
+	// write_file 漏传 content 不得创建文件。
 	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
 		t.Error("漏传 content 时不应产生文件 a.txt")
 	}
 }
 
-// bash 是审查报告里唯一的零测试高危通道。这里锁住三条可观察行为：
-// 正常输出、空输出占位、失败退出码；以及子进程不得继承主机凭据。
+// 测试锁住 bash 的可观察行为：正常输出、空输出占位、失败退出码，
+// 以及子进程不得继承主机凭据。
 func TestBashToolRunAndStripsSecrets(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("环境无 bash，跳过命令执行用例")

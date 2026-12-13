@@ -1,8 +1,5 @@
 package tools
 
-// compact 工具：让代理主动触发上下文压缩。
-// 注意：此工具的 Execute 不会被实际调用，compact 在 Agent.Run 中特殊处理。
-
 import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"

@@ -1,8 +1,5 @@
 package tools
 
-// delete_schedule_task 工具：按 ID 永久删除定时任务。
-// 任务定义与调度在 cron 包，本文件只是工具入口。
-
 import (
 	"fmt"
 	"strings"

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Init 登记全局 writer，Close 释放且幂等（重复 Close / 未初始化 Close 均安全）。
+// TestInitClose 断言 Init 登记全局 writer，Close 释放且幂等（重复 Close、未初始化 Close 均安全）。
 func TestInitClose(t *testing.T) {
 	dataDir := t.TempDir()
 	path := Init(dataDir)
@@ -19,11 +19,10 @@ func TestInitClose(t *testing.T) {
 		t.Errorf("日志路径=%q, want 位于 %q", path, logDir(dataDir))
 	}
 	Close()
-	Close() // 幂等：重复 Close 不得 panic
+	Close() // 幂等，重复 Close 不得 panic。
 }
 
-// 日志是「导出日志」唯一的数据源：任何 slog 记录在落盘前都必须脱敏，
-// 不能依赖每个调用点自觉调用 RedactSecrets。
+// TestInitRedactsSecretsBeforePersist 断言日志在落盘前统一脱敏，不依赖各调用点自觉调用 RedactSecrets。
 func TestInitRedactsSecretsBeforePersist(t *testing.T) {
 	dataDir := t.TempDir()
 	path := Init(dataDir)

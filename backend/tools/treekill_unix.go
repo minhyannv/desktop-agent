@@ -2,9 +2,6 @@
 
 package tools
 
-// 超时终止整棵子进程树：bash -c 启动的孙进程（npm install & 等）
-// 不会随 bash 被 Kill 而退出，孤儿进程继续占用资源且输出静默丢失。
-
 import (
 	"os/exec"
 	"syscall"

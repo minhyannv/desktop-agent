@@ -9,11 +9,9 @@ import (
 	swd "github.com/kirklin/go-swd"
 )
 
-// 并发契约：热加载与 Check 交错时，任何一次检测都必须看到「完整旧词库」
-// 或「完整新词库」，绝不能看到「旧词已删、新词未加」的残缺快照。
-//
-// 用两个探针把交错点钉死：B 先越过 reloadCustom 停在读引擎前，A 再把词库
-// 换成只有新词的版本并停在两次 rebuild 之间。此时放行 B。
+// TestConcurrentCheckNeverSeesPartialDict 断言热加载与 Check 交错时，检测只看到完整旧词库或完整新词库。
+// 用两个探针钉死交错点：B 越过 reloadCustom 停在读引擎前，A 替换词库并停在新引擎构造完成、原子替换之前。
+// 此时放行 B，验证不会漏检。
 func TestConcurrentCheckNeverSeesPartialDict(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sensitive-words.txt")
@@ -26,7 +24,7 @@ func TestConcurrentCheckNeverSeesPartialDict(t *testing.T) {
 		t.Fatal("初始词库未加载")
 	}
 
-	// B：越过 reloadCustom，停在读引擎之前
+	// B：越过 reloadCustom，停在读引擎之前。
 	bAtCheck := make(chan struct{})
 	bRelease := make(chan struct{})
 	svc.checkProbe = func() { close(bAtCheck); <-bRelease }
@@ -39,7 +37,7 @@ func TestConcurrentCheckNeverSeesPartialDict(t *testing.T) {
 	if err := os.WriteFile(path, []byte("新词beta\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A：直接触发 reload，停在「新引擎已构造、尚未原子替换」
+	// A：直接触发 reload，停在「新引擎已构造、尚未原子替换」。
 	aAtSwap := make(chan struct{})
 	aRelease := make(chan struct{})
 	svc.swapProbe = func() { close(aAtSwap); <-aRelease }

@@ -1,8 +1,5 @@
 package backend
 
-// System 持有 desktop-agent 后端的全部已初始化组件。
-// 由 Setup() 一次性组装，供原生 UI 前端（frontend 包）使用 —— UI 是唯一运行模式。
-
 import (
 	"context"
 	"log/slog"
@@ -49,29 +46,25 @@ type System struct {
 	sw     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，检测禁用）
 
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
-	// 调用 Shutdown，后到者在首个清理完成后立即返回
+	// 调用 Shutdown，后到者在首个清理完成后立即返回。
 	shutdownOnce sync.Once
 }
 
 // Shutdown 是优雅退出的统一清理入口（窗口关闭 / SIGINT / SIGTERM 时调用）。
-// 幂等：信号 goroutine 与主线程两条路径并发/重复调用时清理只跑一次。
-// 顺序：关门（拒绝新回合）→ 取消运行中工作 → 并行收尾三路（停调度循环、
-// 等主回合、等 cron 在飞任务，各自带兜底，最坏 ≈ 12s 由 gocron 的内部
-// 停机超时决定）→ 关闭 MCP 子进程 → 关闭记忆库 → 释放日志句柄。
-// 前端 poller goroutine 绑定进程生命周期，随进程退出自然终止，无需显式停止；
-// 它在关闭记忆库后仍会轮询，读到的是空列表，不报错。
+// 幂等：信号 goroutine 与主线程并发或重复调用时清理只跑一次。
+// 依次关门（拒绝新回合）、取消运行中工作、三路并行收尾（停调度循环、等主回合、
+// 等 cron 在飞任务，各带超时兜底）、关闭 MCP 子进程与记忆库、释放日志句柄。
+// 前端 poller goroutine 随进程退出自然终止，关闭记忆库后读到空列表不报错。
 func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
 		slog.Info("shutdown started")
-		// 先关门再取消/等待：否则新回合可能在 Wait 归零与 inflight.Add 之间复活
+		// 先关门再取消/等待：否则新回合可能在 Wait 归零与 inflight.Add 之间复活。
 		s.engine.BeginShutdown()
 		s.cancel()
-		// 三路并行收尾，总耗时取最慢一路而非叠加：
-		// - cron.Stop 停调度循环（阻止新的到点触发；gocron 内部有 12s 超时兜底）。
-		//   已在执行的任务由上面的 ctx 取消终止，Stop 与 Wait 并行是安全的：
-		//   迟到触发的任务拿到已取消的 ctx 立即返回（见 Runner 的 admission 门）。
-		// - 主回合 / cron 在飞任务：Agent.Run / Runner.Execute 返回即完成落盘
-		//   与事件收尾，硬杀会让正在写文件/发请求的工具中途截断。
+		// 三路并行收尾，总耗时取最慢一路：cron.Stop 停调度循环并阻止新触发，
+		// 已在执行的任务由上层 ctx 取消，迟到触发拿到已取消的 ctx 立即返回。
+		// 主回合与 cron 在飞任务等 Agent.Run / Runner.Execute 返回再收尾，
+		// 硬杀会截断正在写文件或发请求的工具。
 		var wg sync.WaitGroup
 		wg.Add(3)
 		safego.Go("shutdown.cron", func() {
@@ -94,7 +87,7 @@ func (s *System) Shutdown() {
 		// 在飞回合已结束（或超时放弃等待），此时关闭记忆库；
 		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
 		s.memory.Close()
-		// 最后关日志：之后的 slog 输出丢弃（进程即将退出），提前关会丢收尾日志
+		// 最后关日志：之后的 slog 输出丢弃（进程即将退出），提前关会丢收尾日志。
 		logger.Close()
 	})
 }
@@ -109,10 +102,10 @@ func Setup(rootCtx context.Context) *System {
 	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
 	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir))
 	logPath := logger.Init(dataDir)
-	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）
+	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）。
 	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
-	// 传播到 TurnEngine 回合 / cron runner 派生 ctx，中止运行中工作
+	// 传播到 TurnEngine 回合 / cron runner 派生 ctx，中止运行中工作。
 	ctx, cancel := context.WithCancel(rootCtx)
 	slog.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
 
@@ -129,7 +122,7 @@ func Setup(rootCtx context.Context) *System {
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
 	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"))
 
-	// 创建 Agent（sysCtx 在 NewAgent 中初始化；依赖经 Params 显式注入）
+	// 创建 Agent（sysCtx 在 NewAgent 中初始化；依赖经 Params 显式注入）。
 	mainAgent := agent.NewAgent(agent.Params{
 		Cfg:      cfg,
 		Tools:    toolReg,
@@ -155,7 +148,7 @@ func Setup(rootCtx context.Context) *System {
 	registerMainOnlyTools(toolReg, mainAgent, memSys, askUser)
 
 	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
-	// 会话新建/切换/删除入口同步（见 facade.go）
+	// 会话新建/切换/删除入口同步（见 facade.go）。
 	hookSys.SetSession(mainAgent.SessionID())
 
 	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属会话执行），
@@ -211,13 +204,11 @@ func Setup(rootCtx context.Context) *System {
 	return sys
 }
 
-// registerMainOnlyTools 注册「只有主 Agent 能用」的工具。
-//
-// 顺序契约（改动前先读）：spawn_subagent 必须在 mainAgent 创建之后、cron Agent 从共享表
-// 克隆之前注册，否则 cron 拿不到它；memory_write / memory_read 只挂主 Agent 的克隆表，
-// 绝不进共享 toolReg —— 记忆写入收口在 memory_write 单一显式通道，
-// cron 与子代理都不该写记忆；memory_read 只服务于主 Agent 的按需补读。
-// ask_user 同理只挂主 Agent：只有它有 UI 通道。
+// registerMainOnlyTools 注册只有主 Agent 可用的工具。
+// spawn_subagent 须在 mainAgent 创建之后、cron Agent 从共享表克隆之前注册，
+// 否则 cron 拿不到它。memory_write / memory_read 只挂主 Agent，不进共享 toolReg：
+// 记忆写入收口在 memory_write 单一显式通道，cron 与子代理都不写记忆；
+// memory_read 只服务主 Agent 的按需补读。ask_user 同理只挂主 Agent，只有它有 UI 通道。
 func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
 	subagentTool := tools.NewSpawnSubagentTool(mainAgent)
 	toolReg.Register(subagentTool)
@@ -333,10 +324,9 @@ func userDataDir(workDir string) string {
 }
 
 // dataDirOutsideWorkspace 把落在工作区内的数据根移到工作区外。
-// why: 文件工具对工作区内的相对路径默认放行，若 ~/.desktop-agent 恰好是
-// 工作区子目录（例如在 home 目录启动 exe），read_file(".desktop-agent/config.json")
-// 就能读出密钥、write_file 能改写配置。移到工作区外后，访问这些路径会被
-// PermissionHook 判为越界并触发确认。
+// 文件工具对工作区内相对路径默认放行，若 ~/.desktop-agent 是工作区子目录，
+// read_file(".desktop-agent/config.json") 可读取密钥、write_file 可改写配置。
+// 移到工作区外后，访问这些路径会被 PermissionHook 判为越界并触发确认。
 // 工作区是 home 的子目录时数据根本就在外面，原样返回，不搬迁用户数据。
 func dataDirOutsideWorkspace(dataDir, workDir string) string {
 	if _, inside := workspace.WorkspaceRel(workDir, dataDir); !inside {

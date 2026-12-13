@@ -1,9 +1,5 @@
 package backend
 
-// cron 执行端口的组装根适配：把 agent 实现、事件协议与 SMTP 发信
-// 适配成 cron.JobExecutor / cron.EventSink / cron.Notifier 三个端口，
-// cron 包自身不依赖 agent/mailer（依赖倒置，方向全部指向组装根）。
-
 import (
 	"context"
 	"fmt"
@@ -39,7 +35,7 @@ func (e *agentCronExecutor) RunJob(ctx context.Context, job cron.CronJob) cron.R
 	// 不能回读会话摘要或 LastAssistantText —— 提交被拦截的回合不落档，
 	// 回读会拿到上一次触发的状态与回复，把「被拦截」误记成完成。
 	// ok=false 表示 Run 未走到收尾（异常路径）：保留空 TurnStatus，
-	// 由 cron.classifyCronRun 按「未记录结局」判失败，不再伪装成 done。
+	// 由 cron.classifyCronRun 按「未记录结局」判失败。
 	if result, errText, final, ok := ag.LastTurnSnapshot(); ok {
 		res.TurnStatus, res.TurnErr, res.FinalText = result, errText, final
 	}
@@ -52,7 +48,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	p := e.params
 	p.SessionID = "cron-" + textutil.SanitizeFilename(job.ID)
 	p.SessionTitle = "cron: " + textutil.TruncateStr(job.Prompt, 40)
-	// 每个定时任务独立计划存储：与主对话、其它任务的 todo_write 互不串写
+	// 每个定时任务独立计划存储：与主对话、其它任务的 todo_write 互不串写。
 	p.Todos = plan.NewStore()
 	// 无人值守：本 Agent 及其派生的子代理一律不弹审批框。
 	// 需要与下面「独立 Hook 系统」双保险 —— 子代理的工具调用走同一套 hooks，

@@ -1,9 +1,5 @@
 package tools
 
-// load_skill_resource 工具：读取技能目录内的资源文件
-// （references/、assets/、scripts/ 之下）。
-// 技能目录与检索在 skill 包，本文件只是工具入口。
-
 import (
 	"desktop-agent/backend/skill"
 

@@ -1,8 +1,5 @@
 package tools
 
-// list_skills 工具：列出全部可用技能（名称 + 描述，XML 格式）。
-// 技能目录与检索在 skill 包，本文件只是工具入口。
-
 import (
 	"desktop-agent/backend/skill"
 

@@ -9,17 +9,16 @@ import (
 	"testing"
 )
 
-// ResolvePath 是 SafePath 的可放行变体：allowOutside=false 时行为与 SafePath 完全一致，
-// 为 true 时允许落在工作区外，但符号链接照常解析（返回真实路径）。
+// TestResolvePathAllowOutside 断言 ResolvePath 在 allowOutside=false 时等同 SafePath，为 true 时放行越界但仍解析符号链接返回真实路径。
 func TestResolvePathAllowOutside(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(filepath.Dir(root), "resolve-outside.txt")
 
-	// allowOutside=false：与 SafePath 一致，越界即拒
+	// allowOutside=false：与 SafePath 一致，越界即拒。
 	if _, err := ResolvePath(root, outside, false); err == nil {
 		t.Error("未放行时越界路径应被拒绝")
 	}
-	// 工作区内路径：两种模式结果一致，且等于 SafePath
+	// 工作区内路径：两种模式结果一致，且等于 SafePath。
 	got, err := ResolvePath(root, "a.txt", false)
 	if err != nil {
 		t.Fatalf("工作区内路径不应报错: %v", err)
@@ -28,7 +27,7 @@ func TestResolvePathAllowOutside(t *testing.T) {
 	if got != want {
 		t.Errorf("工作区内路径应与 SafePath 一致，got %q want %q", got, want)
 	}
-	// allowOutside=true：放行越界，返回真实绝对路径
+	// allowOutside=true：放行越界，返回真实绝对路径。
 	got, err = ResolvePath(root, outside, true)
 	if err != nil {
 		t.Fatalf("放行后不应报错: %v", err)
@@ -38,8 +37,8 @@ func TestResolvePathAllowOutside(t *testing.T) {
 	}
 }
 
-// dirLinkers 返回测试覆盖的目录链接创建方式：符号链接，以及 Windows 的 junction。
-// 两类链接在 Lstat / EvalSymlinks 上的表现不同，必须分别验证；建不了的子测试跳过。
+// dirLinkers 返回测试覆盖的目录链接创建方式，符号链接以及 Windows 的 junction。
+// 两类链接在 Lstat、EvalSymlinks 上的表现不同，需分别验证，建不了的子测试跳过。
 func dirLinkers() map[string]func(t *testing.T, link, target string) {
 	m := map[string]func(t *testing.T, link, target string){
 		"symlink": func(t *testing.T, link, target string) {
@@ -58,8 +57,7 @@ func dirLinkers() map[string]func(t *testing.T, link, target string) {
 	return m
 }
 
-// HasLinkComponent 必须对符号链接与 junction 都成立：逐段 Readlink 判定，
-// 不受 EvalSymlinks 对 junction 不解析的影响。
+// HasLinkComponent 必须对符号链接与 junction 都成立，逐段 Readlink 判定，不受 EvalSymlinks 对 junction 不解析的影响。
 func TestHasLinkComponent(t *testing.T) {
 	for linkType, makeLink := range dirLinkers() {
 		t.Run(linkType, func(t *testing.T) {
@@ -70,17 +68,17 @@ func TestHasLinkComponent(t *testing.T) {
 			makeLink(t, filepath.Join(root, "a", "lnk"), t.TempDir())
 
 			for _, target := range []string{
-				filepath.Join(root, "a", "lnk"),           // 链接本身
-				filepath.Join(root, "a", "lnk", "x", "y"), // 穿过链接
+				filepath.Join(root, "a", "lnk"),           // 链接本身。
+				filepath.Join(root, "a", "lnk", "x", "y"), // 穿过链接。
 			} {
 				if !HasLinkComponent(root, target) {
 					t.Errorf("%q 路径上有链接，应报告 true", target)
 				}
 			}
 			for _, target := range []string{
-				root,                                   // 根自身
-				filepath.Join(root, "a"),               // 无链接的目录
-				filepath.Join(root, "a", "b", "c.txt"), // 无链接的深层路径（尾段不存在也无妨）
+				root,                                   // 根自身。
+				filepath.Join(root, "a"),               // 无链接的目录。
+				filepath.Join(root, "a", "b", "c.txt"), // 无链接的深层路径（尾段不存在也无妨）。
 			} {
 				if HasLinkComponent(root, target) {
 					t.Errorf("%q 路径上没有链接，应报告 false", target)
@@ -215,7 +213,7 @@ func TestResolveExistingSymlinksMissingAncestors(t *testing.T) {
 
 // root 尚不存在（写新文件场景）时，词法逃逸检查仍必须生效。
 func TestSafePathMissingRootStillRejectsEscape(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "workspace") // 未创建
+	root := filepath.Join(t.TempDir(), "workspace") // 未创建。
 	for _, p := range []string{"../outside.txt", filepath.Join("..", "escape.txt")} {
 		if _, err := SafePath(root, p); err == nil {
 			t.Errorf("root 不存在时 %q 逃逸检查仍应生效", p)
@@ -223,7 +221,7 @@ func TestSafePathMissingRootStillRejectsEscape(t *testing.T) {
 	}
 }
 
-// 写新文件时的链接逃逸：EvalSymlinks 对 junction 不解析，
+// 写新文件时的链接逃逸，EvalSymlinks 对 junction 不解析，
 // 必须靠 HasLinkComponent 逐段判定，否则 write_file 会落到工作区外。
 func TestSafePathRejectsLinkComponent(t *testing.T) {
 	for linkType, makeLink := range dirLinkers() {
@@ -242,7 +240,7 @@ func TestSafePathRejectsLinkComponent(t *testing.T) {
 			if _, err := ResolvePath(root, newFile, true); err != nil {
 				t.Errorf("用户批准越过工作区后不应报错: %v", err)
 			}
-			// 链接之外的普通新文件不受影响
+			// 链接之外的普通新文件不受影响。
 			if _, err := SafePath(root, "normal.txt"); err != nil {
 				t.Errorf("普通新文件被误拒: %v", err)
 			}

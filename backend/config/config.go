@@ -1,11 +1,5 @@
 package config
 
-// 配置中心（Config）
-// 文件为主（默认 ~/.desktop-agent/config.json，随数据根隔离），不读环境变量。
-// 持久化：模型列表 / MCP 服务器 / 工具开关 / 技能开关 / 工具审批配置 / SMTP 配置。
-// 含 API Key，统一走 fileutil 的 0600 + 原子写；所有 Set* 方法
-// 更新内存状态后立即落盘并返回写盘错误。
-
 import (
 	"encoding/json"
 	"errors"
@@ -477,10 +471,6 @@ func (c *Config) save() error {
 	return fileutil.WriteFile(c.path, buf)
 }
 
-// ---------------------------------------------------------------------------
-// 模型列表
-// ---------------------------------------------------------------------------
-
 // hasModel 判断 name 是否存在于模型列表。
 func hasModel(models []ModelConfig, name string) bool {
 	for _, m := range models {
@@ -553,10 +543,6 @@ func (c *Config) SetModels(models []ModelConfig, active string) error {
 	return c.save()
 }
 
-// ---------------------------------------------------------------------------
-// SMTP 邮件通知配置
-// ---------------------------------------------------------------------------
-
 // SMTPInfo 返回 SMTP 配置的线程安全副本。
 func (c *Config) SMTPInfo() SMTPConfig {
 	c.mu.RLock()
@@ -603,17 +589,13 @@ func (c *Config) WebSearchInfo() WebSearchConfig {
 }
 
 // SetWebSearch 更新联网搜索配置并落盘；方向非法时回退 DuckDuckGo，
-// 结果数收敛到允许区间（避免把无约束的数值直接透给后端）。
+// 结果数限制在允许区间（避免把无约束的数值直接透给后端）。
 func (c *Config) SetWebSearch(cfg WebSearchConfig) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.webSearch = normalizeWebSearch(cfg)
 	return c.save()
 }
-
-// ---------------------------------------------------------------------------
-// 内置工具开关
-// ---------------------------------------------------------------------------
 
 // IsToolEnabled 返回内置工具是否启用（默认启用）。
 func (c *Config) IsToolEnabled(name string) bool {
@@ -634,10 +616,6 @@ func (c *Config) SetToolEnabled(name string, enabled bool) error {
 	return c.save()
 }
 
-// ---------------------------------------------------------------------------
-// 技能开关
-// ---------------------------------------------------------------------------
-
 // IsSkillEnabled 返回技能是否启用（默认启用）。
 func (c *Config) IsSkillEnabled(name string) bool {
 	c.mu.RLock()
@@ -656,10 +634,6 @@ func (c *Config) SetSkillEnabled(name string, enabled bool) error {
 	}
 	return c.save()
 }
-
-// ---------------------------------------------------------------------------
-// 工具审批配置
-// ---------------------------------------------------------------------------
 
 // copyPermissions 返回审批配置的深拷贝（Tools 为独立副本）。
 func copyPermissions(p PermissionsConfig) PermissionsConfig {
@@ -725,10 +699,6 @@ func (c *Config) SetPermission(target, mode string) error {
 	}
 	return c.save()
 }
-
-// ---------------------------------------------------------------------------
-// MCP 服务器
-// ---------------------------------------------------------------------------
 
 // MCPServerConfigs 返回全部 MCP 服务器配置的副本（按名称索引）。
 // 切片字段（Args/Env/DisabledTools）一并深拷贝：浅拷贝共享底层数组，
