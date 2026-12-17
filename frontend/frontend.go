@@ -448,6 +448,8 @@ type chatApp struct {
 	skillEdit skillEditState
 	memEdit   memEditState
 	toggles   toggleState
+	desktop   desktopState    // 托盘、全局快捷键、快速提问窗口与通知
+	quick     quickInputState // 快速提问草稿与焦点状态
 }
 
 // 全局提示的显示时长：成功短一些，失败更长（错误需要读完）。
@@ -584,6 +586,7 @@ func Run(bk Backend) error {
 		// 权限确认走 UI 弹窗：回合 goroutine 阻塞等待用户决策（见 askPermission）。
 		bk.SetPermissionAsker(app.askPermission)
 		bk.SetUserAsker(app.askUserQuestion)
+		app.setupDesktopIntegration()
 		safego.Go("ui.poller", func() { app.statePoller() })
 		app.pollSnapshotsAsync() // 启动即拉一次首屏快照，不等第一个 2 秒 tick
 	})

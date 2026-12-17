@@ -145,7 +145,9 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 		// 用户主动停止：中性「已停止」，不是红色失败；引用仍在，TurnEnd 可正常收尾。
 		a.cancelLiveTurn(ev.Text)
 	case backend.EventTurnEnd:
+		tr := a.liveTurn()
 		a.finishTurn()
+		a.notifyTurnFinished(tr)
 	}
 }
 
@@ -303,6 +305,7 @@ func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 		a.cron.runningSeq = a.snapshotSeq.Load()
 		// 结果即时落地：运行历史、运行次数经快照通道刷新。
 		a.pollSnapshotsAsync()
+		a.notifyCronEnd(ev)
 	}
 }
 

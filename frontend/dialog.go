@@ -27,6 +27,7 @@ func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionReque
 		a.perm.pending = &req
 		a.perm.result = ch
 		a.perm.open = true
+		a.notifyPermissionRequest(req)
 	})
 	select {
 	case dec := <-ch:
@@ -80,6 +81,7 @@ func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) b
 		a.askUser.pending = &copied
 		a.askUser.result = ch
 		a.askUser.open = true
+		a.notifyUserQuestion(copied)
 	}
 	if a.win != nil {
 		a.win.Update(setPending)

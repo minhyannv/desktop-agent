@@ -344,6 +344,29 @@ func (a *chatApp) composer(c *ui.Context) {
 	}
 }
 
+// steerTurn 把用户补充消息作为引导插入当前回合（steering）并更新本地展示；
+// 失败返回原因，由调用方保留草稿并提示。
+func (a *chatApp) steerTurn(text string) error {
+	if err := a.backend.Steer(text); err != nil {
+		return err
+	}
+	if tr := a.liveTurn(); tr != nil {
+		tr.steers = append(tr.steers, text)
+	}
+	return nil
+}
+
+// submitTurn 提交一轮新的用户输入并追加本地 Waiting 回合卡。
+// 返回 false 表示引擎忙或已关闭，调用方负责提示并保留草稿。
+func (a *chatApp) submitTurn(text string) bool {
+	if !a.backend.Submit(text) {
+		return false
+	}
+	a.session.historyExpanded = false
+	a.appendTurn(text, chat.Waiting)
+	return true
+}
+
 // send 由输入框 Enter、发送按钮或欢迎页 chip 触发（主线程）。
 // 提交成功后追加一个 Waiting 状态的回合记录，后续事件由 handleEvent 归属到该回合。
 // 发送即收起历史抽屉：新消息的回合流紧接着就要渲染，抽屉遮在上面没有意义。
@@ -355,23 +378,18 @@ func (a *chatApp) send() {
 	// 回合进行中：把输入作为引导消息插入当前回合（steering），
 	// 由后端在下一个安全检查点注入；不可插入时保留草稿并给出原因。
 	if a.runningNow() {
-		if err := a.backend.Steer(text); err != nil {
+		if err := a.steerTurn(text); err != nil {
 			a.showNotice("插入当前回合失败："+err.Error(), false)
 			return
-		}
-		if tr := a.liveTurn(); tr != nil {
-			tr.steers = append(tr.steers, text)
 		}
 		a.draft = ""
 		a.showNotice("已插入当前回合，下一步生效", true)
 		return
 	}
 	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入。
-	if !a.backend.Submit(text) {
+	if !a.submitTurn(text) {
 		a.showNotice("上一回合尚未结束，请稍后再发送", false)
 		return
 	}
 	a.draft = ""
-	a.session.historyExpanded = false
-	a.appendTurn(text, chat.Waiting)
 }
