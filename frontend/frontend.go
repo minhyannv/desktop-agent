@@ -115,18 +115,21 @@ type toolCall struct {
 
 // turnRecord 是一个用户请求对应的完整回合：提示词、工具步骤、最终回复。
 type turnRecord struct {
-	id       string
-	prompt   string
-	status   chat.Status
-	tools    []toolCall
-	group    chat.GroupState // 工具步骤组的展开状态
-	errText  string
-	final    string         // 已定稿回复（markdown；多轮工具调用可累积多段）
-	stream   string         // 当前 LLM 输出的未定稿增量（重试/换轮即丢弃）
-	streamID string         // stream 归属的 LLM 输出尝试 ID
-	stopNote string         // 用户中断提示（中性文案，区别于错误）
-	steers   []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
-	state    chat.TurnState // 回合折叠状态，每回合独立保留
+	id                string
+	prompt            string
+	status            chat.Status
+	tools             []toolCall
+	group             chat.GroupState // 工具步骤组的展开状态
+	errText           string
+	final             string         // 已定稿回复（markdown；多轮工具调用可累积多段）
+	thinking          string         // 已定稿思考内容（各轮以空行连接）
+	stream            string         // 当前 LLM 输出的未定稿增量（重试/换轮即丢弃）
+	reasoningStream   string         // 当前 LLM 输出的未定稿思考增量（重试/换轮即丢弃）
+	streamID          string         // stream 归属的 LLM 输出尝试 ID（正文与思考共用）
+	thinkingCollapsed bool           // 思考过程块是否收起（默认展开）
+	stopNote          string         // 用户中断提示（中性文案，区别于错误）
+	steers            []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
+	state             chat.TurnState // 回合折叠状态，每回合独立保留
 }
 
 // workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。

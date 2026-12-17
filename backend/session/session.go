@@ -32,14 +32,15 @@ type TurnStep struct {
 // Todos 是回合结束时的计划快照，用于会话切换与重启后恢复待办条。
 // 不用 omitempty，空切片必须落盘，切到空计划会话时才能清掉上次的待办条。
 type TurnSummary struct {
-	Prompt  string      `json:"prompt"`            // 本回合用户输入（或注入来源标记）
-	Final   string      `json:"final"`             // 最后一条助手文本
-	Result  string      `json:"result,omitempty"`  // 回合结束状态：done / error / cancelled / max_tokens
-	Error   string      `json:"error,omitempty"`   // 错误信息（成功为空）
-	Steps   []TurnStep  `json:"steps,omitempty"`   // 工具调用步骤（按发生顺序）
-	Notices []string    `json:"notices,omitempty"` // 回合内产生的系统提示行（如压缩说明）
-	Steers  []string    `json:"steers,omitempty"`  // 回合运行中插入的引导消息（按插入顺序）
-	Todos   []plan.Todo `json:"todos"`             // 回合结束时的计划快照（空数组表示计划已清空）
+	Prompt   string      `json:"prompt"`             // 本回合用户输入（或注入来源标记）
+	Final    string      `json:"final"`              // 最后一条助手文本
+	Result   string      `json:"result,omitempty"`   // 回合结束状态：done / error / cancelled / max_tokens
+	Error    string      `json:"error,omitempty"`    // 错误信息（成功为空）
+	Thinking string      `json:"thinking,omitempty"` // 回合内模型输出的思考内容（各轮以空行连接）
+	Steps    []TurnStep  `json:"steps,omitempty"`    // 工具调用步骤（按发生顺序）
+	Notices  []string    `json:"notices,omitempty"`  // 回合内产生的系统提示行（如压缩说明）
+	Steers   []string    `json:"steers,omitempty"`   // 回合运行中插入的引导消息（按插入顺序）
+	Todos    []plan.Todo `json:"todos"`              // 回合结束时的计划快照（空数组表示计划已清空）
 }
 
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。

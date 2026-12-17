@@ -80,6 +80,8 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	working := "正在处理…"
 	if tr.stream != "" {
 		working = "正在输出…"
+	} else if tr.reasoningStream != "" {
+		working = "正在思考…"
 	}
 	opts := chat.TurnOptions{
 		ID:      tr.id,
@@ -135,10 +137,25 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		}
 		body += tr.stream
 	}
-	if body != "" {
+	reasoning := tr.thinking
+	if tr.reasoningStream != "" {
+		if reasoning != "" {
+			reasoning += "\n\n"
+		}
+		reasoning += tr.reasoningStream
+	}
+	if body != "" || reasoning != "" {
 		rendered := body
+		shownReasoning := reasoning
 		opts.Final = func(c *ui.Context) {
-			markdown.View(c, rendered, &a.md)
+			ui.Column(c).FillWidth().MinWidth(0).Gap(10).Children(func() {
+				if shownReasoning != "" {
+					renderTurnThinking(c, tr, shownReasoning)
+				}
+				if rendered != "" {
+					markdown.View(c, rendered, &a.md)
+				}
+			})
 		}
 	}
 	switch {
@@ -162,6 +179,36 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		}
 	}
 	chat.Turn(c, &tr.state, opts)
+}
+
+// renderTurnThinking 渲染模型思考过程（可折叠）：标题行带状态与收起/展开入口，
+// 展开时在弱化背景块中展示思考全文。默认展开，折叠状态按回合独立保存。
+func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Children(func() {
+			components.Icon(c, lucide.Lightbulb()).Size(13, 13).Shrink(0).TextColor(t.TextMuted)
+			components.Text(c, "思考过程").FontSize(fontCaption).Bold().TextColor(t.TextMuted)
+			if tr.reasoningStream != "" {
+				components.Text(c, "思考中…").FontSize(fontCaption).TextColor(t.Accent)
+			}
+			ui.Box(c).Grow(1)
+			toggle := "收起"
+			if tr.thinkingCollapsed {
+				toggle = "展开"
+			}
+			if btn := components.Button(c, toggle, components.ButtonGhost); btn.Clicked() {
+				tr.thinkingCollapsed = !tr.thinkingCollapsed
+			}
+		})
+		if !tr.thinkingCollapsed {
+			ui.Box(c).FillWidth().MinWidth(0).Padding(8, 12).Radius(8).
+				Background(t.Background.Mix(t.Text, .03)).
+				BorderWidth(0, 0, 0, 2).BorderColor(t.Border).Children(func() {
+				components.Text(c, text).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+			})
+		}
+	})
 }
 
 // renderTurnPrompt 渲染用户回合的提示词与运行中插入的引导消息。

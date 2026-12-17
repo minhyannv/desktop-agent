@@ -17,6 +17,8 @@ var allKnownEventKinds = []string{
 	backend.EventToolEnd,
 	backend.EventTextDelta,
 	backend.EventTextCommit,
+	backend.EventReasoningDelta,
+	backend.EventReasoningCommit,
 	backend.EventError,
 	backend.EventTurnCancel,
 	backend.EventTurnEnd,

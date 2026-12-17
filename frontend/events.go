@@ -56,8 +56,9 @@ func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventTurnStart, backend.EventToolStart, backend.EventToolEnd,
-		backend.EventTextDelta, backend.EventTextCommit, backend.EventError,
-		backend.EventTurnCancel, backend.EventTurnEnd:
+		backend.EventTextDelta, backend.EventTextCommit,
+		backend.EventReasoningDelta, backend.EventReasoningCommit,
+		backend.EventError, backend.EventTurnCancel, backend.EventTurnEnd:
 		a.handleTurnEvent(ev)
 	case backend.EventCronFire, backend.EventCronEnd:
 		a.handleCronEvent(ev)
@@ -114,11 +115,37 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 	case backend.EventTextDelta:
 		if tr := a.liveTurn(); tr != nil {
 			if tr.streamID != ev.StreamID {
-				// 新一次 LLM 输出尝试：丢弃上一轮（可能是失败重试）的半截文本。
+				// 新一次 LLM 输出尝试：丢弃上一轮（可能是失败重试）的半截文本与思考。
 				tr.stream = ""
+				tr.reasoningStream = ""
 				tr.streamID = ev.StreamID
 			}
 			tr.stream += ev.Text
+		}
+	case backend.EventReasoningDelta:
+		if tr := a.liveTurn(); tr != nil {
+			if tr.streamID != ev.StreamID {
+				tr.stream = ""
+				tr.reasoningStream = ""
+				tr.streamID = ev.StreamID
+			}
+			tr.reasoningStream += ev.Text
+		}
+	case backend.EventReasoningCommit:
+		if tr := a.liveTurn(); tr != nil {
+			if ev.StreamID != "" && tr.streamID != ev.StreamID {
+				tr.stream = ""
+				tr.reasoningStream = ""
+				tr.streamID = ev.StreamID
+			} else {
+				tr.reasoningStream = ""
+			}
+			if ev.Text != "" {
+				if tr.thinking != "" {
+					tr.thinking += "\n\n"
+				}
+				tr.thinking += ev.Text
+			}
 		}
 	case backend.EventTextCommit:
 		if tr := a.liveTurn(); tr != nil {
@@ -127,6 +154,7 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 			}
 			tr.final += ev.Text
 			tr.stream = ""
+			tr.reasoningStream = ""
 			tr.streamID = ""
 		}
 	case backend.EventError:
@@ -252,6 +280,7 @@ func (a *chatApp) cancelLiveTurn(note string) {
 		tr.stopNote = "回合已被用户中断"
 	}
 	tr.stream = ""
+	tr.reasoningStream = ""
 	tr.streamID = ""
 }
 
@@ -281,6 +310,7 @@ func (a *chatApp) finishTurn() {
 			}
 		}
 		tr.stream = ""
+		tr.reasoningStream = ""
 		tr.streamID = ""
 		a.currentTurn = nil
 	}

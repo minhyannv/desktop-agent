@@ -1,11 +1,16 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func floatPtr(v float64) *float64 { return &v }
+func intPtr(v int) *int           { return &v }
+func seedPtr(v int64) *int64      { return &v }
 
 // testConfig 构造一份内存里的合法配置（两个模型、m1 选中；
 // 每个模型自带必填的连接参数）。
@@ -79,6 +84,13 @@ func TestSetModelsValidation(t *testing.T) {
 		{"重名", []ModelConfig{{Name: "x", BaseURL: "u", APIKey: "k"}, {Name: "x", BaseURL: "u", APIKey: "k"}}, "x"},
 		{"选中项不在列表", []ModelConfig{{Name: "x", BaseURL: "u", APIKey: "k"}}, "m1"},
 		{"缺 API Key", []ModelConfig{{Name: "x", BaseURL: "u"}}, "x"},
+		{"温度越界", []ModelConfig{{Name: "x", APIKey: "k", Temperature: floatPtr(2.5)}}, "x"},
+		{"温度 NaN", []ModelConfig{{Name: "x", APIKey: "k", Temperature: floatPtr(math.NaN())}}, "x"},
+		{"TopP 越界", []ModelConfig{{Name: "x", APIKey: "k", TopP: floatPtr(1.2)}}, "x"},
+		{"最大 tokens 非正", []ModelConfig{{Name: "x", APIKey: "k", MaxTokens: intPtr(0)}}, "x"},
+		{"频率惩罚越界", []ModelConfig{{Name: "x", APIKey: "k", FrequencyPenalty: floatPtr(-3)}}, "x"},
+		{"存在惩罚越界", []ModelConfig{{Name: "x", APIKey: "k", PresencePenalty: floatPtr(3)}}, "x"},
+		{"思考强度非法", []ModelConfig{{Name: "x", APIKey: "k", ReasoningEffort: "ultra"}}, "x"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +140,47 @@ func TestSetModelsPersists(t *testing.T) {
 	got := LoadConfigFrom(c.path).LLMInfo()
 	if got.Model != "b" || got.BaseURL != "https://b/v1" || got.APIKey != "sk-b" || len(got.Models) != 2 {
 		t.Errorf("重载后配置丢失: %+v", got)
+	}
+}
+
+// 模型可选参数落盘并回载：采样参数指针与思考强度完整保留，且 LLMInfo 快照隔离外部修改。
+func TestModelParamsPersistAndSnapshotIsolated(t *testing.T) {
+	c := testConfig(t)
+	in := ModelConfig{
+		Name:             "x",
+		BaseURL:          "https://x/v1",
+		APIKey:           "sk-x",
+		Temperature:      floatPtr(0.7),
+		TopP:             floatPtr(0.9),
+		MaxTokens:        intPtr(2048),
+		FrequencyPenalty: floatPtr(0.1),
+		PresencePenalty:  floatPtr(0.2),
+		Seed:             seedPtr(42),
+		ReasoningEffort:  " High ",
+	}
+	if err := c.SetModels([]ModelConfig{in}, "x"); err != nil {
+		t.Fatalf("保存模型参数失败: %v", err)
+	}
+	info := c.LLMInfo()
+	got := info.Active
+	if got.Temperature == nil || *got.Temperature != 0.7 ||
+		got.TopP == nil || *got.TopP != 0.9 ||
+		got.MaxTokens == nil || *got.MaxTokens != 2048 ||
+		got.FrequencyPenalty == nil || *got.FrequencyPenalty != 0.1 ||
+		got.PresencePenalty == nil || *got.PresencePenalty != 0.2 ||
+		got.Seed == nil || *got.Seed != 42 || got.ReasoningEffort != "high" {
+		t.Fatalf("LLMInfo 参数不符: %+v", got)
+	}
+	// 修改快照指针不得影响配置内部值。
+	*got.Temperature = 1.9
+	if again := c.LLMInfo().Active; again.Temperature == nil || *again.Temperature != 0.7 {
+		t.Errorf("LLMInfo 未隔离指针字段: %+v", again)
+	}
+	reloaded := LoadConfigFrom(c.path).LLMInfo().Active
+	if reloaded.Temperature == nil || *reloaded.Temperature != 0.7 ||
+		reloaded.MaxTokens == nil || *reloaded.MaxTokens != 2048 ||
+		reloaded.Seed == nil || *reloaded.Seed != 42 || reloaded.ReasoningEffort != "high" {
+		t.Errorf("重载后参数丢失: %+v", reloaded)
 	}
 }
 

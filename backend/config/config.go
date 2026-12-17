@@ -64,6 +64,7 @@ type LLMInfo struct {
 	BaseURL string // 当前选中模型的 API 地址
 	APIKey  string // 当前选中模型的 API Key
 	Models  []ModelConfig
+	Active  ModelConfig // 当前选中模型的完整配置（含采样/思考参数）
 }
 
 // LLMInfo 返回当前 LLM 连接配置快照（读锁下读取，与 Set* 写入互斥）。
@@ -75,14 +76,16 @@ func (c *Config) LLMInfo() LLMInfo {
 
 // llmInfoLocked 在已持有读/写锁时构造快照。
 func (c *Config) llmInfoLocked() LLMInfo {
-	info := LLMInfo{
-		Model:  c.active,
-		Models: append([]ModelConfig(nil), c.models...),
+	models := make([]ModelConfig, len(c.models))
+	for i, m := range c.models {
+		models[i] = cloneModelConfig(m)
 	}
-	for _, m := range c.models {
+	info := LLMInfo{Model: c.active, Models: models}
+	for _, m := range models {
 		if m.Name == c.active {
 			info.BaseURL = m.BaseURL
 			info.APIKey = m.APIKey
+			info.Active = m
 			break
 		}
 	}

@@ -78,9 +78,12 @@ data: [DONE]
 		Model:    openai.ChatModel("m"),
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")},
 	}
-	resp, err := ag.streamCompletion(context.Background(), client, params, nil, "s1")
+	resp, reasoning, err := ag.streamCompletion(context.Background(), client, params, nil, "s1")
 	if err != nil {
 		t.Fatalf("streamCompletion: %v", err)
+	}
+	if reasoning != "" {
+		t.Errorf("无思考字段时 reasoning = %q, want 空", reasoning)
 	}
 	if len(events) != 1 || events[0].Kind != EventTextDelta || events[0].Text != "你好" || events[0].StreamID != "s1" {
 		t.Fatalf("文本增量事件 = %+v", events)

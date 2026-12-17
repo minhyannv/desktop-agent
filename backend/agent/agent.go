@@ -50,6 +50,7 @@ type Agent struct {
 	client          openai.Client                            // LLM 客户端（当前选中模型的生效连接参数）
 	model           string                                   // 当前选中模型名
 	turnModel       string                                   // 本回合绑定的模型名（仅回合 goroutine 读写）
+	turnModelConfig config.ModelConfig                       // 本回合绑定的模型参数（采样/思考选项；仅回合 goroutine 读写）
 	turnClient      openai.Client                            // 本回合绑定的客户端，与 turnModel 成对解析
 	tools           *tools.ToolRegistry                      // 主代理工具注册表
 	subTools        *tools.ToolRegistry                      // 子代理工具注册表
@@ -81,6 +82,7 @@ type Agent struct {
 	turnCtx         context.Context                          // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop（Run 开始时设置、结束时复位 nil）
 	todos           *plan.Store                              // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
 	turnNotices     []string                                 // 当前回合产生的系统提示行（仅回合 goroutine 读写）
+	turnThinking    []string                                 // 当前回合各轮 LLM 的思考内容（仅回合 goroutine 读写；落档回合摘要）
 	turnSteers      []string                                 // 当前回合插入的引导消息（仅回合 goroutine 读写；落档回合摘要）
 	steerMu         sync.Mutex                               // 保护 steerOpen / steerQueue（UI 线程 Steer 与回合循环并发）
 	steerOpen       bool                                     // 当前回合是否接受引导消息（回合内有效）

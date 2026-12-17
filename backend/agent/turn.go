@@ -5,6 +5,8 @@ import (
 	"log/slog"
 
 	"github.com/openai/openai-go/v3"
+
+	"desktop-agent/backend/config"
 )
 
 // turnInputs 是回合起点算一次、整个回合固定不变的请求上下文。
@@ -40,6 +42,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	// 工具步骤、系统提示行与引导消息在 saveSession 时落入回合摘要，供重启/切换会话后原样恢复。
 	a.turnSteps = nil
 	a.turnNotices = nil
+	a.turnThinking = nil
 	a.turnSteers = nil
 	st := &turnState{status: turnDone}
 
@@ -95,6 +98,7 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput string
 		return false
 	}
 	a.turnModel = llm.Model
+	a.turnModelConfig = llm.Active
 	a.turnClient = NewLLMClient(llm.BaseURL, llm.APIKey)
 
 	// 升级/续写/应急裁剪均为回合内手段，不跨回合泄漏。
@@ -106,6 +110,7 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput string
 func (a *Agent) clearTurnLLM() {
 	var empty openai.Client
 	a.turnModel, a.turnClient = "", empty
+	a.turnModelConfig = config.ModelConfig{}
 }
 
 // finishTurn 是回合收尾 defer：配对未结束的工具卡、清理悬挂 tool_use、

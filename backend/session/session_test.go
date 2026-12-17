@@ -19,7 +19,7 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	id := NewSessionID()
 	msgs := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("问题")}
 	turns := []TurnSummary{{
-		Prompt: "问题", Final: "答案", Result: "done",
+		Prompt: "问题", Final: "答案", Result: "done", Thinking: "先分析再回答",
 		Steps:  []TurnStep{{Action: "read_file", Status: "completed"}},
 		Steers: []string{"补充"},
 		Todos:  []plan.Todo{{Content: "待办", Status: "completed"}},
@@ -48,13 +48,14 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 // 否则重启后只剩 Prompt/Final，失败原因与待办条全丢。
 func TestTurnSummaryRoundTrip(t *testing.T) {
 	in := TurnSummary{
-		Prompt:  "问题",
-		Final:   "答案",
-		Result:  "done",
-		Steps:   []TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
-		Notices: []string{"上下文已压缩"},
-		Steers:  []string{"运行中补充"},
-		Todos:   []plan.Todo{{Content: "整理代码", Status: "completed"}},
+		Prompt:   "问题",
+		Final:    "答案",
+		Result:   "done",
+		Thinking: "先分析再回答",
+		Steps:    []TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
+		Notices:  []string{"上下文已压缩"},
+		Steers:   []string{"运行中补充"},
+		Todos:    []plan.Todo{{Content: "整理代码", Status: "completed"}},
 	}
 	data, err := json.Marshal(in)
 	if err != nil {
@@ -72,6 +73,9 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	}
 	if len(out.Steers) != 1 || out.Steers[0] != "运行中补充" {
 		t.Errorf("引导消息 = %+v", out.Steers)
+	}
+	if out.Thinking != "先分析再回答" {
+		t.Errorf("思考内容 = %q", out.Thinking)
 	}
 	if len(out.Todos) != 1 || out.Todos[0].Status != "completed" {
 		t.Errorf("计划快照 = %+v", out.Todos)

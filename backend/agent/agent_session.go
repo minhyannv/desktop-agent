@@ -3,6 +3,7 @@ package agent
 import (
 	"desktop-agent/backend/session"
 	"log/slog"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -84,14 +85,15 @@ func (a *Agent) saveSession(userInput, result, errText string) {
 	turns := a.turnsSnapshot()
 
 	t := session.TurnSummary{
-		Prompt:  userInput,
-		Final:   a.LastAssistantText(),
-		Result:  result,
-		Error:   errText,
-		Steps:   append([]session.TurnStep(nil), a.turnSteps...),
-		Notices: append([]string(nil), a.turnNotices...),
-		Steers:  append([]string(nil), a.turnSteers...),
-		Todos:   a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
+		Prompt:   userInput,
+		Final:    a.LastAssistantText(),
+		Result:   result,
+		Error:    errText,
+		Thinking: strings.Join(a.turnThinking, "\n\n"),
+		Steps:    append([]session.TurnStep(nil), a.turnSteps...),
+		Notices:  append([]string(nil), a.turnNotices...),
+		Steers:   append([]string(nil), a.turnSteers...),
+		Todos:    a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
 	}
 	turns = append(turns, t)
 	a.turnsAppend(t)

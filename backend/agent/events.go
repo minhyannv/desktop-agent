@@ -26,23 +26,25 @@ var streamSeq atomic.Uint64
 type AgentEventKind string
 
 const (
-	EventTurnStart    AgentEventKind = "turn_start"     // 回合开始（用户输入）
-	EventToolStart    AgentEventKind = "tool_start"     // 工具调用开始
-	EventToolEnd      AgentEventKind = "tool_end"       // 工具调用结束
-	EventError        AgentEventKind = "error"          // LLM/回合错误
-	EventTurnEnd      AgentEventKind = "turn_end"       // 回合结束（含错误终止）
-	EventCronFire     AgentEventKind = "cron_fire"      // 定时任务触发（独立会话执行开始；Tool=任务 ID，Text=prompt 预览）
-	EventCronEnd      AgentEventKind = "cron_end"       // 定时任务运行结束（Tool=任务 ID，Status=结束状态，Text=最终回复或错误原因，Detail=运行时长）
-	EventCompactStart AgentEventKind = "compact_start"  // 上下文压缩开始（自动压缩或 compact 工具）
-	EventCompactEnd   AgentEventKind = "compact_end"    // 上下文压缩结束
-	EventTextDelta    AgentEventKind = "text_delta"     // 流式文本增量（StreamID 标识一次 LLM 输出尝试）
-	EventTextCommit   AgentEventKind = "text_commit"    // 一次 LLM 输出的完整文本定稿（Text 为全文）
-	EventTurnCancel   AgentEventKind = "turn_cancel"    // 用户主动中断回合（语义上不是失败）
-	EventSubStart     AgentEventKind = "sub_start"      // 子代理开始（RunID；Text=任务描述）
-	EventSubTurn      AgentEventKind = "sub_turn"       // 子代理一轮 LLM 结束（RunID；Text=本轮摘要；Detail=轮次）
-	EventSubToolStart AgentEventKind = "sub_tool_start" // 子代理工具开始（RunID；Tool=工具名；Detail=参数预览）
-	EventSubToolEnd   AgentEventKind = "sub_tool_end"   // 子代理工具结束（RunID；Tool=工具名；Status；Text=输出预览）
-	EventSubEnd       AgentEventKind = "sub_end"        // 子代理结束（RunID；Status=completed|error|max_turns|cancelled；Text=结果摘要）
+	EventTurnStart       AgentEventKind = "turn_start"       // 回合开始（用户输入）
+	EventToolStart       AgentEventKind = "tool_start"       // 工具调用开始
+	EventToolEnd         AgentEventKind = "tool_end"         // 工具调用结束
+	EventError           AgentEventKind = "error"            // LLM/回合错误
+	EventTurnEnd         AgentEventKind = "turn_end"         // 回合结束（含错误终止）
+	EventCronFire        AgentEventKind = "cron_fire"        // 定时任务触发（独立会话执行开始；Tool=任务 ID，Text=prompt 预览）
+	EventCronEnd         AgentEventKind = "cron_end"         // 定时任务运行结束（Tool=任务 ID，Status=结束状态，Text=最终回复或错误原因，Detail=运行时长）
+	EventCompactStart    AgentEventKind = "compact_start"    // 上下文压缩开始（自动压缩或 compact 工具）
+	EventCompactEnd      AgentEventKind = "compact_end"      // 上下文压缩结束
+	EventTextDelta       AgentEventKind = "text_delta"       // 流式文本增量（StreamID 标识一次 LLM 输出尝试）
+	EventTextCommit      AgentEventKind = "text_commit"      // 一次 LLM 输出的完整文本定稿（Text 为全文）
+	EventReasoningDelta  AgentEventKind = "reasoning_delta"  // 流式思考/推理增量（StreamID 同一次输出尝试）
+	EventReasoningCommit AgentEventKind = "reasoning_commit" // 一次 LLM 输出的完整思考内容定稿（Text 为全文）
+	EventTurnCancel      AgentEventKind = "turn_cancel"      // 用户主动中断回合（语义上不是失败）
+	EventSubStart        AgentEventKind = "sub_start"        // 子代理开始（RunID；Text=任务描述）
+	EventSubTurn         AgentEventKind = "sub_turn"         // 子代理一轮 LLM 结束（RunID；Text=本轮摘要；Detail=轮次）
+	EventSubToolStart    AgentEventKind = "sub_tool_start"   // 子代理工具开始（RunID；Tool=工具名；Detail=参数预览）
+	EventSubToolEnd      AgentEventKind = "sub_tool_end"     // 子代理工具结束（RunID；Tool=工具名；Status；Text=输出预览）
+	EventSubEnd          AgentEventKind = "sub_end"          // 子代理结束（RunID；Status=completed|error|max_turns|cancelled；Text=结果摘要）
 )
 
 // subRunSeq 为每次子代理运行分配全局唯一 ID（仅用于事件分组，不参与业务逻辑）。

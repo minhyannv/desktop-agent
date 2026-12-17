@@ -2,16 +2,70 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
 // ModelConfig 描述列表里的一个可切换模型。Name 既是显示名，也是发给 API 的
 // model 参数。BaseURL / APIKey 必填：每个模型独占自己的连接参数，
 // 同一个列表可以混用不同供应商的模型，互不共享。
+// 可选生成参数为空（nil / 空串）时不发送，使用端点默认值。
 type ModelConfig struct {
 	Name    string `json:"name"`
 	BaseURL string `json:"baseUrl"`
 	APIKey  string `json:"apiKey"`
+
+	Temperature      *float64 `json:"temperature,omitempty"`      // 0-2，采样温度
+	TopP             *float64 `json:"topP,omitempty"`             // 0-1，核采样
+	MaxTokens        *int     `json:"maxTokens,omitempty"`        // 单次输出上限；留空走内置 8192/65536 恢复
+	FrequencyPenalty *float64 `json:"frequencyPenalty,omitempty"` // -2~2，重复惩罚
+	PresencePenalty  *float64 `json:"presencePenalty,omitempty"`  // -2~2，话题惩罚
+	Seed             *int64   `json:"seed,omitempty"`             // 随机种子
+	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`  // 思考强度：留空不传，none/minimal/low/medium/high/xhigh/max
+}
+
+// reasoningEffortValues 是允许的思考强度取值（规范化小写）。
+var reasoningEffortValues = map[string]bool{
+	"": true, "none": true, "minimal": true, "low": true,
+	"medium": true, "high": true, "xhigh": true, "max": true,
+}
+
+// ValidReasoningEffort 报告思考强度取值是否合法（大小写/空白不敏感）。
+func ValidReasoningEffort(s string) bool {
+	return reasoningEffortValues[strings.ToLower(strings.TrimSpace(s))]
+}
+
+// cloneModelConfig 深拷贝可选指针字段，避免配置快照与调用方共享可变指针。
+func cloneModelConfig(m ModelConfig) ModelConfig {
+	if m.Temperature != nil {
+		v := *m.Temperature
+		m.Temperature = &v
+	}
+	if m.TopP != nil {
+		v := *m.TopP
+		m.TopP = &v
+	}
+	if m.MaxTokens != nil {
+		v := *m.MaxTokens
+		m.MaxTokens = &v
+	}
+	if m.FrequencyPenalty != nil {
+		v := *m.FrequencyPenalty
+		m.FrequencyPenalty = &v
+	}
+	if m.PresencePenalty != nil {
+		v := *m.PresencePenalty
+		m.PresencePenalty = &v
+	}
+	if m.Seed != nil {
+		v := *m.Seed
+		m.Seed = &v
+	}
+	return m
+}
+
+func finiteFloat(p *float64) bool {
+	return p == nil || (!math.IsNaN(*p) && !math.IsInf(*p, 0))
 }
 
 // modelFileConfig 是 config.json 中 model 段落的磁盘结构。
@@ -51,7 +105,26 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 		if m.APIKey == "" {
 			return nil, "", fmt.Errorf("模型 %s 缺少 API Key", m.Name)
 		}
-		out = append(out, m)
+		if !finiteFloat(m.Temperature) || (m.Temperature != nil && (*m.Temperature < 0 || *m.Temperature > 2)) {
+			return nil, "", fmt.Errorf("模型 %s 的 temperature 需为 0-2 的数字", m.Name)
+		}
+		if !finiteFloat(m.TopP) || (m.TopP != nil && (*m.TopP < 0 || *m.TopP > 1)) {
+			return nil, "", fmt.Errorf("模型 %s 的 top_p 需为 0-1 的数字", m.Name)
+		}
+		if m.MaxTokens != nil && *m.MaxTokens <= 0 {
+			return nil, "", fmt.Errorf("模型 %s 的 max_tokens 需为正整数", m.Name)
+		}
+		if !finiteFloat(m.FrequencyPenalty) || (m.FrequencyPenalty != nil && (*m.FrequencyPenalty < -2 || *m.FrequencyPenalty > 2)) {
+			return nil, "", fmt.Errorf("模型 %s 的 frequency_penalty 需为 -2~2 的数字", m.Name)
+		}
+		if !finiteFloat(m.PresencePenalty) || (m.PresencePenalty != nil && (*m.PresencePenalty < -2 || *m.PresencePenalty > 2)) {
+			return nil, "", fmt.Errorf("模型 %s 的 presence_penalty 需为 -2~2 的数字", m.Name)
+		}
+		m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+		if !ValidReasoningEffort(m.ReasoningEffort) {
+			return nil, "", fmt.Errorf("模型 %s 的思考强度无效：%s", m.Name, m.ReasoningEffort)
+		}
+		out = append(out, cloneModelConfig(m))
 	}
 	if len(out) == 0 {
 		return nil, "", fmt.Errorf("至少保留一个模型")
