@@ -1,48 +1,87 @@
 package backend
 
 import (
-	"context"
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/config"
+	"desktop-agent/backend/cron"
+	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/mcp"
+	"desktop-agent/backend/memory"
+	"desktop-agent/backend/plan"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
+	"desktop-agent/backend/tools"
 )
 
+// 本文件是门面暴露的全部视图类型与协议常量。
+// 字段形状与领域类型完全一致的直接别名复用，避免维护镜像字段；
+// 仅形状确有差异的（CronJob/JobSpec 的指针与枚举类型、AgentEvent 的 Kind
+// 字符串化、门面组装的 ConfigInfo/PermissionSettings）保留本地定义。
+
 // ContextUsage 是一次上下文占用的只读快照。
-// 直接复用领域类型，避免在每个字段上维护一份镜像结构。
 type ContextUsage = agent.ContextUsage
 
 // Todo 是计划面板展示的一条待办。
-type Todo struct {
-	Content string
-	Status  string
-}
+type Todo = plan.Todo
 
 // TurnStep 是回合内一次工具调用的持久化摘要（重启后恢复工具卡）。
-type TurnStep struct {
-	Action string
-	Detail string
-	Output string
-	Status string
-}
+type TurnStep = session.TurnStep
 
 // TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
-type TurnSummary struct {
-	Prompt  string
-	Final   string
-	Result  string
-	Error   string
-	Steps   []TurnStep
-	Notices []string
-	Todos   []Todo
-}
+type TurnSummary = session.TurnSummary
 
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
-type SessionMeta struct {
-	ID        string
-	Title     string
-	UpdatedAt int64
-}
+type SessionMeta = session.SessionMeta
+
+// ToolInfo 是工具的只读快照（UI 展示用）。
+type ToolInfo = tools.ToolInfo
+
+// MCPServerStatus 是一个 MCP 服务器的状态快照（UI 展示用）。
+type MCPServerStatus = mcp.MCPServerStatus
+
+// SkillEntry 是技能的只读快照（UI 展示用，不含完整内容）。
+type SkillEntry = skill.SkillEntry
+
+// Skill 对应一个技能的元数据和内容。
+type Skill = skill.Skill
+
+// MemoryEntry 对应一条记忆的标题和正文。
+// 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
+type MemoryEntry = memory.MemoryEntry
+
+// SMTPConfig 是 SMTP 发信配置（设置页编辑用）。
+type SMTPConfig = config.SMTPConfig
+
+// WebSearchConfig 是联网搜索配置（设置页编辑用）。
+type WebSearchConfig = config.WebSearchConfig
+
+// ModelEntry 是设置页展示 / 编辑的一条模型配置。
+// BaseURL / APIKey 必填：每个模型独占自己的连接参数。
+type ModelEntry = config.ModelConfig
+
+// CronRunRecord 单次定时任务运行记录。
+type CronRunRecord = cron.CronRunRecord
+
+// PermissionRequest 是一次需要用户决策的权限确认请求。
+type PermissionRequest = hooks.PermissionRequest
+
+// PermissionDecision 是权限确认的显式决策语义（允许一次 / 本会话允许；拒绝为默认）。
+type PermissionDecision = hooks.PermissionDecision
+
+// PermissionAsker 是 UI 注入的权限询问通道。
+type PermissionAsker = hooks.PermissionAsker
+
+// UserQuestion 是模型向用户征询的一次选择题（2~4 个选项，无自由文本）。
+type UserQuestion = hooks.UserQuestion
+
+// UserAnswer 是选择题的答复；Cancelled 表示用户关闭弹窗或回合被中断。
+type UserAnswer = hooks.UserAnswer
+
+// UserAsker 是 UI 注入的选择题询问通道；由回合 goroutine 阻塞调用，
+// ctx 取消（Stop / Shutdown）时必须立即返回。
+type UserAsker = hooks.UserAsker
 
 // AgentEvent 是前后端交互的统一事件协议。
 type AgentEvent struct {
@@ -56,77 +95,42 @@ type AgentEvent struct {
 }
 
 const (
-	EventTurnStart    = "turn_start"
-	EventToolStart    = "tool_start"
-	EventToolEnd      = "tool_end"
-	EventError        = "error"
-	EventTurnEnd      = "turn_end"
-	EventCronFire     = "cron_fire"
-	EventCronEnd      = "cron_end"
-	EventCompactStart = "compact_start"
-	EventCompactEnd   = "compact_end"
-	EventTextDelta    = "text_delta"
-	EventTextCommit   = "text_commit"
-	EventTurnCancel   = "turn_cancel"
-	EventSubStart     = "sub_start"
-	EventSubTurn      = "sub_turn"
-	EventSubToolStart = "sub_tool_start"
-	EventSubToolEnd   = "sub_tool_end"
-	EventSubEnd       = "sub_end"
+	EventTurnStart    = string(agent.EventTurnStart)
+	EventToolStart    = string(agent.EventToolStart)
+	EventToolEnd      = string(agent.EventToolEnd)
+	EventError        = string(agent.EventError)
+	EventTurnEnd      = string(agent.EventTurnEnd)
+	EventCronFire     = string(agent.EventCronFire)
+	EventCronEnd      = string(agent.EventCronEnd)
+	EventCompactStart = string(agent.EventCompactStart)
+	EventCompactEnd   = string(agent.EventCompactEnd)
+	EventTextDelta    = string(agent.EventTextDelta)
+	EventTextCommit   = string(agent.EventTextCommit)
+	EventTurnCancel   = string(agent.EventTurnCancel)
+	EventSubStart     = string(agent.EventSubStart)
+	EventSubTurn      = string(agent.EventSubTurn)
+	EventSubToolStart = string(agent.EventSubToolStart)
+	EventSubToolEnd   = string(agent.EventSubToolEnd)
+	EventSubEnd       = string(agent.EventSubEnd)
 )
-
-// PermissionRequest 是一次需要用户决策的权限确认请求。
-type PermissionRequest struct {
-	Tool           string
-	Reason         string
-	Scope          string
-	Input          map[string]any
-	Ctx            context.Context
-	SessionAllowed bool // 是否提供「本会话允许」选项（仅会话级审批的闸门存在时为 true）
-}
-
-// PermissionDecision 是权限确认的显式决策语义（允许一次 / 本会话允许；拒绝为默认）。
-type PermissionDecision uint8
 
 const (
-	PermissionDeny         PermissionDecision = iota // 拒绝（未接入 UI 时的安全默认）
-	PermissionAllowOnce                              // 仅允许本次调用
-	PermissionAllowSession                           // 本会话内同一审批对象不再询问
+	PermissionDeny         = hooks.PermissionDeny // 拒绝（未接入 UI 时的安全默认）
+	PermissionAllowOnce    = hooks.PermissionAllowOnce
+	PermissionAllowSession = hooks.PermissionAllowSession
 )
-
-// Allowed 报告决策是否放行本次调用。
-func (d PermissionDecision) Allowed() bool { return d >= PermissionAllowOnce }
-
-// PermissionAsker 是 UI 注入的权限询问通道。
-type PermissionAsker func(ctx context.Context, req PermissionRequest) PermissionDecision
-
-// UserQuestion 是模型向用户征询的一次选择题（2~4 个选项，无自由文本）。
-type UserQuestion struct {
-	Question string
-	Options  []string
-}
-
-// UserAnswer 是选择题的答复；Cancelled 表示用户关闭弹窗或回合被中断。
-type UserAnswer struct {
-	Choice    string
-	Cancelled bool
-}
-
-// UserAsker 是 UI 注入的选择题询问通道；由回合 goroutine 阻塞调用，
-// ctx 取消（Stop / Shutdown）时必须立即返回。
-type UserAsker func(ctx context.Context, q UserQuestion) UserAnswer
 
 // 工具审批模式（与 config.json 的 permissions 段取值一致）。
 const (
-	PermissionModeAsk     = "ask"     // 每次审批
-	PermissionModeSession = "session" // 本会话审批一次
-	PermissionModeAllow   = "allow"   // 无需审批
+	PermissionModeAsk     = config.PermissionAsk     // 每次审批
+	PermissionModeSession = config.PermissionSession // 本会话审批一次
+	PermissionModeAllow   = config.PermissionAllow   // 无需审批
 )
 
 // 审批配置的全局对象键（SetPermissionMode 的 target 取值；其余 target 为工具名）。
 const (
-	PermissionTargetDefault          = "default"
-	PermissionTargetOutsideWorkspace = "outside_workspace"
+	PermissionTargetDefault          = config.PermissionTargetDefault
+	PermissionTargetOutsideWorkspace = config.PermissionTargetOutsideWorkspace
 )
 
 // PermissionSettings 是工具审批配置快照（设置页权限面板用）。
@@ -150,20 +154,17 @@ type CronJob struct {
 	NextRun  time.Time
 }
 
-// 定时任务调度类型与生命周期状态（镜像 cron 包常量，供 UI 判定）。
+// 定时任务调度类型与生命周期状态（供 UI 判定）。
 const (
-	CronKindOnce      = "once"
-	CronKindRecurring = "recurring"
+	CronKindOnce      = string(cron.KindOnce)
+	CronKindRecurring = string(cron.KindRecurring)
 
-	CronStateActive    = "active"
-	CronStatePaused    = "paused"
-	CronStateCompleted = "completed"
-	CronStateMissed    = "missed"
-)
+	CronStateActive    = string(cron.StateActive)
+	CronStatePaused    = string(cron.StatePaused)
+	CronStateCompleted = string(cron.StateCompleted)
+	CronStateMissed    = string(cron.StateMissed)
 
-// 定时任务运行结束状态。
-const (
-	CronStatusCompleted = "completed"
+	CronStatusCompleted = cron.CronStatusCompleted
 )
 
 // JobSpec 是创建/编辑定时任务的输入。
@@ -172,51 +173,6 @@ type JobSpec struct {
 	Cron   string    // Kind=recurring 时的 cron 表达式
 	OnceAt time.Time // Kind=once 时的绝对执行时刻
 	Prompt string
-}
-
-// CronRunRecord 单次定时任务运行记录。
-type CronRunRecord struct {
-	JobID     string
-	StartedAt time.Time
-	Duration  time.Duration
-	Status    string
-	Output    string
-	Error     string
-}
-
-// ToolInfo 是工具的只读快照（UI 展示用）。
-type ToolInfo struct {
-	Name        string
-	Description string
-	Enabled     bool
-}
-
-// MCPServerStatus 是一个 MCP 服务器的状态快照（UI 展示用）。
-type MCPServerStatus struct {
-	Name      string
-	Transport string
-	Endpoint  string
-	Enabled   bool
-	Connected bool
-	ToolCount int
-	ToolNames []string
-	ToolDis   map[string]bool
-	LastError string
-}
-
-// SkillEntry 是技能的只读快照（UI 展示用，不含完整内容）。
-type SkillEntry struct {
-	Name        string
-	Description string
-	Enabled     bool
-}
-
-// Skill 对应一个技能的元数据和内容。
-type Skill struct {
-	Name         string
-	Description  string
-	Content      string
-	Instructions string
 }
 
 // ParseSkillMD 解析 SKILL.md，返回技能视图（指令正文在 Instructions 字段）。
@@ -233,29 +189,20 @@ func ParseSkillMD(content []byte) (Skill, error) {
 	}, nil
 }
 
-// MemoryEntry 对应一条记忆的标题和正文。
-// 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
-type MemoryEntry struct {
-	Title string // 标题，兼作记忆标识
-	Body  string // 正文
-}
-
-// SMTPConfig 是 SMTP 发信配置（设置页编辑用）。
-type SMTPConfig struct {
-	Enabled  bool
-	Host     string
-	Port     int
-	User     string
-	Password string
-	From     string
-	NotifyTo string // 定时任务通知收件人（留空回退发件人）
-}
-
-// WebSearchConfig 是联网搜索配置（设置页编辑用）。
-// 全字段为标量，保证该快照整体可用 == 比对（保存后回读校验）。
-type WebSearchConfig struct {
-	Provider     string // 后端：duckduckgo（默认）/ brave / tavily
-	BraveAPIKey  string // Brave Search 的 X-Subscription-Token
-	TavilyAPIKey string // Tavily 的 API Key
-	MaxResults   int    // 单次返回结果数（默认 5，上限 10）
+// ConfigInfo 是 UI 设置页与输入框模型选择器共用的配置快照。
+type ConfigInfo struct {
+	Models               []ModelEntry // 全部可切换模型
+	ActiveModel          string       // 当前选中模型名
+	Version              string       // 应用版本（构建时注入，缺省 dev）
+	GoVersion            string       // Go 运行时版本
+	WorkDir              string
+	ConfigPath           string          // 配置文件路径
+	SensitiveWordPath    string          // 自定义敏感词库路径（真实绝对路径）
+	SMTP                 SMTPConfig      // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
+	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
+	// LoadDegraded 表示启动加载配置时读取/解析失败：当前展示的是默认配置，
+	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
+	LoadDegraded   bool
+	DegradedReason string
 }

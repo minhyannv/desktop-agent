@@ -1,59 +1,14 @@
 package backend
 
 import (
-	"context"
-
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/mcp"
-	"desktop-agent/backend/memory"
-	"desktop-agent/backend/plan"
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/skill"
-	"desktop-agent/backend/tools"
 )
 
-func toTodos(ts []plan.Todo) []Todo {
-	out := make([]Todo, len(ts))
-	for i, t := range ts {
-		out[i] = Todo{Content: t.Content, Status: t.Status}
-	}
-	return out
-}
-
-func toTurnSummary(s session.TurnSummary) TurnSummary {
-	steps := make([]TurnStep, len(s.Steps))
-	for i, st := range s.Steps {
-		steps[i] = TurnStep{Action: st.Action, Detail: st.Detail, Output: st.Output, Status: st.Status}
-	}
-	return TurnSummary{
-		Prompt:  s.Prompt,
-		Final:   s.Final,
-		Result:  s.Result,
-		Error:   s.Error,
-		Steps:   steps,
-		Notices: s.Notices,
-		Todos:   toTodos(s.Todos),
-	}
-}
-
-func toTurnSummaries(ss []session.TurnSummary) []TurnSummary {
-	out := make([]TurnSummary, len(ss))
-	for i, s := range ss {
-		out[i] = toTurnSummary(s)
-	}
-	return out
-}
-
-func toSessionMetas(ms []session.SessionMeta) []SessionMeta {
-	out := make([]SessionMeta, len(ms))
-	for i, m := range ms {
-		out[i] = SessionMeta{ID: m.ID, Title: m.Title, UpdatedAt: m.UpdatedAt}
-	}
-	return out
-}
+// 视图与领域类型形状一致者已直接别名复用（见 view.go）；
+// 本文件只保留确有形状差异的转换与门面适配器。
 
 func toAgentEvent(e agent.AgentEvent) AgentEvent {
 	return AgentEvent{
@@ -64,35 +19,6 @@ func toAgentEvent(e agent.AgentEvent) AgentEvent {
 		Status:   e.Status,
 		StreamID: e.StreamID,
 		RunID:    e.RunID,
-	}
-}
-
-func fromPermissionAsker(fn PermissionAsker) hooks.PermissionAsker {
-	if fn == nil {
-		return nil
-	}
-	return func(ctx context.Context, req hooks.PermissionRequest) hooks.PermissionDecision {
-		return hooks.PermissionDecision(fn(ctx, PermissionRequest{
-			Tool:           req.Tool,
-			Reason:         req.Reason,
-			Scope:          req.Scope,
-			Input:          req.Input,
-			Ctx:            req.Ctx,
-			SessionAllowed: req.SessionAllowed,
-		}))
-	}
-}
-
-func fromUserAsker(fn UserAsker) hooks.UserAsker {
-	if fn == nil {
-		return nil
-	}
-	return func(ctx context.Context, q hooks.UserQuestion) hooks.UserAnswer {
-		ans := fn(ctx, UserQuestion{
-			Question: q.Question,
-			Options:  append([]string(nil), q.Options...),
-		})
-		return hooks.UserAnswer{Choice: ans.Choice, Cancelled: ans.Cancelled}
 	}
 }
 
@@ -150,120 +76,5 @@ func fromJobSpec(spec JobSpec) cron.JobSpec {
 		Cron:   spec.Cron,
 		OnceAt: spec.OnceAt,
 		Prompt: spec.Prompt,
-	}
-}
-
-func toCronRunRecords(rs []cron.CronRunRecord) []CronRunRecord {
-	out := make([]CronRunRecord, len(rs))
-	for i, r := range rs {
-		out[i] = CronRunRecord{
-			JobID:     r.JobID,
-			StartedAt: r.StartedAt,
-			Duration:  r.Duration,
-			Status:    r.Status,
-			Output:    r.Output,
-			Error:     r.Error,
-		}
-	}
-	return out
-}
-
-func toToolInfos(is []tools.ToolInfo) []ToolInfo {
-	out := make([]ToolInfo, len(is))
-	for i, ti := range is {
-		out[i] = ToolInfo{Name: ti.Name, Description: ti.Description, Enabled: ti.Enabled}
-	}
-	return out
-}
-
-func toMCPServerStatuses(ss []mcp.MCPServerStatus) []MCPServerStatus {
-	out := make([]MCPServerStatus, len(ss))
-	for i, s := range ss {
-		out[i] = MCPServerStatus{
-			Name:      s.Name,
-			Transport: s.Transport,
-			Endpoint:  s.Endpoint,
-			Enabled:   s.Enabled,
-			Connected: s.Connected,
-			ToolCount: s.ToolCount,
-			ToolNames: s.ToolNames,
-			ToolDis:   s.ToolDis,
-			LastError: s.LastError,
-		}
-	}
-	return out
-}
-
-func toSkillEntries(es []skill.SkillEntry) []SkillEntry {
-	out := make([]SkillEntry, len(es))
-	for i, e := range es {
-		out[i] = SkillEntry{Name: e.Name, Description: e.Description, Enabled: e.Enabled}
-	}
-	return out
-}
-
-func toSkill(s skill.Skill) Skill {
-	return Skill{
-		Name:         s.Name,
-		Description:  s.Description,
-		Content:      s.Content,
-		Instructions: s.Instructions,
-	}
-}
-
-func toMemoryEntries(es []memory.MemoryEntry) []MemoryEntry {
-	out := make([]MemoryEntry, len(es))
-	for i, e := range es {
-		out[i] = toMemoryEntry(e)
-	}
-	return out
-}
-
-func toMemoryEntry(e memory.MemoryEntry) MemoryEntry {
-	return MemoryEntry{
-		Title: e.Title,
-		Body:  e.Body,
-	}
-}
-
-func toSMTP(c config.SMTPConfig) SMTPConfig {
-	return SMTPConfig{
-		Enabled:  c.Enabled,
-		Host:     c.Host,
-		Port:     c.Port,
-		User:     c.User,
-		Password: c.Password,
-		From:     c.From,
-		NotifyTo: c.NotifyTo,
-	}
-}
-
-func fromSMTP(c SMTPConfig) config.SMTPConfig {
-	return config.SMTPConfig{
-		Enabled:  c.Enabled,
-		Host:     c.Host,
-		Port:     c.Port,
-		User:     c.User,
-		Password: c.Password,
-		From:     c.From,
-		NotifyTo: c.NotifyTo,
-	}
-}
-
-func toWebSearch(c config.WebSearchConfig) WebSearchConfig {
-	return WebSearchConfig{
-		Provider:     c.Provider,
-		BraveAPIKey:  c.BraveAPIKey,
-		TavilyAPIKey: c.TavilyAPIKey,
-		MaxResults:   c.MaxResults,
-	}
-}
-
-func fromWebSearch(c WebSearchConfig) config.WebSearchConfig {
-	return config.WebSearchConfig{
-		Provider:     c.Provider,
-		BraveAPIKey:  c.BraveAPIKey,
-		TavilyAPIKey: c.TavilyAPIKey,
-		MaxResults:   c.MaxResults,
 	}
 }

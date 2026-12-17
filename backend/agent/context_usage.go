@@ -28,20 +28,6 @@ func (a *Agent) ContextUsage() ContextUsage {
 	return usage
 }
 
-// LastAssistantText 返回最近一条助手纯文本（无则返回空串）。
-func (a *Agent) LastAssistantText() string {
-	msgs := a.msgsSnapshot()
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if m.OfAssistant != nil {
-			if s := m.OfAssistant.Content.OfString; s.Valid() && s.Value != "" {
-				return s.Value
-			}
-		}
-	}
-	return ""
-}
-
 // emitCompactEvents 包装一次上下文压缩执行：
 // 发射 CompactStart/CompactEnd 事件对、维护 compacting 标志、
 // 并把压缩结果写回对话历史。

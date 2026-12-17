@@ -112,7 +112,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 ```
 frontend                    原生 UI，经 Backend 端口（接口）驱动后端
    │
-组装根 backend/             system.go · engine.go · facade.go · cron_executor.go
+组装根 backend/             system.go · engine.go · facade.go · cron_adapters.go
    │                        依赖注入的粘合层：把实现装配进各领域包的端口
    │
 领域包                      ┌ agent   Agent 核心循环、系统提示词、子代理
@@ -142,14 +142,14 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | 目录 | 职责 |
 |------|------|
 | `main.go` | 入口：信号处理 + `backend.Setup()` + `frontend.Run` |
-| `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_executor.go（cron 端口适配器） |
+| `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_adapters.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史 / 通知） |
 | `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 19 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/开关等类型与加载 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
 | `backend/memory/` | 跨会话记忆：纯 Go SQLite 存储 + 自建倒排索引 BM25 检索 |
-| `backend/skill/` | SKILL.md 加载与校验 |
+| `backend/skill/` | SKILL.md 加载、frontmatter 解析与校验 |
 | `backend/session/` | 会话持久化：Store + 回合摘要类型 |
 | `backend/compact/` | 上下文压缩纯函数库 |
 | `backend/recovery/` | 错误恢复：重试与 PromptTooLong 长文降级状态机 |
@@ -160,7 +160,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/fileutil/` | 应用数据统一写入：0700 目录 / 0600 文件 / 原子替换 |
 | `backend/safeenv/` | 子进程环境变量过滤：凭据类键名与带凭据的代理配置不继承 |
 | `backend/workspace/` | 工作区路径校验：词法 + 物理双重检查、链接逃逸拦截 |
-| `backend/textutil/` | 共享文本工具（slug/截断/脱敏/frontmatter），零业务依赖 |
+| `backend/textutil/` | 共享文本工具（slug/截断/脱敏），零业务依赖 |
 | `frontend/` | 原生 UI：对话流、定时任务、工具/技能/记忆、设置、会话管理 |
 
 ## 数据与安全

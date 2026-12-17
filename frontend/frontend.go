@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -430,132 +429,6 @@ type chatApp struct {
 	toggles   toggleState
 }
 
-// cfgDraft 是设置页「模型列表」的编辑草稿。
-// 字段所见即所得：初始化带入当前值（含密钥，界面掩码显示），提交时空值即最终值。
-type cfgDraft struct {
-	models []modelDraftRow
-}
-
-// modelDraftRow 是一行模型编辑草稿。current 标记哪一行是当前选中模型，
-// 跟着行走：即使把当前模型改名，保存时也能用新名字作为 active。
-type modelDraftRow struct {
-	name    string
-	baseURL string
-	apiKey  string
-	current bool
-}
-
-// initCfgDraft 从后端配置快照重建设置页草稿。
-// panels 为空 = 全量重建（首次打开 / 用户点重置）；否则只重建指定面板，
-// 保存一个面板时不能把其它面板尚未保存的编辑内容一起冲掉。
-func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
-	want := func(p string) bool {
-		if len(panels) == 0 {
-			return true
-		}
-		for _, x := range panels {
-			if x == p {
-				return true
-			}
-		}
-		return false
-	}
-	if want("models") {
-		a.initModelDraft(cfg)
-	}
-	if want("smtp") {
-		a.settings.smtpDraft = cfg.SMTP
-		a.settings.smtpPortDraft = fmt.Sprint(cfg.SMTP.Port)
-	}
-	if want("sensitiveWord") {
-		a.settings.swDraft = cfg.SensitiveWordEnabled
-	}
-	if want("webSearch") {
-		a.settings.webSearchDraft = cfg.WebSearch
-		a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
-	}
-	a.settings.loaded = true
-}
-
-// refreshCfgPanel 保存成功后只回显该面板的规范化值，保留其它面板的草稿。
-func (a *chatApp) refreshCfgPanel(panel string) {
-	cfg := a.backend.Config()
-	a.settings.cfg = &cfg
-	a.initCfgDraft(cfg, panel)
-}
-
-// initModelDraft 从配置快照重建模型列表草稿（initCfgDraft 的 models 面板）。
-func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
-	rows := make([]modelDraftRow, 0, len(cfg.Models))
-	for _, m := range cfg.Models {
-		rows = append(rows, modelDraftRow{
-			name: m.Name, baseURL: m.BaseURL, apiKey: m.APIKey,
-			current: m.Name == cfg.ActiveModel,
-		})
-	}
-	if len(rows) == 0 { // 防御：配置被手工改坏时至少给一行可编辑
-		rows = append(rows, modelDraftRow{name: cfg.ActiveModel, current: true})
-	}
-	if !hasCurrentRow(rows) {
-		rows[0].current = true
-	}
-	a.settings.draft = cfgDraft{models: rows}
-}
-
-func hasCurrentRow(rows []modelDraftRow) bool {
-	for _, r := range rows {
-		if r.current {
-			return true
-		}
-	}
-	return false
-}
-
-// currentDraftName 返回草稿里被标记为当前的模型名（保存时的 active）。
-func (a *chatApp) currentDraftName() string {
-	for _, r := range a.settings.draft.models {
-		if r.current {
-			return r.name
-		}
-	}
-	if len(a.settings.draft.models) > 0 {
-		return a.settings.draft.models[0].name
-	}
-	return ""
-}
-
-// addModelRow 追加一行空模型草稿（名称由用户填写）。
-func (a *chatApp) addModelRow() {
-	a.settings.draft.models = append(a.settings.draft.models, modelDraftRow{})
-}
-
-// removeModelRow 删除一行；删掉当前行时把「当前」标记移到第一行。
-func (a *chatApp) removeModelRow(i int) {
-	if i < 0 || i >= len(a.settings.draft.models) {
-		return
-	}
-	wasCurrent := a.settings.draft.models[i].current
-	a.settings.draft.models = append(a.settings.draft.models[:i], a.settings.draft.models[i+1:]...)
-	if wasCurrent && len(a.settings.draft.models) > 0 {
-		a.settings.draft.models[0].current = true
-	}
-}
-
-// setCurrentRow 把「当前」标记移到指定行。
-// 名称未填的行不能作为当前模型：保存校验会拦，但标记先行会让用户
-// 误以为设置成功（「● 当前模型」亮了），这里提前不给点。
-func (a *chatApp) setCurrentRow(i int) {
-	if i < 0 || i >= len(a.settings.draft.models) {
-		return
-	}
-	if strings.TrimSpace(a.settings.draft.models[i].name) == "" {
-		return
-	}
-	for j := range a.settings.draft.models {
-		a.settings.draft.models[j].current = j == i
-	}
-}
-
 // 全局提示的显示时长：成功短一些，失败更长（错误需要读完）。
 const (
 	noticeSuccessTTL = 5 * time.Second
@@ -582,6 +455,21 @@ func clipText(s string, max int) string {
 		return s
 	}
 	return trimmed + "…"
+}
+
+// runAsync 把可能阻塞的 UI 操作放后台执行，完成后经 win.Update 回到主线程；
+// 窗口未就绪（测试路径）时同步执行 work 与 done。
+func runAsync(a *chatApp, task string, work, done func()) {
+	win := a.win
+	if win == nil {
+		work()
+		done()
+		return
+	}
+	safego.Go(task, func() {
+		work()
+		win.Update(done)
+	})
 }
 
 // fmtTime 统一绝对时间格式：当年省略年份，跨年带年份。

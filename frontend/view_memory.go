@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"desktop-agent/backend"
-	"desktop-agent/backend/safego"
 	"fmt"
 	"strings"
 
@@ -76,25 +75,17 @@ func (a *chatApp) openMemEdit(isNew bool, target string) {
 	a.memEdit.body = ""
 	a.memEdit.err = ""
 	if !isNew {
-		if a.win == nil {
-			if m, ok := a.backend.GetMemory(target); ok {
-				a.memEdit.title = m.Title
-				a.memEdit.body = m.Body
+		var loaded backend.MemoryEntry
+		var ok bool
+		runAsync(a, "ui.memoryLoad", func() {
+			loaded, ok = a.backend.GetMemory(target)
+		}, func() {
+			if a.memEdit.isNew || a.memEdit.target != target || !ok {
+				return
 			}
-		} else {
-			safego.Go("ui.memoryLoad", func() {
-				m, ok := a.backend.GetMemory(target)
-				a.win.Update(func() {
-					if a.memEdit.isNew || a.memEdit.target != target {
-						return
-					}
-					if ok {
-						a.memEdit.title = m.Title
-						a.memEdit.body = m.Body
-					}
-				})
-			})
-		}
+			a.memEdit.title = loaded.Title
+			a.memEdit.body = loaded.Body
+		})
 	}
 	a.memEdit.open = true
 }
@@ -109,7 +100,11 @@ func (a *chatApp) saveMemory() {
 		a.memEdit.err = "标题不能为空"
 		return
 	}
-	apply := func(err error) {
+	a.memEdit.saving = true
+	var err error
+	runAsync(a, "ui.memorySave", func() {
+		err = a.backend.WriteMemory(title, body)
+	}, func() {
 		a.memEdit.saving = false
 		if err != nil {
 			a.memEdit.err = "保存失败：" + err.Error()
@@ -120,15 +115,6 @@ func (a *chatApp) saveMemory() {
 		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 		a.memEdit.title, a.memEdit.body = "", ""
 		a.pollSnapshotsAsync()
-	}
-	a.memEdit.saving = true
-	if a.win == nil {
-		apply(a.backend.WriteMemory(title, body))
-		return
-	}
-	safego.Go("ui.memorySave", func() {
-		err := a.backend.WriteMemory(title, body)
-		a.win.Update(func() { apply(err) })
 	})
 }
 

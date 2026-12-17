@@ -135,6 +135,20 @@ func (a *Agent) LastTurnSnapshot() (result, errText, final string, ok bool) {
 	return a.lastTurn.status, a.lastTurn.errText, a.lastTurn.final, a.lastTurn.ok
 }
 
+// LastAssistantText 返回最近一条助手纯文本（无则返回空串）。
+func (a *Agent) LastAssistantText() string {
+	msgs := a.msgsSnapshot()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.OfAssistant != nil {
+			if s := m.OfAssistant.Content.OfString; s.Valid() && s.Value != "" {
+				return s.Value
+			}
+		}
+	}
+	return ""
+}
+
 // HistoryTurns 返回当前会话的回合摘要副本（时间正序）。
 func (a *Agent) HistoryTurns() []session.TurnSummary {
 	return a.turnsSnapshot()

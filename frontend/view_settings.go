@@ -10,7 +10,6 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 
 	"desktop-agent/backend"
-	"desktop-agent/backend/safego"
 )
 
 // maskKey 将 API Key 脱敏为 "前4位 •••• 后4位"。
@@ -56,6 +55,11 @@ func settingsRow(c *ui.Context, label, value string) {
 		components.Text(c, label).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 		components.Text(c, value).Selectable().Grow(1)
 	})
+}
+
+// setStatus 写入一行保存回执（ok 控制成功/失败配色）。
+func setStatus(text *string, ok *bool, msg string, success bool) {
+	*text, *ok = msg, success
 }
 
 // statusLine 渲染一行保存回执：成功强调色、失败危险色；空文案不占位，
@@ -142,6 +146,132 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 	})
 }
 
+// cfgDraft 是设置页「模型列表」的编辑草稿。
+// 字段所见即所得：初始化带入当前值（含密钥，界面掩码显示），提交时空值即最终值。
+type cfgDraft struct {
+	models []modelDraftRow
+}
+
+// modelDraftRow 是一行模型编辑草稿。current 标记哪一行是当前选中模型，
+// 跟着行走：即使把当前模型改名，保存时也能用新名字作为 active。
+type modelDraftRow struct {
+	name    string
+	baseURL string
+	apiKey  string
+	current bool
+}
+
+// initCfgDraft 从后端配置快照重建设置页草稿。
+// panels 为空 = 全量重建（首次打开 / 用户点重置）；否则只重建指定面板，
+// 保存一个面板时不能把其它面板尚未保存的编辑内容一起冲掉。
+func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
+	want := func(p string) bool {
+		if len(panels) == 0 {
+			return true
+		}
+		for _, x := range panels {
+			if x == p {
+				return true
+			}
+		}
+		return false
+	}
+	if want("models") {
+		a.initModelDraft(cfg)
+	}
+	if want("smtp") {
+		a.settings.smtpDraft = cfg.SMTP
+		a.settings.smtpPortDraft = fmt.Sprint(cfg.SMTP.Port)
+	}
+	if want("sensitiveWord") {
+		a.settings.swDraft = cfg.SensitiveWordEnabled
+	}
+	if want("webSearch") {
+		a.settings.webSearchDraft = cfg.WebSearch
+		a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
+	}
+	a.settings.loaded = true
+}
+
+// refreshCfgPanel 保存成功后只回显该面板的规范化值，保留其它面板的草稿。
+func (a *chatApp) refreshCfgPanel(panel string) {
+	cfg := a.backend.Config()
+	a.settings.cfg = &cfg
+	a.initCfgDraft(cfg, panel)
+}
+
+// initModelDraft 从配置快照重建模型列表草稿（initCfgDraft 的 models 面板）。
+func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
+	rows := make([]modelDraftRow, 0, len(cfg.Models))
+	for _, m := range cfg.Models {
+		rows = append(rows, modelDraftRow{
+			name: m.Name, baseURL: m.BaseURL, apiKey: m.APIKey,
+			current: m.Name == cfg.ActiveModel,
+		})
+	}
+	if len(rows) == 0 { // 防御：配置被手工改坏时至少给一行可编辑
+		rows = append(rows, modelDraftRow{name: cfg.ActiveModel, current: true})
+	}
+	if !hasCurrentRow(rows) {
+		rows[0].current = true
+	}
+	a.settings.draft = cfgDraft{models: rows}
+}
+
+func hasCurrentRow(rows []modelDraftRow) bool {
+	for _, r := range rows {
+		if r.current {
+			return true
+		}
+	}
+	return false
+}
+
+// currentDraftName 返回草稿里被标记为当前的模型名（保存时的 active）。
+func (a *chatApp) currentDraftName() string {
+	for _, r := range a.settings.draft.models {
+		if r.current {
+			return r.name
+		}
+	}
+	if len(a.settings.draft.models) > 0 {
+		return a.settings.draft.models[0].name
+	}
+	return ""
+}
+
+// addModelRow 追加一行空模型草稿（名称由用户填写）。
+func (a *chatApp) addModelRow() {
+	a.settings.draft.models = append(a.settings.draft.models, modelDraftRow{})
+}
+
+// removeModelRow 删除一行；删掉当前行时把「当前」标记移到第一行。
+func (a *chatApp) removeModelRow(i int) {
+	if i < 0 || i >= len(a.settings.draft.models) {
+		return
+	}
+	wasCurrent := a.settings.draft.models[i].current
+	a.settings.draft.models = append(a.settings.draft.models[:i], a.settings.draft.models[i+1:]...)
+	if wasCurrent && len(a.settings.draft.models) > 0 {
+		a.settings.draft.models[0].current = true
+	}
+}
+
+// setCurrentRow 把「当前」标记移到指定行。
+// 名称未填的行不能作为当前模型：保存校验会拦，但标记先行会让用户
+// 误以为设置成功（「● 当前模型」亮了），这里提前不给点。
+func (a *chatApp) setCurrentRow(i int) {
+	if i < 0 || i >= len(a.settings.draft.models) {
+		return
+	}
+	if strings.TrimSpace(a.settings.draft.models[i].name) == "" {
+		return
+	}
+	for j := range a.settings.draft.models {
+		a.settings.draft.models[j].current = j == i
+	}
+}
+
 // modelsPanel 渲染模型列表面板：逐行编辑（名称/地址/密钥）、设为当前、删除
 // 与添加，以及保存/重置操作行与回执。
 // 列表编辑动作延迟到面板渲染结束后执行，避免在遍历切片时增删元素。
@@ -195,7 +325,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 		}
 		if btn := components.Button(c, "重置", components.ButtonOutline); btn.Clicked() {
 			a.settings.loaded = false
-			a.settings.status, a.settings.statusOK = "已恢复为当前生效配置", true
+			setStatus(&a.settings.status, &a.settings.statusOK, "已恢复为当前生效配置", true)
 		}
 		statusLine(c, a.settings.status, a.settings.statusOK, true)
 	})
@@ -281,10 +411,10 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 // 返回写盘错误作为回执。
 func (a *chatApp) saveSensitiveWord() {
 	if err := a.backend.SetSensitiveWordEnabled(a.settings.swDraft); err != nil {
-		a.settings.swStatus, a.settings.swStatusOK = "保存失败："+err.Error(), false
+		setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "保存失败："+err.Error(), false)
 		return
 	}
-	a.settings.swStatus, a.settings.swStatusOK = "已保存（即时生效）", true
+	setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "已保存（即时生效）", true)
 }
 
 // webSearchPanel 渲染联网搜索面板：后端选择、当前后端所需的 API Key、
@@ -352,7 +482,7 @@ func (a *chatApp) saveWebSearch() {
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	results, err := a.webSearchResults()
 	if err != nil {
-		a.settings.wsStatus, a.settings.wsStatusOK = "保存失败："+err.Error(), false
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存失败："+err.Error(), false)
 		return
 	}
 	cfg := a.settings.webSearchDraft
@@ -360,19 +490,19 @@ func (a *chatApp) saveWebSearch() {
 	cfg.TavilyAPIKey = strings.TrimSpace(cfg.TavilyAPIKey) // 同上
 	cfg.MaxResults = results
 	if err := a.backend.SetWebSearch(cfg); err != nil {
-		a.settings.wsStatus, a.settings.wsStatusOK = "保存失败："+err.Error(), false
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存失败："+err.Error(), false)
 		return
 	}
 	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较。
 	if after := a.backend.Config().WebSearch; after != cfg {
-		a.settings.wsStatus, a.settings.wsStatusOK = "保存未生效：请检查配置文件是否可写", false
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存未生效：请检查配置文件是否可写", false)
 		return
 	}
 	msg := "已保存联网搜索配置（重启后生效）"
 	if !webSearchKeyPresent(cfg) {
 		msg += "；当前后端未填对应 API Key，搜索时会报错"
 	}
-	a.settings.wsStatus, a.settings.wsStatusOK = msg, true
+	setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, msg, true)
 	a.refreshCfgPanel("webSearch")
 }
 
@@ -457,9 +587,9 @@ func (a *chatApp) commitPermission(target string) {
 	})
 	switch {
 	case err != nil:
-		a.settings.permStatus, a.settings.permStatusOK = "保存失败："+err.Error(), false
+		setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "保存失败："+err.Error(), false)
 	case changed:
-		a.settings.permStatus, a.settings.permStatusOK = "已保存并写入配置文件，下一次工具调用生效", true
+		setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "已保存并写入配置文件，下一次工具调用生效", true)
 	}
 }
 
@@ -546,7 +676,7 @@ func (a *chatApp) validateModelDraft() string {
 func (a *chatApp) saveConfig() {
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	if reason := a.validateModelDraft(); reason != "" {
-		a.settings.status, a.settings.statusOK = "保存失败："+reason, false
+		setStatus(&a.settings.status, &a.settings.statusOK, "保存失败："+reason, false)
 		return
 	}
 
@@ -559,7 +689,7 @@ func (a *chatApp) saveConfig() {
 	}
 
 	if err := a.backend.SaveModels(models, wantActive); err != nil {
-		a.settings.status, a.settings.statusOK = "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false
+		setStatus(&a.settings.status, &a.settings.statusOK, "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false)
 		a.refreshCfgPanel("models")
 		return
 	}
@@ -577,9 +707,9 @@ func (a *chatApp) saveConfig() {
 		}
 	}
 	if !matched {
-		a.settings.status, a.settings.statusOK = "保存未生效：请检查配置文件是否可写", false
+		setStatus(&a.settings.status, &a.settings.statusOK, "保存未生效：请检查配置文件是否可写", false)
 	} else {
-		a.settings.status, a.settings.statusOK = "已保存并写入配置文件，下一回合完全生效", true
+		setStatus(&a.settings.status, &a.settings.statusOK, "已保存并写入配置文件，下一回合完全生效", true)
 	}
 	// 回读不匹配只代表写盘失败：内存配置已生效，选择器仍需即时跟上
 	// 实际生效的列表与选中项，与其他失败路径对齐。
@@ -611,25 +741,25 @@ func (a *chatApp) saveSMTP() {
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	cfg, err := a.smtpDraftConfig()
 	if err != nil {
-		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存失败："+err.Error(), false
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "保存失败："+err.Error(), false)
 		return
 	}
 	if cfg.Enabled {
 		if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.User) == "" || cfg.Password == "" {
-			a.settings.smtpStatus, a.settings.smtpStatusOK = "保存失败：启用时必须填写服务器、账号和密码", false
+			setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "保存失败：启用时必须填写服务器、账号和密码", false)
 			return
 		}
 	}
 	if err := a.backend.SetSMTP(cfg); err != nil {
-		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false)
 		return
 	}
 	// Config 全部字段可比较：整结构比对，backend.SMTPConfig 新增字段不会漏比较。
 	if after := a.backend.Config().SMTP; after != cfg {
-		a.settings.smtpStatus, a.settings.smtpStatusOK = "保存未生效：请检查配置文件是否可写", false
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "保存未生效：请检查配置文件是否可写", false)
 		return
 	}
-	a.settings.smtpStatus, a.settings.smtpStatusOK = "已保存邮件配置", true
+	setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "已保存邮件配置", true)
 	a.refreshCfgPanel("smtp")
 }
 
@@ -639,27 +769,23 @@ func (a *chatApp) exportLogs() {
 	if a.settings.exporting {
 		return
 	}
-	if a.win == nil {
-		a.settings.diagPath = a.backend.ExportLogs()
-		return
-	}
 	a.settings.exporting = true
-	safego.Go("ui.exportLogs", func() {
-		path := a.backend.ExportLogs()
-		a.win.Update(func() {
-			a.settings.exporting = false
-			a.settings.diagPath = path
-		})
+	var path string
+	runAsync(a, "ui.exportLogs", func() {
+		path = a.backend.ExportLogs()
+	}, func() {
+		a.settings.exporting = false
+		a.settings.diagPath = path
 	})
 }
 
 // smtpTestResult 记录测试发信结果回执（主线程）。
 func (a *chatApp) smtpTestResult(err error, to string) {
 	if err != nil {
-		a.settings.smtpStatus, a.settings.smtpStatusOK = "测试失败："+err.Error(), false
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "测试失败："+err.Error(), false)
 		return
 	}
-	a.settings.smtpStatus, a.settings.smtpStatusOK = "测试邮件已发送："+to, true
+	setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "测试邮件已发送："+to, true)
 }
 
 // testSMTP 用当前草稿（不必先保存）向指定收件人发一封测试邮件。
@@ -668,27 +794,22 @@ func (a *chatApp) smtpTestResult(err error, to string) {
 func (a *chatApp) testSMTP() {
 	to := strings.TrimSpace(a.settings.smtpTestTo)
 	if to == "" {
-		a.settings.smtpStatus, a.settings.smtpStatusOK = "测试失败：请先填写测试收件人", false
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "测试失败：请先填写测试收件人", false)
 		return
 	}
 	cfg, err := a.smtpDraftConfig()
 	if err != nil {
-		a.settings.smtpStatus, a.settings.smtpStatusOK = "测试失败："+err.Error(), false
-		return
-	}
-	if a.win == nil {
-		a.smtpTestResult(a.backend.TestSMTP(cfg, to), to)
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "测试失败："+err.Error(), false)
 		return
 	}
 	if a.settings.smtpTesting {
 		return
 	}
 	a.settings.smtpTesting = true
-	safego.Go("ui.smtpTest", func() {
-		err := a.backend.TestSMTP(cfg, to)
-		a.win.Update(func() {
-			a.settings.smtpTesting = false
-			a.smtpTestResult(err, to)
-		})
+	runAsync(a, "ui.smtpTest", func() {
+		err = a.backend.TestSMTP(cfg, to)
+	}, func() {
+		a.settings.smtpTesting = false
+		a.smtpTestResult(err, to)
 	})
 }

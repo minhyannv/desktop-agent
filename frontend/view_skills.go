@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"desktop-agent/backend"
-	"desktop-agent/backend/safego"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -86,23 +85,18 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	a.skillEdit.err = ""
 	if isNew {
 		a.skillEdit.body = skillTemplate
-	} else if a.win == nil {
-		if s, ok := a.backend.GetSkill(name); ok {
-			a.skillEdit.body = s.Content
-		}
 	} else {
 		// GetSkill 读磁盘，不能阻塞 UI 主线程；回包时确认用户仍停在
 		// 同一个编辑目标，避免快速切换后把上一个技能内容写进当前草稿。
-		safego.Go("ui.skillLoad", func() {
-			s, ok := a.backend.GetSkill(name)
-			a.win.Update(func() {
-				if a.skillEdit.isNew || a.skillEdit.name != name {
-					return
-				}
-				if ok {
-					a.skillEdit.body = s.Content
-				}
-			})
+		var loaded backend.Skill
+		var ok bool
+		runAsync(a, "ui.skillLoad", func() {
+			loaded, ok = a.backend.GetSkill(name)
+		}, func() {
+			if a.skillEdit.isNew || a.skillEdit.name != name || !ok {
+				return
+			}
+			a.skillEdit.body = loaded.Content
 		})
 	}
 	a.skillEdit.open = true
@@ -123,7 +117,11 @@ func (a *chatApp) saveSkill() {
 		srcName = a.skillEdit.name
 	}
 	body := a.skillEdit.body
-	apply := func(err error) {
+	a.skillEdit.saving = true
+	var err error
+	runAsync(a, "ui.skillSave", func() {
+		err = a.backend.WriteSkill(srcName, body)
+	}, func() {
 		a.skillEdit.saving = false
 		if err != nil {
 			a.skillEdit.err = err.Error()
@@ -134,15 +132,6 @@ func (a *chatApp) saveSkill() {
 		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 		a.skillEdit.body = ""
 		a.pollSnapshotsAsync()
-	}
-	a.skillEdit.saving = true
-	if a.win == nil {
-		apply(a.backend.WriteSkill(srcName, body))
-		return
-	}
-	safego.Go("ui.skillSave", func() {
-		err := a.backend.WriteSkill(srcName, body)
-		a.win.Update(func() { apply(err) })
 	})
 }
 
@@ -153,13 +142,13 @@ func (a *chatApp) importSkill() {
 		return
 	}
 	a.importing = true
-	safego.Go("ui.skillImport", func() {
+	var notice string
+	var ok bool
+	runAsync(a, "ui.skillImport", func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Title:   "导入技能压缩包",
 			Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
 		})
-		var notice string
-		var ok bool
 		switch {
 		case err != nil:
 			notice = "打开文件选择框失败：" + err.Error()
@@ -174,15 +163,14 @@ func (a *chatApp) importSkill() {
 				ok = true
 			}
 		}
-		a.win.Update(func() {
-			a.importing = false
-			if notice != "" {
-				a.showNotice(notice, ok)
-			}
-			if ok {
-				a.pollSnapshotsAsync()
-			}
-		})
+	}, func() {
+		a.importing = false
+		if notice != "" {
+			a.showNotice(notice, ok)
+		}
+		if ok {
+			a.pollSnapshotsAsync()
+		}
 	})
 }
 

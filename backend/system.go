@@ -110,11 +110,11 @@ func Setup(rootCtx context.Context) *System {
 	slog.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
 
 	catalog := setupSkills(dataDir, cfg)
-	memSys := setupMemory(dataDir)
+	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	toolReg := setupTools(workDir, todoStore, catalog, cfg)
 	cronScheduler := setupCron(dataDir, toolReg)
-	mcpManager := setupMCP(cfg, rootCtx)
+	mcpManager := mcp.NewMCPManager(cfg, rootCtx)
 	swSvc := setupSensitiveWord(dataDir, cfg)
 	hookSys := setupHooks(cfg, swSvc)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
@@ -241,12 +241,6 @@ func setupSkills(dataDir string, cfg *config.Config) *skill.SkillCatalog {
 	return catalog
 }
 
-// setupMemory 初始化记忆系统（用户级：跨项目共享）。
-// 存储为 dataDir/.memory/memory.db（纯 Go SQLite + 自建倒排索引，BM25 检索）。
-func setupMemory(dataDir string) *memory.MemorySystem {
-	return memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
-}
-
 // setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/web）。
 func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
@@ -274,13 +268,6 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler 
 	toolReg.Register(tools.NewListScheduleTasksTool(cronScheduler))
 	toolReg.Register(tools.NewDeleteScheduleTaskTool(cronScheduler))
 	return cronScheduler
-}
-
-// setupMCP 初始化 MCP 管理器（服务器配置来自配置中心，可持久化）。
-// rootCtx 是进程生命周期根 ctx：在飞连接的握手与 stdio 子进程挂在它上面，
-// Shutdown 取消即中止并回收，CloseAll 等其收尾。
-func setupMCP(cfg *config.Config, rootCtx context.Context) *mcp.MCPManager {
-	return mcp.NewMCPManager(cfg, rootCtx)
 }
 
 // setupHooks 创建 Hook 系统并注册全部 hook

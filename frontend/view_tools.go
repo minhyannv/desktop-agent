@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"desktop-agent/backend"
-	"desktop-agent/backend/safego"
 	"fmt"
 	"strings"
 
@@ -117,9 +116,10 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			if s.Connected {
 				if btn := components.Button(c, "断开", components.ButtonGhost); btn.Clicked() {
 					name := s.Name
-					safego.Go("ui.mcpDisconnect", func() {
+					runAsync(a, "ui.mcpDisconnect", func() {
 						a.backend.DisconnectMCPServer(name)
-						a.win.Update(func() { a.pollSnapshotsAsync() })
+					}, func() {
+						a.pollSnapshotsAsync()
 					})
 				}
 			} else if s.Enabled && !a.toolPanel.connecting[s.Name] {
@@ -133,18 +133,18 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					if a.win != nil {
 						a.win.Update(func() {})
 					}
-					safego.Go("ui.mcpConnect", func() {
-						// 连接是网络/进程 IO（最长 30 秒）：放后台，
-						// 完成后回主线程收敛状态。
-						result := a.backend.ConnectMCPServer(name)
-						a.win.Update(func() {
-							delete(a.toolPanel.connecting, name)
-							if result != "" {
-								// 连接失败原因落到全局提示。
-								a.showNotice("MCP 连接失败："+clipText(result, 160), false)
-							}
-							a.pollSnapshotsAsync()
-						})
+					var result string
+					// 连接是网络/进程 IO（最长 30 秒）：放后台，
+					// 完成后回主线程收敛状态。
+					runAsync(a, "ui.mcpConnect", func() {
+						result = a.backend.ConnectMCPServer(name)
+					}, func() {
+						delete(a.toolPanel.connecting, name)
+						if result != "" {
+							// 连接失败原因落到全局提示。
+							a.showNotice("MCP 连接失败："+clipText(result, 160), false)
+						}
+						a.pollSnapshotsAsync()
 					})
 				}
 			}

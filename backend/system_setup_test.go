@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/skill"
 )
@@ -48,7 +49,7 @@ func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
 
-	mem := setupMemory(dir)
+	mem := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
 	t.Cleanup(mem.Close) // Windows 上必须释放 memory.db 句柄，TempDir 才能清理。
 	catalog := setupSkills(dir, cfg)
 

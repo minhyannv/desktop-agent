@@ -17,12 +17,12 @@ func (s *System) Submit(input string) bool { return s.engine.Submit(input) }
 // SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 完成决策；
 // 未注册时权限 hook 安全拒绝所有需确认的操作。
-func (s *System) SetPermissionAsker(fn PermissionAsker) { s.hooks.SetAsker(fromPermissionAsker(fn)) }
+func (s *System) SetPermissionAsker(fn PermissionAsker) { s.hooks.SetAsker(fn) }
 
 // SetUserAsker 注册选择题询问通道（转发 hooks.HookSystem.SetUserAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 点选或关闭弹窗；
 // 未注册时 ask_user 明确降级为「无法询问」，绝不阻塞无人值守回合。
-func (s *System) SetUserAsker(fn UserAsker) { s.hooks.SetUserAsker(fromUserAsker(fn)) }
+func (s *System) SetUserAsker(fn UserAsker) { s.hooks.SetUserAsker(fn) }
 
 // LastAssistantText 返回对话历史中最近一条助手文本回复（无则空串）。
 func (s *System) LastAssistantText() string { return s.agent.LastAssistantText() }
@@ -31,10 +31,10 @@ func (s *System) LastAssistantText() string { return s.agent.LastAssistantText()
 func (s *System) ContextUsage() ContextUsage { return s.agent.ContextUsage() }
 
 // HistoryTurns 返回跨重启持久化的回合摘要（时间正序，最新在后）。
-func (s *System) HistoryTurns() []TurnSummary { return toTurnSummaries(s.agent.HistoryTurns()) }
+func (s *System) HistoryTurns() []TurnSummary { return s.agent.HistoryTurns() }
 
 // ListSessions 返回全部会话元数据（按更新时间倒序，最新在前）。
-func (s *System) ListSessions() []SessionMeta { return toSessionMetas(s.agent.ListSessions()) }
+func (s *System) ListSessions() []SessionMeta { return s.agent.ListSessions() }
 
 // SessionID 返回后端当前会话 ID（删除当前会话后自动切换等场景的权威来源）。
 func (s *System) SessionID() string { return s.agent.SessionID() }
@@ -71,7 +71,7 @@ func (s *System) DeleteSession(id string) bool {
 }
 
 // ListTodos 返回 agent 当前计划快照（todo_write 写入的待办列表）。
-func (s *System) ListTodos() []Todo { return toTodos(s.todos.Snapshot()) }
+func (s *System) ListTodos() []Todo { return s.todos.Snapshot() }
 
 // ListCronJobs 返回全部 cron 任务（按 ID 排序）。
 func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
@@ -110,7 +110,7 @@ func (s *System) DeleteCronJob(id string) bool {
 }
 
 // CronRuns 返回指定定时任务的运行历史（新的在前；独立会话执行的记录落盘于此）。
-func (s *System) CronRuns(jobID string) []CronRunRecord { return toCronRunRecords(s.cronR.Runs(jobID)) }
+func (s *System) CronRuns(jobID string) []CronRunRecord { return s.cronR.Runs(jobID) }
 
 // RunCronNow 手动触发一次定时任务（与到点触发同一执行路径）；任务不存在返回 false。
 func (s *System) RunCronNow(jobID string) bool {
@@ -142,27 +142,23 @@ func (s *System) ListTools() []ToolInfo {
 	for i := range infos {
 		infos[i].Enabled = s.cfg.IsToolEnabled(infos[i].Name)
 	}
-	return toToolInfos(infos)
+	return infos
 }
 
 // ListMCPServers 返回全部已配置 MCP 服务器的状态快照（按名称排序）。
 func (s *System) ListMCPServers() []MCPServerStatus {
-	return toMCPServerStatuses(s.mcp.ServerStatuses())
+	return s.mcp.ServerStatuses()
 }
 
 // ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
-func (s *System) ListSkills() []SkillEntry { return toSkillEntries(s.skills.Entries()) }
+func (s *System) ListSkills() []SkillEntry { return s.skills.Entries() }
 
 // ListMemories 返回全部记忆的快照（最近更新在前）。
-func (s *System) ListMemories() []MemoryEntry { return toMemoryEntries(s.memory.ListEntries()) }
+func (s *System) ListMemories() []MemoryEntry { return s.memory.ListEntries() }
 
 // GetMemory 按标题返回单条记忆的完整内容（编辑用）。
 func (s *System) GetMemory(title string) (MemoryEntry, bool) {
-	e, ok := s.memory.GetMemory(title)
-	if !ok {
-		return MemoryEntry{}, false
-	}
-	return toMemoryEntry(e), true
+	return s.memory.GetMemory(title)
 }
 
 // WriteMemory 新建或覆盖一条记忆（UI 编辑入口）。
@@ -202,65 +198,21 @@ func (s *System) SetOnEvent(fn func(AgentEvent)) {
 // Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
 func (s *System) Cancel() { s.engine.Cancel() }
 
-// ModelEntry 是设置页展示 / 编辑的一条模型配置。
-// BaseURL / APIKey 必填：每个模型独占自己的连接参数。
-type ModelEntry struct {
-	Name    string
-	BaseURL string
-	APIKey  string
-}
-
-// ConfigInfo 是 UI 设置页与输入框模型选择器共用的配置快照。
-type ConfigInfo struct {
-	Models               []ModelEntry // 全部可切换模型
-	ActiveModel          string       // 当前选中模型名
-	Version              string       // 应用版本（构建时注入，缺省 dev）
-	GoVersion            string       // Go 运行时版本
-	WorkDir              string
-	ConfigPath           string          // 配置文件路径
-	SensitiveWordPath    string          // 自定义敏感词库路径（真实绝对路径）
-	SMTP                 SMTPConfig      // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
-	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
-	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
-	// LoadDegraded 表示启动加载配置时读取/解析失败：当前展示的是默认配置，
-	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
-	LoadDegraded   bool
-	DegradedReason string
-}
-
-// modelConfigFromEntries 把 UI 层模型条目转成配置层模型列表。
-func modelConfigFromEntries(models []ModelEntry) []config.ModelConfig {
-	list := make([]config.ModelConfig, 0, len(models))
-	for _, m := range models {
-		list = append(list, config.ModelConfig{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
-	}
-	return list
-}
-
-// modelEntriesFromConfig 把配置层模型列表转成 UI 层展示条目。
-func modelEntriesFromConfig(models []config.ModelConfig) []ModelEntry {
-	entries := make([]ModelEntry, 0, len(models))
-	for _, m := range models {
-		entries = append(entries, ModelEntry{Name: m.Name, BaseURL: m.BaseURL, APIKey: m.APIKey})
-	}
-	return entries
-}
-
 // Config 返回 UI 展示用的配置快照。
 func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
 	degraded, degradeReason := s.cfg.LoadDegraded()
 	return ConfigInfo{
-		Models:               modelEntriesFromConfig(info.Models),
+		Models:               info.Models,
 		ActiveModel:          info.Model,
 		Version:              Version,
 		GoVersion:            runtime.Version(),
 		WorkDir:              s.workDir,
 		ConfigPath:           s.cfg.Path(),
 		SensitiveWordPath:    filepath.Join(s.dataDir, "sensitive-words.txt"),
-		SMTP:                 toSMTP(s.cfg.SMTPInfo()),
+		SMTP:                 s.cfg.SMTPInfo(),
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
-		WebSearch:            toWebSearch(s.cfg.WebSearchInfo()),
+		WebSearch:            s.cfg.WebSearchInfo(),
 		LoadDegraded:         degraded,
 		DegradedReason:       degradeReason,
 	}
@@ -281,9 +233,8 @@ func (s *System) SetActiveModel(name string) error {
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
-	list := modelConfigFromEntries(models)
-	slog.Info("config updated", "op", "saveModels", "count", len(list), "active", active)
-	if err := s.cfg.SetModels(list, active); err != nil {
+	slog.Info("config updated", "op", "saveModels", "count", len(models), "active", active)
+	if err := s.cfg.SetModels(models, active); err != nil {
 		return err
 	}
 	s.agent.ApplyConfig()
@@ -293,7 +244,7 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 // SetSMTP 更新 SMTP 邮件通知配置并落盘。Runner 每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg SMTPConfig) error {
 	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
-	return s.cfg.SetSMTP(fromSMTP(cfg))
+	return s.cfg.SetSMTP(cfg)
 }
 
 // SetWebSearch 更新联网搜索配置并落盘。web_search 工具在启动时用配置快照构造，
@@ -301,13 +252,13 @@ func (s *System) SetSMTP(cfg SMTPConfig) error {
 // 规范化（provider 回退、Key 去空白、结果数收敛）由 config.SetWebSearch 负责。
 func (s *System) SetWebSearch(cfg WebSearchConfig) error {
 	slog.Info("config updated", "op", "setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
-	return s.cfg.SetWebSearch(fromWebSearch(cfg))
+	return s.cfg.SetWebSearch(cfg)
 }
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页「发送测试邮件」验证连通性。
 func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 	// 测试发信强制启用，避免草稿里 Enabled 未勾就测不了；其余必填项仍由 Send 校验。
-	c := fromSMTP(cfg)
+	c := cfg
 	c.Enabled = true
 	return mailer.New(c).Send(to, "desktop-agent 邮件通知测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置正确。")
 }
@@ -369,13 +320,7 @@ func (s *System) SetSensitiveWordEnabled(enabled bool) error {
 }
 
 // GetSkill 返回单个技能的完整内容（编辑用）。
-func (s *System) GetSkill(name string) (Skill, bool) {
-	sk, ok := s.skills.Get(name)
-	if !ok {
-		return Skill{}, false
-	}
-	return toSkill(sk), true
-}
+func (s *System) GetSkill(name string) (Skill, bool) { return s.skills.Get(name) }
 
 // WriteSkill 写入完整 SKILL.md 内容（UI 编辑入口）。
 // srcName 非空表示编辑该既有技能（支持改名）；校验错误原样返回给 UI。

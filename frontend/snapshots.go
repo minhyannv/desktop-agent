@@ -149,14 +149,21 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	a.syncSessionID(sn.sessionID)
 }
 
+// enabledToggleMap 把带名称/启用状态字段的快照条目构建为开关图。
+func enabledToggleMap[T any](items []T, name func(T) string, enabled func(T) bool) map[string]*bool {
+	on := make(map[string]*bool, len(items))
+	for _, it := range items {
+		v := enabled(it)
+		on[name(it)] = &v
+	}
+	return on
+}
+
 // rebuildToolToggles 重建内置工具开关图（tools 快照变化时）。
 func (a *chatApp) rebuildToolToggles(list []backend.ToolInfo) {
-	on := make(map[string]*bool, len(list))
-	for _, t := range list {
-		v := t.Enabled
-		on[t.Name] = &v
-	}
-	a.toggles.toolOn.replace(on)
+	a.toggles.toolOn.replace(enabledToggleMap(list,
+		func(t backend.ToolInfo) string { return t.Name },
+		func(t backend.ToolInfo) bool { return t.Enabled }))
 }
 
 // rebuildMCPToggles 重建 MCP 服务器级与逐工具开关图（mcps 快照变化时）。
@@ -168,10 +175,7 @@ func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus) {
 
 // rebuildSkillToggles 重建技能开关图（skills 快照变化时）。
 func (a *chatApp) rebuildSkillToggles(list []backend.SkillEntry) {
-	on := make(map[string]*bool, len(list))
-	for _, s := range list {
-		v := s.Enabled
-		on[s.Name] = &v
-	}
-	a.toggles.skillOn.replace(on)
+	a.toggles.skillOn.replace(enabledToggleMap(list,
+		func(s backend.SkillEntry) string { return s.Name },
+		func(s backend.SkillEntry) bool { return s.Enabled }))
 }
