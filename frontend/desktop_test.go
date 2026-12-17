@@ -54,6 +54,14 @@ func TestTrayIconPNGIsValid(t *testing.T) {
 	}
 }
 
+func TestSecondInstanceBeforeReadyQueuesMainWindowShow(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.handleSecondInstance()
+	if !app.desktop.showMainOnReady {
+		t.Error("窗口未就绪时收到二次启动应记下待显示标记")
+	}
+}
+
 func TestQuickAskSubmitsNewTurnAndSwitchesToChat(t *testing.T) {
 	app, fake := newTestApp("tools")
 	app.quick.draft = "帮我总结一下"

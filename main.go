@@ -13,6 +13,12 @@ import (
 )
 
 func main() {
+	// 单实例锁必须先于 backend.Setup：第二实例把启动参数转交首实例后直接退出，
+	// 不初始化调度器、日志、记忆库或写任何数据文件。
+	if !frontend.AcquireSingleInstance() {
+		return
+	}
+
 	// 进程生命周期根 ctx：SIGINT/SIGTERM（任务结束、任务管理器终止）触发取消，
 	// 经 System.Shutdown 优雅清理（停回合/调度器、收 MCP 子进程、关日志）。
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

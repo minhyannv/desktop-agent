@@ -22,12 +22,20 @@ import (
 // desktopState 是桌面集成状态（仅主线程读写）：托盘、全局快捷键、
 // 快速输入面板、系统通知与关闭到托盘的退出标志。
 type desktopState struct {
-	tray     *mygo.Tray
-	quickWin *mygo.Window
-	quitting bool   // App.Quit 开始后置位，放行主窗口与快速面板真正关闭
-	shortcut string // 注册成功的快速提问快捷键
-	notify   func(title, body, id string, onClick func())
-	away     func() bool // 测试注入：报告主窗口是否不在前台
+	tray            *mygo.Tray
+	quickWin        *mygo.Window
+	quitting        bool   // App.Quit 开始后置位，放行主窗口与快速面板真正关闭
+	shortcut        string // 注册成功的快速提问快捷键
+	notify          func(title, body, id string, onClick func())
+	away            func() bool // 测试注入：报告主窗口是否不在前台
+	showMainOnReady bool        // 应用未就绪时收到二次启动，就绪后显示主窗口
+}
+
+// AcquireSingleInstance 抢占桌面应用单实例锁（须在 backend.Setup 前调用）。
+// 返回 false 表示已有实例在运行，启动参数已转交给首实例，本进程应直接退出。
+func AcquireSingleInstance() bool {
+	mygo.App.SetName("Desktop Agent")
+	return mygo.App.RequestSingleInstanceLock()
 }
 
 // quickInputState 是快速提问面板的草稿与焦点请求状态（主线程读写）。
@@ -108,6 +116,20 @@ func (a *chatApp) setupDesktopIntegration() {
 			})
 		}
 	}
+	if a.desktop.showMainOnReady {
+		a.desktop.showMainOnReady = false
+		a.showMainWindow()
+	}
+}
+
+// handleSecondInstance 处理第二次启动：已有实例收到转交的参数后唤起主窗口。
+// 主窗口尚未就绪时先记标志，由 setupDesktopIntegration 在就绪后显示。
+func (a *chatApp) handleSecondInstance() {
+	if a.win == nil {
+		a.desktop.showMainOnReady = true
+		return
+	}
+	a.showMainWindow()
 }
 
 // buildTrayMenu 构建托盘菜单：打开主窗口、快速提问、设置、开机自启与退出。

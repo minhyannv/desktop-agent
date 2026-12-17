@@ -568,6 +568,9 @@ func Run(bk Backend) error {
 		app.openSettings()
 	}
 
+	// 二实例启动转交到此进程：唤起主窗口（即使已隐藏到托盘）。
+	mygo.App.OnSecondInstance(func([]string, string) { app.handleSecondInstance() })
+
 	mygo.App.WhenReady(func() {
 		app.sh = shell.NewShell(shell.ShellOptions{
 			Title:    "Desktop Agent",
