@@ -23,6 +23,7 @@ import (
 // 接口定义在消费方；不拆成无独立消费者的子接口（分组用注释表达）。
 type Backend interface {
 	Submit(input string) bool                      // 提交用户输入开始回合；忙时返回 false
+	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
 	Cancel()                                       // 请求中断当前进行中的回合（幂等）
 	LastAssistantText() string                     // 最近一条助手文本回复
 	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
@@ -124,6 +125,7 @@ type turnRecord struct {
 	stream   string         // 当前 LLM 输出的未定稿增量（重试/换轮即丢弃）
 	streamID string         // stream 归属的 LLM 输出尝试 ID
 	stopNote string         // 用户中断提示（中性文案，区别于错误）
+	steers   []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
 	state    chat.TurnState // 回合折叠状态，每回合独立保留
 }
 

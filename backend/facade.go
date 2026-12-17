@@ -14,6 +14,9 @@ import (
 // Submit 尝试开始一个异步 agent 回合（见 TurnEngine.Submit）。
 func (s *System) Submit(input string) bool { return s.engine.Submit(input) }
 
+// Steer 向当前运行中的回合插入引导消息（steering，见 TurnEngine.Steer）。
+func (s *System) Steer(input string) error { return s.engine.Steer(input) }
+
 // SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 完成决策；
 // 未注册时权限 hook 安全拒绝所有需确认的操作。

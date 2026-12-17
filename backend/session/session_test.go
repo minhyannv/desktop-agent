@@ -20,8 +20,9 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	msgs := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("问题")}
 	turns := []TurnSummary{{
 		Prompt: "问题", Final: "答案", Result: "done",
-		Steps: []TurnStep{{Action: "read_file", Status: "completed"}},
-		Todos: []plan.Todo{{Content: "待办", Status: "completed"}},
+		Steps:  []TurnStep{{Action: "read_file", Status: "completed"}},
+		Steers: []string{"补充"},
+		Todos:  []plan.Todo{{Content: "待办", Status: "completed"}},
 	}}
 	if err := s.Save(id, msgs, turns); err != nil {
 		t.Fatalf("持久化失败: %v", err)
@@ -52,6 +53,7 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 		Result:  "done",
 		Steps:   []TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
 		Notices: []string{"上下文已压缩"},
+		Steers:  []string{"运行中补充"},
 		Todos:   []plan.Todo{{Content: "整理代码", Status: "completed"}},
 	}
 	data, err := json.Marshal(in)
@@ -67,6 +69,9 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	}
 	if len(out.Notices) != 1 || out.Notices[0] != "上下文已压缩" {
 		t.Errorf("系统行 = %+v", out.Notices)
+	}
+	if len(out.Steers) != 1 || out.Steers[0] != "运行中补充" {
+		t.Errorf("引导消息 = %+v", out.Steers)
 	}
 	if len(out.Todos) != 1 || out.Todos[0].Status != "completed" {
 		t.Errorf("计划快照 = %+v", out.Todos)

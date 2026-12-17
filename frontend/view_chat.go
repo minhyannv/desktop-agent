@@ -86,7 +86,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		Status:  tr.status,
 		Summary: fmt.Sprintf("执行了 %d 个工具", len(tr.tools)),
 		Working: working,
-		Prompt:  func(c *ui.Context) { ui.Text(c, prompt).Selectable() },
+		Prompt:  func(c *ui.Context) { renderTurnPrompt(c, prompt, tr.steers) },
 	}
 	if len(tr.tools) > 0 {
 		acts := make([]chat.Activity, 0, len(tr.tools))
@@ -162,6 +162,27 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		}
 	}
 	chat.Turn(c, &tr.state, opts)
+}
+
+// renderTurnPrompt 渲染用户回合的提示词与运行中插入的引导消息。
+// 引导消息与原始提示同属当前回合，用副标签与左侧强调线区分，避免与下一回合混淆。
+func renderTurnPrompt(c *ui.Context, prompt string, steers []string) {
+	if len(steers) == 0 {
+		ui.Text(c, prompt).Selectable()
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+		ui.Text(c, prompt).Selectable()
+		for _, steer := range steers {
+			ui.Column(c).FillWidth().MinWidth(0).Gap(2).
+				Padding(6, 0, 0, 8).BorderWidth(0, 0, 0, 2).BorderColor(t.Accent.Alpha(.55)).
+				Children(func() {
+					components.Text(c, "运行中补充").FontSize(fontCaption).TextColor(t.TextMuted)
+					ui.Text(c, steer).Selectable()
+				})
+		}
+	})
 }
 
 // subagentDetail 渲染 task 工具行展开后的子代理步骤：左侧竖线表示从属层级，
@@ -300,12 +321,17 @@ func (a *chatApp) selectModel(name string) {
 }
 
 // composer 渲染输入区：onevra Composer（Enter 发送 / Shift+Enter 换行）。
-// Accessory 插槽放模型选择器（卡片底部左侧）；回合运行中显示 Stop。
+// Accessory 插槽放模型选择器（卡片底部左侧）；回合运行中显示 Stop，
+// 此时有草稿仍显示发送按钮（文案改为「插入」，语义是 steering 当前回合）。
 func (a *chatApp) composer(c *ui.Context) {
+	placeholder, sendLabel := "输入消息", "发送"
+	if a.runningNow() {
+		placeholder, sendLabel = "输入补充指令，插入当前回合下一步生效", "插入"
+	}
 	res := chat.Composer(c, &a.draft, chat.ComposerOptions{
 		Label:       "消息",
-		Placeholder: "输入消息",
-		SendLabel:   "发送",
+		Placeholder: placeholder,
+		SendLabel:   sendLabel,
 		StopLabel:   "停止",
 		Running:     a.runningNow(),
 		Accessory:   a.modelPickerView,
@@ -326,10 +352,18 @@ func (a *chatApp) send() {
 	if text == "" {
 		return
 	}
-	// 回合进行中且草稿非空时 Composer 仍提供「发送」按钮：
-	// 静默吞掉输入等于没有任何反馈，明确提示并保留草稿。
+	// 回合进行中：把输入作为引导消息插入当前回合（steering），
+	// 由后端在下一个安全检查点注入；不可插入时保留草稿并给出原因。
 	if a.runningNow() {
-		a.showNotice("上一回合尚未结束，请稍后再发送", false)
+		if err := a.backend.Steer(text); err != nil {
+			a.showNotice("插入当前回合失败："+err.Error(), false)
+			return
+		}
+		if tr := a.liveTurn(); tr != nil {
+			tr.steers = append(tr.steers, text)
+		}
+		a.draft = ""
+		a.showNotice("已插入当前回合，下一步生效", true)
 		return
 	}
 	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入。

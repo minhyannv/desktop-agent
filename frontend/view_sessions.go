@@ -187,6 +187,7 @@ func (a *chatApp) restoreHistory() {
 		}
 		tr := a.appendTurn(ts.Prompt, chat.Completed)
 		tr.final = ts.Final
+		tr.steers = append([]string(nil), ts.Steers...)
 		for _, st := range ts.Steps {
 			a.nextTool++
 			tr.tools = append(tr.tools, toolCall{

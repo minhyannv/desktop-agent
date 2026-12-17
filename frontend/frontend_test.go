@@ -17,6 +17,8 @@ import (
 // fakeBackend 是 Backend 端口的测试替身：记录关键调用，未覆盖的方法返回零值或固定值。
 type fakeBackend struct {
 	submitted     []string
+	steerCalls    []string
+	steerErr      error
 	pausedJobs    map[string]bool // PauseCronJob 调用记录（jobID → paused）
 	sessionID     string          // 后端当前会话 ID（会话同步测试用）
 	history       []backend.TurnSummary
@@ -67,6 +69,10 @@ func (f *fakeBackend) Submit(input string) bool {
 	}
 	f.submitted = append(f.submitted, input)
 	return true
+}
+func (f *fakeBackend) Steer(input string) error {
+	f.steerCalls = append(f.steerCalls, input)
+	return f.steerErr
 }
 func (f *fakeBackend) LastAssistantText() string           { return f.lastAssistant }
 func (f *fakeBackend) ContextUsage() backend.ContextUsage  { return backend.ContextUsage{} }
@@ -1441,16 +1447,25 @@ func TestClearCronRunStateRemovesPending(t *testing.T) {
 	}
 }
 
-// 回合进行中点发送不能静默吞掉输入。
-func TestSendWhileRunningShowsNotice(t *testing.T) {
+// 回合进行中发送作为引导消息插入当前回合（steering），不另起回合。
+func TestSendWhileRunningSteersCurrentTurn(t *testing.T) {
 	app, fake := newTestApp("chat")
-	app.appendTurn("问题", chat.Running)
+	tr := app.appendTurn("问题", chat.Running)
 	app.draft = "新消息"
 	app.send()
-	if app.notice.notice == "" {
-		t.Error("运行中发送应给出反馈")
+	if len(fake.submitted) != 0 {
+		t.Errorf("运行中发送不应提交新回合，submitted=%v", fake.submitted)
 	}
-	if len(fake.submitted) != 0 || app.draft != "新消息" {
-		t.Error("运行中发送不应提交，也不应清空草稿")
+	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "新消息" {
+		t.Errorf("Steer 调用 = %v, want [新消息]", fake.steerCalls)
+	}
+	if app.draft != "" {
+		t.Errorf("插入成功后应清空草稿，got %q", app.draft)
+	}
+	if len(tr.steers) != 1 || tr.steers[0] != "新消息" {
+		t.Errorf("回合引导消息 = %v, want [新消息]", tr.steers)
+	}
+	if !app.notice.noticeOK || app.notice.notice == "" {
+		t.Errorf("插入成功应给出正向回执，notice=%q ok=%v", app.notice.notice, app.notice.noticeOK)
 	}
 }

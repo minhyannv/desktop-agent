@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,21 @@ func (e *TurnEngine) Submit(input string) bool {
 	return true
 }
 
+// Steer 向当前运行中的回合插入一条引导消息（steering）。
+// 无进行中回合、已进入关闭流程或输入被 hook 拦截时返回原因。
+func (e *TurnEngine) Steer(input string) error {
+	if e == nil || e.sys == nil || e.sys.agent == nil {
+		return errors.New("当前没有进行中的回合")
+	}
+	e.gate.Lock()
+	shuttingDown := e.shuttingDown
+	e.gate.Unlock()
+	if shuttingDown {
+		return errors.New("应用正在关闭，无法插入消息")
+	}
+	return e.sys.agent.Steer(input)
+}
+
 // tryLockOpen 抢回合锁并通过 Shutdown 检查（Submit 入口）。
 // 已有回合进行中或 Shutdown 后返回 false（不持锁）。
 func (e *TurnEngine) tryLockOpen() bool {
@@ -119,6 +135,11 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 	// 仅在确认派发成功后清空与记日志，避免关门失败时误清用户计划、谎报提交。
 	e.sys.todos.Set(nil)
 	slog.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
+	// 回合派发即打开引导接收窗口：Submit 返回后紧接着的 Steer（用户极快
+	// 追加输入）在 Agent.Run 尚未被调度时也能入队，不丢消息。
+	if e.sys.agent != nil {
+		e.sys.agent.OpenSteering()
+	}
 
 	ctx, cancel := context.WithCancel(e.sys.ctx)
 	e.setCancel(cancel)

@@ -38,6 +38,7 @@ type TurnSummary struct {
 	Error   string      `json:"error,omitempty"`   // 错误信息（成功为空）
 	Steps   []TurnStep  `json:"steps,omitempty"`   // 工具调用步骤（按发生顺序）
 	Notices []string    `json:"notices,omitempty"` // 回合内产生的系统提示行（如压缩说明）
+	Steers  []string    `json:"steers,omitempty"`  // 回合运行中插入的引导消息（按插入顺序）
 	Todos   []plan.Todo `json:"todos"`             // 回合结束时的计划快照（空数组表示计划已清空）
 }
 

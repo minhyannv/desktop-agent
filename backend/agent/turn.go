@@ -37,14 +37,19 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	a.turnActive.Store(true)
 	defer a.turnActive.Store(false)
 
-	// 工具步骤与系统提示行在 saveSession 时落入回合摘要，供重启/切换会话后原样恢复。
+	// 工具步骤、系统提示行与引导消息在 saveSession 时落入回合摘要，供重启/切换会话后原样恢复。
 	a.turnSteps = nil
 	a.turnNotices = nil
+	a.turnSteers = nil
 	st := &turnState{status: turnDone}
 
 	a.Emit(AgentEvent{Kind: EventTurnStart, Text: userInput})
 	defer a.Emit(AgentEvent{Kind: EventTurnEnd})
 	defer a.finishTurn(ctx, st, userInput)
+	// 引导接收窗口在回合起点打开；defer 注册在 finishTurn 之后，
+	// 因此会先于 finishTurn / EventTurnEnd 关闭，绝不接收收尾后的消息。
+	a.OpenSteering()
+	defer a.closeSteeringAndRecord()
 
 	if a.blockedPrompt(st, userInput) {
 		return
@@ -179,6 +184,8 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 		return roundFinish
 	}
 	a.msgsAppend(results...)
+	// 安全注入点：工具结果已全部落史，下一次 LLM 请求前并入运行中引导消息。
+	a.applySteering(a.drainSteering())
 	return roundRetry
 }
 
@@ -189,6 +196,12 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState) round
 		st.todoFinishNags++
 		a.msgsAppend(openai.UserMessage(reminder))
 		a.turnNotices = append(a.turnNotices, "待办未完成，已提醒继续")
+		return roundRetry
+	}
+	// 结束前原子检查运行中引导：有则注入并继续同一回合；没有则同时关闭
+	// 接收窗口，避免模型准备收尾时刚接受的消息被吞掉。
+	if pending, done := a.takeSteeringOrFinalize(); !done {
+		a.applySteering(pending)
 		return roundRetry
 	}
 	// 最终答案已入历史：此后到达的取消信号不改判回合状态。

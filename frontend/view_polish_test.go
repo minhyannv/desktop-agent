@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -287,6 +288,69 @@ func TestCronRunningAccentAndPausedManualRun(t *testing.T) {
 	expectLabel(t, tt, "新建定时任务", true)
 	expectLabel(t, tt, "新建任务", true)
 	expectLabel(t, tt, "收起", false)
+}
+
+func TestRunningComposerInsertsSteeringMessage(t *testing.T) {
+	app, fake := newTestApp("chat")
+	tr := app.appendTurn("原始问题", chat.Running)
+	app.draft = "补充要求"
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "插入", true)
+	if err := tt.Click("插入"); err != nil {
+		t.Fatalf("点击插入按钮: %v", err)
+	}
+	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "补充要求" {
+		t.Fatalf("Steer 调用 = %v, want [补充要求]", fake.steerCalls)
+	}
+	if app.draft != "" || len(tr.steers) != 1 || tr.steers[0] != "补充要求" {
+		t.Fatalf("插入后状态不符: draft=%q steers=%v", app.draft, tr.steers)
+	}
+
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "原始问题", true)
+	expectLabel(t, tt, "运行中补充", true)
+	expectLabel(t, tt, "补充要求", true)
+}
+
+func TestSteerFailureKeepsDraftAndShowsReason(t *testing.T) {
+	app, fake := newTestApp("chat")
+	tr := app.appendTurn("原始问题", chat.Running)
+	fake.steerErr = errors.New("当前回合正在收尾，请稍后再发送")
+	app.draft = "补充要求"
+	app.send()
+	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "补充要求" {
+		t.Fatalf("Steer 调用 = %v", fake.steerCalls)
+	}
+	if app.draft != "补充要求" {
+		t.Errorf("插入失败应保留草稿，got %q", app.draft)
+	}
+	if len(tr.steers) != 0 {
+		t.Errorf("插入失败不应展示引导消息，steers=%v", tr.steers)
+	}
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "当前回合正在收尾") {
+		t.Errorf("失败回执 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+}
+
+// 会话恢复：运行中插入的引导消息随回合摘要恢复并展示。
+func TestRestoreHistoryRestoresSteers(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.history = []backend.TurnSummary{{
+		Prompt: "问题",
+		Final:  "答复",
+		Result: "done",
+		Steers: []string{"运行中补充的约束"},
+	}}
+	app.restoreHistory()
+	if len(app.entries) != 1 || app.entries[0].turn == nil {
+		t.Fatalf("恢复条目 = %+v", app.entries)
+	}
+	if got := app.entries[0].turn.steers; len(got) != 1 || got[0] != "运行中补充的约束" {
+		t.Fatalf("恢复的引导消息 = %v", got)
+	}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "运行中补充", true)
+	expectLabel(t, tt, "运行中补充的约束", true)
 }
 
 func TestEmptyStatesGuideNextStep(t *testing.T) {
