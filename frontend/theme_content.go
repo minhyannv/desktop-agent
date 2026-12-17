@@ -17,10 +17,15 @@ const (
 	fontCaption float32 = 12 // 次要说明、状态行
 	fontSmall   float32 = 13 // 密集正文、卡片内标题
 	fontBody    float32 = 14 // 正文字号（主题基准）
-	fontTitle   float32 = 15 // 弹窗 / 分组标题
+	fontTitle   float32 = 15 // 分组标题
+	fontDialog  float32 = 18 // 模态弹窗标题
 	fontPage    float32 = 20 // 页面标题
 
 	cardRadius float32 = 12 // 卡片圆角；控件圆角走 t.Radius(=10)
+	cardPadY   float32 = 14 // 卡片纵向内边距（能力卡 / 任务卡 / 设置卡统一）
+	cardPadX   float32 = 18 // 卡片横向内边距
+	controlGap float32 = 8  // 控件与操作行统一间距
+	sectionGap float32 = 12 // 弹窗内分组间距
 )
 
 // contentTheme 返回内容优先版主题。配色、语义色完全沿用 Onevra；

@@ -32,17 +32,24 @@ func (a *chatApp) memoryView(c *ui.Context) {
 			Placeholder("搜索记忆（标题 / 正文）").Width(280)
 
 		if len(a.snapshots.memories) == 0 {
-			emptyState(c, lucide.Brain(), "暂无记忆", "", nil)
+			emptyState(c, lucide.Brain(), "暂无记忆", "把长期有效的偏好或约定交给 agent 记住，随时可在这里编辑。",
+				"新建记忆", func() { a.openMemEdit(true, "") })
 			return
 		}
 		if len(memories) == 0 {
-			emptyState(c, lucide.Brain(), "没有匹配的记忆", "", nil)
+			emptyState(c, lucide.Brain(), "没有匹配的记忆", "换个关键词试试。",
+				"清空搜索", func() { a.lists.memSearch = "" })
 			return
 		}
 
 		components.List(c, &a.lists.memList, len(memories), func(i int) {
 			m := memories[i]
-			capabilityCard(c, m.Title, m.Body, false, func(c *ui.Context) {
+			// 列表只展示 3 行摘要，完整正文在编辑弹窗查看，避免长记忆撑高整页。
+			summary := strings.TrimSpace(m.Body)
+			if summary == "" {
+				summary = "（暂无正文）"
+			}
+			capabilityCardLines(c, m.Title, summary, false, 3, func(c *ui.Context) {
 				if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
 					a.openMemEdit(false, m.Title)
 				}

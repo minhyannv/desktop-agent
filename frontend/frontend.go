@@ -166,6 +166,7 @@ type cronEditDraft struct {
 type toolsPanelState struct {
 	tab        string          // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
 	connecting map[string]bool // 正在连接中的 MCP 服务器（key: 服务器名）
+	addOpen    bool            // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
 
 	// 新增 MCP 服务器表单草稿。
 	draftName      string
@@ -180,6 +181,7 @@ type toolsPanelState struct {
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
+	tab                   int      // 设置弹窗当前分组：0 模型与连接 / 1 服务 / 2 审批与安全 / 3 关于
 	loaded                bool     // 草稿已从后端配置初始化（保存/重置后置 false 重建）
 	draft                 cfgDraft // 模型列表编辑草稿（BaseURL/APIKey 每模型独立必填）
 	status                string   // 保存/重置结果提示
@@ -394,6 +396,8 @@ type listStates struct {
 	memList     components.ListState // 记忆列表状态
 	skillSearch string               // 技能页搜索词（按名称/描述过滤）
 	memSearch   string               // 记忆页搜索词（按名称/描述过滤）
+	toolSearch  string               // 工具页内置工具搜索词（按名称/描述过滤）
+	mcpSearch   string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
 }
 
 // chatApp 持有 UI 的全部状态，只在主线程（视图构建 / win.Update 回调）读写。

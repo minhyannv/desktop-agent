@@ -21,7 +21,6 @@ func (a *chatApp) view(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { a.openSettings() })
 
 	ui.Column(c).Fill().Padding(shell.HeaderHeight(c), 0, 0, 0).Children(func() {
-		a.noticeBar(c)
 		switch a.nav {
 		case "cron":
 			a.cronView(c)
@@ -35,6 +34,8 @@ func (a *chatApp) view(c *ui.Context) {
 			a.chatView(c)
 		}
 	})
+	// 全局悬浮提示：绝对定位在内容区底部，不参与页面布局，出现/消失不会让内容跳动。
+	a.noticeToast(c)
 	// 全局浮层在所有导航页之上渲染：权限确认、模型选择题、危险操作确认、技能/记忆编辑与设置弹窗。
 	a.permissionDialog(c)
 	a.userQuestionDialog(c)
@@ -45,9 +46,9 @@ func (a *chatApp) view(c *ui.Context) {
 	a.settingsDialog(c)
 }
 
-// noticeBar 在内容区顶部显示一条限时提示（成功/失败反馈）。
-// 无提示或已过期时不占任何空间；清空只在主线程发生。
-func (a *chatApp) noticeBar(c *ui.Context) {
+// noticeToast 以悬浮 Toast 展示限时提示（成功/失败反馈）。外层容器穿透点击，
+// 提示本体可点击关闭；无提示或已过期时不渲染。清空只在主线程发生。
+func (a *chatApp) noticeToast(c *ui.Context) {
 	if a.notice.notice == "" {
 		return
 	}
@@ -56,20 +57,26 @@ func (a *chatApp) noticeBar(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	color := t.Danger
+	icon, color := lucide.CircleAlert(), t.Danger
 	if a.notice.noticeOK {
-		color = t.Accent
+		icon, color = lucide.CircleCheck(), t.Success
 	}
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Box(c).MaxWidth(pageWidth).FillWidth().Padding(10, 14).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
-			components.Text(c, a.notice.notice).FontSize(fontCaption).TextColor(color).Selectable()
+	ui.Box(c).Key("notice-toast-layer").Absolute().Left(0).Right(0).Bottom(24).
+		AlignItems(ui.Center).Padding(0, 16).PassThrough().Children(func() {
+		ui.Row(c).Key("notice-toast").MaxWidth(560).Gap(controlGap).AlignItems(ui.Center).
+			Padding(10, 14).Radius(10).Background(t.Surface).Border(1, t.Border).
+			Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16)).
+			OnClick(func() { a.notice.notice = "" }).Children(func() {
+			components.Icon(c, icon).Size(16, 16).Shrink(0).TextColor(color)
+			components.Text(c, a.notice.notice).FontSize(fontSmall).TextColor(color).
+				Grow(1).MinWidth(0).Selectable()
 		})
 	})
 }
 
-// leftNav 渲染左侧导航：上部为工作区（对话 / 定时任务）与能力（工具 / 技能 / 记忆）两组，
+// leftNav 渲染左侧导航：上部为协作（对话 / 定时任务）与能力（工具 / 技能 / 记忆）两组，
 // 设置作为独立顶层入口固定在侧栏底部。选中项强调色加粗，悬停显示快捷键提示。
-// 任务数以徽标展示；活动即对话流本身，不设独立导航项。
+// 徽标只展示有意义的数字：定时任务数、已启用的工具数/技能数；记忆无启用态不占徽标。
 func (a *chatApp) leftNav(c *ui.Context) {
 	t := c.Theme()
 	// build 构建单个导航项元素；调用方负责 Tooltip 与 OnClick。
@@ -105,6 +112,17 @@ func (a *chatApp) leftNav(c *ui.Context) {
 		}
 		el.OnClick(func() { a.setNav(id) })
 	}
+	enabledTools, enabledSkills := 0, 0
+	for _, tool := range a.snapshots.tools {
+		if tool.Enabled {
+			enabledTools++
+		}
+	}
+	for _, skill := range a.snapshots.skills {
+		if skill.Enabled {
+			enabledSkills++
+		}
+	}
 	ui.Column(c).Fill().Padding(shell.HeaderHeight(c), 0, 0, 0).
 		// 极浅暖灰：侧栏与白色内容区拉开层次。
 		Background(t.Background.Mix(t.Text, .03)).
@@ -114,14 +132,14 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				// 当前工作目录入口：点击打开切换弹窗（仅改变工作区，会话/记忆共享）。
 				a.workspaceSwitcher(c)
 				components.Sidebar(c).Children(func() {
-					a.navSection(c, "工作区", func() {
+					a.navSection(c, "协作", func() {
 						item("chat", "对话", "Ctrl+N 新建会话", lucide.MessageCircle(), 0)
 						item("cron", "定时任务", "", lucide.AlarmClock(), len(a.cron.jobs))
 					})
 					a.navSection(c, "能力", func() {
-						item("tools", "工具", "", lucide.Wrench(), len(a.snapshots.tools))
-						item("skills", "技能", "", lucide.BookOpen(), len(a.snapshots.skills))
-						item("memory", "记忆", "", lucide.Brain(), len(a.snapshots.memories))
+						item("tools", "工具", "", lucide.Wrench(), enabledTools)
+						item("skills", "技能", "", lucide.BookOpen(), enabledSkills)
+						item("memory", "记忆", "", lucide.Brain(), 0)
 					})
 				})
 			})

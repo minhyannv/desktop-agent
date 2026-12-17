@@ -18,7 +18,7 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, "邮件通知（SMTP）").FontSize(fontBody).Bold()
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.Switch(c, &a.settings.smtpDraft.Enabled, "启用邮件通知",
 				components.SwitchOptions{HideLabel: true, Compact: true})
@@ -34,13 +34,9 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 		settingsField(c, "通知收件人", &a.settings.smtpDraft.NotifyTo,
 			"留空则发给自己（发件人地址）", false,
 			"定时任务开启「邮件通知」后，运行结果发送到该地址")
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, "保存邮件配置", components.ButtonPrimary); btn.Clicked() {
-				a.saveSMTP()
-			}
-			components.Text(c, "测试收件人").FontSize(fontCaption).TextColor(t.TextMuted)
-			components.TextBox(c, &a.settings.smtpTestTo, components.TextBoxOptions{}).
-				Placeholder("me@example.com").Width(200)
+		settingsField(c, "测试收件人", &a.settings.smtpTestTo, "me@example.com", false,
+			"填写后点「发送测试邮件」验证当前草稿，不必先保存")
+		settingsActionRow(c, a.settings.smtpStatus, a.settings.smtpStatusOK, func() {
 			// 发信是网络 IO（可能阻塞数秒）：后台执行，进行中禁用按钮。
 			testLabel := "发送测试邮件"
 			if a.settings.smtpTesting {
@@ -49,8 +45,10 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 			if btn := components.Button(c, testLabel, components.ButtonOutline).Disabled(a.settings.smtpTesting); btn.Clicked() {
 				a.testSMTP()
 			}
+			if btn := components.Button(c, "保存邮件配置", components.ButtonPrimary); btn.Clicked() {
+				a.saveSMTP()
+			}
 		})
-		statusLine(c, a.settings.smtpStatus, a.settings.smtpStatusOK, false)
 	})
 }
 

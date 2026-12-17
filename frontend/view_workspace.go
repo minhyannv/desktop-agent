@@ -1,6 +1,8 @@
 package frontend
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -8,22 +10,46 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 )
 
-// workspaceSwitcher 渲染侧栏当前工作目录入口：点击打开切换弹窗。
+// workspaceBase 返回工作目录的末级目录名（用于侧栏与最近列表的紧凑展示）；
+// 根目录路径保持原样，完整路径通过 Tooltip / 次行展示。
+func workspaceBase(dir string) string {
+	if dir == "" {
+		return "未选择"
+	}
+	trimmed := strings.TrimRight(dir, `/\`)
+	if trimmed == "" {
+		return dir
+	}
+	if i := strings.LastIndexAny(trimmed, `/\`); i >= 0 {
+		if base := trimmed[i+1:]; base != "" {
+			return base
+		}
+	}
+	return trimmed
+}
+
+// workspaceSwitcher 渲染侧栏当前工作目录入口：精简为末级目录名，完整路径放 Tooltip；
+// 点击打开切换弹窗。
 func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 	t := c.Theme()
 	cur := a.workspace.current
-	if cur == "" {
-		cur = "未选择"
+	label := "未选择"
+	if cur != "" {
+		label = workspaceBase(cur)
+	}
+	tip := "切换工作目录"
+	if cur != "" {
+		tip += "：" + cur
 	}
 	ui.Column(c).FillWidth().Padding(8, 10, 4, 10).Children(func() {
 		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).Background(t.Surface).
-			Border(1, t.Border).Tooltip("切换工作目录：" + cur).
+			Border(1, t.Border).Tooltip(tip).
 			OnClick(func() { a.openWorkspaceDialog() }).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.FolderOpen()).Size(14, 14).TextColor(t.TextMuted)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					components.Text(c, "工作目录").FontSize(fontCaption).TextColor(t.TextMuted)
-					components.Text(c, cur).FontSize(fontSmall).SingleLine().
+					components.Text(c, label).FontSize(fontSmall).SingleLine().
 						Ellipsis("…").TextColor(t.Text)
 				})
 			})
@@ -121,8 +147,8 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 		cur = "未选择"
 	}
 	frameDialog(c, &a.workspace.open, 540, func() {
-		ui.Column(c).FillWidth().Gap(14).Children(func() {
-			components.Text(c, "切换工作目录").FontSize(fontTitle).Bold()
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, "切换工作目录", func() { a.workspace.open = false })
 			components.Text(c, "只改变文件工具根目录、bash 当前目录与越界审批边界；会话、记忆、技能与定时任务保持全局共享。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 
@@ -134,7 +160,7 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 				})
 			})
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				label := "选择文件夹…"
 				if a.workspace.busy {
 					label = "切换中…"
@@ -144,23 +170,30 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 					a.pickWorkspace()
 				}
 				components.Text(c, "目录必须存在；数据目录及其内部不可选。").
-					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
+					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			})
 
 			if len(a.workspace.recent) > 0 {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					components.Text(c, "最近使用").FontSize(fontCaption).TextColor(t.TextMuted)
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
+					// 最近目录改两行展示（末级目录名 + 完整路径），并限制高度可滚动，
+					// 避免历史很多时把弹窗底部按钮挤出屏幕。
+					components.ScrollView(c, components.ScrollViewOptions{}).
+						FillWidth().MaxHeight(220).Gap(6).Children(func() {
 						for _, dir := range a.workspace.recent {
 							dir := dir
 							ui.Box(c).FillWidth().Padding(8, 10).Radius(8).
 								Background(t.Background.Mix(t.Text, .04)).Border(1, t.Border).
 								Disabled(a.workspace.busy).
 								OnClick(func() { a.switchWorkspace(dir) }).Children(func() {
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Row(c).Gap(controlGap).AlignItems(ui.Center).Children(func() {
 									components.Icon(c, lucide.Folder()).Size(14, 14).TextColor(t.TextMuted)
-									components.Text(c, dir).FontSize(fontSmall).Grow(1).MinWidth(0).
-										SingleLine().Ellipsis("…").TextColor(t.Text).Tooltip(dir)
+									ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+										components.Text(c, workspaceBase(dir)).FontSize(fontSmall).
+											SingleLine().Ellipsis("…").TextColor(t.Text)
+										components.Text(c, dir).FontSize(fontCaption).
+											SingleLine().Ellipsis("…").TextColor(t.TextMuted)
+									})
 								})
 							})
 						}
@@ -172,12 +205,6 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 				components.Text(c, a.workspace.err).FontSize(fontCaption).
 					TextColor(t.Danger).Selectable()
 			}
-
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if components.Button(c, "关闭", components.ButtonOutline).Clicked() {
-					a.workspace.open = false
-				}
-			})
 		})
 	})
 }

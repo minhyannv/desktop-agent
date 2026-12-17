@@ -35,11 +35,13 @@ func (a *chatApp) skillsView(c *ui.Context) {
 			Placeholder("搜索技能（名称 / 描述）").Width(280)
 
 		if len(a.snapshots.skills) == 0 {
-			emptyState(c, lucide.BookOpen(), "暂无技能", "", nil)
+			emptyState(c, lucide.BookOpen(), "暂无技能", "在 skills 目录放置技能，或从压缩包导入 / 新建一个技能。",
+				"新建技能", func() { a.openSkillEdit(true, "") })
 			return
 		}
 		if len(skills) == 0 {
-			emptyState(c, lucide.BookOpen(), "没有匹配的技能", "", nil)
+			emptyState(c, lucide.BookOpen(), "没有匹配的技能", "换个关键词试试。",
+				"清空搜索", func() { a.lists.skillSearch = "" })
 			return
 		}
 

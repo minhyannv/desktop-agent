@@ -26,14 +26,15 @@ func maskKey(key string) string {
 // 内边距 / 圆角 / 背景与行距，保证弹窗内所有卡片视觉一致。
 func settingsCard(c *ui.Context, children func()) {
 	t := c.Theme()
-	ui.Box(c).Padding(16, 20).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(children)
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(children)
 }
 
 // settingsField 渲染设置面板一行「标签 + 输入框」：
 // secret 时密码框；tip 非空时挂悬浮提示（把长说明从正文收进来）。
+// 窄窗口下输入框允许换到下一行。
 func settingsField(c *ui.Context, label string, value *string, placeholder string, secret bool, tip string) {
 	t := c.Theme()
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 		components.Text(c, label).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 		box := components.TextBox(c, value, components.TextBoxOptions{}).Placeholder(placeholder)
 		if secret {
@@ -42,16 +43,28 @@ func settingsField(c *ui.Context, label string, value *string, placeholder strin
 		if tip != "" {
 			box = components.Tooltip(c, box, tip)
 		}
-		box.Grow(1)
+		box.Grow(1).MinWidth(180)
 	})
 }
 
 // settingsRow 渲染设置面板一行只读「标签 + 值」。
 func settingsRow(c *ui.Context, label, value string) {
 	t := c.Theme()
-	ui.Row(c).Gap(12).AlignItems(ui.Baseline).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Baseline).Children(func() {
 		components.Text(c, label).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-		components.Text(c, value).Selectable().Grow(1)
+		components.Text(c, value).Selectable().Grow(1).MinWidth(0)
+	})
+}
+
+// settingsActionRow 统一设置卡片的底部操作行：左侧保存回执（成功/失败），
+// 右侧操作按钮；窄窗口允许换行。
+func settingsActionRow(c *ui.Context, status string, ok bool, actions func()) {
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
+		statusLine(c, status, ok, false)
+		ui.Box(c).Grow(1)
+		if actions != nil {
+			actions()
+		}
 	})
 }
 
@@ -60,14 +73,14 @@ func setStatus(text *string, ok *bool, msg string, success bool) {
 	*text, *ok = msg, success
 }
 
-// statusLine 渲染一行保存回执：成功强调色、失败危险色；空文案不占位，
+// statusLine 渲染一行保存回执：成功用 Success 色、失败用危险色；空文案不占位，
 // grow 为 true 时占满剩余宽度（操作行内右对齐的场景）。
 func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 	if text == "" {
 		return
 	}
 	t := c.Theme()
-	color := t.Accent
+	color := t.Success
 	if !ok {
 		color = t.Danger
 	}
@@ -83,8 +96,25 @@ func (a *chatApp) openSettings() {
 	a.settings.open = true
 }
 
-// settingsDialog 渲染设置弹窗（全局模态浮层）：所有配置项各自成卡片，
-// 在一个滚动列表里依次平铺，不分类、不切换。
+// settingsScrollHeight 计算设置弹窗滚动区高度：随窗口高度伸缩，
+// 默认窗口下接近原来的 560，窄高窗口下缩小以避免弹窗越界。
+func settingsScrollHeight(c *ui.Context) float32 {
+	_, h := c.Size()
+	if h <= 0 {
+		return 560
+	}
+	height := h - 200
+	if height < 220 {
+		height = 220
+	}
+	if height > 560 {
+		height = 560
+	}
+	return height
+}
+
+// settingsDialog 渲染设置弹窗（全局模态浮层）：按分组标签（模型与连接 / 服务 /
+// 审批与安全 / 关于）组织内容，一次只展示当前分组，减少单页纵向长度。
 // 各面板独立成函数，此处只负责装配。
 func (a *chatApp) settingsDialog(c *ui.Context) {
 	if !a.settings.open {
@@ -103,15 +133,8 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 	}
 
 	frameDialog(c, &a.settings.open, 820, func() {
-		ui.Column(c).FillWidth().Gap(14).Children(func() {
-			// 标题行：标题 + 关闭按钮。
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				components.Text(c, "设置").FontSize(fontTitle).Bold()
-				ui.Box(c).Grow(1)
-				if components.Button(c, "关闭", components.ButtonGhost).Clicked() {
-					a.settings.open = false
-				}
-			})
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, "设置", func() { a.settings.open = false })
 			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
 			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
 			// 实际原文件（含密钥）仍完好但本次进程不可写。
@@ -129,16 +152,26 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 				components.Text(c, "回合进行中：保存的配置下一回合生效").
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
-			// 所有配置项平铺在一个可滚动列表里（每项一张卡片）。
+			// 分组标签：点击切换只展示当前分组，避免所有配置一次平铺。
+			a.settings.tab = max(0, min(a.settings.tab, 3))
+			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
+				"模型与连接", "服务", "审批与安全", "关于")
+			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
-				Height(560).Gap(16).Children(func() {
-				a.modelsPanel(c)
-				a.webSearchPanel(c)
-				a.smtpPanel(c)
-				a.permissionsPanel(c)
-				a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
-				a.envPanel(c, cfg)
-				a.shortcutsPanel(c)
+				Height(settingsScrollHeight(c)).Gap(16).Children(func() {
+				switch a.settings.tab {
+				case 1:
+					a.webSearchPanel(c)
+					a.smtpPanel(c)
+				case 2:
+					a.permissionsPanel(c)
+					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
+				case 3:
+					a.envPanel(c, cfg)
+					a.shortcutsPanel(c)
+				default:
+					a.modelsPanel(c)
+				}
 			})
 		})
 	})

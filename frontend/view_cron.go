@@ -45,7 +45,7 @@ func cronJobStatus(j backend.CronJob, running bool) cronJobStatusKind {
 func cronStatusBadge(kind cronJobStatusKind) (string, components.BadgeTone) {
 	switch kind {
 	case cronStatusRunning:
-		return "运行中", components.BadgeWarning
+		return "运行中", components.BadgeAccent
 	case cronStatusPaused:
 		return "已停用", components.BadgeNeutral
 	case cronStatusCompleted:
@@ -66,12 +66,13 @@ type cronJobActionsSet struct {
 }
 
 // cronJobActions 从任务快照与运行态推导可用操作（与渲染解耦，可表驱动测试）。
-// 主操作互斥：一个任务同一时刻只显示其中一个。
+// 主操作互斥：一个任务同一时刻只显示其中一个。已停用任务也可以手动立即运行
+// （后端 RunCronNow 只按任务 ID 执行，不改变启停状态）。
 func cronJobActions(j backend.CronJob, running bool) cronJobActionsSet {
 	acts := cronJobActionsSet{}
 	if running {
 		acts.cancelRun = true
-	} else if j.State == backend.CronStateActive {
+	} else if j.State == backend.CronStateActive || j.State == backend.CronStatePaused {
 		acts.runNow = true
 	}
 	switch j.State {
@@ -110,7 +111,7 @@ func (a *chatApp) cronView(c *ui.Context) {
 			a.cronCreatePanel(c)
 		}
 		if len(jobs) == 0 {
-			emptyState(c, lucide.AlarmClock(), "暂无定时任务，点「新建任务」创建，或在对话里让 agent 帮你安排。",
+			emptyState(c, lucide.AlarmClock(), "暂无定时任务", "点「新建任务」创建，或在对话里让 agent 帮你安排。",
 				"新建任务", func() { a.cron.createOpen = true })
 			return
 		}
@@ -121,21 +122,16 @@ func (a *chatApp) cronView(c *ui.Context) {
 }
 
 // cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建任务」。
+// 按钮文案固定不随面板展开改名（语义稳定）；面板展开时按钮禁用，由面板内「取消」收起。
 func (a *chatApp) cronHeader(c *ui.Context, count int) {
 	subtitle := fmt.Sprintf("%d 个任务", count)
 	if len(a.cron.running) > 0 {
-		subtitle += " · 运行中"
-	}
-	newLabel := "新建任务"
-	if a.cron.createOpen {
-		newLabel = "收起"
+		subtitle += fmt.Sprintf(" · %d 个运行中", len(a.cron.running))
 	}
 	pageHeader(c, "定时任务", subtitle, func() {
-		if btn := components.Button(c, newLabel, components.ButtonPrimary); btn.Clicked() {
-			a.cron.createOpen = !a.cron.createOpen
-			if !a.cron.createOpen {
-				a.cron.err = ""
-			}
+		if btn := components.Button(c, "新建任务", components.ButtonPrimary).
+			Disabled(a.cron.createOpen); btn.Clicked() {
+			a.cron.createOpen = true
 		}
 	})
 }
@@ -199,7 +195,7 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *string, exprPH, promptPH string) {
 	once := d.kind == backend.CronKindOnce
 	a.cronTypeSelect(c, d)
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 		ph := exprPH
 		if once {
 			ph = "执行时刻，如 2026-11-25 22:00"
@@ -218,13 +214,13 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 // 内容 → 可选行为。
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(16, 20).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
+	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
 		components.Text(c, "新建定时任务").FontSize(fontBody).Bold()
 
 		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
 			"cron 表达式，如 0 9 * * *", "触发时执行的内容，如 总结昨天的任务进展")
 
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "创建任务", components.ButtonPrimary); btn.Clicked() {
 				a.createCronJob()
 			}
@@ -279,7 +275,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	kind := cronJobStatus(j, running)
 	acts := cronJobActions(j, running)
 
-	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
 		// ① 调度头：状态图标 + 人类可读描述 + 一次性徽标；右侧单一状态徽标。
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			statusIcon, statusColor := lucide.AlarmClock(), t.Accent
@@ -445,7 +441,7 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 
 		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, "cron 表达式", "触发时执行的内容")
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveCronEdit(j)
 			}

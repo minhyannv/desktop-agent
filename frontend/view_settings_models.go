@@ -113,18 +113,18 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 			i := i
 			r := &a.settings.draft.models[i]
 			ui.Box(c).FillWidth().Padding(12, 14).Radius(10).Border(1, t.Border).Gap(6).Children(func() {
-				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 					components.Text(c, "名称").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.name, components.TextBoxOptions{}).
 						Placeholder("模型 ID").Width(190)
 					components.Text(c, "地址").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
 					components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
-						Placeholder("不填默认 OpenAI 官方地址").Grow(1)
+						Placeholder("不填默认 OpenAI 官方地址").Grow(1).MinWidth(180)
 					components.Text(c, "密钥").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
 					components.TextBox(c, &r.apiKey, components.TextBoxOptions{}).
-						Placeholder("该模型的 API Key").Password().Grow(1)
+						Placeholder("该模型的 API Key").Password().Grow(1).MinWidth(180)
 				})
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 					if r.current {
 						components.Text(c, "● 当前模型").FontSize(fontCaption).TextColor(t.Accent)
 					} else if btn := components.Button(c, "设为当前", components.ButtonGhost).
@@ -143,17 +143,15 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 		if btn := components.Button(c, "+ 添加模型", components.ButtonOutline); btn.Clicked() {
 			pendingAdd = true
 		}
-	})
-
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		if btn := components.Button(c, "保存模型与连接配置", components.ButtonPrimary); btn.Clicked() {
-			a.saveConfig()
-		}
-		if btn := components.Button(c, "重置", components.ButtonOutline); btn.Clicked() {
-			a.settings.loaded = false
-			setStatus(&a.settings.status, &a.settings.statusOK, "已恢复为当前生效配置", true)
-		}
-		statusLine(c, a.settings.status, a.settings.statusOK, true)
+		settingsActionRow(c, a.settings.status, a.settings.statusOK, func() {
+			if btn := components.Button(c, "重置", components.ButtonOutline); btn.Clicked() {
+				a.settings.loaded = false
+				setStatus(&a.settings.status, &a.settings.statusOK, "已恢复为当前生效配置", true)
+			}
+			if btn := components.Button(c, "保存模型与连接配置", components.ButtonPrimary); btn.Clicked() {
+				a.saveConfig()
+			}
+		})
 	})
 
 	// 面板渲染结束后再改草稿切片，下一帧重新绑定控件指针。

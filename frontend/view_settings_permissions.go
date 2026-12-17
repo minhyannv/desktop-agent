@@ -24,15 +24,15 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 		components.Text(c, "工具调用审批").FontSize(fontCaption).Bold()
 		components.Text(c, "决定调用某个工具本身是否需要确认。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "默认审批").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default), false).
 				Trigger.Label("默认审批")
 			components.Text(c, "未单独设置的工具").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		for _, name := range a.settings.perm.ToolNames {
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				components.Text(c, name).FontSize(fontSmall).Grow(1)
+			ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
+				components.Text(c, name).FontSize(fontSmall).Grow(1).MinWidth(120)
 				permissionSelect(c, sel.ptr(name, a.settings.perm.Tools[name]), true).
 					Trigger.Label(name + " 审批")
 			})
@@ -43,7 +43,7 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 		components.Text(c, "工作区边界审批").FontSize(fontCaption).Bold()
 		components.Text(c, "访问工作区外路径时叠加的一道闸门，与上面的工具审批叠加：工具即使「无需审批」，越界访问仍按此模式确认。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "越过工作区").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
 				Trigger.Label("越过工作区")

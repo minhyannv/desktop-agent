@@ -88,7 +88,7 @@ func TestCronJobStatusDerivation(t *testing.T) {
 }
 
 // TestCronJobActionsDerivation 覆盖操作条推导：运行中可取消、
-// 空闲活跃可立即运行、停用任务只显示启用、终态任务无启停操作。
+// 空闲活跃可立即运行、停用任务可立即运行并启用、终态任务无启停操作。
 func TestCronJobActionsDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -99,7 +99,7 @@ func TestCronJobActionsDerivation(t *testing.T) {
 		{"空闲活跃", backend.CronJob{State: backend.CronStateActive}, false, cronJobActionsSet{runNow: true, pause: true}},
 		{"运行中活跃", backend.CronJob{State: backend.CronStateActive}, true, cronJobActionsSet{cancelRun: true, pause: true}},
 		{"运行中已停用", backend.CronJob{State: backend.CronStatePaused}, true, cronJobActionsSet{cancelRun: true, enable: true}},
-		{"已停用", backend.CronJob{State: backend.CronStatePaused}, false, cronJobActionsSet{enable: true}},
+		{"已停用", backend.CronJob{State: backend.CronStatePaused}, false, cronJobActionsSet{runNow: true, enable: true}},
 		{"一次性已完成", backend.CronJob{State: backend.CronStateCompleted}, false, cronJobActionsSet{}},
 		{"一次性已错过", backend.CronJob{State: backend.CronStateMissed}, false, cronJobActionsSet{}},
 	}

@@ -1,0 +1,303 @@
+package frontend
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/components/chat"
+
+	"desktop-agent/backend"
+)
+
+func expectLabel(t *testing.T, tt *ui.Tester, text string, want bool) {
+	t.Helper()
+	_, ok := tt.Find(text)
+	if ok != want {
+		t.Fatalf("Find(%q) = %v, want %v; texts=%v", text, ok, want, tt.Texts())
+	}
+}
+
+func TestWorkspaceDialogRecentListIsBounded(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.workspace.open = true
+	app.workspace.current = "/work/current"
+	for i := 0; i < 30; i++ {
+		app.workspace.recent = append(app.workspace.recent, "/very/long/path/to/recent/dir/"+strings.Repeat("x", 20)+string(rune('a'+i%26))+"/"+string(rune('0'+i%10)))
+	}
+	tt := ui.NewTester(app.view, 1000, 700)
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("最近目录很多时弹窗仍应限高并保持关闭按钮可点: %v", err)
+	}
+	if app.workspace.open {
+		t.Fatal("点击关闭应关闭工作目录弹窗")
+	}
+}
+
+func TestWorkspaceBase(t *testing.T) {
+	cases := map[string]string{
+		"":                       "未选择",
+		"/work/a":                "a",
+		"/work/a/":               "a",
+		"/":                      "/",
+		`C:\Users\me\project`:    "project",
+		`C:\`:                    "C:",
+		"/home/user/my project/": "my project",
+	}
+	for in, want := range cases {
+		if got := workspaceBase(in); got != want {
+			t.Errorf("workspaceBase(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.workspace.current = "/work/demo"
+	app.cron.jobs = []backend.CronJob{{ID: "j1"}, {ID: "j2"}}
+	app.snapshots.tools = []backend.ToolInfo{
+		{Name: "bash", Enabled: true},
+		{Name: "read_file", Enabled: true},
+		{Name: "glob", Enabled: false},
+	}
+	app.snapshots.skills = []backend.SkillEntry{
+		{Name: "s1", Enabled: true},
+		{Name: "s2", Enabled: false},
+		{Name: "s3", Enabled: false},
+		{Name: "s4", Enabled: false},
+	}
+	app.snapshots.memories = []backend.MemoryEntry{{Title: "m1"}, {Title: "m2"}, {Title: "m3"}, {Title: "m4"}, {Title: "m5"}}
+
+	nav := ui.NewTester(app.leftNav, 320, 640)
+	expectLabel(t, nav, "工作目录", true)
+	expectLabel(t, nav, "demo", true)
+	expectLabel(t, nav, "协作", true)
+	expectLabel(t, nav, "工作区", false)
+	// 任务数 2、已启用工具 2、已启用技能 1；记忆无启用态，不显示 5 的徽标。
+	expectLabel(t, nav, "2", true)
+	expectLabel(t, nav, "1", true)
+	expectLabel(t, nav, "3", false)
+	expectLabel(t, nav, "4", false)
+	expectLabel(t, nav, "5", false)
+}
+
+func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
+	app, _ := newTestApp("chat")
+	before := ui.NewTester(app.view, 1000, 700)
+	r0, ok := before.Find("新建对话")
+	if !ok {
+		t.Fatalf("对话页应显示新建对话按钮，texts=%v", before.Texts())
+	}
+
+	app.showNotice("已保存测试配置", true)
+	after := ui.NewTester(app.view, 1000, 700)
+	r1, ok := after.Find("新建对话")
+	if !ok {
+		t.Fatalf("提示出现后页面仍应正常渲染，texts=%v", after.Texts())
+	}
+	if r0.X != r1.X || r0.Y != r1.Y || r0.H != r1.H {
+		t.Errorf("悬浮提示不应占布局并推动页面：before=%+v after=%+v", r0, r1)
+	}
+	expectLabel(t, after, "已保存测试配置", true)
+}
+
+func TestMemoryCardClampsLongBody(t *testing.T) {
+	app, _ := newTestApp("memory")
+	longBody := "第一行摘要\n" + strings.Repeat("这是一段很长的记忆正文内容\n", 40)
+	app.snapshots.memories = []backend.MemoryEntry{{Title: "长记忆", Body: longBody}}
+
+	tt := ui.NewTester(app.view, 1000, 700)
+	if _, ok := tt.Find("长记忆"); !ok {
+		t.Fatalf("记忆标题应展示，texts=%v", tt.Texts())
+	}
+	bodyRect, ok := tt.Find(strings.TrimSpace(longBody))
+	if !ok {
+		t.Fatalf("记忆正文摘要应渲染，texts=%v", tt.Texts())
+	}
+	if bodyRect.H > 80 {
+		t.Errorf("长正文应被限制为 3 行摘要，实际高度 %.1f", bodyRect.H)
+	}
+}
+
+func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
+	app, _ := newTestApp("tools")
+	app.toolPanel.tab = "mcp"
+	tt := ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "新增 MCP 服务器", false)
+	expectLabel(t, tt, "添加", false)
+
+	if err := tt.Click("新增服务器"); err != nil {
+		t.Fatalf("点击新增服务器: %v", err)
+	}
+	if !app.toolPanel.addOpen {
+		t.Fatal("点击新增服务器应展开表单")
+	}
+	expectLabel(t, tt, "新增 MCP 服务器", true)
+	if err := tt.Click("收起表单"); err != nil {
+		t.Fatalf("点击收起表单: %v", err)
+	}
+	if app.toolPanel.addOpen {
+		t.Fatal("点击收起表单应收起新增表单")
+	}
+
+	app.snapshots.mcps = []backend.MCPServerStatus{
+		{Name: "filesystem", Transport: "stdio", Endpoint: "npx server-fs", Enabled: true, Connected: true, ToolCount: 2, ToolNames: []string{"read_file", "write_file"}},
+		{Name: "remote", Transport: "http", Endpoint: "http://example.test/mcp", Enabled: false},
+	}
+	tt = ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "filesystem", true)
+	expectLabel(t, tt, "npx server-fs", true)
+	expectLabel(t, tt, "remote", true)
+
+	app.lists.mcpSearch = "remote"
+	tt = ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "remote", true)
+	expectLabel(t, tt, "filesystem", false)
+
+	app.lists.mcpSearch = "no-such-server"
+	tt = ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "没有匹配的 MCP 服务器", true)
+	if err := tt.Click("清空搜索"); err != nil {
+		t.Fatalf("点击清空搜索: %v", err)
+	}
+	if app.lists.mcpSearch != "" {
+		t.Errorf("清空搜索后搜索词 = %q, want 空", app.lists.mcpSearch)
+	}
+
+	// 窄窗口下服务器卡片头部应换行而不是溢出窗口。
+	app.lists.mcpSearch = ""
+	narrow := ui.NewTester(app.view, 520, 740)
+	delRect, ok := narrow.Find("删除")
+	if !ok {
+		t.Fatalf("窄窗口卡片应渲染删除按钮，texts=%v", narrow.Texts())
+	}
+	if delRect.X+delRect.W > 520 {
+		t.Errorf("窄窗口下卡片操作溢出窗口：delete right=%.1f", delRect.X+delRect.W)
+	}
+}
+
+func TestSettingsTabsAndUniformClose(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2"}}
+	fake.cfg.ActiveModel = "m1"
+	app.openSettings()
+
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "可切换模型（2）", true)
+	expectLabel(t, tt, "模型与连接", true)
+	expectLabel(t, tt, "服务", true)
+
+	if err := tt.Click("服务"); err != nil {
+		t.Fatalf("点击服务分组: %v", err)
+	}
+	if app.settings.tab != 1 {
+		t.Fatalf("点击服务分组后 tab = %d, want 1", app.settings.tab)
+	}
+	expectLabel(t, tt, "邮件通知（SMTP）", true)
+	expectLabel(t, tt, "联网搜索", true)
+	expectLabel(t, tt, "可切换模型（2）", false)
+
+	if err := tt.Click("审批与安全"); err != nil {
+		t.Fatalf("点击审批与安全分组: %v", err)
+	}
+	expectLabel(t, tt, "权限审批", true)
+	expectLabel(t, tt, "敏感词检测", true)
+
+	if err := tt.Click("关于"); err != nil {
+		t.Fatalf("点击关于分组: %v", err)
+	}
+	expectLabel(t, tt, "环境信息", true)
+	expectLabel(t, tt, "快捷键", true)
+
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("点击弹窗关闭按钮: %v", err)
+	}
+	if app.settings.open {
+		t.Fatal("点击关闭按钮应关闭设置弹窗")
+	}
+}
+
+func TestBuiltinToolsSearchAndGrouping(t *testing.T) {
+	app, fake := newTestApp("tools")
+	fake.tools = []backend.ToolInfo{
+		{Name: "bash", Description: "Run shell", Enabled: true},
+		{Name: "read_file", Description: "Read file", Enabled: true},
+		{Name: "web_search", Description: "Search web", Enabled: false},
+	}
+	app.applyStateSnapshots(stateSnapshots{seq: 1, tools: fake.tools})
+
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "文件与执行", true)
+	expectLabel(t, tt, "网络", true)
+	expectLabel(t, tt, "bash", true)
+	expectLabel(t, tt, "web_search", true)
+
+	app.lists.toolSearch = "web"
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "web_search", true)
+	expectLabel(t, tt, "bash", false)
+	expectLabel(t, tt, "文件与执行", false)
+
+	app.lists.toolSearch = "zzzz"
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "没有匹配的工具", true)
+	if err := tt.Click("清空搜索"); err != nil {
+		t.Fatalf("点击清空搜索: %v", err)
+	}
+	if app.lists.toolSearch != "" {
+		t.Errorf("清空搜索后搜索词 = %q, want 空", app.lists.toolSearch)
+	}
+}
+
+func TestChatHeaderDoesNotDuplicateModel(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.model.activeModel = "m1"
+	tr := app.appendTurn("问题", chat.Completed)
+	tr.final = "回复"
+
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "1 个回合", true)
+	expectLabel(t, tt, "1 个回合 · m1", false)
+	expectLabel(t, tt, "新建对话", true)
+	expectLabel(t, tt, "模型：m1", true)
+}
+
+func TestCronRunningAccentAndPausedManualRun(t *testing.T) {
+	if text, tone := cronStatusBadge(cronStatusRunning); text != "运行中" || tone != components.BadgeAccent {
+		t.Errorf("运行中徽标 = %q/%v, want 运行中/BadgeAccent", text, tone)
+	}
+
+	app, _ := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{{
+		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
+		Prompt: "总结昨天的进展", State: backend.CronStatePaused,
+	}}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "立即运行", true)
+	expectLabel(t, tt, "启用", true)
+	expectLabel(t, tt, "新建任务", true)
+	if err := tt.Click("新建任务"); err != nil {
+		t.Fatalf("点击新建任务: %v", err)
+	}
+	if !app.cron.createOpen {
+		t.Fatal("点击新建任务应展开创建面板")
+	}
+	expectLabel(t, tt, "新建定时任务", true)
+	expectLabel(t, tt, "新建任务", true)
+	expectLabel(t, tt, "收起", false)
+}
+
+func TestEmptyStatesGuideNextStep(t *testing.T) {
+	app, _ := newTestApp("memory")
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "暂无记忆", true)
+	expectLabel(t, tt, "新建记忆", true)
+	expectLabel(t, tt, "把长期有效的偏好或约定交给 agent 记住，随时可在这里编辑。", true)
+
+	appNav, _ := newTestApp("skills")
+	tt2 := ui.NewTester(appNav.view, 900, 700)
+	expectLabel(t, tt2, "暂无技能", true)
+	expectLabel(t, tt2, "新建技能", true)
+}

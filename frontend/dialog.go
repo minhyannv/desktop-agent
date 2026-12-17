@@ -153,11 +153,37 @@ func (a *chatApp) resolveConfirm(approve bool) {
 // confirmDialog / permissionDialog / formDialog 共用，样式收敛到一处。
 func frameDialog(c *ui.Context, open *bool, width float32, body func()) {
 	t := c.Theme()
+	// 窄窗口下收窄弹窗，避免面板超出窗口左右边缘。
+	if w, _ := c.Size(); w > 0 && width > w-32 {
+		width = max(0, w-32)
+	}
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
 		panel.Background(t.Background).Radius(cardRadius).Border(1, t.Border).
-			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(18, 22).Width(width)
+			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(18, 22).Width(width).
+			MaxHeightPercent(92)
 		panel.Children(body)
+	})
+}
+
+// dialogHeader 渲染统一弹窗标题栏：标题统一字号 + 右上角关闭按钮。
+// onClose 为 nil 时不渲染关闭按钮（极少数只需要正文的弹窗）。
+func dialogHeader(c *ui.Context, title string, onClose func()) {
+	dialogHeaderIcon(c, title, nil, ui.Color{}, onClose)
+}
+
+// dialogHeaderIcon 是带前置状态图标的 dialogHeader，用于确认/权限等警示类弹窗。
+func dialogHeaderIcon(c *ui.Context, title string, icon *ui.SVG, iconColor ui.Color, onClose func()) {
+	ui.Row(c).FillWidth().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+		if icon != nil {
+			components.Icon(c, icon).Size(18, 18).Shrink(0).TextColor(iconColor)
+		}
+		components.Text(c, title).FontSize(fontDialog).Bold().Grow(1).MinWidth(0)
+		if onClose != nil {
+			if components.IconButton(c, lucide.X(), "关闭", components.IconButtonPlain).Clicked() {
+				onClose()
+			}
+		}
 	})
 }
 
@@ -174,13 +200,12 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 		return
 	}
 	frameDialog(c, &a.confirm.open, 420, func() {
-		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, lucide.CircleAlert).Size(16, 16).TextColor(c.Theme().Warning)
-				components.Text(c, req.title).FontSize(fontTitle).Bold()
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeaderIcon(c, req.title, lucide.CircleAlert(), c.Theme().Warning, func() {
+				a.resolveConfirm(false)
 			})
 			components.Text(c, req.body).FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
 				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
 					a.resolveConfirm(false)
 				}
@@ -207,10 +232,9 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 	}
 	t := c.Theme()
 	frameDialog(c, &a.perm.open, 440, func() {
-		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				components.Icon(c, lucide.CircleAlert).Size(16, 16).TextColor(t.Warning)
-				components.Text(c, "权限确认").FontSize(fontTitle).Bold()
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeaderIcon(c, "权限确认", lucide.CircleAlert(), t.Warning, func() {
+				a.resolvePermission(backend.PermissionDeny)
 			})
 			components.Text(c, "工具 "+req.Tool+"："+req.Reason).
 				FontSize(fontSmall).TextColor(t.Text).Selectable()
@@ -221,7 +245,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				})
 			}
 			// 与确认/表单弹窗统一：按钮一律靠右排在同一行。
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(spaceSM).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(spaceSM).Children(func() {
 				if components.Button(c, "拒绝", components.ButtonOutline).Clicked() {
 					a.resolvePermission(backend.PermissionDeny)
 				}
@@ -256,8 +280,10 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 	}
 	t := c.Theme()
 	frameDialog(c, &a.askUser.open, 440, func() {
-		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			components.Text(c, "请选择").FontSize(fontTitle).Bold()
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, "请选择", func() {
+				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
+			})
 			components.Text(c, q.Question).FontSize(fontSmall).TextColor(t.Text).Selectable()
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				for _, opt := range q.Options {
@@ -314,8 +340,8 @@ type formDialogOptions struct {
 func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 	frameDialog(c, opts.open, 560, func() {
 		t := c.Theme()
-		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			components.Text(c, opts.title).FontSize(fontTitle).Bold()
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, opts.title, func() { *opts.open = false })
 			if opts.renderFields != nil {
 				opts.renderFields(c)
 			}
@@ -325,7 +351,7 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 			if opts.errMsg != "" {
 				components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
 				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
 					*opts.open = false
 				}

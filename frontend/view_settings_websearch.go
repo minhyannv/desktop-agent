@@ -26,7 +26,7 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 		components.Text(c, "保存后重启应用生效。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "后端").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.NativeSelect(c, &draft.Provider, []components.NativeSelectOption[string]{
 				{Value: "duckduckgo", Label: "DuckDuckGo（无需 Key）"},
@@ -50,10 +50,11 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 		}
 		settingsField(c, "结果数", &a.settings.webSearchResultsDraft, "默认 5，范围 1-10", false,
 			"单次返回的结果条数（上限 10）")
-		if btn := components.Button(c, "保存联网搜索配置", components.ButtonPrimary); btn.Clicked() {
-			a.saveWebSearch()
-		}
-		statusLine(c, a.settings.wsStatus, a.settings.wsStatusOK, false)
+		settingsActionRow(c, a.settings.wsStatus, a.settings.wsStatusOK, func() {
+			if btn := components.Button(c, "保存联网搜索配置", components.ButtonPrimary); btn.Clicked() {
+				a.saveWebSearch()
+			}
+		})
 	})
 }
 

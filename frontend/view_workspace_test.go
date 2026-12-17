@@ -99,7 +99,10 @@ func TestWorkspaceSidebarOpensDialogAndRecentClickSwitches(t *testing.T) {
 	app.workspace.recent = []string{"/work/b"}
 
 	nav := ui.NewTester(app.leftNav, 320, 640)
-	if err := nav.Click("/work/a"); err != nil {
+	if !nav.HasText("a") || nav.HasText("/work/a") {
+		t.Fatalf("侧栏工作目录应只展示末级目录名，texts=%v", nav.Texts())
+	}
+	if err := nav.Click("a"); err != nil {
 		t.Fatalf("点击侧栏当前工作目录: %v", err)
 	}
 	if !app.workspace.open {

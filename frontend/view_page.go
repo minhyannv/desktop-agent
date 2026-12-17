@@ -20,15 +20,15 @@ func pageLayout(c *ui.Context, body func()) {
 // pageHeader 渲染页头：标题 + 可选副标题，右侧放页面级操作。
 func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(spaceLG).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(180).Gap(4).Children(func() {
 			components.Text(c, title).FontSize(fontPage).Bold()
 			if subtitle != "" {
 				components.Text(c, subtitle).FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		})
 		if actions != nil {
-			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(actions)
+			ui.Row(c).Shrink(0).Wrap().AlignItems(ui.Center).Gap(controlGap).Children(actions)
 		}
 	})
 }

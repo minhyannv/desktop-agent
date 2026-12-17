@@ -15,7 +15,7 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, "敏感词检测").FontSize(fontBody).Bold()
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.Switch(c, &a.settings.swDraft, "启用敏感词检测",
 				components.SwitchOptions{HideLabel: true, Compact: true})
@@ -25,10 +25,11 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 		components.Text(c, "自定义词库一行一词（# 开头为注释），修改保存后自动热加载；"+
 			"开启后用户输入命中敏感词即拦截返回，不会发送给模型。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
-			a.saveSensitiveWord()
-		}
-		statusLine(c, a.settings.swStatus, a.settings.swStatusOK, false)
+		settingsActionRow(c, a.settings.swStatus, a.settings.swStatusOK, func() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+				a.saveSensitiveWord()
+			}
+		})
 	})
 }
 
@@ -46,6 +47,7 @@ func (a *chatApp) saveSensitiveWord() {
 func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 	settingsCard(c, func() {
+		components.Text(c, "环境信息").FontSize(fontBody).Bold()
 		settingsRow(c, "当前模型", cfg.ActiveModel)
 		settingsRow(c, "工作目录", cfg.WorkDir)
 		settingsRow(c, "配置文件", cfg.ConfigPath)
@@ -54,7 +56,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 
 		// 日志导出：打包日志文件夹（slog 落盘日志）为 zip；
 		// 压缩是磁盘 IO：后台执行，进行中禁用按钮。
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			exportLabel := "导出日志"
 			if a.settings.exporting {
 				exportLabel = "导出中…"
@@ -64,7 +66,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 			}
 			if a.settings.diagPath != "" {
 				components.Text(c, "已导出："+a.settings.diagPath).FontSize(fontCaption).Selectable().
-					TextColor(t.TextMuted).Grow(1)
+					TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			}
 		})
 	})

@@ -41,12 +41,11 @@ func (a *chatApp) sessionBar(c *ui.Context) {
 	subtitle := "与 Desktop Agent 协作"
 	if n := len(a.entries); n > 0 {
 		subtitle = fmt.Sprintf("%d 个回合", n)
-		if a.model.activeModel != "" {
-			subtitle += " · " + a.model.activeModel
-		}
 	}
 	pageHeader(c, "对话", subtitle, func() {
-		if btn := components.Button(c, "新建对话", components.ButtonSecondary).
+		// 新建对话是对话页主操作：用 Primary 与历史对话（Ghost）拉开层级；
+		// 当前模型只在输入框选择器展示，避免页头重复。
+		if btn := components.Button(c, "新建对话", components.ButtonPrimary).
 			Disabled(a.runningNow()); btn.Clicked() {
 			a.newSessionAction(false)
 		}
@@ -94,18 +93,15 @@ func (a *chatApp) historyDrawer(c *ui.Context) {
 // 点击切换会话，逐条删除（当前会话删除后后端自动切到最近会话）。
 func (a *chatApp) historyList(c *ui.Context) {
 	t := c.Theme()
-	// 标题栏：标题 + 关闭按钮。
-	ui.Row(c).FillWidth().Padding(14, 16).AlignItems(ui.Center).Children(func() {
-		components.Text(c, "历史对话").FontSize(fontBody).Bold().Grow(1)
-		if btn := components.Button(c, "关闭", components.ButtonGhost); btn.Clicked() {
-			a.session.historyExpanded = false
-		}
+	// 标题栏：统一弹窗标题样式 + 关闭入口。
+	ui.Box(c).FillWidth().Padding(14, 16).Children(func() {
+		dialogHeader(c, "历史对话", func() { a.session.historyExpanded = false })
 	})
 	// 会话列表：可滚动，占满抽屉剩余高度。
 	components.ScrollView(c, components.ScrollViewOptions{}).
 		FillWidth().Grow(1).Padding(0, 4).Gap(2).Children(func() {
 		if len(a.session.sessions) == 0 {
-			emptyState(c, lucide.BotMessageSquare(), "暂无会话", "", nil)
+			emptyState(c, lucide.BotMessageSquare(), "暂无会话", "发送第一条消息后会自动创建会话。", "", nil)
 			return
 		}
 		for _, s := range a.session.sessions {
@@ -116,7 +112,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 			}
 			current := s.ID == a.session.sessionID
 			ui.Box(c).FillWidth().Padding(8, 10).Radius(10).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 					if btn := components.Button(c, title, components.ButtonGhost); btn.Clicked() {
 						if current {
 							a.session.historyExpanded = false

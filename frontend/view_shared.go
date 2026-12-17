@@ -11,10 +11,16 @@ import (
 // capabilityCard 渲染能力条目卡片：名称 + 禁用徽标 + 描述 + 尾部控件。
 // 内置工具/技能/记忆三处共用，卡片样式与布局收敛到一处。
 func capabilityCard(c *ui.Context, name, desc string, disabled bool, trailing func(*ui.Context)) {
+	capabilityCardLines(c, name, desc, disabled, 0, trailing)
+}
+
+// capabilityCardLines 同 capabilityCard，但限制描述行数（maxLines > 0 时生效），
+// 用于记忆正文等长文本的摘要展示，避免单条撑高整个列表。
+func capabilityCardLines(c *ui.Context, name, desc string, disabled bool, maxLines int, trailing func(*ui.Context)) {
 	t := c.Theme()
-	ui.Box(c).Padding(14, 18).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(4).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			components.Text(c, name).FontSize(fontSmall).Bold().Grow(1)
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(4).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			components.Text(c, name).FontSize(fontSmall).Bold().Grow(1).MinWidth(0)
 			if disabled {
 				components.Badge(c, "已禁用", components.BadgeOptions{Tone: components.BadgeWarning})
 			}
@@ -23,7 +29,12 @@ func capabilityCard(c *ui.Context, name, desc string, disabled bool, trailing fu
 			}
 		})
 		if desc != "" {
-			components.Text(c, desc).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+			if maxLines > 0 {
+				components.Text(c, desc).FontSize(fontCaption).TextColor(t.TextMuted).
+					Selectable().MaxLines(maxLines).Ellipsis("…")
+			} else {
+				components.Text(c, desc).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+			}
 		}
 	})
 }
