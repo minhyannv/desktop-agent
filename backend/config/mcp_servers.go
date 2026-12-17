@@ -1,0 +1,157 @@
+package config
+
+import (
+	"fmt"
+	"sort"
+)
+
+// MCP 传输类型常量。
+const (
+	TransportStdio = "stdio" // 本地子进程标准输入输出（默认）
+	TransportSSE   = "sse"   // HTTP Server-Sent Events（远程传输）
+	TransportHTTP  = "http"  // Streamable HTTP（远程传输）
+)
+
+// MCPServerConfig 描述一个 MCP 服务器的启动配置（可持久化）。
+// stdio 传输使用 Command/Args/Env；sse/http 传输使用 URL 与 Headers。
+type MCPServerConfig struct {
+	Transport     string            `json:"transport,omitempty"`     // 传输类型：stdio（默认）/ sse / http
+	URL           string            `json:"url,omitempty"`           // 远程服务器端点（sse/http 必填）
+	Headers       map[string]string `json:"headers,omitempty"`       // 附加 HTTP 请求头（sse/http，如 Authorization）
+	Command       string            `json:"command"`                 // 可执行文件路径或命令名（stdio）
+	Args          []string          `json:"args,omitempty"`          // 命令参数（stdio）
+	Env           []string          `json:"env,omitempty"`           // 环境变量（KEY=VALUE，stdio）
+	Enabled       bool              `json:"enabled"`                 // 是否启用（禁用后不可连接、不参与工具池）
+	DisabledTools []string          `json:"disabledTools,omitempty"` // 该服务器中被禁用的工具名（原始名）
+}
+
+// NormalizedTransport 返回规范化后的传输类型（空值视为 stdio）。
+func (c MCPServerConfig) NormalizedTransport() string {
+	switch c.Transport {
+	case TransportSSE:
+		return TransportSSE
+	case TransportHTTP:
+		return TransportHTTP
+	default:
+		return TransportStdio
+	}
+}
+
+// MCPServerConfigs 返回全部 MCP 服务器配置的副本（按名称索引）。
+// 切片字段（Args/Env/DisabledTools）一并深拷贝：浅拷贝共享底层数组，
+// 写侧 SetMCPToolEnabled 重建列表时会污染读侧副本。
+func (c *Config) MCPServerConfigs() map[string]*MCPServerConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]*MCPServerConfig, len(c.mcpServers))
+	for name, sc := range c.mcpServers {
+		copyCfg := *sc
+		copyCfg.Args = append([]string(nil), sc.Args...)
+		copyCfg.Env = append([]string(nil), sc.Env...)
+		copyCfg.DisabledTools = append([]string(nil), sc.DisabledTools...)
+		out[name] = &copyCfg
+	}
+	return out
+}
+
+// MCPServerEnabled 返回 MCP 服务器是否启用（未配置视为禁用）。
+func (c *Config) MCPServerEnabled(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	sc, ok := c.mcpServers[name]
+	return ok && sc.Enabled
+}
+
+// MCPServerDisabledTools 返回指定 MCP 服务器中被禁用的工具名集合。
+func (c *Config) MCPServerDisabledTools(server string) map[string]bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]bool)
+	if sc, ok := c.mcpServers[server]; ok {
+		for _, t := range sc.DisabledTools {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// SetMCPServerEnabled 设置 MCP 服务器启用状态并落盘；服务器不存在返回错误。
+func (c *Config) SetMCPServerEnabled(name string, enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sc, ok := c.mcpServers[name]
+	if !ok {
+		return fmt.Errorf("MCP 服务器不存在：%s", name)
+	}
+	sc.Enabled = enabled
+	return c.save()
+}
+
+// SetMCPToolEnabled 设置服务器内单个 MCP 工具的启用状态并落盘。
+// 服务器不存在或工具名为空时返回错误。
+func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sc, ok := c.mcpServers[server]
+	if !ok {
+		return fmt.Errorf("MCP 服务器不存在：%s", server)
+	}
+	if tool == "" {
+		return fmt.Errorf("工具名不能为空")
+	}
+	disabled := make(map[string]bool, len(sc.DisabledTools))
+	for _, t := range sc.DisabledTools {
+		disabled[t] = true
+	}
+	if enabled {
+		delete(disabled, tool)
+	} else {
+		disabled[tool] = true
+	}
+	// 新建切片而非复用旧底层数组：MCPServerConfigs 的副本可能仍引用
+	// 旧数组，原位重建会从副本下方改动数据
+	tools := make([]string, 0, len(disabled))
+	for t := range disabled {
+		tools = append(tools, t)
+	}
+	sort.Strings(tools)
+	sc.DisabledTools = tools
+	return c.save()
+}
+
+// SetMCPServer 新增或更新一个 MCP 服务器配置并落盘。
+// transport 为空时视为 stdio；sse/http 必须提供 url，stdio 必须提供 command。
+// 更新时保留现有 Enabled 状态（编辑 URL/命令等不应悄悄重新启用已禁用的服务器），
+// 新建时默认启用。
+func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
+	if name == "" {
+		return fmt.Errorf("服务器名称不能为空")
+	}
+	if sc.NormalizedTransport() == TransportStdio {
+		if sc.Command == "" {
+			return fmt.Errorf("stdio 模式需要填写命令")
+		}
+	} else if sc.URL == "" {
+		return fmt.Errorf("远程模式需要填写服务器 URL")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.mcpServers[name]; ok {
+		sc.Enabled = existing.Enabled // 编辑：保留现有开关状态
+	} else {
+		sc.Enabled = true // 新建：默认启用
+	}
+	c.mcpServers[name] = &sc
+	return c.save()
+}
+
+// RemoveMCPServer 删除一个 MCP 服务器配置并落盘；服务器不存在返回错误。
+func (c *Config) RemoveMCPServer(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.mcpServers[name]; !ok {
+		return fmt.Errorf("MCP 服务器不存在：%s", name)
+	}
+	delete(c.mcpServers, name)
+	return c.save()
+}

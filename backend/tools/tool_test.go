@@ -64,3 +64,13 @@ func TestExecuteToolPassesOutsideApproval(t *testing.T) {
 		t.Errorf("普通工具应照常执行，got %q", out)
 	}
 }
+
+// jsonToolArgs 把参数 map 序列化为工具 Execute 接收的 JSON 字符串。
+func jsonToolArgs(t *testing.T, m map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

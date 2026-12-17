@@ -294,3 +294,45 @@ func permInputDetail(req *backend.PermissionRequest) string {
 	}
 	return clipText(string(data), 500)
 }
+
+// formDialogOptions 是技能/记忆「新建/编辑」表单浮层的参数集，按名传入提升可读性。
+type formDialogOptions struct {
+	open            *bool             // 浮层开关（Esc / 取消只收起，草稿保留）
+	title           string            // 标题
+	renderFields    func(*ui.Context) // 自定义字段区（nil = 只渲染正文框）
+	body            *string           // 多行正文绑定
+	bodyLabel       string            // 正文区标签
+	bodyPlaceholder string            // 正文占位文案
+	errMsg          string            // 就地错误（空 = 不渲染）
+	onSave          func()            // 「保存」回调
+}
+
+// formDialog 渲染技能/记忆共用的「新建/编辑」表单浮层：
+// 标题 + 自定义字段区 + 多行正文框 + 就地错误 + 取消/保存。
+// Esc / 取消只收起并保留草稿，重开同一目标时恢复未保存内容。
+// 面板样式统一经 frameDialog 渲染。
+func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
+	frameDialog(c, opts.open, 560, func() {
+		t := c.Theme()
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			components.Text(c, opts.title).FontSize(fontTitle).Bold()
+			if opts.renderFields != nil {
+				opts.renderFields(c)
+			}
+			components.Text(c, opts.bodyLabel).FontSize(fontSmall).TextColor(t.TextMuted)
+			components.TextBox(c, opts.body, components.TextBoxOptions{Multiline: true}).
+				Placeholder(opts.bodyPlaceholder).Height(220).Grow(1)
+			if opts.errMsg != "" {
+				components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+			}
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
+					*opts.open = false
+				}
+				if components.Button(c, "保存", components.ButtonPrimary).Clicked() {
+					opts.onSave()
+				}
+			})
+		})
+	})
+}

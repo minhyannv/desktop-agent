@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -32,59 +31,6 @@ func (f *fakeMemoryWriter) DeleteMemory(title string) error {
 	return f.deleteErr
 }
 
-// fakeMemoryReader 是记忆读取端口的假实现，不触碰真实存储。
-type fakeMemoryReader struct {
-	entries map[string]string
-}
-
-func (f *fakeMemoryReader) LookupMemory(title string) (string, bool) {
-	body, ok := f.entries[title]
-	return body, ok
-}
-
-func memoryArgs(t *testing.T, m map[string]any) string {
-	t.Helper()
-	b, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-// 读取契约：标题原样透传给端口；命中返回正文，未命中与缺参都是 error 状态。
-func TestMemoryReadTool(t *testing.T) {
-	mem := &fakeMemoryReader{entries: map[string]string{"Go 约定": "正文内容"}}
-	cases := []struct {
-		name    string
-		mem     MemoryReader
-		args    map[string]any
-		wantOut string
-		wantErr bool
-	}{
-		{name: "命中", mem: mem, args: map[string]any{"title": "Go 约定"}, wantOut: "正文内容"},
-		{name: "标题不存在", mem: mem, args: map[string]any{"title": "ghost"}, wantErr: true},
-		{name: "缺标题", mem: mem, args: map[string]any{}, wantErr: true},
-		{name: "记忆系统不可用", mem: nil, args: map[string]any{"title": "Go 约定"}, wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out, st := NewMemoryReadTool(tc.mem).Execute(memoryArgs(t, tc.args))
-			if tc.wantErr {
-				if st != ToolStatusError {
-					t.Errorf("状态 = %v, want ToolStatusError", st)
-				}
-				return
-			}
-			if st != ToolStatusSuccess || out != tc.wantOut {
-				t.Errorf("out=%q st=%v, want %q ToolStatusSuccess", out, st, tc.wantOut)
-			}
-		})
-	}
-	if _, st := NewMemoryReadTool(mem).Execute(`{not json`); st != ToolStatusError {
-		t.Errorf("非法 JSON 状态 = %v, want ToolStatusError", st)
-	}
-}
-
 func TestMemoryWriteToolNameAndDescription(t *testing.T) {
 	tool := NewMemoryWriteTool(&fakeMemoryWriter{})
 	if tool.Name() != "memory_write" {
@@ -100,7 +46,7 @@ func TestMemoryWriteToolNameAndDescription(t *testing.T) {
 func TestMemoryWriteUpsert(t *testing.T) {
 	mem := &fakeMemoryWriter{}
 	tool := NewMemoryWriteTool(mem)
-	out, st := tool.Execute(memoryArgs(t, map[string]any{
+	out, st := tool.Execute(jsonToolArgs(t, map[string]any{
 		"action": "upsert",
 		"title":  "用户偏好：缩进用空格",
 		"body":   "用户明确要求所有 Go 文件用空格缩进，不使用 tab。",
@@ -122,7 +68,7 @@ func TestMemoryWriteUpsert(t *testing.T) {
 // action 必填：漏传一律报错，不做隐式默认，防止模型漏参时悄悄写入。
 func TestMemoryWriteRejectsMissingAction(t *testing.T) {
 	mem := &fakeMemoryWriter{}
-	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+	_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 		"title": "数据库约束",
 		"body":  "生产库只允许迁移脚本变更。",
 	}))
@@ -142,7 +88,7 @@ func TestMemoryWriteUpsertRejectsIncompleteParams(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := &fakeMemoryWriter{}
-			_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, tc.args))
+			_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, tc.args))
 			if st != ToolStatusError {
 				t.Fatalf("%s 应返回 error", tc.name)
 			}
@@ -155,7 +101,7 @@ func TestMemoryWriteUpsertRejectsIncompleteParams(t *testing.T) {
 
 func TestMemoryWriteDeleteByTitle(t *testing.T) {
 	mem := &fakeMemoryWriter{}
-	out, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+	out, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 		"action": "delete",
 		"title":  "User Preference Indentation",
 	}))
@@ -172,7 +118,7 @@ func TestMemoryWriteDeleteByTitle(t *testing.T) {
 // 用户要求遗忘的内容会继续留存。
 func TestMemoryWriteDeletePropagatesNotFound(t *testing.T) {
 	mem := &fakeMemoryWriter{deleteErr: errors.New("memory not found: \"旧偏好\"")}
-	out, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+	out, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 		"action": "delete",
 		"title":  "旧偏好",
 	}))
@@ -183,7 +129,7 @@ func TestMemoryWriteDeletePropagatesNotFound(t *testing.T) {
 
 func TestMemoryWriteDeleteRequiresTarget(t *testing.T) {
 	mem := &fakeMemoryWriter{}
-	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{"action": "delete"}))
+	_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{"action": "delete"}))
 	if st != ToolStatusError || mem.deleteCalls != 0 {
 		t.Fatal("缺 title 时应拒绝删除")
 	}
@@ -191,7 +137,7 @@ func TestMemoryWriteDeleteRequiresTarget(t *testing.T) {
 
 func TestMemoryWriteUnknownAction(t *testing.T) {
 	mem := &fakeMemoryWriter{}
-	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+	_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 		"action": "launch-missiles", "title": "t",
 	}))
 	if st != ToolStatusError || mem.saveCalls != 0 || mem.deleteCalls != 0 {
@@ -205,7 +151,7 @@ func TestMemoryWritePassesSecretsThrough(t *testing.T) {
 	mem := &fakeMemoryWriter{}
 	const wantTitle = "配置说明 token=ghp_abcdefghijklmnop"
 	const wantBody = "用户贴过 sk-abcdef123456 与 Bearer abcdef1234567890，缩进仍用空格。"
-	_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+	_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 		"action": "upsert",
 		"title":  wantTitle,
 		"body":   wantBody,
@@ -224,7 +170,7 @@ func TestMemoryWritePassesSecretsThrough(t *testing.T) {
 func TestMemoryWritePropagatesErrors(t *testing.T) {
 	t.Run("save", func(t *testing.T) {
 		mem := &fakeMemoryWriter{saveErr: errors.New("disk full")}
-		_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+		_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 			"action": "upsert", "title": "t", "body": "b",
 		}))
 		if st != ToolStatusError {
@@ -233,7 +179,7 @@ func TestMemoryWritePropagatesErrors(t *testing.T) {
 	})
 	t.Run("delete", func(t *testing.T) {
 		mem := &fakeMemoryWriter{deleteErr: errors.New("not found")}
-		_, st := NewMemoryWriteTool(mem).Execute(memoryArgs(t, map[string]any{
+		_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{
 			"action": "delete", "title": "t",
 		}))
 		if st != ToolStatusError {

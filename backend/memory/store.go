@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -144,7 +145,7 @@ func (s *store) Get(title string) (MemoryEntry, bool) {
 	var e MemoryEntry
 	err := s.db.QueryRow(`SELECT title, body FROM memories WHERE title = ?`, title).
 		Scan(&e.Title, &e.Body)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return MemoryEntry{}, false
 	}
 	if err != nil {

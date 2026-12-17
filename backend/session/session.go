@@ -255,6 +255,7 @@ func (s *Store) RecoverIndex() error {
 	if err := json.Unmarshal(data, &metas); err != nil {
 		return err
 	}
+	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.indexDegraded = false

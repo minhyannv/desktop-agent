@@ -110,7 +110,7 @@ func toolEventStatus(s tools.ToolStatus) string {
 func reasoningSuppressOpts() []option.RequestOption {
 	return []option.RequestOption{
 		option.WithJSONSet("reasoning_effort", "none"),
-		option.WithJSONSet("chat_template_kwargs", map[string]interface{}{
+		option.WithJSONSet("chat_template_kwargs", map[string]any{
 			"enable_thinking": false,
 		}),
 	}
