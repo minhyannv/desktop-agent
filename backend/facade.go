@@ -396,7 +396,7 @@ func (s *System) SetMCPToolEnabled(server, tool string, enabled bool) error {
 }
 
 // AddMCPServer 新增或更新一个 MCP 服务器配置。
-// transport 为空时视为 stdio；sse/http 需提供 url（可带 headers），stdio 需提供 command。
+// transport 需显式提供 stdio/sse/http；sse/http 需提供 url（可带 headers），stdio 需提供 command。
 func (s *System) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {
 	return s.cfg.SetMCPServer(name, config.MCPServerConfig{
 		Transport: transport,

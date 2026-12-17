@@ -97,7 +97,7 @@ func TestGlobLimitsResultCount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, status := NewGlobTool(workspace.Fixed(dir)).Execute(`{"pattern":"*.txt"}`)
+	out, status := NewGlobTool(workspace.NewRoot(dir, workspace.Options{})).Execute(`{"pattern":"*.txt"}`)
 	if status != ToolStatusSuccess {
 		t.Fatalf("status=%v out=%s", status, out)
 	}

@@ -28,7 +28,7 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 		Tools:     toolReg,
 		Catalog:   skill.NewSkillCatalog(filepath.Join(dir, "skills")),
 		Memory:    memSys,
-		Workspace: workspace.Fixed(dir),
+		Workspace: workspace.NewRoot(dir, workspace.Options{}),
 		DataDir:   dir,
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dir, "sessions")),

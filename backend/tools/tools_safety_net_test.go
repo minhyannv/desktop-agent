@@ -17,7 +17,7 @@ import (
 func TestToolRegistryBulkViews(t *testing.T) {
 	dir := t.TempDir()
 	reg := NewToolRegistry()
-	RegisterWorkspaceTools(reg, workspace.Fixed(dir))
+	RegisterWorkspaceTools(reg, workspace.NewRoot(dir, workspace.Options{}))
 
 	want := []string{"bash", "edit_file", "glob", "read_file", "write_file"}
 	names := reg.Names()
@@ -71,11 +71,11 @@ func TestToolRegistryBulkViews(t *testing.T) {
 func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 	dir := t.TempDir()
 	cases := []Tool{
-		NewBashTool(workspace.Fixed("")),
-		NewReadFileTool(workspace.Fixed(dir)),
-		NewWriteFileTool(workspace.Fixed(dir)),
-		NewEditFileTool(workspace.Fixed(dir)),
-		NewGlobTool(workspace.Fixed(dir)),
+		NewBashTool(workspace.NewRoot("", workspace.Options{})),
+		NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})),
+		NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})),
+		NewEditFileTool(workspace.NewRoot(dir, workspace.Options{})),
+		NewGlobTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewCompactTool(),
 		NewTodoWriteToolWithStore(plan.NewStore()),
 		NewMemoryWriteTool(nil),
@@ -126,10 +126,10 @@ func TestWorkspacePathToolsRejectEscapes(t *testing.T) {
 		tool WorkspacePathTool
 		args string
 	}{
-		{"read_file", NewReadFileTool(workspace.Fixed(dir)), `{"path":"../outside.txt"}`},
-		{"write_file", NewWriteFileTool(workspace.Fixed(dir)), `{"path":"../outside.txt","content":"x"}`},
-		{"edit_file", NewEditFileTool(workspace.Fixed(dir)), `{"path":"../outside.txt","old_text":"secret","new_text":"x"}`},
-		{"read_file 绝对路径", NewReadFileTool(workspace.Fixed(dir)), string(absArgs)},
+		{"read_file", NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"../outside.txt"}`},
+		{"write_file", NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"../outside.txt","content":"x"}`},
+		{"edit_file", NewEditFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"../outside.txt","old_text":"secret","new_text":"x"}`},
+		{"read_file 绝对路径", NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})), string(absArgs)},
 	}
 	for _, c := range tools {
 		t.Run(c.name, func(t *testing.T) {
@@ -151,8 +151,8 @@ func TestWorkspacePathToolsRejectEscapes(t *testing.T) {
 // 会匹配失败），limit 生效，且越界许可开关不影响工作区内的正常读写。
 func TestReadWriteRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	write := NewWriteFileTool(workspace.Fixed(dir))
-	read := NewReadFileTool(workspace.Fixed(dir))
+	write := NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{}))
+	read := NewReadFileTool(workspace.NewRoot(dir, workspace.Options{}))
 
 	args := `{"path":"sub/note.txt","content":"a\r\nb\r\nc\r\n"}`
 	if out, st := ExecuteTool(context.Background(), write, args, false); st != ToolStatusSuccess {
@@ -207,7 +207,7 @@ func TestBoundedOutputKeepsUtf8Tail(t *testing.T) {
 }
 
 func TestBashToolRejectsMalformedArgs(t *testing.T) {
-	b := NewBashTool(workspace.Fixed(""))
+	b := NewBashTool(workspace.NewRoot("", workspace.Options{}))
 	out, st := b.Execute(`{"command":`)
 	if st != ToolStatusError || !strings.Contains(out, "Error:") {
 		t.Errorf("非法参数应以 error 收尾, got %s %q", st, out)
@@ -226,14 +226,14 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 		tool Tool
 		args string
 	}{
-		{"bash 漏传 command", NewBashTool(workspace.Fixed("")), `{}`},
-		{"bash 空白 command", NewBashTool(workspace.Fixed("")), `{"command":"   "}`},
-		{"glob 漏传 pattern", NewGlobTool(workspace.Fixed(dir)), `{}`},
-		{"write_file 漏传全部", NewWriteFileTool(workspace.Fixed(dir)), `{}`},
-		{"write_file 漏传 content", NewWriteFileTool(workspace.Fixed(dir)), `{"path":"a.txt"}`},
-		{"write_file 漏传 path", NewWriteFileTool(workspace.Fixed(dir)), `{"content":"x"}`},
-		{"read_file 漏传 path", NewReadFileTool(workspace.Fixed(dir)), `{}`},
-		{"read_file 负数 limit", NewReadFileTool(workspace.Fixed(dir)), `{"path":"a.txt","limit":-1}`},
+		{"bash 漏传 command", NewBashTool(workspace.NewRoot("", workspace.Options{})), `{}`},
+		{"bash 空白 command", NewBashTool(workspace.NewRoot("", workspace.Options{})), `{"command":"   "}`},
+		{"glob 漏传 pattern", NewGlobTool(workspace.NewRoot(dir, workspace.Options{})), `{}`},
+		{"write_file 漏传全部", NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})), `{}`},
+		{"write_file 漏传 content", NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"a.txt"}`},
+		{"write_file 漏传 path", NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"content":"x"}`},
+		{"read_file 漏传 path", NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})), `{}`},
+		{"read_file 负数 limit", NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"a.txt","limit":-1}`},
 		{"delete_schedule_task 漏传 job_id", NewDeleteScheduleTaskTool(nil), `{}`},
 		{"todo_write 漏传 todos", NewTodoWriteToolWithStore(todoStore), `{}`},
 		{"web_search 非法 max_results", NewWebSearchTool(WebSearchOptions{}), `{"query":"go","max_results":0}`},
@@ -266,7 +266,7 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 	}
 
 	// 显式空串 content 是合法写入（建空文件），漏传才报错。
-	out, st = NewWriteFileTool(workspace.Fixed(dir)).Execute(`{"path":"empty.txt","content":""}`)
+	out, st = NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})).Execute(`{"path":"empty.txt","content":""}`)
 	if st != ToolStatusSuccess {
 		t.Errorf("显式空串 content 应写入空文件, got %s %q", st, out)
 	}
@@ -288,7 +288,7 @@ func TestBashToolRunAndStripsSecrets(t *testing.T) {
 	}
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "TEST_SECRET_SHOULD_NOT_LEAK")
 
-	b := NewBashTool(workspace.Fixed(""))
+	b := NewBashTool(workspace.NewRoot("", workspace.Options{}))
 	cases := []struct {
 		name    string
 		command string

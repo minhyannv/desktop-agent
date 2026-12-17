@@ -18,24 +18,12 @@ const recentLimit = 8
 // ErrBusy 表示有回合或定时任务正在使用工作区，此时拒绝切换。
 var ErrBusy = errors.New("workspace is busy")
 
-// Provider 是当前工作区目录的只读来源。
-// 固定目录（测试/兼容路径）与可切换的 Root 都实现该端口。
+// Provider 是当前工作区目录的只读来源，由 Root 实现。
 // Hold 在回合执行期间共享持有工作区，持有期间 Root.Switch 返回 ErrBusy。
 type Provider interface {
 	Current() string
 	Hold() (string, func())
 }
-
-// fixedProvider 是固定目录的 Provider 实现。
-type fixedProvider string
-
-func (f fixedProvider) Current() string { return string(f) }
-func (f fixedProvider) Hold() (string, func()) {
-	return string(f), func() {}
-}
-
-// Fixed 返回固定目录的 Provider（供按字符串构造工具的兼容路径使用）。
-func Fixed(dir string) Provider { return fixedProvider(dir) }
 
 // State 是 workspace.json 的持久化形状。
 type State struct {

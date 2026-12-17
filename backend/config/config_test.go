@@ -338,6 +338,12 @@ func TestSetMCPServerValidation(t *testing.T) {
 	if err := c.SetMCPServer("x", MCPServerConfig{Transport: TransportHTTP}); err == nil {
 		t.Error("http 缺 url 应返回错误")
 	}
+	if err := c.SetMCPServer("x", MCPServerConfig{Command: "npx"}); err == nil {
+		t.Error("缺少 transport 应返回错误")
+	}
+	if err := c.SetMCPServer("x", MCPServerConfig{Transport: "bogus", Command: "npx"}); err == nil {
+		t.Error("未知 transport 应返回错误")
+	}
 	if err := c.SetMCPServer("x", MCPServerConfig{Transport: TransportStdio, Command: "npx"}); err != nil {
 		t.Errorf("合法配置应成功: %v", err)
 	}

@@ -64,7 +64,7 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 		Tools:     tools.NewToolRegistry(),
 		Catalog:   skill.NewSkillCatalog(filepath.Join(dir, "skills")),
 		Memory:    mem,
-		Workspace: workspace.Fixed(dir),
+		Workspace: workspace.NewRoot(dir, workspace.Options{}),
 		DataDir:   dir,
 		Todos:     plan.NewStore(),
 		Sessions:  sessions,

@@ -34,11 +34,11 @@ var definitionGolden = map[string]string{
 // definitionTools 返回全部内置工具实例，供 schema 基线与描述交叉引用检查共用。
 func definitionTools() []Tool {
 	return []Tool{
-		NewBashTool(workspace.Fixed("")),
-		NewReadFileTool(workspace.Fixed("")),
-		NewWriteFileTool(workspace.Fixed("")),
-		NewEditFileTool(workspace.Fixed("")),
-		NewGlobTool(workspace.Fixed("")),
+		NewBashTool(workspace.NewRoot("", workspace.Options{})),
+		NewReadFileTool(workspace.NewRoot("", workspace.Options{})),
+		NewWriteFileTool(workspace.NewRoot("", workspace.Options{})),
+		NewEditFileTool(workspace.NewRoot("", workspace.Options{})),
+		NewGlobTool(workspace.NewRoot("", workspace.Options{})),
 		NewCompactTool(),
 		NewTodoWriteToolWithStore(plan.NewStore()),
 		NewMemoryWriteTool(nil),

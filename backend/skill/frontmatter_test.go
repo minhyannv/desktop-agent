@@ -58,15 +58,11 @@ func TestParseSKILLMDOptionalFields(t *testing.T) {
 	}
 }
 
-// allowed-tools 的 YAML 序列形态同样接受。
-func TestParseSKILLMDAllowedToolsSequence(t *testing.T) {
+// allowed-tools 按 spec 只接受标量字符串，不接受 YAML 序列。
+func TestParseSKILLMDAllowedToolsSequenceRejected(t *testing.T) {
 	content := "---\nname: demo\ndescription: d\nallowed-tools:\n  - Bash\n  - Read\n---\n\n正文"
-	fm, _, err := ParseSKILLMD([]byte(content))
-	if err != nil {
-		t.Fatalf("解析失败: %v", err)
-	}
-	if len(fm.AllowedTools) != 2 || fm.AllowedTools[0] != "Bash" {
-		t.Errorf("AllowedTools 不符: %v", fm.AllowedTools)
+	if _, _, err := ParseSKILLMD([]byte(content)); err == nil {
+		t.Fatal("allowed-tools YAML 序列应被拒绝")
 	}
 }
 

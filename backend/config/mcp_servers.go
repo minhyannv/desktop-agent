@@ -25,16 +25,9 @@ type MCPServerConfig struct {
 	DisabledTools []string          `json:"disabledTools,omitempty"` // 该服务器中被禁用的工具名（原始名）
 }
 
-// NormalizedTransport 返回规范化后的传输类型（空值视为 stdio）。
-func (c MCPServerConfig) NormalizedTransport() string {
-	switch c.Transport {
-	case TransportSSE:
-		return TransportSSE
-	case TransportHTTP:
-		return TransportHTTP
-	default:
-		return TransportStdio
-	}
+// ValidTransport 报告传输类型是否是受支持的显式取值。
+func ValidTransport(transport string) bool {
+	return transport == TransportStdio || transport == TransportSSE || transport == TransportHTTP
 }
 
 // MCPServerConfigs 返回全部 MCP 服务器配置的副本（按名称索引）。
@@ -120,14 +113,17 @@ func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 }
 
 // SetMCPServer 新增或更新一个 MCP 服务器配置并落盘。
-// transport 为空时视为 stdio；sse/http 必须提供 url，stdio 必须提供 command。
+// transport 必须显式提供 stdio/sse/http；sse/http 必须提供 url，stdio 必须提供 command。
 // 更新时保留现有 Enabled 状态（编辑 URL/命令等不应悄悄重新启用已禁用的服务器），
 // 新建时默认启用。
 func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 	if name == "" {
 		return fmt.Errorf("服务器名称不能为空")
 	}
-	if sc.NormalizedTransport() == TransportStdio {
+	if !ValidTransport(sc.Transport) {
+		return fmt.Errorf("不支持的 MCP 传输类型：%q", sc.Transport)
+	}
+	if sc.Transport == TransportStdio {
 		if sc.Command == "" {
 			return fmt.Errorf("stdio 模式需要填写命令")
 		}

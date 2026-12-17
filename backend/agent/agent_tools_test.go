@@ -40,8 +40,8 @@ func TestDisabledToolBlockedAtExecution(t *testing.T) {
 	}
 	dir := t.TempDir()
 	a := &Agent{cfg: cfg, tools: tools.NewToolRegistry(), subTools: tools.NewToolRegistry()}
-	tools.RegisterWorkspaceTools(a.tools, workspace.Fixed(dir))
-	tools.RegisterWorkspaceTools(a.subTools, workspace.Fixed(dir))
+	tools.RegisterWorkspaceTools(a.tools, workspace.NewRoot(dir, workspace.Options{}))
+	tools.RegisterWorkspaceTools(a.subTools, workspace.NewRoot(dir, workspace.Options{}))
 
 	for _, def := range a.subToolDefinitions() {
 		data, _ := json.Marshal(def)

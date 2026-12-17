@@ -147,7 +147,7 @@ func (a *Agent) currentWorkDir() string {
 func NewAgent(p Params) *Agent {
 	llm := p.Cfg.LLMInfo()
 	if p.Workspace == nil {
-		p.Workspace = workspace.Fixed("")
+		p.Workspace = workspace.NewRoot("", workspace.Options{})
 	}
 
 	a := &Agent{

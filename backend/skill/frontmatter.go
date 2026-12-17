@@ -27,8 +27,8 @@ type Frontmatter struct {
 	AllowedTools  []string          `yaml:"allowed-tools,omitempty"`
 }
 
-// frontmatterYAML 兼容 spec 的标量 allowed-tools 与 YAML 序列两种形态，
-// 对外保持 Frontmatter 表示稳定。
+// frontmatterYAML 是 frontmatter 的原始 YAML 解码结构；
+// allowed-tools 按 spec 为标量字符串，解码时拆分为工具列表。
 type frontmatterYAML struct {
 	Name          string            `yaml:"name"`
 	Description   string            `yaml:"description"`
@@ -40,33 +40,24 @@ type frontmatterYAML struct {
 
 type allowedToolsYAML []string
 
-// UnmarshalYAML 接受字符串（空白、逗号分隔）或字符串序列两种写法，括号表达式内的分隔符保留。
+// UnmarshalYAML 解析 spec 的标量 allowed-tools（空白或逗号分隔），括号表达式内的分隔符保留。
 func (a *allowedToolsYAML) UnmarshalYAML(node *yaml.Node) error {
-	switch node.Kind {
-	case yaml.SequenceNode:
-		var tools []string
-		if err := node.Decode(&tools); err != nil {
-			return err
-		}
-		*a = tools
-		return nil
-	case yaml.ScalarNode:
-		if node.Tag == "!!null" {
-			*a = nil
-			return nil
-		}
-		if node.Tag != "!!str" {
-			return fmt.Errorf("allowed-tools must be a string or a sequence of strings")
-		}
-		tools, err := splitAllowedTools(node.Value)
-		if err != nil {
-			return err
-		}
-		*a = tools
-		return nil
-	default:
-		return fmt.Errorf("allowed-tools must be a string or a sequence of strings")
+	if node.Kind != yaml.ScalarNode {
+		return fmt.Errorf("allowed-tools must be a string")
 	}
+	if node.Tag == "!!null" {
+		*a = nil
+		return nil
+	}
+	if node.Tag != "!!str" {
+		return fmt.Errorf("allowed-tools must be a string")
+	}
+	tools, err := splitAllowedTools(node.Value)
+	if err != nil {
+		return err
+	}
+	*a = tools
+	return nil
 }
 
 // splitAllowedTools 按空白或逗号拆分工具名/表达式，括号内的分隔符保留。

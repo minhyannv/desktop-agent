@@ -116,7 +116,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 		subTools: tools.NewToolRegistry(),
 	}
 	// 注册一个真实内置工具，让 write_file 走真实执行失败路径
-	ag.subTools.Register(tools.NewWriteFileTool(workspace.Fixed(t.TempDir())))
+	ag.subTools.Register(tools.NewWriteFileTool(workspace.NewRoot(t.TempDir(), workspace.Options{})))
 
 	var failed int
 	ag.SetOnEvent(func(ev AgentEvent) {

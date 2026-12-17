@@ -239,7 +239,7 @@ func normalizeMCPName(name string) string {
 // sse / http 分支经 RoundTripper 把配置的 Headers 注入每个请求，无 stderr 缓冲。
 // ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
 func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string) (mcp.Transport, *stderrBuf, error) {
-	switch cfg.NormalizedTransport() {
+	switch cfg.Transport {
 	case config.TransportSSE:
 		if cfg.URL == "" {
 			return nil, nil, fmt.Errorf("MCP server '%s' (sse) has no URL configured", name)
@@ -256,7 +256,7 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 			Endpoint:   cfg.URL,
 			HTTPClient: httpClientWithHeaders(cfg.Headers),
 		}, nil, nil
-	default: // stdio
+	case config.TransportStdio:
 		if cfg.Command == "" {
 			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
 		}
@@ -275,6 +275,7 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 		cmd.Stderr = stderr
 		return &mcp.CommandTransport{Command: cmd}, stderr, nil
 	}
+	return nil, nil, fmt.Errorf("MCP server '%s' has unsupported transport %q", name, cfg.Transport)
 }
 
 // headerRoundTripper 在请求上补注入配置的 HTTP 头（Authorization、X-Api-Key 等）。
@@ -525,11 +526,11 @@ func (m *MCPManager) ServerStatuses() []MCPServerStatus {
 	for name, cfg := range configs {
 		st := MCPServerStatus{
 			Name:      name,
-			Transport: cfg.NormalizedTransport(),
+			Transport: cfg.Transport,
 			Endpoint:  cfg.Command,
 			Enabled:   cfg.Enabled,
 		}
-		if cfg.NormalizedTransport() != config.TransportStdio {
+		if cfg.Transport != config.TransportStdio {
 			st.Endpoint = cfg.URL
 		}
 		st.ToolDis = m.cfg.MCPServerDisabledTools(name)
