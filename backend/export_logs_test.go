@@ -11,7 +11,7 @@ import (
 func TestExportLogsWritesPrivateZipOutsideWorkspace(t *testing.T) {
 	dataDir := t.TempDir()
 	workDir := t.TempDir()
-	s := &System{dataDir: dataDir, workDir: workDir}
+	s := &System{dataDir: dataDir}
 
 	path := s.ExportLogs()
 	if path == "" {

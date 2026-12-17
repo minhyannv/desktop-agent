@@ -4,6 +4,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/workspace"
 )
 
 // 命令有输出但退出码非 0（典型：编译失败）不能再被当成成功，
@@ -12,7 +14,7 @@ func TestBashToolReportsExitCodeWithOutput(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("环境无 bash")
 	}
-	b := NewBashTool()
+	b := NewBashTool(workspace.Fixed(""))
 	out, status := b.run(`echo "compile failed"; exit 3`)
 	if status != ToolStatusError {
 		t.Fatalf("非零退出码应报 error，got %q (out=%q)", status, out)

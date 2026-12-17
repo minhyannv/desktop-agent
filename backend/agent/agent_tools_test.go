@@ -12,6 +12,7 @@ import (
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 )
 
 // TestRegisterToolAttachesMainOnlyTool 断言专属工具经 RegisterTool 挂到本 Agent 克隆表后即可执行，
@@ -39,8 +40,8 @@ func TestDisabledToolBlockedAtExecution(t *testing.T) {
 	}
 	dir := t.TempDir()
 	a := &Agent{cfg: cfg, tools: tools.NewToolRegistry(), subTools: tools.NewToolRegistry()}
-	tools.RegisterWorkspaceTools(a.tools, dir)
-	tools.RegisterWorkspaceTools(a.subTools, dir)
+	tools.RegisterWorkspaceTools(a.tools, workspace.Fixed(dir))
+	tools.RegisterWorkspaceTools(a.subTools, workspace.Fixed(dir))
 
 	for _, def := range a.subToolDefinitions() {
 		data, _ := json.Marshal(def)

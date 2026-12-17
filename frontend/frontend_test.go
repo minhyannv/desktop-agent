@@ -23,6 +23,9 @@ type fakeBackend struct {
 	lastAssistant string
 	cfg           backend.ConfigInfo
 	cfgReadOnly   bool // 模拟写盘失败
+	recent        []string
+	switchCalls   []string
+	switchErr     error
 	jobs          []backend.CronJob
 	cronRunsCalls int
 	todos         []backend.Todo
@@ -111,7 +114,28 @@ func (f *fakeBackend) SetOnEvent(fn func(backend.AgentEvent))        {}
 func (f *fakeBackend) SetPermissionAsker(fn backend.PermissionAsker) {}
 func (f *fakeBackend) SetUserAsker(fn backend.UserAsker)             {}
 func (f *fakeBackend) Config() backend.ConfigInfo                    { return f.cfg }
-func (f *fakeBackend) ExportLogs() string                            { return "logs.zip" }
+func (f *fakeBackend) RecentWorkspaces() []string {
+	return append([]string(nil), f.recent...)
+}
+func (f *fakeBackend) SwitchWorkspace(dir string) error {
+	f.switchCalls = append(f.switchCalls, dir)
+	if f.switchErr != nil {
+		return f.switchErr
+	}
+	old := f.cfg.WorkDir
+	f.cfg.WorkDir = dir
+	if old != "" && old != dir {
+		recent := []string{old}
+		for _, d := range f.recent {
+			if d != dir && d != old {
+				recent = append(recent, d)
+			}
+		}
+		f.recent = recent
+	}
+	return nil
+}
+func (f *fakeBackend) ExportLogs() string { return "logs.zip" }
 
 // 配置 setter 与真实 config 语义一致：整体替换、校验名称唯一性、active 必须在列表内；
 // cfgReadOnly 模拟落盘失败：内存不变并返回 error。
@@ -266,6 +290,8 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	app.navForPoll.Store(nav)
 	app.model.models = fake.cfg.Models
 	app.model.activeModel = fake.cfg.ActiveModel
+	app.workspace.current = fake.cfg.WorkDir
+	app.workspace.recent = append([]string(nil), fake.recent...)
 	return app, fake
 }
 

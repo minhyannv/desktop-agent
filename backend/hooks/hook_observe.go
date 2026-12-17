@@ -43,9 +43,15 @@ func NewLargeOutputHook() PostToolUseHook {
 }
 
 // NewContextInjectHook 返回 UserPromptSubmit 上下文注入 hook：打印当前工作目录信息。
-func NewContextInjectHook() UserPromptSubmitHook {
+func NewContextInjectHook(ws workspace.Provider) UserPromptSubmitHook {
 	return func(prompt string) string {
-		slog.Info("hook: user prompt submit", "cwd", workspace.Cwd())
+		dir := workspace.Cwd()
+		if ws != nil {
+			if current := ws.Current(); current != "" {
+				dir = current
+			}
+		}
+		slog.Info("hook: user prompt submit", "cwd", dir)
 		return ""
 	}
 }

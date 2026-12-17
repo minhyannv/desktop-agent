@@ -1,0 +1,183 @@
+package frontend
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
+)
+
+// workspaceSwitcher 渲染侧栏当前工作目录入口：点击打开切换弹窗。
+func (a *chatApp) workspaceSwitcher(c *ui.Context) {
+	t := c.Theme()
+	cur := a.workspace.current
+	if cur == "" {
+		cur = "未选择"
+	}
+	ui.Column(c).FillWidth().Padding(8, 10, 4, 10).Children(func() {
+		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).Background(t.Surface).
+			Border(1, t.Border).Tooltip("切换工作目录：" + cur).
+			OnClick(func() { a.openWorkspaceDialog() }).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				components.Icon(c, lucide.FolderOpen()).Size(14, 14).TextColor(t.TextMuted)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					components.Text(c, "工作目录").FontSize(fontCaption).TextColor(t.TextMuted)
+					components.Text(c, cur).FontSize(fontSmall).SingleLine().
+						Ellipsis("…").TextColor(t.Text)
+				})
+			})
+		})
+	})
+}
+
+// openWorkspaceDialog 打开工作目录切换弹窗，并同步当前目录与最近目录。
+func (a *chatApp) openWorkspaceDialog() {
+	cfg := a.backend.Config()
+	if cfg.WorkDir != "" {
+		a.workspace.current = cfg.WorkDir
+	}
+	a.workspace.recent = append([]string(nil), a.backend.RecentWorkspaces()...)
+	a.workspace.seq = a.snapshotSeq.Load()
+	a.workspace.err = ""
+	a.workspace.open = true
+}
+
+// switchWorkspace 提交一次工作目录切换：后台调用后端，成功关闭弹窗、
+// 刷新快照并提示；失败就地展示错误并全局提示。
+func (a *chatApp) switchWorkspace(dir string) {
+	if a.workspace.busy {
+		return
+	}
+	a.workspace.busy = true
+	a.workspace.err = ""
+	var err error
+	runAsync(a, "ui.switchWorkspace", func() {
+		err = a.backend.SwitchWorkspace(dir)
+	}, func() {
+		a.workspace.busy = false
+		if err != nil {
+			a.workspace.err = err.Error()
+			a.showNotice("切换工作目录失败："+err.Error(), false)
+			return
+		}
+		a.workspace.open = false
+		a.workspace.err = ""
+		cfg := a.backend.Config()
+		a.workspace.current = cfg.WorkDir
+		a.workspace.recent = append([]string(nil), a.backend.RecentWorkspaces()...)
+		a.workspace.seq = a.snapshotSeq.Load()
+		a.settings.cfg = nil // 设置页环境信息缓存失效（工作目录行需刷新）
+		a.showNotice("已切换工作目录："+cfg.WorkDir, true)
+		a.pollSnapshotsAsync()
+	})
+}
+
+// pickWorkspace 调起系统文件夹选择框，选中后切换为当前工作目录。
+// 系统对话框阻塞，放后台执行；默认路径在主线程先取值再传入，避免跨线程读状态。
+func (a *chatApp) pickWorkspace() {
+	if a.workspace.busy {
+		return
+	}
+	defaultPath := a.workspace.current
+	var chosen string
+	var err error
+	runAsync(a, "ui.pickWorkspace", func() {
+		paths, derr := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:       "选择工作目录",
+			DefaultPath: defaultPath,
+			ButtonLabel: "选择",
+			Directory:   true,
+		})
+		if derr != nil {
+			err = derr
+			return
+		}
+		if len(paths) > 0 {
+			chosen = paths[0]
+		}
+	}, func() {
+		if err != nil {
+			a.workspace.err = "打开文件夹选择框失败：" + err.Error()
+			a.showNotice("打开文件夹选择框失败："+err.Error(), false)
+			return
+		}
+		if chosen == "" {
+			return
+		}
+		a.switchWorkspace(chosen)
+	})
+}
+
+// workspaceDialog 渲染工作目录切换弹窗：当前路径 + 选择文件夹 + 最近目录。
+// 弹窗打开期间后端回合/任务运行中切换会返回错误并在就地展示。
+func (a *chatApp) workspaceDialog(c *ui.Context) {
+	if !a.workspace.open {
+		return
+	}
+	t := c.Theme()
+	cur := a.workspace.current
+	if cur == "" {
+		cur = "未选择"
+	}
+	frameDialog(c, &a.workspace.open, 540, func() {
+		ui.Column(c).FillWidth().Gap(14).Children(func() {
+			components.Text(c, "切换工作目录").FontSize(fontTitle).Bold()
+			components.Text(c, "只改变文件工具根目录、bash 当前目录与越界审批边界；会话、记忆、技能与定时任务保持全局共享。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
+
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				components.Text(c, "当前目录").FontSize(fontCaption).TextColor(t.TextMuted)
+				ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).
+					Border(1, t.Border).Children(func() {
+					components.Text(c, cur).FontSize(fontSmall).Selectable().TextColor(t.Text)
+				})
+			})
+
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				label := "选择文件夹…"
+				if a.workspace.busy {
+					label = "切换中…"
+				}
+				if btn := components.Button(c, label, components.ButtonPrimary).
+					Disabled(a.workspace.busy); btn.Clicked() {
+					a.pickWorkspace()
+				}
+				components.Text(c, "目录必须存在；数据目录及其内部不可选。").
+					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
+			})
+
+			if len(a.workspace.recent) > 0 {
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					components.Text(c, "最近使用").FontSize(fontCaption).TextColor(t.TextMuted)
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						for _, dir := range a.workspace.recent {
+							dir := dir
+							ui.Box(c).FillWidth().Padding(8, 10).Radius(8).
+								Background(t.Background.Mix(t.Text, .04)).Border(1, t.Border).
+								Disabled(a.workspace.busy).
+								OnClick(func() { a.switchWorkspace(dir) }).Children(func() {
+								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+									components.Icon(c, lucide.Folder()).Size(14, 14).TextColor(t.TextMuted)
+									components.Text(c, dir).FontSize(fontSmall).Grow(1).MinWidth(0).
+										SingleLine().Ellipsis("…").TextColor(t.Text).Tooltip(dir)
+								})
+							})
+						}
+					})
+				})
+			}
+
+			if a.workspace.err != "" {
+				components.Text(c, a.workspace.err).FontSize(fontCaption).
+					TextColor(t.Danger).Selectable()
+			}
+
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if components.Button(c, "关闭", components.ButtonOutline).Clicked() {
+					a.workspace.open = false
+				}
+			})
+		})
+	})
+}

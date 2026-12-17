@@ -45,21 +45,23 @@ func (a *chatApp) statePoller() {
 
 // stateSnapshots 一次轮询拉取的全量状态快照。
 type stateSnapshots struct {
-	seq         uint64 // 发起序号：旧快照后到时不覆盖新快照
-	todos       []backend.Todo
-	jobs        []backend.CronJob
-	cronRuns    map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
-	cronRunning map[string]bool
-	tools       []backend.ToolInfo
-	mcps        []backend.MCPServerStatus
-	skills      []backend.SkillEntry
-	memories    []backend.MemoryEntry
-	ctxUsage    backend.ContextUsage
-	sessions    []backend.SessionMeta
-	sessionID   string
-	models      []backend.ModelEntry       // 可切换模型列表（来自 Config()）
-	activeModel string                     // 当前选中模型名（来自 Config()）
-	perm        backend.PermissionSettings // 工具审批配置
+	seq              uint64 // 发起序号：旧快照后到时不覆盖新快照
+	workDir          string // 当前工作区目录（来自 Config().WorkDir）
+	recentWorkspaces []string
+	todos            []backend.Todo
+	jobs             []backend.CronJob
+	cronRuns         map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
+	cronRunning      map[string]bool
+	tools            []backend.ToolInfo
+	mcps             []backend.MCPServerStatus
+	skills           []backend.SkillEntry
+	memories         []backend.MemoryEntry
+	ctxUsage         backend.ContextUsage
+	sessions         []backend.SessionMeta
+	sessionID        string
+	models           []backend.ModelEntry       // 可切换模型列表（来自 Config()）
+	activeModel      string                     // 当前选中模型名（来自 Config()）
+	perm             backend.PermissionSettings // 工具审批配置
 }
 
 // fetchStateSnapshots 拉取后端状态（不触碰 UI 状态，可在任意 goroutine 调用）。
@@ -70,19 +72,21 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 	cronRunning := a.backend.CronRunning()
 	cfg := a.backend.Config()
 	sn := stateSnapshots{
-		todos:       a.backend.ListTodos(),
-		jobs:        jobs,
-		cronRunning: cronRunning,
-		tools:       a.backend.ListTools(),
-		mcps:        a.backend.ListMCPServers(),
-		skills:      a.backend.ListSkills(),
-		memories:    a.backend.ListMemories(),
-		ctxUsage:    a.backend.ContextUsage(),
-		sessions:    a.backend.ListSessions(),
-		sessionID:   a.backend.SessionID(),
-		models:      cfg.Models,
-		activeModel: cfg.ActiveModel,
-		perm:        a.backend.Permissions(),
+		workDir:          cfg.WorkDir,
+		recentWorkspaces: a.backend.RecentWorkspaces(),
+		todos:            a.backend.ListTodos(),
+		jobs:             jobs,
+		cronRunning:      cronRunning,
+		tools:            a.backend.ListTools(),
+		mcps:             a.backend.ListMCPServers(),
+		skills:           a.backend.ListSkills(),
+		memories:         a.backend.ListMemories(),
+		ctxUsage:         a.backend.ContextUsage(),
+		sessions:         a.backend.ListSessions(),
+		sessionID:        a.backend.SessionID(),
+		models:           cfg.Models,
+		activeModel:      cfg.ActiveModel,
+		perm:             a.backend.Permissions(),
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
 		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
@@ -103,6 +107,15 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		return
 	}
 	a.appliedSeq = sn.seq
+	// 工作区目录在切换成功后已就地更新并推进 seq：发起于切换前的在途旧快照不得回滚。
+	if sn.seq > a.workspace.seq {
+		if sn.workDir != "" {
+			a.workspace.current = sn.workDir
+		}
+		if sn.recentWorkspaces != nil {
+			a.workspace.recent = append([]string(nil), sn.recentWorkspaces...)
+		}
+	}
 	a.snapshots.todos = sn.todos
 	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
 	if sn.seq > a.cron.jobsSeq {

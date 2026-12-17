@@ -123,7 +123,7 @@ func (a *Agent) updateContext() map[string]any {
 
 	ctx := map[string]any{
 		"enabled_tools": enabledTools,
-		"workspace":     a.workDir,
+		"workspace":     a.currentWorkDir(),
 		"memories":      memories,
 		"skills":        a.catalog.ListXML(),
 	}

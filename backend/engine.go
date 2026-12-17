@@ -126,6 +126,23 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 	return true
 }
 
+// TryLockIdle 尝试在无回合进行时独占回合锁，返回释放函数；忙或已进入关闭返回 false。
+// 切换工作区期间持锁，确保切换与刷新上下文不被并发 Submit 插入，且随后派发的回合
+// 一定读到刷新后的工作区与系统提示。
+func (e *TurnEngine) TryLockIdle() (func(), bool) {
+	if !e.mu.TryLock() {
+		return nil, false
+	}
+	e.gate.Lock()
+	shuttingDown := e.shuttingDown
+	e.gate.Unlock()
+	if shuttingDown || e.sys.ctx.Err() != nil {
+		e.mu.Unlock()
+		return nil, false
+	}
+	return e.mu.Unlock, true
+}
+
 // Wait 等待进行中的回合结束（带超时兜底）。
 // Shutdown 取消 sys.ctx 后调用：回合在 LLM 调用/退避等待的检查点退出，
 // Wait 归零即代表 Agent.Run 已完成落盘与事件收尾。

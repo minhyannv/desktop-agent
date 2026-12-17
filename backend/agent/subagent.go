@@ -60,7 +60,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		"You are a coding agent at %s. "+
 			"Complete the task you were given, then return a concise summary. "+
 			"Do not delegate further.",
-		a.workDir,
+		a.currentWorkDir(),
 	)
 
 	subMessages := []openai.ChatCompletionMessageParamUnion{
@@ -181,7 +181,7 @@ func (a *Agent) runSubagentToolCall(
 		return fmt.Sprintf("Error parsing arguments: %v", err), true
 	}
 
-	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.workDir,
+	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.currentWorkDir(),
 		Ctx: subCtx, Unattended: a.unattended}
 	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})

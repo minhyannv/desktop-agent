@@ -30,8 +30,8 @@ type System struct {
 	cfg     *config.Config
 	ctx     context.Context
 	cancel  context.CancelFunc // ctx 的取消函数（Shutdown 时中止运行中的回合）
-	workDir string
-	dataDir string // 用户级数据根（日志导出等应用数据写入）
+	ws      *workspace.Root    // 当前工作区（可切换；持久化当前目录与最近目录）
+	dataDir string             // 用户级数据根（日志导出等应用数据写入）
 
 	tools  *tools.ToolRegistry
 	agent  *agent.Agent
@@ -96,8 +96,13 @@ func (s *System) Shutdown() {
 // rootCtx 是进程生命周期根 ctx（main 经 signal.NotifyContext 提供）：
 // 取消即通知运行中的回合/调度器退出。
 func Setup(rootCtx context.Context) *System {
-	workDir := workspace.Cwd()      // 当前工作区（文件工具根）
-	dataDir := userDataDir(workDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
+	startupDir := workspace.Cwd()      // 启动时工作目录（持久化无效时的回退）
+	dataDir := userDataDir(startupDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
+	ws := workspace.LoadRoot(startupDir, workspace.Options{
+		StatePath: filepath.Join(dataDir, "workspace.json"),
+		DataDir:   dataDir,
+	})
+	workDir := ws.Current()
 	// 配置必须挂在隔离后的 dataDir 下：数据根被移出工作区时，
 	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
 	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir))
@@ -112,11 +117,11 @@ func Setup(rootCtx context.Context) *System {
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
-	toolReg := setupTools(workDir, todoStore, catalog, cfg)
+	toolReg := setupTools(ws, todoStore, catalog, cfg)
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, rootCtx)
 	swSvc := setupSensitiveWord(dataDir, cfg)
-	hookSys := setupHooks(cfg, swSvc)
+	hookSys := setupHooks(cfg, swSvc, ws)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
 	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
@@ -124,16 +129,16 @@ func Setup(rootCtx context.Context) *System {
 
 	// 创建 Agent（sysCtx 在 NewAgent 中初始化；依赖经 Params 显式注入）。
 	mainAgent := agent.NewAgent(agent.Params{
-		Cfg:      cfg,
-		Tools:    toolReg,
-		Hooks:    hookSys,
-		Catalog:  catalog,
-		Memory:   memSys,
-		WorkDir:  workDir,
-		DataDir:  dataDir,
-		MCP:      mcpManager,
-		Todos:    todoStore,
-		Sessions: sessions,
+		Cfg:       cfg,
+		Tools:     toolReg,
+		Hooks:     hookSys,
+		Catalog:   catalog,
+		Memory:    memSys,
+		Workspace: ws,
+		DataDir:   dataDir,
+		MCP:       mcpManager,
+		Todos:     todoStore,
+		Sessions:  sessions,
 	})
 
 	// ask_user 只挂主 Agent：cron / 子代理没有 UI 通道，问了也只会降级。
@@ -156,14 +161,14 @@ func Setup(rootCtx context.Context) *System {
 	// 互不依赖。任务存在性经函数端口注入，Runner 不反向依赖调度器类型。
 	cronRunner := cron.NewRunner(
 		newAgentCronExecutor(agent.Params{
-			Cfg:      cfg,
-			Tools:    toolReg,
-			Catalog:  catalog,
-			Memory:   memSys,
-			WorkDir:  workDir,
-			DataDir:  dataDir,
-			MCP:      mcpManager,
-			Sessions: cronSessions,
+			Cfg:       cfg,
+			Tools:     toolReg,
+			Catalog:   catalog,
+			Memory:    memSys,
+			Workspace: ws,
+			DataDir:   dataDir,
+			MCP:       mcpManager,
+			Sessions:  cronSessions,
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
@@ -187,7 +192,7 @@ func Setup(rootCtx context.Context) *System {
 		cfg:     cfg,
 		ctx:     ctx,
 		cancel:  cancel,
-		workDir: workDir,
+		ws:      ws,
 		dataDir: dataDir,
 		tools:   toolReg,
 		agent:   mainAgent,
@@ -242,7 +247,7 @@ func setupSkills(dataDir string, cfg *config.Config) *skill.SkillCatalog {
 }
 
 // setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/web）。
-func setupTools(workDir string, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
+func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore))
@@ -273,9 +278,9 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler 
 // setupHooks 创建 Hook 系统并注册全部 hook
 // （类型化事件 + UI 权限询问通道）。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
-func setupHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSystem {
+func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider) *hooks.HookSystem {
 	hookSys := newBaseHooks(cfg, sw)
-	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook())
+	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws))
 	return hookSys
 }
 

@@ -20,6 +20,7 @@
 
 - **原生 UI 流式对话** — 纯 Go 绘制（mygo + onevra，无 WebView、无 cgo）。模型输出逐块实时渲染，工具调用之间的多段文本全部保留；流式失败自动重试且不留半截文本，端点不支持流式时自动降级为普通请求。
 - **完整工具集** — 19 个内置工具，一个工具一个文件：bash、read_file / write_file / edit_file、glob、todo_write（计划）、spawn_subagent（子代理）、compact（上下文压缩）、load_skill / list_skills / load_skill_resource、memory_write / memory_read、web_fetch、web_search、ask_user、create_schedule_task / list_schedule_tasks / delete_schedule_task。工具一律在回合内同步执行，结果即调即用；MCP 工具动态注册。
+- **可切换工作目录** — 侧栏显示当前工作区目录，可打开弹窗选择文件夹或点最近目录一键切换。切换仅改变文件工具根目录、bash 当前目录、系统提示工作目录与越界审批边界；会话、历史、记忆、技能与定时任务始终全局共享。目标必须是已存在目录且不能位于数据目录内或包含数据目录（含符号链接解析），回合或定时任务运行中拒绝切换；当前目录与最近目录（合计上限 8 项）持久化到 `workspace.json`，重启自动恢复有效目录。
 - **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限 2 万字符。
 - **联网搜索** — `web_search` 支持 Brave / Tavily / DuckDuckGo 三种后端：默认 DuckDuckGo，零配置直接可用；Brave / Tavily 在设置页填入 API Key 启用。默认返回 5 条结果。
 - **模型征询** — 需要用户在几个明确方案间拍板时，主 Agent 可调用 `ask_user` 弹出 2~4 个选项（无自由文本）。关闭弹窗、按 Stop 或无人值守执行都按「未作答」返回，模型会基于已有信息继续；定时任务与子代理拿不到这个工具。
@@ -142,7 +143,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | 目录 | 职责 |
 |------|------|
 | `main.go` | 入口：信号处理 + `backend.Setup()` + `frontend.Run` |
-| `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go（System 门面）、cron_adapters.go（cron 端口适配器） |
+| `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go / workspace_switch.go（System 门面）、cron_adapters.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史 / 通知） |
 | `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 19 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
@@ -159,7 +160,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/mailer/` | SMTP 发信（465 隐式 TLS / 其余 STARTTLS） |
 | `backend/fileutil/` | 应用数据统一写入：0700 目录 / 0600 文件 / 原子替换 |
 | `backend/safeenv/` | 子进程环境变量过滤：凭据类键名与带凭据的代理配置不继承 |
-| `backend/workspace/` | 工作区路径校验：词法 + 物理双重检查、链接逃逸拦截 |
+| `backend/workspace/` | 工作区路径校验：词法 + 物理双重检查、链接逃逸拦截；可切换工作区根（当前/最近目录、运行期切换锁与持久化） |
 | `backend/textutil/` | 共享文本工具（slug/截断/脱敏），零业务依赖 |
 | `frontend/` | 原生 UI：对话流、定时任务、工具/技能/记忆、设置、会话管理 |
 
@@ -170,6 +171,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | 路径 | 内容 |
 |------|------|
 | `config.json` | 配置：模型列表 / MCP 服务器 / SMTP / 工具与技能开关（0600，含明文 Key） |
+| `workspace.json` | 当前工作目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
 | `.sessions/` | 主会话整体快照与索引（重启恢复的权威数据源） |
 | `.cron-sessions/` | 定时任务会话库（与主会话分库，互不串会话） |
 | `.memory/` | 跨会话记忆库 `memory.db`（纯 Go SQLite，WAL 模式） |
@@ -184,6 +186,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 - 配置文件含明文 API Key 与 SMTP 密码，按 `0600` 落盘、目录 `0700`；全部应用数据（会话快照、cron 定义与运行记录、记忆、日志）走 `backend/fileutil` 原子替换（临时文件 + `fsync` + `rename`），崩溃不留半份数据，崩溃/退出残留的临时文件在启动时自动清扫。用户工作区源码文件不走此链路，仍按常规权限写入。运行历史读入旧记录时逐行校验 JSON，存量半行不计入 20 条环形名额，下次写入时随整体重写清除。
 - 文件工具经 `safePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks`，确认真实路径仍在工作区内，阻止链接逃逸；`read_file` 只 Open 一次，Stat 与读取走同一 fd（路径在两次调用间被替换也读回原文件），读取上限 +1 字节兜底防止内容暴涨撑爆内存；glob 与技能资源读取额外做逐段链接检查（不依赖 `EvalSymlinks`，junction 同样拦截），技能资源另设 50MB 大小上限。
 - 子进程环境（bash、MCP stdio）经 `safeenv` 过滤：凭据类变量（secret/token/password/api_key 等）与带凭据的代理配置不继承到子进程，用户显式为 MCP 服务器配置的环境变量除外。
+- 工作区切换不走 `os.Chdir`：共享工作区容器为并发回合与定时任务提供一致的目录快照，运行期间持有共享锁、切换取独占锁，因此回合或 cron 执行中不能切换；目标目录经 `filepath.Abs` + `filepath.EvalSymlinks` 规范化并要求真实存在且为目录，同时拒绝位于数据目录内或包含数据目录的路径（含符号链接/junction 重叠），防止文件工具读到 `~/.desktop-agent/config.json` 中的 API Key、会话与记忆。持久化失败时内存状态保持不变。
 - 来自 LLM 输出的文件名（记忆、工具结果落盘）一律白名单规整（仅字母/数字/下划线/连字符），杜绝 `..\..\evil` 任意路径写。
 - 工具参数与日志做敏感信息脱敏（API Key、Bearer、token 等形态遮蔽）。
 - 全部后台 goroutine（回合、cron、MCP 连接与重连、UI 异步回调、关闭收尾）经 `backend/safego` 启动：单个任务的 panic 被记录为含任务名与调用栈的 error 日志后结束该任务，不会拖垮整个进程；任务内部的清理 defer 照常执行。

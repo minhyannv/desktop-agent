@@ -61,7 +61,11 @@ type Backend interface {
 	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；返回结果/失败原因）
 	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
 
-	Config() backend.ConfigInfo                                                                             // 配置快照
+	Config() backend.ConfigInfo // 配置快照（含当前工作目录）
+	// SwitchWorkspace 切换当前工作目录（校验存在、排除数据目录、回合/任务运行中拒绝）
+	SwitchWorkspace(dir string) error
+	// RecentWorkspaces 返回最近使用过的工作目录（最近在前，不含当前目录）
+	RecentWorkspaces() []string
 	ExportLogs() string                                                                                     // 导出日志文件夹为 zip
 	SetActiveModel(name string) error                                                                       // 切换当前模型
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
@@ -121,6 +125,16 @@ type turnRecord struct {
 	streamID string         // stream 归属的 LLM 输出尝试 ID
 	stopNote string         // 用户中断提示（中性文案，区别于错误）
 	state    chat.TurnState // 回合折叠状态，每回合独立保留
+}
+
+// workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
+type workspaceState struct {
+	current string   // 当前工作目录
+	recent  []string // 最近使用目录（最近在前，不含当前目录）
+	seq     uint64   // 最近一次本地读取/切换的快照序号；更早的在途快照不覆盖当前/最近目录
+	open    bool     // 切换弹窗是否打开（DialogBase 用）
+	err     string   // 切换失败原因（就地在弹窗展示）
+	busy    bool     // 后台切换进行中（防重复提交）
 }
 
 // cronPanelState：定时任务面板状态（任务快照、运行态、历史与新建/编辑草稿）。
@@ -414,6 +428,7 @@ type chatApp struct {
 	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
 
 	session   sessionState       // 会话列表、当前会话与历史抽屉
+	workspace workspaceState     // 当前工作目录、最近目录与切换弹窗状态
 	notice    noticeState        // 全局提示条
 	model     modelState         // 模型选择器
 	snapshots snapshotsState     // 后台数据快照（applyStateSnapshots 落地）
@@ -534,6 +549,10 @@ func Run(bk Backend) error {
 	app := newChatApp(bk)
 	cfg := bk.Config()
 	app.model.models, app.model.activeModel = cfg.Models, cfg.ActiveModel
+	app.workspace.current = cfg.WorkDir
+	if app.workspace.recent = bk.RecentWorkspaces(); app.workspace.recent == nil {
+		app.workspace.recent = []string{}
+	}
 	app.restoreHistory()
 	app.navForPoll.Store("chat")
 	if len(cfg.Models) == 0 {

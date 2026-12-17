@@ -14,6 +14,7 @@ import (
 
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 )
 
 // TestSpawnSubagentEmitsProgressEvents 断言子代理每轮、每工具都发事件且共用同一 RunID，结束时收敛 sub_end。
@@ -115,7 +116,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 		subTools: tools.NewToolRegistry(),
 	}
 	// 注册一个真实内置工具，让 write_file 走真实执行失败路径
-	ag.subTools.Register(tools.NewWriteFileTool(t.TempDir()))
+	ag.subTools.Register(tools.NewWriteFileTool(workspace.Fixed(t.TempDir())))
 
 	var failed int
 	ag.SetOnEvent(func(ev AgentEvent) {

@@ -11,6 +11,7 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -22,16 +23,16 @@ import (
 // Params 是创建 Agent 的全部依赖（组装根 backend.Setup 构造）。
 // 显式列出依赖而不是无限增长的参数列表，接线关系一目了然。
 type Params struct {
-	Cfg      *config.Config       // 配置中心（模型热切换、工具/技能开关来源）
-	Tools    *tools.ToolRegistry  // 主代理工具注册表
-	Hooks    *hooks.HookSystem    // Hook 系统（权限、日志等）
-	Catalog  *skill.SkillCatalog  // 技能目录
-	Memory   *memory.MemorySystem // 记忆系统
-	WorkDir  string               // 当前工作区（文件工具根）
-	DataDir  string               // 用户级数据根（transcripts/sessions 等）
-	MCP      *mcp.MCPManager      // MCP 管理器
-	Todos    *plan.Store          // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
-	Sessions *session.Store       // 会话存储（跨 Agent 共享：index.json 互斥）
+	Cfg       *config.Config       // 配置中心（模型热切换、工具/技能开关来源）
+	Tools     *tools.ToolRegistry  // 主代理工具注册表
+	Hooks     *hooks.HookSystem    // Hook 系统（权限、日志等）
+	Catalog   *skill.SkillCatalog  // 技能目录
+	Memory    *memory.MemorySystem // 记忆系统
+	Workspace workspace.Provider   // 当前工作区（文件工具根、bash cwd、系统提示与 hooks 边界来源）
+	DataDir   string               // 用户级数据根（transcripts/sessions 等）
+	MCP       *mcp.MCPManager      // MCP 管理器
+	Todos     *plan.Store          // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
+	Sessions  *session.Store       // 会话存储（跨 Agent 共享：index.json 互斥）
 
 	// 固定会话绑定（cron 等场景）：非空时代理启动即切换/创建该 ID 的会话，
 	// 而不是恢复最近会话；SessionTitle 为会话索引中的标题（空则用 ID）。
@@ -67,7 +68,7 @@ type Agent struct {
 	recoveryState   *recovery.State                          // 错误恢复状态（自带互斥锁）
 	mcpManager      *mcp.MCPManager                          // MCP 管理器
 	cfg             *config.Config                           // 配置中心
-	workDir         string                                   // 工作区根（文件工具/系统提示/hooks 的统一来源）
+	workspace       workspace.Provider                       // 工作区来源（文件工具/系统提示/hooks 的统一来源）
 	unattended      bool                                     // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
 	onEvent         func(AgentEvent)                         // 事件回调（UI 实时展示用；nil 不通知）
 	onEventMu       sync.Mutex                               // onEvent 读写锁（跨 goroutine Emit）
@@ -127,10 +128,21 @@ func NewLLMClient(baseURL, apiKey string) openai.Client {
 	return openai.NewClient(opts...)
 }
 
+// currentWorkDir 返回当前工作区目录（未注入 Provider 时为空串）。
+func (a *Agent) currentWorkDir() string {
+	if a.workspace == nil {
+		return ""
+	}
+	return a.workspace.Current()
+}
+
 // NewAgent 根据依赖参数创建 Agent。
-// workDir 是当前工作区（子代理文件工具的根）；dataDir 是用户级数据根。
+// workspace 是当前工作区来源（子代理文件工具的根）；dataDir 是用户级数据根。
 func NewAgent(p Params) *Agent {
 	llm := p.Cfg.LLMInfo()
+	if p.Workspace == nil {
+		p.Workspace = workspace.Fixed("")
+	}
 
 	a := &Agent{
 		client:         NewLLMClient(llm.BaseURL, llm.APIKey),
@@ -145,7 +157,7 @@ func NewAgent(p Params) *Agent {
 		recoveryState:  &recovery.State{},
 		mcpManager:     p.MCP,
 		cfg:            p.Cfg,
-		workDir:        p.WorkDir,
+		workspace:      p.Workspace,
 		unattended:     p.Unattended,
 	}
 	// 每个 Agent 克隆共享工具集并覆盖 todo_write 为本 Agent 的存储。
@@ -162,7 +174,7 @@ func NewAgent(p Params) *Agent {
 	// 子代理工具注册表：与主对话共用同一份基线清单，
 	// 不含 task/todo_write（禁止递归）。
 	a.subTools = tools.NewToolRegistry()
-	tools.RegisterWorkspaceTools(a.subTools, p.WorkDir)
+	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
 
 	// 固定会话绑定：cron 等场景不恢复最近会话，而是切换/创建指定会话。
 	// 不先 initSessions 可避免无意义地载入另一个会话，也避免 cron 专用

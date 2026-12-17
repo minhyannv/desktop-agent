@@ -19,6 +19,7 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 )
 
 // TestCronRunJobBlockedDoesNotReusePreviousTrigger 锁住执行器的拦截语义：
@@ -59,15 +60,15 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 	t.Cleanup(mem.Close)
 
 	e := newAgentCronExecutor(agent.Params{
-		Cfg:      cfg,
-		Tools:    tools.NewToolRegistry(),
-		Catalog:  skill.NewSkillCatalog(filepath.Join(dir, "skills")),
-		Memory:   mem,
-		WorkDir:  dir,
-		DataDir:  dir,
-		Todos:    plan.NewStore(),
-		Sessions: sessions,
-		MCP:      mcp.NewMCPManager(cfg, context.Background()),
+		Cfg:       cfg,
+		Tools:     tools.NewToolRegistry(),
+		Catalog:   skill.NewSkillCatalog(filepath.Join(dir, "skills")),
+		Memory:    mem,
+		Workspace: workspace.Fixed(dir),
+		DataDir:   dir,
+		Todos:     plan.NewStore(),
+		Sessions:  sessions,
+		MCP:       mcp.NewMCPManager(cfg, context.Background()),
 	}, sw)
 
 	res := e.RunJob(context.Background(), cron.CronJob{ID: "job1", Prompt: "请处理内部代号xyz998"})

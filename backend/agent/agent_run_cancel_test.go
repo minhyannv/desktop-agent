@@ -16,6 +16,7 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 )
 
 // chatCompletionJSON 构造一个最小合法的 chat.completion 响应体。
@@ -31,6 +32,12 @@ func chatCompletionJSON(content string) string {
 func buildRunTestAgent(t *testing.T, llmURL string) *Agent {
 	t.Helper()
 	dataDir := t.TempDir()
+	return buildRunTestAgentIn(t, llmURL, dataDir, workspace.Fixed(dataDir))
+}
+
+// buildRunTestAgentIn 用指定数据根与工作区 Provider 构造最小可跑 Agent。
+func buildRunTestAgentIn(t *testing.T, llmURL, dataDir string, ws workspace.Provider) *Agent {
+	t.Helper()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
 	if err := cfg.SetModels([]config.ModelConfig{{Name: "test", BaseURL: llmURL, APIKey: "test"}}, "test"); err != nil {
 		t.Fatal(err)
@@ -39,16 +46,16 @@ func buildRunTestAgent(t *testing.T, llmURL string) *Agent {
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	t.Cleanup(memSys.Close)
 	ag := NewAgent(Params{
-		Cfg:      cfg,
-		Tools:    tools.NewToolRegistry(),
-		Hooks:    hooks.NewHookSystem(),
-		Catalog:  skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
-		Memory:   memSys,
-		WorkDir:  dataDir,
-		DataDir:  dataDir,
-		MCP:      mcp.NewMCPManager(cfg, context.Background()),
-		Todos:    plan.NewStore(),
-		Sessions: session.NewStore(filepath.Join(dataDir, "sessions")),
+		Cfg:       cfg,
+		Tools:     tools.NewToolRegistry(),
+		Hooks:     hooks.NewHookSystem(),
+		Catalog:   skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
+		Memory:    memSys,
+		Workspace: ws,
+		DataDir:   dataDir,
+		MCP:       mcp.NewMCPManager(cfg, context.Background()),
+		Todos:     plan.NewStore(),
+		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
 	})
 	ag.streamDisabled.Store(true) // 测试服务器返回 plain JSON：直接走非流式路径
 	return ag

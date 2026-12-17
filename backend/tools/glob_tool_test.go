@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/workspace"
 )
 
 // dirLinkers 返回测试覆盖的目录链接创建方式：符号链接，以及 Windows 的 junction。
@@ -95,7 +97,7 @@ func TestGlobLimitsResultCount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, status := NewGlobTool(dir).Execute(`{"pattern":"*.txt"}`)
+	out, status := NewGlobTool(workspace.Fixed(dir)).Execute(`{"pattern":"*.txt"}`)
 	if status != ToolStatusSuccess {
 		t.Fatalf("status=%v out=%s", status, out)
 	}

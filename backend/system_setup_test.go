@@ -9,6 +9,7 @@ import (
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/skill"
+	"desktop-agent/backend/workspace"
 )
 
 // 组装根的 setup* 函数都接受 dataDir / workDir / cfg 参数，不碰全局 logger
@@ -23,7 +24,7 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(dir, plan.NewStore(), catalog, cfg)
+	reg := setupTools(workspace.Fixed(dir), plan.NewStore(), catalog, cfg)
 
 	for _, name := range []string{
 		"bash", "read_file", "write_file", "edit_file", "glob",

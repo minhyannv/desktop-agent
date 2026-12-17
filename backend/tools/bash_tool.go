@@ -12,6 +12,7 @@ import (
 
 	"desktop-agent/backend/safeenv"
 	"desktop-agent/backend/textutil"
+	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -26,7 +27,8 @@ const maxCombinedOutput = 2 << 20 // 2MB
 // 将工具定义与命令执行内聚在同一个类型中；命令词级安全由 PermissionHook
 // 统一承担（deny/确认机制口径一致、可审计），工具本身不做黑名单拦截。
 type BashTool struct {
-	timeout time.Duration // 单次命令超时
+	timeout time.Duration      // 单次命令超时
+	workDir workspace.Provider // 当前工作区来源（命令 cwd）
 }
 
 // bashParams 定义 bash 工具接收的参数。
@@ -35,9 +37,10 @@ type bashParams struct {
 }
 
 // NewBashTool 创建默认配置的 BashTool。
-func NewBashTool() *BashTool {
+func NewBashTool(workDir workspace.Provider) *BashTool {
 	return &BashTool{
 		timeout: 120 * time.Second,
+		workDir: workDir,
 	}
 }
 
@@ -90,6 +93,11 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	if b.workDir != nil {
+		if dir := b.workDir.Current(); dir != "" {
+			cmd.Dir = dir
+		}
+	}
 	// 剥离主机凭据后再交给子进程：默认继承的 os.Environ() 含
 	// AWS_SECRET_ACCESS_KEY / GH_TOKEN 等主机秘密，一条 `env` 命令
 	// 即可取走并经输出持久化落入日志。PATH/HOME 等系统变量不受影响。

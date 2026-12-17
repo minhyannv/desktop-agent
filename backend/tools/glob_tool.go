@@ -22,7 +22,7 @@ const (
 
 // GlobTool 实现文件模式匹配工具。
 type GlobTool struct {
-	workDir string // 工作目录，用于路径安全检查
+	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
 }
 
 // globParams 定义 glob 工具接收的参数。
@@ -31,7 +31,7 @@ type globParams struct {
 }
 
 // NewGlobTool 创建 GlobTool。
-func NewGlobTool(workDir string) *GlobTool {
+func NewGlobTool(workDir workspace.Provider) *GlobTool {
 	return &GlobTool{workDir: workDir}
 }
 
@@ -75,7 +75,7 @@ func (g *GlobTool) Execute(args string) (string, ToolStatus) {
 		return "Error: 'pattern' is required", ToolStatusError
 	}
 
-	results, truncated, err := globWorkspace(g.workDir, params.Pattern)
+	results, truncated, err := globWorkspace(providerDir(g.workDir), params.Pattern)
 	if err != nil {
 		return toolError(err)
 	}

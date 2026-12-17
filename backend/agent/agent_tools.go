@@ -72,7 +72,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			continue
 		}
 
-		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.workDir,
+		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.currentWorkDir(),
 			Ctx: ctx, Unattended: a.unattended}
 		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
 			finish(blocked, toolEndDenied, blocked)

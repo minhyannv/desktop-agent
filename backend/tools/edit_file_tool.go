@@ -13,7 +13,7 @@ import (
 
 // EditFileTool 实现文件精确替换工具。
 type EditFileTool struct {
-	workDir string // 工作目录，用于路径安全检查
+	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
 }
 
 // editFileParams 定义 edit_file 工具接收的参数。
@@ -24,7 +24,7 @@ type editFileParams struct {
 }
 
 // NewEditFileTool 创建 EditFileTool。
-func NewEditFileTool(workDir string) *EditFileTool {
+func NewEditFileTool(workDir workspace.Provider) *EditFileTool {
 	return &EditFileTool{workDir: workDir}
 }
 
@@ -76,7 +76,7 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		return errMsg, errSt
 	}
 
-	abs, err := workspace.ResolvePath(e.workDir, params.Path, allowOutside)
+	abs, err := workspace.ResolvePath(providerDir(e.workDir), params.Path, allowOutside)
 	if err != nil {
 		return toolError(err)
 	}

@@ -207,7 +207,7 @@ func (s *System) Config() ConfigInfo {
 		ActiveModel:          info.Model,
 		Version:              Version,
 		GoVersion:            runtime.Version(),
-		WorkDir:              s.workDir,
+		WorkDir:              s.currentWorkspace(),
 		ConfigPath:           s.cfg.Path(),
 		SensitiveWordPath:    filepath.Join(s.dataDir, "sensitive-words.txt"),
 		SMTP:                 s.cfg.SMTPInfo(),

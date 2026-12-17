@@ -11,6 +11,7 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/workspace"
 )
 
 // 锁住显式记忆写入通道的隔离契约：memory_write 绝不能进共享工具表。
@@ -23,14 +24,14 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
 	t.Cleanup(memSys.Close)
 	ag := agent.NewAgent(agent.Params{
-		Cfg:      cfg,
-		Tools:    toolReg,
-		Catalog:  skill.NewSkillCatalog(filepath.Join(dir, "skills")),
-		Memory:   memSys,
-		WorkDir:  dir,
-		DataDir:  dir,
-		Todos:    plan.NewStore(),
-		Sessions: session.NewStore(filepath.Join(dir, "sessions")),
+		Cfg:       cfg,
+		Tools:     toolReg,
+		Catalog:   skill.NewSkillCatalog(filepath.Join(dir, "skills")),
+		Memory:    memSys,
+		Workspace: workspace.Fixed(dir),
+		DataDir:   dir,
+		Todos:     plan.NewStore(),
+		Sessions:  session.NewStore(filepath.Join(dir, "sessions")),
 	})
 
 	registerMainOnlyTools(toolReg, ag, memSys, nil)

@@ -41,6 +41,7 @@ func (a *chatApp) view(c *ui.Context) {
 	a.confirmDialog(c)
 	a.skillDialog(c)
 	a.memDialog(c)
+	a.workspaceDialog(c)
 	a.settingsDialog(c)
 }
 
@@ -110,6 +111,8 @@ func (a *chatApp) leftNav(c *ui.Context) {
 		Children(func() {
 			// 上部两个分组占满剩余高度，把设置入口推到侧栏底部。
 			ui.Column(c).FillWidth().Grow(1).Children(func() {
+				// 当前工作目录入口：点击打开切换弹窗（仅改变工作区，会话/记忆共享）。
+				a.workspaceSwitcher(c)
 				components.Sidebar(c).Children(func() {
 					a.navSection(c, "工作区", func() {
 						item("chat", "对话", "Ctrl+N 新建会话", lucide.MessageCircle(), 0)

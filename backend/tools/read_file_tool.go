@@ -19,7 +19,7 @@ const maxReadFileSize = 50 << 20 // 50MB
 
 // ReadFileTool 实现文件读取工具。
 type ReadFileTool struct {
-	workDir string // 工作目录，用于路径安全检查
+	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
 }
 
 // readFileParams 定义 read_file 工具接收的参数。
@@ -29,7 +29,7 @@ type readFileParams struct {
 }
 
 // NewReadFileTool 创建 ReadFileTool。
-func NewReadFileTool(workDir string) *ReadFileTool {
+func NewReadFileTool(workDir workspace.Provider) *ReadFileTool {
 	return &ReadFileTool{workDir: workDir}
 }
 
@@ -126,7 +126,7 @@ func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		return "Error: 'limit' must be >= 0", ToolStatusError
 	}
 
-	abs, err := workspace.ResolvePath(r.workDir, params.Path, allowOutside)
+	abs, err := workspace.ResolvePath(providerDir(r.workDir), params.Path, allowOutside)
 	if err != nil {
 		return toolError(err)
 	}

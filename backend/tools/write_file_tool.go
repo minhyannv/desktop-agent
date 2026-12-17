@@ -14,7 +14,7 @@ import (
 
 // WriteFileTool 实现文件写入工具。
 type WriteFileTool struct {
-	workDir string // 工作目录，用于路径安全检查
+	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
 }
 
 // writeFileParams 定义 write_file 工具接收的参数。
@@ -26,7 +26,7 @@ type writeFileParams struct {
 }
 
 // NewWriteFileTool 创建 WriteFileTool。
-func NewWriteFileTool(workDir string) *WriteFileTool {
+func NewWriteFileTool(workDir workspace.Provider) *WriteFileTool {
 	return &WriteFileTool{workDir: workDir}
 }
 
@@ -84,7 +84,7 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 	}
 	content := *params.Content
 
-	abs, err := workspace.ResolvePath(w.workDir, params.Path, allowOutside)
+	abs, err := workspace.ResolvePath(providerDir(w.workDir), params.Path, allowOutside)
 	if err != nil {
 		return toolError(err)
 	}

@@ -29,6 +29,11 @@ const (
 // 关键契约：finishTurn 必须先于 EventTurnEnd，前端收到「回合结束」即可发起下一回合，此时会话须已落盘、悬挂 tool_use 已清理。
 // 模型与客户端在回合起点绑定为快照，中途切换模型只影响下一回合，不产生错配请求。
 func (a *Agent) Run(ctx context.Context, userInput string) {
+	// 回合期间共享持有当前工作区：Root.Switch 以 TryLock 独占切换，运行中返回忙。
+	if a.workspace != nil {
+		_, release := a.workspace.Hold()
+		defer release()
+	}
 	a.turnActive.Store(true)
 	defer a.turnActive.Store(false)
 
