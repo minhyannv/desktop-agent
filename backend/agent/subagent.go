@@ -35,6 +35,30 @@ func (a *Agent) SpawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagent(ctx, description)
 }
 
+// subagentSystemPrompt 组装子代理系统提示：固定身份 + 两级自定义指令 +
+// 时间工具使用说明（仅在工具可用时注入，避免下达无法执行的指令）。
+func (a *Agent) subagentSystemPrompt() string {
+	subSystem := fmt.Sprintf(
+		"You are a coding agent at %s. "+
+			"Complete the task you were given, then return a concise summary. "+
+			"Do not delegate further.",
+		a.currentWorkDir(),
+	)
+	if userInstr, projectInstr := a.instructionSnapshot(); userInstr != "" || projectInstr != "" {
+		subSystem += "\n\n" + instructionPrompt(userInstr, projectInstr)
+	}
+	if a.subagentHasTimeTool() {
+		subSystem += "\n\n" + timeSection
+	}
+	return subSystem
+}
+
+// subagentHasTimeTool 判断子代理当前是否可调用 get_current_time：
+// 工具已注册且未被设置页禁用。
+func (a *Agent) subagentHasTimeTool() bool {
+	return a.subTools != nil && a.subTools.Get("get_current_time") != nil && a.toolEnabled("get_current_time")
+}
+
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
 // 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），最多 30 轮。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
@@ -57,15 +81,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	}()
 
 	a.refreshInstructions()
-	subSystem := fmt.Sprintf(
-		"You are a coding agent at %s. "+
-			"Complete the task you were given, then return a concise summary. "+
-			"Do not delegate further.",
-		a.currentWorkDir(),
-	)
-	if userInstr, projectInstr := a.instructionSnapshot(); userInstr != "" || projectInstr != "" {
-		subSystem += "\n\n" + instructionPrompt(userInstr, projectInstr)
-	}
+	subSystem := a.subagentSystemPrompt()
 
 	subMessages := []openai.ChatCompletionMessageParamUnion{
 		openai.SystemMessage(subSystem),
