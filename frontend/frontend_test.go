@@ -397,7 +397,7 @@ func TestResolvePermissionClearsPending(t *testing.T) {
 	}
 }
 
-// 选择题结算：点按钮回传选中项并清理待决状态。
+// 提问结算：回传选中项并清理待决状态。
 func TestResolveUserQuestionReturnsChoice(t *testing.T) {
 	app, _ := newTestApp("chat")
 	ch := make(chan backend.UserAnswer, 1)
@@ -411,7 +411,7 @@ func TestResolveUserQuestionReturnsChoice(t *testing.T) {
 		t.Fatalf("答复 = %+v, want 选择乙", ans)
 	}
 	if app.askUser.pending != nil || app.askUser.result != nil || app.askUser.open {
-		t.Error("结算后应清理选择题待决状态")
+		t.Error("结算后应清理提问待决状态")
 	}
 }
 
@@ -426,7 +426,7 @@ func TestAskUserQuestionCancelClearsPending(t *testing.T) {
 		t.Fatalf("取消后应按未作答结算，got %+v", ans)
 	}
 	if app.askUser.pending != nil || app.askUser.result != nil || app.askUser.open {
-		t.Error("取消后应撤回选择题弹窗状态")
+		t.Error("取消后应撤回提问弹窗状态")
 	}
 }
 
@@ -445,6 +445,42 @@ func TestUserQuestionDialogButtonAnswers(t *testing.T) {
 	ans := <-ch
 	if ans.Cancelled || ans.Choice != "乙" {
 		t.Fatalf("按钮答复 = %+v, want 选择乙", ans)
+	}
+}
+
+// 自由文本输入：空白输入被忽略，Enter 回传 Text 并清理待决状态。
+func TestUserQuestionDialogFreeTextAnswers(t *testing.T) {
+	app, _ := newTestApp("chat")
+	ch := make(chan backend.UserAnswer, 1)
+	app.askUser.pending = &backend.UserQuestion{Question: "想吃什么？"}
+	app.askUser.result = ch
+	app.askUser.open = true
+	app.askUser.focus = 1
+
+	tt := ui.NewTester(app.userQuestionDialog, 480, 320)
+	tt.Frame()
+	tt.Type("  ")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	select {
+	case ans := <-ch:
+		t.Fatalf("空白输入不应提交，got %+v", ans)
+	default:
+	}
+	if app.askUser.pending == nil {
+		t.Fatal("空白输入后弹窗应保持待作答")
+	}
+
+	tt.Type("清淡点，别太辣")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	ans := <-ch
+	if ans.Cancelled || ans.Text != "清淡点，别太辣" || ans.Choice != "" {
+		t.Fatalf("自由文本答复 = %+v, want Text=清淡点，别太辣", ans)
+	}
+	if app.askUser.pending != nil || app.askUser.result != nil {
+		t.Error("结算后应清理待决状态")
 	}
 }
 

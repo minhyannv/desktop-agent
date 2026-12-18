@@ -63,18 +63,21 @@ func (d PermissionDecision) Allowed() bool { return d >= PermissionAllowOnce }
 // 必须在任意 goroutine 安全调用。
 type PermissionAsker func(ctx context.Context, req PermissionRequest) PermissionDecision
 
-// UserQuestion 是模型向用户征询的一次选择题：只允许 2~4 个选项，
-// 没有自由文本输入。它与权限确认是两件事，不能复用 PermissionAsker：
-// 权限决策会写入会话级审批记忆，而选择题只回传一个选项。
+// UserQuestion 是模型向用户征询的一次提问：Options 为空表示纯自由文本模式，
+// 非空时最多 4 个快捷选项；无论有无选项，用户都能自由输入。
+// 它与权限确认是两件事，不能复用 PermissionAsker：
+// 权限决策会写入会话级审批记忆，而提问只回传一次答复。
 type UserQuestion struct {
 	Question string
 	Options  []string
 }
 
-// UserAnswer 是选择题的答复；Cancelled 表示用户关闭弹窗或回合被中断，
-// 两者都不是「做出了选择」，模型应自行基于已有信息继续。
+// UserAnswer 是一次提问的答复。Choice 与 Text 互斥：点选快捷选项填 Choice，
+// 自由输入填 Text；两者都为空且 Cancelled 为真表示用户关闭弹窗或回合被中断，
+// 模型应自行基于已有信息继续。
 type UserAnswer struct {
 	Choice    string
+	Text      string
 	Cancelled bool
 }
 
@@ -91,7 +94,7 @@ type HookSystem struct {
 		postToolUse      []PostToolUseHook      // 工具执行后 hook 列表
 	}
 	asker     PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
-	userAsker UserAsker       // 选择题询问通道（nil = 无人值守，ask_user 明确降级）
+	userAsker UserAsker       // 提问通道（nil = 无人值守，ask_user 明确降级）
 
 	// 会话级审批记忆：会话 ID → 已批准的审批对象集合。按会话隔离，切换会话
 	// 互不影响、切回时仍有效；纯内存态，进程重启后清空。
@@ -184,14 +187,14 @@ func (h *HookSystem) SetAsker(fn PermissionAsker) {
 	h.asker = fn
 }
 
-// SetUserAsker 注册选择题询问通道（UI 启动时注入；传 nil 清除）。
+// SetUserAsker 注册用户提问通道（UI 启动时注入；传 nil 清除）。
 func (h *HookSystem) SetUserAsker(fn UserAsker) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.userAsker = fn
 }
 
-// AskUser 发起一次选择题询问。ok=false 表示根本没有询问通道（无人值守的
+// AskUser 发起一次用户提问。ok=false 表示根本没有询问通道（无人值守的
 // cron / 子代理，或回合已取消）：调用方必须给出可继续的工具结果，绝不阻塞。
 // 通道返回后再次检查 ctx：用户点了选项但同一瞬间按了 Stop，以取消为准。
 func (h *HookSystem) AskUser(ctx context.Context, q UserQuestion) (UserAnswer, bool) {

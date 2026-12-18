@@ -36,7 +36,7 @@ func (a *chatApp) view(c *ui.Context) {
 	})
 	// 全局悬浮提示：绝对定位在内容区底部，不参与页面布局，出现/消失不会让内容跳动。
 	a.noticeToast(c)
-	// 全局浮层在所有导航页之上渲染：权限确认、模型选择题、危险操作确认、技能/记忆编辑与设置弹窗。
+	// 全局浮层在所有导航页之上渲染：权限确认、模型提问、危险操作确认、技能/记忆编辑与设置弹窗。
 	a.permissionDialog(c)
 	a.userQuestionDialog(c)
 	a.confirmDialog(c)

@@ -143,15 +143,7 @@ func Setup(rootCtx context.Context) *System {
 	})
 
 	// ask_user 只挂主 Agent：cron / 子代理没有 UI 通道，问了也只会降级。
-	// 工具包不反向依赖 hooks，这里把通道适配成纯函数端口后注入。
-	askUser := func(ctx context.Context, question string, options []string) (string, bool, bool) {
-		ans, ok := hookSys.AskUser(ctx, hooks.UserQuestion{
-			Question: question,
-			Options:  append([]string(nil), options...),
-		})
-		return ans.Choice, ans.Cancelled, ok
-	}
-	registerMainOnlyTools(toolReg, mainAgent, memSys, askUser)
+	registerMainOnlyTools(toolReg, mainAgent, memSys, askUserAdapter(hookSys))
 
 	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
 	// 会话新建/切换/删除入口同步（见 facade.go）。

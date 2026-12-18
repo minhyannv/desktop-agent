@@ -4,6 +4,7 @@ import (
 	"context"
 	"desktop-agent/backend"
 	"encoding/json"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -63,7 +64,7 @@ func (a *chatApp) resolvePermission(dec backend.PermissionDecision) {
 	ch <- dec
 }
 
-// askUserQuestion 处理一次模型选择题（回合 goroutine 调用，阻塞直至用户点选）。
+// askUserQuestion 处理一次模型提问（回合 goroutine 调用，阻塞直至用户答复）。
 // 与权限确认分开：这里没有「本会话允许」语义，关闭弹窗只表示未作答。
 // win 为 nil 仅出现在单测/窗口未就绪时，直接置位不走 UI 线程。
 func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) backend.UserAnswer {
@@ -81,6 +82,8 @@ func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) b
 		a.askUser.pending = &copied
 		a.askUser.result = ch
 		a.askUser.open = true
+		a.askUser.draft = "" // 每次提问都从空草稿开始，不残留上一次的输入
+		a.askUser.focus++    // 请求输入框聚焦（FocusBind 目标值递增）
 		a.notifyUserQuestion(copied)
 	}
 	if a.win != nil {
@@ -94,7 +97,7 @@ func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) b
 		return ans
 	case <-ctx.Done():
 		// Stop/Shutdown：撤回弹窗并唤醒回合 goroutine。比对通道身份，
-		// 避免误撤后来新回合刚弹出的选择题。
+		// 避免误撤后来新回合刚弹出的提问。
 		clear := func() {
 			if a.askUser.result == ch {
 				a.askUser.pending = nil
@@ -111,7 +114,7 @@ func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) b
 	}
 }
 
-// resolveUserQuestion 结算当前选择题（主线程）：清待决状态并把答复回传回合 goroutine。
+// resolveUserQuestion 结算当前提问（主线程）：清待决状态并把答复回传回合 goroutine。
 func (a *chatApp) resolveUserQuestion(ans backend.UserAnswer) {
 	if a.askUser.pending == nil || a.askUser.result == nil {
 		return
@@ -121,6 +124,16 @@ func (a *chatApp) resolveUserQuestion(ans backend.UserAnswer) {
 	a.askUser.result = nil
 	a.askUser.open = false
 	ch <- ans
+}
+
+// submitAskUserText 用输入框内容结算一次提问；空白输入忽略，避免误触
+// 把空答复当成有效回答回传模型。
+func (a *chatApp) submitAskUserText() {
+	text := strings.TrimSpace(a.askUser.draft)
+	if text == "" {
+		return
+	}
+	a.resolveUserQuestion(backend.UserAnswer{Text: text})
 }
 
 // confirmRequest 是一次危险操作的二次确认请求。
@@ -273,7 +286,8 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 	}
 }
 
-// userQuestionDialog 渲染模型发起的选择题（全局浮层，仅 2~4 个按钮，无输入框）。
+// userQuestionDialog 渲染模型发起的提问（全局浮层）：0~4 个快捷选项按钮 +
+// 一个自由文本输入框。选项只是快捷方式，用户总能自己作答。
 // Esc / 背景点击视为未作答，避免回合 goroutine 悬挂等待。
 func (a *chatApp) userQuestionDialog(c *ui.Context) {
 	q := a.askUser.pending
@@ -283,20 +297,46 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 	t := c.Theme()
 	frameDialog(c, &a.askUser.open, 440, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "请选择", func() {
+			dialogHeader(c, "请回答", func() {
 				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 			})
 			components.Text(c, q.Question).FontSize(fontSmall).TextColor(t.Text).Selectable()
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				for _, opt := range q.Options {
-					label := opt
-					if components.Button(c, label, components.ButtonSecondary).Clicked() {
-						a.resolveUserQuestion(backend.UserAnswer{Choice: label})
-						return
+
+			// 有选项时先渲染快捷按钮；点击后立即结算并 return，避免同帧
+			// 多个按钮回调都触发。
+			if len(q.Options) > 0 {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					for _, opt := range q.Options {
+						label := opt
+						if components.Button(c, label, components.ButtonSecondary).Clicked() {
+							a.resolveUserQuestion(backend.UserAnswer{Choice: label})
+							return
+						}
 					}
+				})
+			}
+
+			// 输入框绑定持久草稿，Enter 提交；FocusBind 在打开时请求聚焦。
+			placeholder := "输入你的回答…"
+			if len(q.Options) > 0 {
+				placeholder = "或直接输入你的回答…"
+			}
+			input := components.TextBox(c.Key("ask-user-input"), &a.askUser.draft,
+				components.TextBoxOptions{}).
+				Placeholder(placeholder).
+				FocusBind(&a.askUser.focus, a.askUser.focus)
+			submitted := input.Submitted()
+			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
+				if components.Button(c, "发送", components.ButtonPrimary).
+					Disabled(strings.TrimSpace(a.askUser.draft) == "").Clicked() {
+					submitted = true
 				}
 			})
-			components.Text(c, "单选；关闭或按 Stop 视为未作答。").
+			if submitted {
+				a.submitAskUserText()
+			}
+
+			components.Text(c, "选一个选项或直接输入；关闭或按 Stop 视为未作答。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})

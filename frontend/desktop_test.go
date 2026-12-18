@@ -222,8 +222,8 @@ func TestPermissionAndQuestionNotifications(t *testing.T) {
 
 	*notes = nil
 	app.notifyUserQuestion(backend.UserQuestion{Question: "选哪个方案？", Options: []string{"甲", "乙"}})
-	if len(*notes) != 1 || (*notes)[0].title != "需要你的选择" || !strings.Contains((*notes)[0].body, "选哪个方案") {
-		t.Errorf("选择题通知 = %+v", *notes)
+	if len(*notes) != 1 || (*notes)[0].title != "需要你的回答" || !strings.Contains((*notes)[0].body, "选哪个方案") {
+		t.Errorf("提问通知 = %+v", *notes)
 	}
 
 	*notes = nil

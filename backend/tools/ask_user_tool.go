@@ -10,10 +10,9 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-const askUserToolDescription = "Ask the user to pick one option when you cannot decide safely on your own. Provide 2 to 4 short, mutually exclusive options; the user can only choose one of them or dismiss the question. Do not use this tool for permission requests. If it reports that asking is unavailable (unattended run), continue using the information you already have instead of retrying."
+const askUserToolDescription = "Ask the user a question when you cannot decide safely on your own. You may provide 0 to 4 short options as quick picks; without options the user gets a free-text box. The user can pick an option, type a free-form answer, or dismiss without answering. Do not use this tool for permission requests. If it reports that asking is unavailable (unattended run), continue using the information you already have instead of retrying."
 
 const (
-	askUserMinOptions   = 2
 	askUserMaxOptions   = 4
 	askUserMaxQuestion  = 500 // 字符
 	askUserMaxOptionLen = 80  // 字符
@@ -31,7 +30,8 @@ type askUserParams struct {
 
 // AskUserFunc 是工具层依赖的询问端口：由组装根把 hooks.HookSystem.AskUser
 // 适配后注入，tools 包不反向依赖 hooks。
-// 返回值依次为：用户选中的选项、是否未作答、通道是否可用。
+// 返回值依次为：已经拼好前缀的答复文本（"用户选择：X" 或 "用户答复：X"）、
+// 是否未作答、通道是否可用。文案前缀由适配层决定，工具层只做透传。
 type AskUserFunc func(ctx context.Context, question string, options []string) (string, bool, bool)
 
 // AskUserTool 提供 ask_user 工具。
@@ -62,12 +62,11 @@ func (t *AskUserTool) Definition() openai.ChatCompletionToolUnionParam {
 			"options": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"minItems":    askUserMinOptions,
 				"maxItems":    askUserMaxOptions,
-				"description": "2 to 4 short, mutually exclusive choices. The user cannot type a free-form answer.",
+				"description": "Optional 0 to 4 short options as quick picks. Omit to let the user answer in free text; even with options the user may type their own answer.",
 			},
 		},
-		"required": []string{"question", "options"},
+		"required": []string{"question"},
 	})
 }
 
@@ -101,11 +100,13 @@ func (t *AskUserTool) ExecuteWithContext(ctx context.Context, args string) (stri
 	if cancelled {
 		return askUserCancelledText, ToolStatusSuccess
 	}
-	return fmt.Sprintf("用户选择：%s", answer), ToolStatusSuccess
+	// answer 由适配层拼好前缀（选项 → "用户选择：X"，自由文本 → "用户答复：X"），
+	// 长度上限也在适配层收敛；工具层只透传。
+	return answer, ToolStatusSuccess
 }
 
-// validateAskUserParams 就地规范化并校验；选项去重，避免用户看到两个
-// 文案相同、语义却无法区分的按钮。
+// validateAskUserParams 就地规范化并校验；options 可为空（纯自由文本模式），
+// 非空时最多 4 个且去重，避免用户看到两个文案相同、语义无法区分的按钮。
 func validateAskUserParams(p *askUserParams) error {
 	p.Question = strings.TrimSpace(p.Question)
 	if p.Question == "" {
@@ -114,8 +115,8 @@ func validateAskUserParams(p *askUserParams) error {
 	if len([]rune(p.Question)) > askUserMaxQuestion {
 		return fmt.Errorf("ask_user: question 不能超过 %d 字符", askUserMaxQuestion)
 	}
-	if len(p.Options) < askUserMinOptions || len(p.Options) > askUserMaxOptions {
-		return fmt.Errorf("ask_user: options 必须是 %d~%d 个", askUserMinOptions, askUserMaxOptions)
+	if len(p.Options) > askUserMaxOptions {
+		return fmt.Errorf("ask_user: options 最多 %d 个", askUserMaxOptions)
 	}
 	seen := make(map[string]bool, len(p.Options))
 	for i, opt := range p.Options {

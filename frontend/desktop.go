@@ -311,16 +311,16 @@ func (a *chatApp) notifyPermissionRequest(req backend.PermissionRequest) {
 	a.desktopNotify("需要确认权限", body, "desktop-agent-permission", a.showMainWindow)
 }
 
-// notifyUserQuestion 在模型选择题弹窗出现且主窗口不在前台时提醒用户。
+// notifyUserQuestion 在模型提问弹窗出现且主窗口不在前台时提醒用户。
 func (a *chatApp) notifyUserQuestion(q backend.UserQuestion) {
 	if !a.mainWindowAway() {
 		return
 	}
 	body := clipText(strings.TrimSpace(q.Question), 180)
 	if body == "" {
-		body = "请选择一个选项"
+		body = "助手需要你的回答"
 	}
-	a.desktopNotify("需要你的选择", body, "desktop-agent-question", a.showMainWindow)
+	a.desktopNotify("需要你的回答", body, "desktop-agent-question", a.showMainWindow)
 }
 
 // trayIconPNG 生成 32x32 托盘图标：对话气泡造型，中间三个透明圆点。

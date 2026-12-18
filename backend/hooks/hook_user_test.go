@@ -48,6 +48,7 @@ func TestAskUserCancelWinsOverAnswer(t *testing.T) {
 	}
 }
 
+// SetUserAsker(nil) 后仍报告有通道，说明通道未清干净。
 func TestAskUserChannelCanBeCleared(t *testing.T) {
 	h := NewHookSystem()
 	h.SetUserAsker(func(_ context.Context, _ UserQuestion) UserAnswer {

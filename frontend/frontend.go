@@ -36,7 +36,7 @@ type Backend interface {
 	ListTodos() []backend.Todo                     // agent 计划快照（todo_write 写入，按会话隔离）
 	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
 	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
-	SetUserAsker(fn backend.UserAsker)             // 注册选择题询问通道（未注册时 ask_user 自动降级）
+	SetUserAsker(fn backend.UserAsker)             // 注册用户提问通道（未注册时 ask_user 自动降级）
 
 	ListCronJobs() []backend.CronJob                             // cron 任务快照
 	CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) // 创建定时任务
@@ -256,11 +256,13 @@ type permDialogState struct {
 	result  chan backend.PermissionDecision // 决策通道（asker 阻塞等待；按钮/Esc 结算）
 }
 
-// askUserDialogState：选择题对话框状态（回合 goroutine 与主线程的交接点）。
+// askUserDialogState：提问对话框状态（回合 goroutine 与主线程的交接点）。
 type askUserDialogState struct {
-	pending *backend.UserQuestion   // 待作答的选择题（nil = 无）
+	pending *backend.UserQuestion   // 待作答的提问（nil = 无）
 	open    bool                    // 对话框 open 状态（DialogBase 用）
-	result  chan backend.UserAnswer // 答复通道（按钮/Esc/Stop 结算）
+	result  chan backend.UserAnswer // 答复通道（按钮/输入框/Esc/Stop 结算）
+	draft   string                  // 自由文本输入框的持久草稿
+	focus   uint64                  // FocusBind 目标值；每次打开递增以请求输入框聚焦
 }
 
 // toggleState：工具/技能/MCP 开关图（applyStateSnapshots 统一重建；
@@ -457,7 +459,7 @@ type chatApp struct {
 	confirm   confirmState       // 危险操作二次确认
 	lists     listStates         // 各面板列表滚动与搜索过滤
 	perm      permDialogState    // 权限确认对话框状态
-	askUser   askUserDialogState // 选择题对话框状态
+	askUser   askUserDialogState // 提问对话框状态
 	cron      cronPanelState
 	toolPanel toolsPanelState
 	settings  settingsState

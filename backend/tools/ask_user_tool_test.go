@@ -10,15 +10,15 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// ask_user 的契约：2~4 个去重选项、无通道/取消都降级为可继续的 tool result，
-// 且必须走带 ctx 的分支，否则 Stop 时回合 goroutine 会挂死在弹窗上。
+// ask_user 的契约：options 可缺省（纯自由文本），非空时最多 4 个且去重；
+// 无通道/取消都降级为可继续的 tool result，且必须走带 ctx 的分支，
+// 否则 Stop 时回合 goroutine 会挂死在弹窗上。
 
 func TestAskUserValidatesOptions(t *testing.T) {
 	cases := []struct {
 		name    string
 		options []string
 	}{
-		{"too few", []string{"A"}},
 		{"too many", []string{"A", "B", "C", "D", "E"}},
 		{"empty option", []string{"A", "  "}},
 		{"duplicate after trim", []string{" A ", "A"}},
@@ -40,12 +40,41 @@ func TestAskUserValidatesOptions(t *testing.T) {
 	}
 }
 
+// 不传 options（或传空数组）是合法的纯自由文本模式，通道应收到空选项。
+func TestAskUserAllowsEmptyOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"omitted", `{"question":"说说你的想法？"}`},
+		{"empty array", `{"question":"说说你的想法？","options":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotOptions []string
+			ask := func(_ context.Context, _ string, options []string) (string, bool, bool) {
+				gotOptions = options
+				return "用户答复：随便", false, true
+			}
+			out, status := NewAskUserTool(ask).ExecuteWithContext(context.Background(), tc.args)
+			if status != ToolStatusSuccess {
+				t.Fatalf("空选项应合法，status=%q out=%q", status, out)
+			}
+			if len(gotOptions) != 0 {
+				t.Errorf("通道收到的选项 = %q, want 空", gotOptions)
+			}
+			if out != "用户答复：随便" {
+				t.Errorf("答复 text 应透传适配层文案，got %q", out)
+			}
+		})
+	}
+}
+
 func TestAskUserTrimsQuestionAndOptions(t *testing.T) {
 	var gotQuestion string
 	var gotOptions []string
 	ask := func(_ context.Context, question string, options []string) (string, bool, bool) {
 		gotQuestion, gotOptions = question, options
-		return options[0], false, true
+		return "用户选择：" + options[0], false, true
 	}
 	args, _ := json.Marshal(map[string]any{
 		"question": "  选哪个？  ",
@@ -59,7 +88,7 @@ func TestAskUserTrimsQuestionAndOptions(t *testing.T) {
 		t.Errorf("参数未规范化：question=%q options=%q", gotQuestion, gotOptions)
 	}
 	if out != "用户选择：甲" {
-		t.Errorf("答复 text = %q", out)
+		t.Errorf("答复 text 应透传适配层文案，got %q", out)
 	}
 }
 

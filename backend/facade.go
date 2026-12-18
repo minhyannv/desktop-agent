@@ -22,7 +22,7 @@ func (s *System) Steer(input string) error { return s.engine.Steer(input) }
 // 未注册时权限 hook 安全拒绝所有需确认的操作。
 func (s *System) SetPermissionAsker(fn PermissionAsker) { s.hooks.SetAsker(fn) }
 
-// SetUserAsker 注册选择题询问通道（转发 hooks.HookSystem.SetUserAsker）。
+// SetUserAsker 注册用户提问通道（转发 hooks.HookSystem.SetUserAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 点选或关闭弹窗；
 // 未注册时 ask_user 明确降级为「无法询问」，绝不阻塞无人值守回合。
 func (s *System) SetUserAsker(fn UserAsker) { s.hooks.SetUserAsker(fn) }
