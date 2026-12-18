@@ -79,7 +79,7 @@ func builtinToolGroup(name string) string {
 		return "定时任务"
 	case "list_skills", "load_skill", "load_skill_resource", "memory_read", "memory_write":
 		return "技能与记忆"
-	case "ask_user", "todo_write", "spawn_subagent", "compact":
+	case "ask_user", "todo_write", "spawn_subagent", "compact", "get_current_time":
 		return "协作与上下文"
 	default:
 		return "其他"

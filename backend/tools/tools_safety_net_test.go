@@ -89,6 +89,7 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewSpawnSubagentTool(nil),
 		NewWebFetchTool(),
 		NewWebSearchTool(WebSearchOptions{}),
+		NewGetCurrentTimeTool(),
 		NewAskUserTool(nil),
 	}
 	for _, tool := range cases {

@@ -56,12 +56,16 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		slog.Info("subagent: done", "run", runID, "status", endStatus)
 	}()
 
+	a.refreshInstructions()
 	subSystem := fmt.Sprintf(
 		"You are a coding agent at %s. "+
 			"Complete the task you were given, then return a concise summary. "+
 			"Do not delegate further.",
 		a.currentWorkDir(),
 	)
+	if userInstr, projectInstr := a.instructionSnapshot(); userInstr != "" || projectInstr != "" {
+		subSystem += "\n\n" + instructionPrompt(userInstr, projectInstr)
+	}
 
 	subMessages := []openai.ChatCompletionMessageParamUnion{
 		openai.SystemMessage(subSystem),

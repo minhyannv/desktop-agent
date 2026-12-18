@@ -63,6 +63,10 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	defer a.clearTurnLLM()
 	defer a.resetTurnCtx()
 
+	// 回合起点刷新两级指令（全局文件变化与项目 AGENTS.md 外部修改在此生效），
+	// 再现场组装系统提示：同一回合内保持不变，不破坏回合内提示词缓存。
+	a.refreshInstructions()
+	a.setSysCtx()
 	memories := a.memory.LoadMemories(a.msgsSnapshot())
 	in := turnInputs{system: a.systemPrompt(), memories: memories}
 	in.toolDefs, in.mcpHandlers = a.assembleToolPool()

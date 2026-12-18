@@ -246,7 +246,7 @@ func setupSkills(dataDir string, cfg *config.Config) *skill.SkillCatalog {
 	return catalog
 }
 
-// setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/web）。
+// setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/time/web）。
 func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
@@ -256,6 +256,8 @@ func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skil
 	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
 	toolReg.Register(tools.NewCompactTool())
 	toolReg.Register(tools.NewWebFetchTool())
+	// 每次取最新配置快照：保存时区设置后下一次查询立即生效，无需重启。
+	toolReg.Register(tools.NewGetCurrentTimeToolWithProvider(cfg.TimezoneInfo))
 	// 每次取最新配置快照：保存联网搜索设置后无需重启，下一次搜索立即生效。
 	toolReg.Register(tools.NewWebSearchToolWithProvider(func() tools.WebSearchOptions {
 		webSearch := cfg.WebSearchInfo()

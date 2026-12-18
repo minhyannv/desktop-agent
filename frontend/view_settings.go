@@ -90,8 +90,9 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 	}
 }
 
-// openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥等），并置 open。
+// openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥、指令与项目状态等），并置 open。
 func (a *chatApp) openSettings() {
+	a.settings.cfg = nil
 	a.settings.loaded = false
 	a.settings.open = true
 }
@@ -113,8 +114,8 @@ func settingsScrollHeight(c *ui.Context) float32 {
 	return height
 }
 
-// settingsDialog 渲染设置弹窗（全局模态浮层）：按分组标签（模型与连接 / 服务 /
-// 审批与安全 / 关于）组织内容，一次只展示当前分组，减少单页纵向长度。
+// settingsDialog 渲染设置弹窗（全局模态浮层）：按分组标签（模型与连接 / 助手 /
+// 服务 / 审批与安全 / 关于）组织内容，一次只展示当前分组，减少单页纵向长度。
 // 各面板独立成函数，此处只负责装配。
 func (a *chatApp) settingsDialog(c *ui.Context) {
 	if !a.settings.open {
@@ -153,20 +154,22 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			// 分组标签：点击切换只展示当前分组，避免所有配置一次平铺。
-			a.settings.tab = max(0, min(a.settings.tab, 3))
+			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				"模型与连接", "服务", "审批与安全", "关于")
+				"模型与连接", "助手", "服务", "审批与安全", "关于")
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(16).Children(func() {
 				switch a.settings.tab {
 				case 1:
+					a.assistantPanel(c, cfg)
+				case 2:
 					a.webSearchPanel(c)
 					a.smtpPanel(c)
-				case 2:
+				case 3:
 					a.permissionsPanel(c)
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
-				case 3:
+				case 4:
 					a.envPanel(c, cfg)
 					a.shortcutsPanel(c)
 				default:
@@ -205,6 +208,12 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	if want("webSearch") {
 		a.settings.webSearchDraft = cfg.WebSearch
 		a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
+	}
+	if want("userInstructions") {
+		a.settings.userInstructionsDraft = cfg.UserInstructions
+	}
+	if want("timezone") {
+		a.settings.timezoneDraft = cfg.Timezone
 	}
 	a.settings.loaded = true
 }

@@ -39,6 +39,8 @@ type fakeBackend struct {
 	smtpTestErr   error                     // TestSMTP 返回值（模拟发送失败）
 	smtpTestCalls int                       // TestSMTP 调用次数
 	webSearchSet  []backend.WebSearchConfig // SetWebSearch 调用记录
+	timezoneSet   []string                  // SetTimezone 调用记录
+	userInstrSet  []string                  // SetUserInstructions 调用记录
 
 	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
 	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
@@ -205,6 +207,23 @@ func (f *fakeBackend) SetWebSearch(cfg backend.WebSearchConfig) error {
 	}
 	f.webSearchSet = append(f.webSearchSet, cfg)
 	f.cfg.WebSearch = cfg
+	return nil
+}
+func (f *fakeBackend) SetTimezone(name string) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.timezoneSet = append(f.timezoneSet, name)
+	f.cfg.Timezone = name
+	return nil
+}
+func (f *fakeBackend) SetUserInstructions(content string) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.userInstrSet = append(f.userInstrSet, content)
+	f.cfg.UserInstructions = content
+	f.cfg.UserInstructionsError = ""
 	return nil
 }
 func (f *fakeBackend) Cancel()                                        {}
@@ -1470,5 +1489,97 @@ func TestSendWhileRunningSteersCurrentTurn(t *testing.T) {
 	}
 	if !app.notice.noticeOK || app.notice.notice == "" {
 		t.Errorf("插入成功应给出正向回执，notice=%q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+}
+
+// 助手设置：全局指令长度校验/保存回执/写盘失败，时区保存与项目指令状态展示。
+func TestAssistantSettings(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:               []backend.ModelEntry{{Name: "m"}},
+		ActiveModel:          "m",
+		UserInstructionsPath: "/data/instructions.md",
+		TimezoneOptions:      []string{"UTC", "Asia/Shanghai"},
+		ProjectInstructions:  backend.ProjectInstructionsInfo{Path: "/work/AGENTS.md", Exists: true, Chars: 12, SizeBytes: 20},
+	}
+	app.initCfgDraft(fake.cfg)
+	if app.settings.userInstructionsDraft != "" || app.settings.timezoneDraft != "" {
+		t.Errorf("草稿未初始化为空: %q %q", app.settings.userInstructionsDraft, app.settings.timezoneDraft)
+	}
+
+	// 打开设置页助手分组应展示项目指令状态与保存入口。
+	app.settings.open = true
+	app.settings.tab = 1
+	app.settings.loaded = true
+	tt := ui.NewTester(app.view, 1000, 760)
+	expectLabel(t, tt, "全局指令", true)
+	expectLabel(t, tt, "已找到（12 字符 / 20 字节）", true)
+
+	// 正常保存全局指令：下发并回读成功，保留其他草稿。
+	app.settings.smtpDraft = backend.SMTPConfig{Host: "unsaved"}
+	app.settings.userInstructionsDraft = "默认用中文回答"
+	app.saveUserInstructions()
+	if !app.settings.instrStatusOK || !strings.Contains(app.settings.instrStatus, "下一回合") {
+		t.Errorf("保存全局指令应成功: %q ok=%v", app.settings.instrStatus, app.settings.instrStatusOK)
+	}
+	if len(fake.userInstrSet) != 1 || fake.userInstrSet[0] != "默认用中文回答" {
+		t.Errorf("全局指令未正确下发: %+v", fake.userInstrSet)
+	}
+	if app.settings.smtpDraft.Host != "unsaved" {
+		t.Error("保存全局指令不应丢弃其它面板草稿")
+	}
+
+	// 超过 8KB 本地拦截，不调用后端。
+	fake.cfg.UserInstructions = "" // 后端快照不代表当前草稿
+	app.settings.userInstructionsDraft = strings.Repeat("x", backend.MaxInstructionBytes+1)
+	app.saveUserInstructions()
+	if app.settings.instrStatusOK || len(fake.userInstrSet) != 1 {
+		t.Errorf("超限应报错且不落盘: status=%q set=%d", app.settings.instrStatus, len(fake.userInstrSet))
+	}
+
+	// 写盘失败：失败回执。
+	fake.cfgReadOnly = true
+	app.settings.userInstructionsDraft = "ok"
+	app.saveUserInstructions()
+	if app.settings.instrStatusOK || len(fake.userInstrSet) != 1 {
+		t.Errorf("写盘失败应有失败回执: status=%q set=%d", app.settings.instrStatus, len(fake.userInstrSet))
+	}
+
+	// 时区保存：正常、回读、写盘失败。
+	fake.cfgReadOnly = false
+	app.settings.timezoneDraft = "Asia/Shanghai"
+	app.saveTimezone()
+	if !app.settings.tzStatusOK || len(fake.timezoneSet) != 1 || fake.timezoneSet[0] != "Asia/Shanghai" {
+		t.Errorf("时区保存失败: status=%q set=%+v", app.settings.tzStatus, fake.timezoneSet)
+	}
+	if !strings.Contains(app.settings.tzStatus, "下一次时间查询") {
+		t.Errorf("时区回执文案异常: %q", app.settings.tzStatus)
+	}
+	fake.cfgReadOnly = true
+	app.settings.timezoneDraft = "UTC"
+	app.saveTimezone()
+	if app.settings.tzStatusOK || len(fake.timezoneSet) != 1 {
+		t.Errorf("写盘失败应有失败回执: status=%q set=%+v", app.settings.tzStatus, fake.timezoneSet)
+	}
+}
+
+// 项目指令不存在/读取失败时，状态文案与错误提示应明确。
+func TestProjectInstructionsStatusText(t *testing.T) {
+	if got := projectInstructionsStatus(backend.ProjectInstructionsInfo{}); !strings.Contains(got, "未找到") {
+		t.Errorf("不存在状态文案 = %q", got)
+	}
+	if got := projectInstructionsStatus(backend.ProjectInstructionsInfo{Error: "超限"}); !strings.Contains(got, "读取失败") {
+		t.Errorf("错误状态文案 = %q", got)
+	}
+	app, fake := newTestApp("settings")
+	fake.cfg.ProjectInstructions = backend.ProjectInstructionsInfo{
+		Path: "/work/AGENTS.md", Exists: true, Error: "项目指令超过 8192 字节上限",
+	}
+	app.openSettings()
+	app.settings.tab = 1
+	tt := ui.NewTester(app.view, 1000, 760)
+	expectLabel(t, tt, "读取失败，未注入系统提示", true)
+	if _, ok := tt.Find("项目指令超过 8192 字节上限"); !ok {
+		t.Errorf("应展示项目指令错误详情，texts=%v", tt.Texts())
 	}
 }

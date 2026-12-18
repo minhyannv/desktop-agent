@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"desktop-agent/backend/fileutil"
@@ -29,6 +30,7 @@ type fileConfig struct {
 	SMTP           SMTPConfig                 `json:"smtp"`                    // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
 	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
+	Timezone       string                     `json:"timezone,omitempty"`      // 用户配置时区（空 = 跟随系统）
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -54,6 +56,7 @@ type Config struct {
 	smtp           SMTPConfig                  // SMTP 邮件通知配置（含明文密码，读写走锁）
 	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
 	webSearch      WebSearchConfig             // 联网搜索配置（读写走锁）
+	timezone       string                      // 时区配置（空 = 跟随系统；读写走锁）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -142,6 +145,7 @@ func LoadConfigFrom(path string) *Config {
 			f.SMTP = disk.SMTP
 			f.SensitiveWord = disk.SensitiveWord
 			f.WebSearch = disk.WebSearch
+			f.Timezone = disk.Timezone
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -190,6 +194,10 @@ func LoadConfigFrom(path string) *Config {
 	}
 	cfg.sensitiveWord = f.SensitiveWord
 	cfg.webSearch = normalizeWebSearch(f.WebSearch)
+	cfg.timezone = normalizeTimezone(f.Timezone)
+	if raw := strings.TrimSpace(f.Timezone); raw != "" && cfg.timezone == "" {
+		slog.Warn("config: invalid timezone, fallback to system local", "timezone", raw)
+	}
 	if fixedActive {
 		if err := cfg.save(); err != nil {
 			slog.Warn("config: fixed active model persist failed", "error", err)
@@ -227,6 +235,7 @@ func (c *Config) Reload() error {
 	c.smtp = fresh.smtp
 	c.sensitiveWord = fresh.sensitiveWord
 	c.webSearch = fresh.webSearch
+	c.timezone = fresh.timezone
 	c.loadDegraded, c.degradedReason = false, ""
 	return nil
 }
@@ -261,6 +270,7 @@ func (c *Config) save() error {
 	f.SMTP = c.smtp
 	f.SensitiveWord = c.sensitiveWord
 	f.WebSearch = c.webSearch
+	f.Timezone = c.timezone
 
 	buf, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

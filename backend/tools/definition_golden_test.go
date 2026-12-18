@@ -16,6 +16,7 @@ var definitionGolden = map[string]string{
 	"compact":              "{\"function\":{\"name\":\"compact\",\"description\":\"Summarize earlier conversation to free context space.\",\"parameters\":{\"properties\":{},\"type\":\"object\"}},\"type\":\"function\"}",
 	"edit_file":            "{\"function\":{\"name\":\"edit_file\",\"description\":\"Replace exact text in a file once.\",\"parameters\":{\"properties\":{\"new_text\":{\"description\":\"Replacement text to substitute in place of old_text.\",\"type\":\"string\"},\"old_text\":{\"description\":\"Exact text to find in the file. Must appear exactly once; include enough context to make it unique.\",\"type\":\"string\"},\"path\":{\"description\":\"File path relative to the workspace directory.\",\"type\":\"string\"}},\"required\":[\"path\",\"old_text\",\"new_text\"],\"type\":\"object\"}},\"type\":\"function\"}",
 	"glob":                 "{\"function\":{\"name\":\"glob\",\"description\":\"Find files matching a glob pattern. Patterns are relative to the workspace root; at most 2000 matches are returned.\",\"parameters\":{\"properties\":{\"pattern\":{\"description\":\"Glob pattern to match files, e.g. \\\"**/*.go\\\" (recursive) or \\\"src/*.ts\\\".\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},\"type\":\"function\"}",
+	"get_current_time":     "{\"function\":{\"name\":\"get_current_time\",\"description\":\"Get the current date, time and weekday in the user's timezone. Returns local time, ISO 8601 timestamp, weekday, timezone name, UTC time and Unix timestamp.\",\"parameters\":{\"properties\":{},\"type\":\"object\"}},\"type\":\"function\"}",
 	"list_schedule_tasks":  "{\"function\":{\"name\":\"list_schedule_tasks\",\"description\":\"List all scheduled tasks with their kind and state, including paused, completed and missed tasks.\",\"parameters\":{\"properties\":{},\"required\":[],\"type\":\"object\"}},\"type\":\"function\"}",
 	"list_skills":          "{\"function\":{\"name\":\"list_skills\",\"description\":\"Lists all available skills with their names and descriptions.\",\"parameters\":{\"properties\":{},\"type\":\"object\"}},\"type\":\"function\"}",
 	"load_skill":           "{\"function\":{\"name\":\"load_skill\",\"description\":\"Loads the SKILL.md instructions for a given skill, including its frontmatter.\",\"parameters\":{\"properties\":{\"name\":{\"description\":\"The name of the skill to load.\",\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\"}},\"type\":\"function\"}",
@@ -52,6 +53,7 @@ func definitionTools() []Tool {
 		NewSpawnSubagentTool(nil),
 		NewWebFetchTool(),
 		NewWebSearchTool(WebSearchOptions{}),
+		NewGetCurrentTimeTool(),
 		NewAskUserTool(nil),
 	}
 }

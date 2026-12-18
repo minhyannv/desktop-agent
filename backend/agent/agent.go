@@ -4,6 +4,7 @@ import (
 	"context"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/instructions"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
@@ -61,6 +62,7 @@ type Agent struct {
 	sessionTurns    []session.TurnSummary                    // 已持久化的回合摘要（时间正序；mu 保护）
 	sessions        *session.Store                           // 会话存储（快照/索引 IO + 跨 Agent 互斥）
 	roundsSinceTodo atomic.Int32                             // 距上次 todo 更新的轮数（nag 计数器；并发防御用原子操作）
+	dataDir         string                                   // 用户级数据根（全局指令等用户级数据来源）
 	transcriptDir   string                                   // transcript 保存目录
 	toolResultsDir  string                                   // 大工具结果持久化目录
 	sessionID       string                                   // 当前会话 ID（仅回合/会话切换路径写）
@@ -74,6 +76,12 @@ type Agent struct {
 	onEvent         func(AgentEvent)                         // 事件回调（UI 实时展示用；nil 不通知）
 	onEventMu       sync.Mutex                               // onEvent 读写锁（跨 goroutine Emit）
 	cfgMu           sync.Mutex                               // 配置热更新锁（client/model/sysCtx 等）
+	instrMu         sync.Mutex                               // 两级自定义指令快照锁
+	projectCache    instructions.ProjectCache                // 项目 AGENTS.md 缓存（按目录 + mtime + size）
+	userInstr       string                                   // 全局用户指令内容（已 trim；空 = 未配置）
+	projectInstr    string                                   // 项目指令内容（已 trim；空 = 未配置/读取失败）
+	projectInfo     instructions.Info                        // 项目指令读取状态（设置页展示）
+	projectErr      string                                   // 上次记录的项目指令错误（避免重复刷日志）
 	mu              sync.RWMutex                             // messages/sessionTurns 读写锁
 	turnActive      atomic.Bool                              // 回合进行中标记（会话切换守卫）
 	compacting      atomic.Bool                              // 上下文压缩进行中标志（ContextUsage 快照读取）
@@ -158,6 +166,7 @@ func NewAgent(p Params) *Agent {
 		memory:         p.Memory,
 		todos:          p.Todos,
 		sessions:       p.Sessions,
+		dataDir:        p.DataDir,
 		transcriptDir:  fmt.Sprintf("%s/.transcripts", p.DataDir),
 		toolResultsDir: fmt.Sprintf("%s/.tool-results", p.DataDir),
 		recoveryState:  &recovery.State{},
@@ -195,6 +204,7 @@ func NewAgent(p Params) *Agent {
 		a.initSessions()
 	}
 
+	a.refreshInstructions()
 	a.cfgMu.Lock()
 	a.sysCtx = a.updateContext()
 	a.cfgMu.Unlock()
