@@ -141,24 +141,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 						label = "重试"
 					}
 					if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
-						name := s.Name
-						a.toolPanel.connecting[name] = true // 立即进入「连接中」态并重绘
-						if a.win != nil {
-							a.win.Update(func() {})
-						}
-						var result string
-						// 连接是网络/进程 IO（最长 30 秒）：放后台，
-						// 完成后回主线程收敛状态。
-						runAsync(a, "ui.mcpConnect", func() {
-							result = a.backend.ConnectMCPServer(name)
-						}, func() {
-							delete(a.toolPanel.connecting, name)
-							if result != "" {
-								// 连接失败原因落到全局提示。
-								a.showNotice("MCP 连接失败："+clipText(result, 160), false)
-							}
-							a.pollSnapshotsAsync()
-						})
+						a.connectMCPServerAsync(s.Name, false, "")
 					}
 				}
 			})
@@ -270,7 +253,7 @@ func (a *chatApp) mcpAddForm(c *ui.Context) {
 }
 
 // mcpEditForm 在服务器卡片内渲染行内编辑表单：名称固定（改名等价新建），
-// 其余传输与连接字段可改；保存后若原本已连接则断开，由用户按新配置重连。
+// 其余传输与连接字段可改；保存后自动按新配置重连，失败可点卡片上的「重试」。
 func (a *chatApp) mcpEditForm(c *ui.Context, name string) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).
@@ -353,8 +336,34 @@ func (a *chatApp) submitMCPAdd() {
 	a.pollSnapshotsAsync()
 }
 
+// connectMCPServerAsync 后台连接一个 MCP 服务器：立即进入「连接中」态并重绘，
+// 连接（最长 30 秒）放后台；失败落全局提示并刷新快照（后端 LastError 让卡片
+// 显示「重试」入口）。disconnectFirst 为 true 时先断开旧连接（编辑保存后应用新配置）。
+func (a *chatApp) connectMCPServerAsync(name string, disconnectFirst bool, successNotice string) {
+	a.toolPanel.connecting[name] = true // 立即进入「连接中」态并重绘
+	if a.win != nil {
+		a.win.Update(func() {})
+	}
+	var result string
+	runAsync(a, "ui.mcpConnect", func() {
+		if disconnectFirst {
+			a.backend.DisconnectMCPServer(name)
+		}
+		result = a.backend.ConnectMCPServer(name)
+	}, func() {
+		delete(a.toolPanel.connecting, name)
+		if result != "" {
+			a.showNotice("MCP 连接失败："+clipText(result, 160), false)
+		} else if successNotice != "" {
+			a.showNotice(successNotice, true)
+		}
+		a.pollSnapshotsAsync()
+	})
+}
+
 // submitMCPEdit 提交编辑表单：失败就地报错；成功后收起表单，
-// 已连接的服务器断开以便重新连接时加载新配置。
+// 原已启用/连接（或正在连接）的服务器自动断开并重连以应用新配置，
+// 失败时保留卡片上的「重试」入口。
 func (a *chatApp) submitMCPEdit() {
 	name := a.toolPanel.editing
 	if name == "" {
@@ -364,23 +373,18 @@ func (a *chatApp) submitMCPEdit() {
 		a.toolPanel.editErr = err.Error()
 		return
 	}
-	connected := a.toolPanel.connecting[name]
+	reconnect := a.toolPanel.connecting[name]
 	for _, s := range a.snapshots.mcps {
-		if s.Name == name && s.Connected {
-			connected = true
+		if s.Name == name && (s.Connected || s.Enabled) {
+			reconnect = true
 			break
 		}
 	}
 	a.toolPanel.editing = ""
 	a.toolPanel.editDraft = mcpServerDraft{}
 	a.toolPanel.editErr = ""
-	if connected {
-		runAsync(a, "ui.mcpDisconnect", func() {
-			a.backend.DisconnectMCPServer(name)
-		}, func() {
-			a.pollSnapshotsAsync()
-		})
-		a.showNotice("MCP 服务器已保存并断开，请重新连接以应用新配置", true)
+	if reconnect {
+		a.connectMCPServerAsync(name, true, "MCP 服务器已保存并重新连接")
 		return
 	}
 	a.showNotice("MCP 服务器已保存", true)

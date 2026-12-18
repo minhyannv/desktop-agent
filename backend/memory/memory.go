@@ -46,6 +46,13 @@ type MemoryEntry struct {
 	Body  string // 正文（markdown）
 }
 
+// MemorySummary 是记忆列表的轻量条目：只含标题与正文开头摘要，
+// 不把完整正文带进每 2 秒轮询快照；编辑时按标题经 GetMemory 读取正文。
+type MemorySummary struct {
+	Title   string // 标题，兼作记忆标识
+	Preview string // 正文开头摘要（约 200 字符）
+}
+
 // MemorySystem 管理记忆库读写与每回合的自动注入。
 // st 为 nil 表示记忆库不可用（打开失败降级或 Close 之后）：写返回错误、检索返回空，进程不因记忆故障中断。
 // st 由 mu 保护：主回合、UI、Shutdown 来自不同 goroutine，裸读写是数据竞争。
@@ -132,7 +139,7 @@ func (ms *MemorySystem) DeleteMemory(title string) error {
 	return nil
 }
 
-// ListEntries 列出全部记忆（最近更新在前，UI 轮询用）。
+// ListEntries 列出全部记忆（最近更新在前，含完整正文；内部/测试用）。
 func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
@@ -142,6 +149,22 @@ func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	entries, err := ms.st.List()
 	if err != nil {
 		slog.Warn("memory: list failed", "error", err)
+		return nil
+	}
+	return entries
+}
+
+// ListSummaries 列出全部记忆的轻量摘要（最近更新在前，UI 轮询用）。
+// 只读取标题与正文开头，避免列表轮询把全部完整正文读入内存。
+func (ms *MemorySystem) ListSummaries() []MemorySummary {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
+	if ms.st == nil {
+		return nil
+	}
+	entries, err := ms.st.ListSummaries()
+	if err != nil {
+		slog.Warn("memory: list summaries failed", "error", err)
 		return nil
 	}
 	return entries
@@ -166,15 +189,27 @@ func (ms *MemorySystem) GetMemory(title string) (MemoryEntry, bool) {
 // ReadIndex 生成记忆索引文本（系统提示的记忆段）：
 // 最近更新的前 maxIndex 条，每行「- title」，防提示随记忆数线性膨胀。
 func (ms *MemorySystem) ReadIndex() string {
-	entries := ms.ListEntries()
-	if len(entries) > maxIndex {
-		entries = entries[:maxIndex]
-	}
-	lines := make([]string, 0, len(entries))
-	for _, e := range entries {
-		lines = append(lines, "- "+e.Title)
+	titles := ms.listTitles(maxIndex)
+	lines := make([]string, 0, len(titles))
+	for _, title := range titles {
+		lines = append(lines, "- "+title)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// listTitles 返回最近更新的前 limit 条记忆标题（limit<=0 = 全部）。
+func (ms *MemorySystem) listTitles(limit int) []string {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
+	if ms.st == nil {
+		return nil
+	}
+	titles, err := ms.st.Titles(limit)
+	if err != nil {
+		slog.Warn("memory: list titles failed", "error", err)
+		return nil
+	}
+	return titles
 }
 
 // normTitle 把标题归一成存储主键的写法：去首尾空白并遮蔽凭据。

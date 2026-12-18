@@ -4,20 +4,66 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func newTestService(t *testing.T, customPath string) *Service {
 	t.Helper()
-	svc, err := New(customPath)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if n := svc.engine.Load().Len(); n < 10000 {
-		t.Fatalf("内置词库加载异常: %d 词", n)
+	svc := New(customPath)
+	if svc.engine.Load() != nil {
+		t.Fatal("New 不应加载内置词库（应在首次启用/检测时懒加载）")
 	}
 	return svc
+}
+
+func TestLazyLoadBuiltinDict(t *testing.T) {
+	svc := newTestService(t, "")
+	// 关闭状态检测：不命中也不加载引擎。
+	if r := svc.Check("赌博色情测试"); r.Hit() {
+		t.Fatal("关闭时不应命中")
+	}
+	if svc.engine.Load() != nil {
+		t.Fatal("关闭状态检测不应触发词库加载")
+	}
+	// 首次启用加载词库。
+	svc.SetEnabled(true)
+	engine := svc.engine.Load()
+	if engine == nil || engine.Len() < 10000 {
+		t.Fatalf("启用后内置词库加载异常: %v", engine)
+	}
+}
+
+func TestCheckLazyLoadsWhenEnabledWithoutSetEnabled(t *testing.T) {
+	svc := newTestService(t, "")
+	svc.enabled.Store(true) // 模拟配置直接开启开关，引擎尚未加载
+	r := svc.Check("法轮功")
+	if !r.Hit() {
+		t.Fatal("首次检测应懒加载并命中内置敏感词")
+	}
+	if svc.engine.Load() == nil {
+		t.Fatal("Check 后应已加载引擎")
+	}
+}
+
+func TestConcurrentFirstCheckLoadsOnce(t *testing.T) {
+	svc := newTestService(t, "")
+	svc.enabled.Store(true)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r := svc.Check("法轮功"); !r.Hit() {
+				t.Error("并发首次检测应命中")
+			}
+		}()
+	}
+	wg.Wait()
+	if svc.engine.Load() == nil {
+		t.Fatal("并发首次检测后引擎应已加载")
+	}
 }
 
 func TestCheckDisabled(t *testing.T) {

@@ -159,8 +159,8 @@ func (s *System) ListMCPServers() []MCPServerStatus {
 // ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
 func (s *System) ListSkills() []SkillEntry { return s.skills.Entries() }
 
-// ListMemories 返回全部记忆的快照（最近更新在前）。
-func (s *System) ListMemories() []MemoryEntry { return s.memory.ListEntries() }
+// ListMemories 返回全部记忆的轻量摘要（最近更新在前；正文经 GetMemory 按需读取）。
+func (s *System) ListMemories() []MemorySummary { return s.memory.ListSummaries() }
 
 // GetMemory 按标题返回单条记忆的完整内容（编辑用）。
 func (s *System) GetMemory(title string) (MemoryEntry, bool) {

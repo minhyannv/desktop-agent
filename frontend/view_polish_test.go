@@ -69,7 +69,7 @@ func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
 		{Name: "s3", Enabled: false},
 		{Name: "s4", Enabled: false},
 	}
-	app.snapshots.memories = []backend.MemoryEntry{{Title: "m1"}, {Title: "m2"}, {Title: "m3"}, {Title: "m4"}, {Title: "m5"}}
+	app.snapshots.memories = []backend.MemorySummary{{Title: "m1"}, {Title: "m2"}, {Title: "m3"}, {Title: "m4"}, {Title: "m5"}}
 
 	nav := ui.NewTester(app.leftNav, 320, 640)
 	expectLabel(t, nav, "工作区", true)
@@ -107,7 +107,7 @@ func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
 func TestMemoryCardClampsLongBody(t *testing.T) {
 	app, _ := newTestApp("memory")
 	longBody := "第一行摘要\n" + strings.Repeat("这是一段很长的记忆正文内容\n", 40)
-	app.snapshots.memories = []backend.MemoryEntry{{Title: "长记忆", Body: longBody}}
+	app.snapshots.memories = []backend.MemorySummary{{Title: "长记忆", Preview: longBody}}
 
 	tt := ui.NewTester(app.view, 1000, 700)
 	if _, ok := tt.Find("长记忆"); !ok {
@@ -255,6 +255,49 @@ func TestMCPEditPrefillsAndSaves(t *testing.T) {
 	if len(fake.mcpDisconnected) != 1 || fake.mcpDisconnected[0] != "filesystem" {
 		t.Errorf("已连接服务器保存后应断开旧连接: %v", fake.mcpDisconnected)
 	}
+	if len(fake.mcpConnects) != 1 || fake.mcpConnects[0] != "filesystem" {
+		t.Errorf("已连接服务器保存后应自动重新连接: %v", fake.mcpConnects)
+	}
+	if app.toolPanel.connecting["filesystem"] {
+		t.Error("重连完成后应清理连接中状态")
+	}
+	if !app.notice.noticeOK || !strings.Contains(app.notice.notice, "重新连接") {
+		t.Errorf("重连成功提示 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+}
+
+// MCP 编辑保存后自动重连失败：给出失败提示并清理连接中状态，
+// 后端 LastError 会随快照落到卡片，卡片保留「重试」入口。
+func TestMCPEditReconnectFailureKeepsRetry(t *testing.T) {
+	app, fake := newTestApp("tools")
+	app.toolPanel.tab = "mcp"
+	fake.mcpConfigs = map[string]backend.MCPServerConfig{
+		"filesystem": {Transport: "stdio", Command: "npx", Args: []string{"old"}, Enabled: true},
+	}
+	app.snapshots.mcps = []backend.MCPServerStatus{
+		{Name: "filesystem", Transport: "stdio", Endpoint: "npx", Enabled: true, Connected: true, ToolCount: 1},
+	}
+	app.toolPanel.editing = "filesystem"
+	app.toolPanel.editDraft = newMCPDraftFromConfig(fake.mcpConfigs["filesystem"])
+	app.toolPanel.editDraft.cmd = "node"
+	fake.mcpConnectErr = "握手超时"
+
+	app.submitMCPEdit()
+	if len(fake.mcpDisconnected) != 1 || len(fake.mcpConnects) != 1 {
+		t.Fatalf("保存后应先断开再重连，disconnect=%v connect=%v", fake.mcpDisconnected, fake.mcpConnects)
+	}
+	if app.toolPanel.connecting["filesystem"] {
+		t.Error("失败后应清理连接中状态")
+	}
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "握手超时") {
+		t.Errorf("重连失败应给出原因: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+	// 后端把失败原因写入状态快照；卡片应保留可点击的「重试」。
+	app.snapshots.mcps[0].Connected = false
+	app.snapshots.mcps[0].LastError = "握手超时"
+	tt := ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "重试", true)
+	expectLabel(t, tt, "连接失败：握手超时", true)
 }
 
 func TestSettingsTabsAndUniformClose(t *testing.T) {

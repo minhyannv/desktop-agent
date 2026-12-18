@@ -50,10 +50,7 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 	if err := os.WriteFile(dict, []byte("内部代号xyz998\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sw, err := sensitiveword.New(dict)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sw := sensitiveword.New(dict)
 	sw.SetEnabled(true)
 
 	mem := memory.NewMemorySystem(filepath.Join(dir, ".memory"))

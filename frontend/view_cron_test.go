@@ -2,8 +2,11 @@ package frontend
 
 import (
 	"desktop-agent/backend"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestCronScheduleText 覆盖 cronScheduleText 的常见模式转写与安全回退。
@@ -243,5 +246,67 @@ func TestSaveCronEdit(t *testing.T) {
 	}
 	if fake.updatedJob.ID != "j1" {
 		t.Errorf("空内容不应落盘: %+v", fake.updatedJob)
+	}
+}
+
+// 定时任务搜索/筛选：按内容、调度描述/表达式与状态过滤；无匹配显示空态并可清空搜索。
+func TestCronSearchFiltersAndClear(t *testing.T) {
+	app, _ := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{
+		{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "总结昨天进展", State: backend.CronStateActive},
+		{ID: "j2", Kind: backend.CronKindOnce, Cron: "2026-11-25 22:00", Prompt: "提醒交报告", State: backend.CronStatePaused},
+		{ID: "j3", Kind: backend.CronKindRecurring, Cron: "*/5 * * * *", Prompt: "检查服务", State: backend.CronStateCompleted},
+	}
+	if got := cronJobFilterText(app.cron.jobs[0], false); !strings.Contains(got, "总结昨天进展") || !strings.Contains(got, "每天 09:00") || !strings.Contains(got, "正常调度") {
+		t.Errorf("过滤文本缺少内容/调度/状态: %q", got)
+	}
+
+	// 按命名、调度与状态均可命中：运行中优先于原状态。
+	app.cron.running = map[string]bool{"j2": true}
+	app.lists.cronSearch = "运行中"
+	tt := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "提醒交报告", true)
+	expectLabel(t, tt, "总结昨天进展", false)
+	expectLabel(t, tt, "检查服务", false)
+
+	app.lists.cronSearch = "每天 09:00"
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "总结昨天进展", true)
+	expectLabel(t, tt, "提醒交报告", false)
+
+	app.lists.cronSearch = "没有这种任务"
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "没有匹配的定时任务", true)
+	if err := tt.Click("清空搜索"); err != nil {
+		t.Fatalf("点击清空搜索: %v", err)
+	}
+	if app.lists.cronSearch != "" {
+		t.Errorf("清空搜索后搜索词 = %q, want 空", app.lists.cronSearch)
+	}
+}
+
+// cron 类型草稿转换为后端 JobSpec：周期性保留表达式，一次性解析绝对时刻。
+func TestCronKindDraftConversion(t *testing.T) {
+	d := cronKindDraft{kind: backend.CronKindOnce}
+	spec, err := d.toJobSpec("2026-11-25 22:00", "提醒")
+	if err != nil {
+		t.Fatalf("合法草稿不应报错: %v", err)
+	}
+	if spec.Kind != backend.CronKindOnce || spec.OnceAt.IsZero() || spec.Prompt != "提醒" {
+		t.Errorf("一次性 JobSpec = %+v", spec)
+	}
+	def := defaultCronKindDraft()
+	spec, err = def.toJobSpec("0 9 * * *", "早上好")
+	if err != nil {
+		t.Fatalf("默认草稿不应报错: %v", err)
+	}
+	if spec.Kind != backend.CronKindRecurring || spec.Cron != "0 9 * * *" {
+		t.Errorf("周期性 JobSpec = %+v", spec)
+	}
+	if _, err := def.toJobSpec("0 9 * * *", " "); err == nil {
+		t.Error("空内容应报错")
+	}
+	if _, err := d.toJobSpec("不是时刻", "提醒"); err == nil {
+		t.Error("非法时刻应报错")
 	}
 }

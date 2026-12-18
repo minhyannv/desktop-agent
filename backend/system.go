@@ -309,11 +309,7 @@ func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSyst
 // setupSensitiveWord 初始化敏感词检测服务：内置词库 + 自定义词库热加载。
 // 初始化失败返回 nil：hook 注册处跳过，敏感词功能整体禁用但不影响启动。
 func setupSensitiveWord(dataDir string, cfg *config.Config) *sensitiveword.Service {
-	svc, err := sensitiveword.New(filepath.Join(dataDir, "sensitive-words.txt"))
-	if err != nil {
-		slog.Warn("sensitiveword: init failed, detection disabled", "err", err)
-		return nil
-	}
+	svc := sensitiveword.New(filepath.Join(dataDir, "sensitive-words.txt"))
 	svc.SetEnabled(cfg.SensitiveWordEnabled())
 	return svc
 }

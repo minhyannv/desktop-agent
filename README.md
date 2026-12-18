@@ -106,9 +106,22 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 
 **联网搜索** — `web_search` 三种后端（config.json 的 `webSearch` 段）：`duckduckgo`（默认，零配置）、`brave`、`tavily`；Brave / Tavily 需在设置页填入 API Key，默认返回 5 条结果。设置保存后下一次搜索立即生效，无需重启。
 
+```json
+{
+  "webSearch": {
+    "provider": "duckduckgo",
+    "braveApiKey": "",
+    "tavilyApiKey": "",
+    "maxResults": 5
+  }
+}
+```
+
+`provider` 非法值回退 `duckduckgo`；`maxResults` 收敛到 1–10（缺省或 ≤0 为 5）。Key 首尾空白自动去除。
+
 **时区与自定义指令** — 时区保存在 config.json 的 `timezone` 字段（空字符串或字段缺省 = 跟随系统本地时区，其余须为 IANA 时区名，非法值回退为跟随系统）；`get_current_time` 每次执行时实时读取，保存后下一次查询生效。全局指令位于 `~/.desktop-agent/instructions.md`（0600 原子写），项目指令位于当前工作区根目录 `AGENTS.md`（只读、拒绝符号链接逃逸），单级上限 8KB。
 
-**敏感词检测** — 设置页开关（`config.json` 的 `sensitiveWord.enabled`），即时生效：
+**敏感词检测** — 设置页开关（`config.json` 的 `sensitiveWord.enabled`），即时生效；内置词库在首次启用并检测时懒加载，关闭状态不构建自动机：
 - 用户输入命中 → 直接拦截返回：不发给模型、不写入历史与落盘，拦截原因（含命中词列表）直接展示给用户；
 - 内置词库来自 [go-swd](https://github.com/kirklin/go-swd)（约 1.6 万条，含色情低俗/涉政/暴恐/违禁/广告法等分类）；
 - 自定义词库：`~/.desktop-agent/sensitive-words.txt`，一行一词（`#` 开头为注释），修改保存后自动热加载；热加载构造完整新词库后一次性原子替换，检测不会读到半更新状态。
@@ -124,7 +137,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
    │                        依赖注入的粘合层：把实现装配进各领域包的端口
    │
 领域包                      ┌ agent   Agent 核心循环、系统提示词、子代理
-   │                        ├ cron    调度域 + 执行域（端口：JobExecutor / EventSink / Notifier）
+   │                        ├ cron    调度域 + 执行域（端口：JobExecutor / EventSink）
    │                        ├ tools   全部内置工具（Tool 接口 + ToolRegistry）
    │                        ├ mcp     MCP 客户端（官方 SDK）
    │                        ├ memory  跨会话记忆
@@ -143,7 +156,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 
 关键设计：
 
-- **端口与适配器** — cron 执行域通过 `JobExecutor` / `EventSink` / `Notifier` 三个端口接口反转依赖，agent 细节全部留在组装根的适配器里；cron 包零 agent 依赖，可独立测试。
+- **端口与适配器** — cron 执行域通过 `JobExecutor` / `EventSink` 两个端口接口反转依赖，agent 细节全部留在组装根的适配器里；cron 包零 agent 依赖，可独立测试。
 - **类型归域** — SMTP 配置类型 `config.SMTPConfig` 定义在配置域，发信器 mailer 只消费配置；技能/记忆共享的文本工具在 textutil，不跨领域借道。
 - **触发先准入，拒绝不记账** — 到点回调先向执行器申请准入，只有被接纳才更新 LastRun/RunCount、注销一次性调度并落盘；关机或重入导致拒绝时任务保持原样，下次到点重试，不会静默丢失。
 - **一次性任务不删定义** — 一次性任务触发后仅从调度注销，定义保留供查看，列表中标注 `[已触发，仅保留记录]`。
@@ -179,9 +192,9 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 
 | 路径 | 内容 |
 |------|------|
-| `config.json` | 配置：模型列表 / MCP 服务器 / SMTP / 时区 / 工具与技能开关（0600，含明文 Key） |
+| `config.json` | 配置：模型列表 / MCP 服务器 / SMTP / 联网搜索（`webSearch`）/ 敏感词开关（`sensitiveWord`）/ 时区 / 工具与技能开关 / 审批策略（0600，含明文 Key） |
 | `instructions.md` | 全局自定义指令（设置页编辑，上限 8KB；0600 原子写） |
-| `workspace.json` | 当前工作目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
+| `workspace.json` | 当前工作区目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
 | `.sessions/` | 主会话整体快照与索引（重启恢复的权威数据源） |
 | `.cron-sessions/` | 定时任务会话库（与主会话分库，互不串会话） |
 | `.memory/` | 跨会话记忆库 `memory.db`（纯 Go SQLite，WAL 模式） |

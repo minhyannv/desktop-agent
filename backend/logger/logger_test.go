@@ -42,3 +42,33 @@ func TestInitRedactsSecretsBeforePersist(t *testing.T) {
 		t.Errorf("日志中应有脱敏标记: %s", data)
 	}
 }
+
+// Files 只返回日志目录下以 agent 词干开头的文件（含滚动/压缩产物），按名排序。
+func TestFilesListsLogFilesSorted(t *testing.T) {
+	dataDir := t.TempDir()
+	dir := logDir(dataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"agent.log", "agent-20260101.log.gz", "other.txt", "agents-backup.log"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "agent-dir.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := Files(dataDir)
+	want := []string{"agent-20260101.log.gz", "agent.log", "agents-backup.log"}
+	if len(got) != len(want) {
+		t.Fatalf("Files = %v, want %v", got, want)
+	}
+	for i := range want {
+		if filepath.Base(got[i]) != want[i] {
+			t.Errorf("Files[%d] = %q, want %q", i, filepath.Base(got[i]), want[i])
+		}
+	}
+	if Files(filepath.Join(dataDir, "missing")) != nil {
+		t.Error("日志目录不存在应返回 nil")
+	}
+}

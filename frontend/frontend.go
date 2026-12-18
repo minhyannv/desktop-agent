@@ -51,7 +51,7 @@ type Backend interface {
 	ListTools() []backend.ToolInfo                      // 内置工具快照
 	ListMCPServers() []backend.MCPServerStatus          // MCP 服务器状态快照
 	ListSkills() []backend.SkillEntry                   // 技能快照
-	ListMemories() []backend.MemoryEntry                // 记忆快照
+	ListMemories() []backend.MemorySummary              // 记忆摘要快照（列表轻量加载，正文按需读取）
 	GetMemory(title string) (backend.MemoryEntry, bool) // 按标题读取单条记忆（编辑用）
 	WriteMemory(title, body string) error               // 新建/覆盖记忆（同标题原地覆盖）
 	DeleteMemory(title string) error                    // 按标题删除记忆
@@ -67,7 +67,7 @@ type Backend interface {
 	SwitchWorkspace(dir string) error
 	// RecentWorkspaces 返回最近使用过的工作目录（最近在前，不含当前目录）
 	RecentWorkspaces() []string
-	ExportLogs() string                                                                                     // 导出日志文件夹为 zip
+	ExportLogs() (string, error)                                                                            // 导出日志文件夹为 zip（失败返回原因）
 	SetActiveModel(name string) error                                                                       // 切换当前模型
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
 	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 send_email 工具使用的 SMTP 配置
@@ -201,6 +201,7 @@ type settingsState struct {
 	status                string   // 保存/重置结果提示
 	statusOK              bool     // true = 成功（强调色），false = 失败（危险色）
 	diagPath              string   // 最近一次日志导出的文件路径（设置页展示）
+	diagErr               string   // 最近一次日志导出的失败原因（成功时清空）
 	exporting             bool     // 日志导出进行中（按钮禁用与「导出中…」态）
 	smtpDraft             backend.SMTPConfig
 	smtpPortDraft         string // 端口输入框绑定值（保存时校验并转 int）
@@ -395,7 +396,7 @@ type snapshotsState struct {
 	tools    []backend.ToolInfo        // 内置工具快照
 	mcps     []backend.MCPServerStatus // MCP 服务器状态快照
 	skills   []backend.SkillEntry      // 技能快照
-	memories []backend.MemoryEntry     // 记忆快照
+	memories []backend.MemorySummary   // 记忆摘要快照（正文经 GetMemory 按需读取）
 }
 
 // confirmState：危险操作二次确认对话框状态（全局浮层；askConfirm 置位、
@@ -410,6 +411,7 @@ type confirmState struct {
 type listStates struct {
 	planList    components.ListState // 对话页待办条列表状态
 	cronList    components.ListState // 定时任务列表状态
+	cronSearch  string               // 定时任务页搜索词（按内容/调度/状态过滤）
 	toolList    components.ListState // 工具列表状态
 	mcpList     components.ListState // MCP 服务器列表状态（可滚动 + 虚拟化）
 	skillList   components.ListState // 技能列表状态

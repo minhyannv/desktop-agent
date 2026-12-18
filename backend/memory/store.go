@@ -140,6 +140,53 @@ func (s *store) List() ([]MemoryEntry, error) {
 	return out, rows.Err()
 }
 
+// summaryChars 是列表摘要截取的字符数上限（SQLite substr 按字符计）。
+const summaryChars = 200
+
+// ListSummaries 返回全部记忆的轻量摘要（最近更新在前）：SQL 侧截取正文开头，
+// 不把完整正文读进内存。
+func (s *store) ListSummaries() ([]MemorySummary, error) {
+	rows, err := s.db.Query(`SELECT title, substr(body, 1, ?) FROM memories
+		ORDER BY updated_at DESC, title`, summaryChars)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MemorySummary
+	for rows.Next() {
+		var e MemorySummary
+		if err := rows.Scan(&e.Title, &e.Preview); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Titles 返回最近更新的记忆标题（limit<=0 不限条数）。
+func (s *store) Titles(limit int) ([]string, error) {
+	query := `SELECT title FROM memories ORDER BY updated_at DESC, title`
+	args := []any{}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			return nil, err
+		}
+		out = append(out, title)
+	}
+	return out, rows.Err()
+}
+
 // Get 按标题读取单条记忆。
 func (s *store) Get(title string) (MemoryEntry, bool) {
 	var e MemoryEntry

@@ -97,24 +97,43 @@ func cronJobsOrdered(jobs []backend.CronJob, running map[string]bool) []backend.
 	return ordered
 }
 
+// cronJobFilterText 汇总任务可搜索文本：内容、调度表达式/描述与状态。
+func cronJobFilterText(j backend.CronJob, running bool) string {
+	status, _ := cronStatusBadge(cronJobStatus(j, running))
+	if status == "" {
+		status = "正常调度 启用"
+	} else if j.State == backend.CronStatePaused {
+		status += " 停用"
+	}
+	return j.Prompt + " " + j.Cron + " " + cronJobScheduleText(j) + " " + status
+}
+
 // cronView 渲染定时任务面板：页头 + 折叠的新建面板 + 任务卡片列表。
 // 创建走后端校验（表达式/超时非法就地展示原因），删除/触发即时生效；
 // 运行历史来自 cron 独立会话执行的落盘记录（经快照通道刷新）。
 // 运行中的任务置顶：列表长了也能一眼看到正在执行的那个。
 func (a *chatApp) cronView(c *ui.Context) {
-	jobs := cronJobsOrdered(a.cron.jobs, a.cron.running)
+	ordered := cronJobsOrdered(a.cron.jobs, a.cron.running)
+	jobs := filterByKey(ordered, a.lists.cronSearch, func(j backend.CronJob) string {
+		return cronJobFilterText(j, a.cron.running[j.ID])
+	})
 	a.lists.cronList.Key = func(i int) any { return jobs[i].ID }
 
 	pageLayout(c, func() {
-		a.cronHeader(c, len(jobs))
+		a.cronHeader(c, len(a.cron.jobs))
 		components.Text(c, "结果保存在任务卡历史中；需要邮件时，在任务内容里让 Agent 调用 send_email。").
 			FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 		if a.cron.createOpen {
 			a.cronCreatePanel(c)
 		}
-		if len(jobs) == 0 {
+		if len(a.cron.jobs) == 0 {
 			emptyState(c, lucide.AlarmClock(), "暂无定时任务", "点「新建任务」，或在对话里让 Agent 创建。",
 				"新建任务", func() { a.cron.createOpen = true })
+			return
+		}
+		if len(jobs) == 0 {
+			emptyState(c, lucide.AlarmClock(), "没有匹配的定时任务", "换个关键词试试。",
+				"清空搜索", func() { a.lists.cronSearch = "" })
 			return
 		}
 		components.List(c, &a.lists.cronList, len(jobs), func(i int) {
@@ -123,7 +142,7 @@ func (a *chatApp) cronView(c *ui.Context) {
 	})
 }
 
-// cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建任务」。
+// cronHeader 渲染页头：标题 + 任务计数，右侧是搜索框与唯一的主按钮「新建任务」。
 // 按钮文案固定不随面板展开改名（语义稳定）；面板展开时按钮禁用，由面板内「取消」收起。
 func (a *chatApp) cronHeader(c *ui.Context, count int) {
 	subtitle := fmt.Sprintf("%d 个任务", count)
@@ -131,6 +150,10 @@ func (a *chatApp) cronHeader(c *ui.Context, count int) {
 		subtitle += fmt.Sprintf(" · %d 个运行中", len(a.cron.running))
 	}
 	pageHeader(c, "定时任务", subtitle, func() {
+		if len(a.cron.jobs) > 0 {
+			components.TextBox(c, &a.lists.cronSearch, components.TextBoxOptions{}).
+				Placeholder("搜索内容 / 调度 / 状态").Width(220)
+		}
 		if btn := components.Button(c, "新建任务", components.ButtonPrimary).
 			Disabled(a.cron.createOpen); btn.Clicked() {
 			a.cron.createOpen = true

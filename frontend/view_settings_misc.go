@@ -67,6 +67,10 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 				components.Text(c, "已导出："+a.settings.diagPath).FontSize(fontCaption).Selectable().
 					TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			}
+			if a.settings.diagErr != "" {
+				components.Text(c, a.settings.diagErr).FontSize(fontCaption).Selectable().
+					TextColor(t.Danger).Grow(1).MinWidth(0)
+			}
 		})
 	})
 }
@@ -81,17 +85,25 @@ func (a *chatApp) shortcutsPanel(c *ui.Context) {
 }
 
 // exportLogs 导出运行日志为 zip。压缩是磁盘 IO：后台执行、完成后回主线程
-// 展示路径；进行中禁用按钮防重复点击。窗口未就绪（测试路径）时同步执行。
+// 展示路径或错误原因；进行中禁用按钮防重复点击。窗口未就绪（测试路径）时同步执行。
 func (a *chatApp) exportLogs() {
 	if a.settings.exporting {
 		return
 	}
 	a.settings.exporting = true
 	var path string
+	var err error
 	runAsync(a, "ui.exportLogs", func() {
-		path = a.backend.ExportLogs()
+		path, err = a.backend.ExportLogs()
 	}, func() {
 		a.settings.exporting = false
+		if err != nil {
+			a.settings.diagPath = ""
+			a.settings.diagErr = "导出失败：" + err.Error()
+			a.showNotice("导出日志失败："+err.Error(), false)
+			return
+		}
 		a.settings.diagPath = path
+		a.settings.diagErr = ""
 	})
 }

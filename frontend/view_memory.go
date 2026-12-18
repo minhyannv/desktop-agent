@@ -15,8 +15,8 @@ import (
 // 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题/正文过滤。
 func (a *chatApp) memoryView(c *ui.Context) {
 	// 搜索过滤：记忆条目多时快速定位。
-	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemoryEntry) string {
-		return m.Title + " " + m.Body
+	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemorySummary) string {
+		return m.Title + " " + m.Preview
 	})
 	// Key 绑定过滤后的切片，与 skillsView 同理；标题即标识，直接作列表 Key。
 	a.lists.memList.Key = func(i int) any { return memories[i].Title }
@@ -29,7 +29,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 		})
 
 		components.TextBox(c, &a.lists.memSearch, components.TextBoxOptions{}).
-			Placeholder("搜索标题 / 正文").Width(280)
+			Placeholder("搜索标题 / 摘要").Width(280)
 
 		if len(a.snapshots.memories) == 0 {
 			emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
@@ -44,8 +44,8 @@ func (a *chatApp) memoryView(c *ui.Context) {
 
 		components.List(c, &a.lists.memList, len(memories), func(i int) {
 			m := memories[i]
-			// 列表只展示 3 行摘要，完整正文在编辑弹窗查看，避免长记忆撑高整页。
-			summary := strings.TrimSpace(m.Body)
+			// 列表只展示 3 行摘要（摘要来自轻量快照），完整正文在编辑弹窗按需读取。
+			summary := strings.TrimSpace(m.Preview)
 			if summary == "" {
 				summary = "（暂无正文）"
 			}

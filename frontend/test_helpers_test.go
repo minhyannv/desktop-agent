@@ -1,0 +1,438 @@
+package frontend
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"desktop-agent/backend"
+)
+
+// fakeBackend 是 Backend 端口的测试替身：记录关键调用，未覆盖的方法返回零值或固定值。
+type fakeBackend struct {
+	submitted     []string
+	steerCalls    []string
+	steerErr      error
+	pausedJobs    map[string]bool // PauseCronJob 调用记录（jobID → paused）
+	sessionID     string          // 后端当前会话 ID（会话同步测试用）
+	history       []backend.TurnSummary
+	lastAssistant string
+	cfg           backend.ConfigInfo
+	cfgReadOnly   bool // 模拟写盘失败
+	recent        []string
+	switchCalls   []string
+	switchErr     error
+	jobs          []backend.CronJob
+	cronRunsCalls int
+	todos         []backend.Todo
+	createdSpec   backend.JobSpec
+	updatedSpec   backend.JobSpec
+	updatedJob    backend.CronJob           // UpdateCronJob 最近一次调用快照
+	submitBusy    bool                      // true = 模拟引擎忙（Submit 返回 false）
+	smtpSet       []backend.SMTPConfig      // SetSMTP 调用记录
+	smtpTestErr   error                     // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls int                       // TestSMTP 调用次数
+	webSearchSet  []backend.WebSearchConfig // SetWebSearch 调用记录
+	timezoneSet   []string                  // SetTimezone 调用记录
+	userInstrSet  []string                  // SetUserInstructions 调用记录
+
+	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
+	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
+	existingSkills map[string]backend.Skill // GetSkill 背景数据（技能改名测试用）
+	skillCalls     []string                 // WriteSkill/DeleteSkill 调用顺序
+	writeSkillErr  error                    // WriteSkill 固定错误
+
+	perm      backend.PermissionSettings // 工具审批配置快照
+	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
+	permErr   error                      // SetPermissionMode 固定错误（写盘失败测试用）
+
+	mcpConfigs      map[string]backend.MCPServerConfig // GetMCPServerConfig 背景数据
+	mcpSaves        []fakeMCPSave                      // AddMCPServer 调用记录
+	mcpDisconnected []string                           // DisconnectMCPServer 调用记录
+	mcpConnects     []string                           // ConnectMCPServer 调用记录
+	mcpConnectErr   string                             // ConnectMCPServer 固定失败原因
+	exportPath      string                             // ExportLogs 返回路径（空 = logs.zip）
+	exportErr       error                              // ExportLogs 固定错误
+	configCalls     int                                // Config() 调用计数（轮询不应触发）
+	todoCalls       int                                // ListTodos() 调用计数
+	mcpListCalls    int                                // ListMCPServers() 调用计数
+	memoryCalls     int                                // ListMemories() 调用计数
+	sessionCalls    int                                // ListSessions() 调用计数
+}
+
+// fakeMCPSave 记录一次 AddMCPServer 调用（编辑测试断言用）。
+type fakeMCPSave struct {
+	name string
+	cfg  backend.MCPServerConfig
+}
+
+// cronJobFromSpec 把 JobSpec 映射为 fakeBackend 返回的 CronJob 快照。
+func cronJobFromSpec(id string, spec backend.JobSpec) backend.CronJob {
+	return backend.CronJob{
+		ID:     id,
+		Kind:   spec.Kind,
+		Cron:   spec.Cron,
+		OnceAt: spec.OnceAt,
+		Prompt: spec.Prompt,
+		State:  backend.CronStateActive,
+	}
+}
+
+func (f *fakeBackend) Submit(input string) bool {
+	if f.submitBusy {
+		return false
+	}
+	f.submitted = append(f.submitted, input)
+	return true
+}
+
+func (f *fakeBackend) Steer(input string) error {
+	f.steerCalls = append(f.steerCalls, input)
+	return f.steerErr
+}
+
+func (f *fakeBackend) LastAssistantText() string { return f.lastAssistant }
+
+func (f *fakeBackend) ContextUsage() backend.ContextUsage { return backend.ContextUsage{} }
+
+func (f *fakeBackend) ListSessions() []backend.SessionMeta {
+	f.sessionCalls++
+	return nil
+}
+
+func (f *fakeBackend) SessionID() string { return f.sessionID }
+
+func (f *fakeBackend) NewSession() string { return "" }
+
+func (fake *fakeBackend) SwitchSession(id string) bool { return true }
+
+func (fake *fakeBackend) DeleteSession(id string) bool { return true }
+
+func (f *fakeBackend) HistoryTurns() []backend.TurnSummary { return f.history }
+
+func (f *fakeBackend) ListTodos() []backend.Todo {
+	f.todoCalls++
+	return f.todos
+}
+
+func (f *fakeBackend) ListTools() []backend.ToolInfo { return f.tools }
+
+func (f *fakeBackend) ListCronJobs() []backend.CronJob { return f.jobs }
+
+func (f *fakeBackend) CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) {
+	f.createdSpec = spec
+	return cronJobFromSpec("new-job", spec), nil
+}
+
+func (f *fakeBackend) UpdateCronJob(id string, spec backend.JobSpec) error {
+	f.updatedSpec = spec
+	f.updatedJob = cronJobFromSpec(id, spec)
+	return nil
+}
+
+func (f *fakeBackend) DeleteCronJob(id string) bool { return true }
+
+func (f *fakeBackend) CronRuns(jobID string) []backend.CronRunRecord {
+	f.cronRunsCalls++
+	return nil
+}
+
+func (f *fakeBackend) RunCronNow(jobID string) bool { return true }
+
+func (f *fakeBackend) CronRunning() map[string]bool { return nil }
+
+func (f *fakeBackend) PauseCronJob(id string, paused bool) bool {
+	f.pausedJobs[id] = paused
+	return true
+}
+
+func (f *fakeBackend) CancelCronRun(jobID string) bool { return true }
+
+func (f *fakeBackend) ListMCPServers() []backend.MCPServerStatus {
+	f.mcpListCalls++
+	return nil
+}
+
+func (f *fakeBackend) ListSkills() []backend.SkillEntry { return nil }
+
+func (f *fakeBackend) ListMemories() []backend.MemorySummary {
+	f.memoryCalls++
+	return nil
+}
+
+func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
+	return backend.MemoryEntry{}, false
+}
+
+func (f *fakeBackend) WriteMemory(title, body string) error { return nil }
+
+func (f *fakeBackend) DeleteMemory(title string) error { return nil }
+
+func (f *fakeBackend) SetOnEvent(fn func(backend.AgentEvent)) {}
+
+func (f *fakeBackend) SetPermissionAsker(fn backend.PermissionAsker) {}
+
+func (f *fakeBackend) SetUserAsker(fn backend.UserAsker) {}
+
+func (f *fakeBackend) Config() backend.ConfigInfo {
+	f.configCalls++
+	return f.cfg
+}
+
+func (f *fakeBackend) RecentWorkspaces() []string {
+	return append([]string(nil), f.recent...)
+}
+
+func (f *fakeBackend) SwitchWorkspace(dir string) error {
+	f.switchCalls = append(f.switchCalls, dir)
+	if f.switchErr != nil {
+		return f.switchErr
+	}
+	old := f.cfg.WorkDir
+	f.cfg.WorkDir = dir
+	if old != "" && old != dir {
+		recent := []string{old}
+		for _, d := range f.recent {
+			if d != dir && d != old {
+				recent = append(recent, d)
+			}
+		}
+		f.recent = recent
+	}
+	return nil
+}
+
+func (f *fakeBackend) ExportLogs() (string, error) {
+	if f.exportErr != nil {
+		return "", f.exportErr
+	}
+	if f.exportPath != "" {
+		return f.exportPath, nil
+	}
+	return "logs.zip", nil
+}
+
+// 配置 setter 与真实 config 语义一致：整体替换、校验名称唯一性、active 必须在列表内；
+// cfgReadOnly 模拟落盘失败：内存不变并返回 error。
+func (f *fakeBackend) SetActiveModel(name string) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	for _, m := range f.cfg.Models {
+		if m.Name == name {
+			f.cfg.ActiveModel = name
+			return nil
+		}
+	}
+	return errors.New("模型不在配置列表中")
+}
+
+func (f *fakeBackend) SaveModels(models []backend.ModelEntry, active string) error {
+	if f.saveModelsErr != nil {
+		return f.saveModelsErr
+	}
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	if len(models) == 0 {
+		return errors.New("至少保留一个模型")
+	}
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		if m.Name == "" || seen[m.Name] {
+			return errors.New("模型名称为空或重复")
+		}
+		if strings.TrimSpace(m.BaseURL) == "" {
+			return errors.New("模型 " + m.Name + " 缺少 API 地址")
+		}
+		if strings.TrimSpace(m.APIKey) == "" {
+			return errors.New("模型 " + m.Name + " 缺少 API Key")
+		}
+		seen[m.Name] = true
+	}
+	if !seen[active] {
+		return errors.New("当前模型不在列表中")
+	}
+	f.cfg.Models = append([]backend.ModelEntry(nil), models...)
+	f.cfg.ActiveModel = active
+	return nil
+}
+
+func (f *fakeBackend) SetSMTP(cfg backend.SMTPConfig) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.smtpSet = append(f.smtpSet, cfg)
+	f.cfg.SMTP = cfg
+	return nil
+}
+
+func (f *fakeBackend) TestSMTP(cfg backend.SMTPConfig, to string) error {
+	f.smtpTestCalls++
+	return f.smtpTestErr
+}
+
+func (f *fakeBackend) SetWebSearch(cfg backend.WebSearchConfig) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.webSearchSet = append(f.webSearchSet, cfg)
+	f.cfg.WebSearch = cfg
+	return nil
+}
+
+func (f *fakeBackend) SetTimezone(name string) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.timezoneSet = append(f.timezoneSet, name)
+	f.cfg.Timezone = name
+	return nil
+}
+
+func (f *fakeBackend) SetUserInstructions(content string) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.userInstrSet = append(f.userInstrSet, content)
+	f.cfg.UserInstructions = content
+	f.cfg.UserInstructionsError = ""
+	return nil
+}
+
+func (f *fakeBackend) Cancel() {}
+
+func (f *fakeBackend) SetToolEnabled(name string, enabled bool) error { return nil }
+
+func (f *fakeBackend) Permissions() backend.PermissionSettings { return f.perm }
+
+func (f *fakeBackend) SetPermissionMode(target, mode string) error {
+	if f.permErr != nil {
+		return f.permErr
+	}
+	f.permCalls = append(f.permCalls, [2]string{target, mode})
+	if f.perm.Tools == nil {
+		f.perm.Tools = map[string]string{}
+	}
+	switch target {
+	case backend.PermissionTargetDefault:
+		f.perm.Default = mode
+	case backend.PermissionTargetOutsideWorkspace:
+		f.perm.OutsideWorkspace = mode
+	default:
+		if mode == "" {
+			delete(f.perm.Tools, target)
+		} else {
+			f.perm.Tools[target] = mode
+		}
+	}
+	return nil
+}
+
+func (f *fakeBackend) SetSkillEnabled(name string, enabled bool) error { return nil }
+
+func (f *fakeBackend) SetSensitiveWordEnabled(enabled bool) error { return nil }
+
+func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error { return nil }
+
+func (f *fakeBackend) SetMCPToolEnabled(server, tool string, enabled bool) error {
+	return nil
+}
+
+func (f *fakeBackend) GetSkill(name string) (backend.Skill, bool) {
+	s, ok := f.existingSkills[name]
+	return s, ok
+}
+
+func (f *fakeBackend) WriteSkill(srcName, content string) error {
+	fm, err := backend.ParseSkillMD([]byte(content))
+	if err != nil {
+		return err
+	}
+	name := fm.Name
+	if _, exists := f.existingSkills[name]; exists && srcName != name {
+		return fmt.Errorf("已存在同名技能：%s", name)
+	}
+	f.skillCalls = append(f.skillCalls, "write:"+name)
+	if f.writeSkillErr != nil {
+		return f.writeSkillErr
+	}
+	if f.existingSkills == nil {
+		f.existingSkills = map[string]backend.Skill{}
+	}
+	f.existingSkills[name] = backend.Skill{}
+	// 与真实后端一致：编辑改名时写新目录成功后删旧目录。
+	if srcName != "" && srcName != name {
+		f.skillCalls = append(f.skillCalls, "delete:"+srcName)
+		delete(f.existingSkills, srcName)
+	}
+	return nil
+}
+
+func (f *fakeBackend) ImportSkillZip(zipPath string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeBackend) DeleteSkill(name string) error {
+	f.skillCalls = append(f.skillCalls, "delete:"+name)
+	delete(f.existingSkills, name)
+	return nil
+}
+
+func (f *fakeBackend) ConnectMCPServer(name string) string {
+	f.mcpConnects = append(f.mcpConnects, name)
+	return f.mcpConnectErr
+}
+
+func (f *fakeBackend) DisconnectMCPServer(name string) {
+	f.mcpDisconnected = append(f.mcpDisconnected, name)
+}
+
+func (f *fakeBackend) GetMCPServerConfig(name string) (backend.MCPServerConfig, bool) {
+	cfg, ok := f.mcpConfigs[name]
+	return cfg, ok
+}
+
+func (f *fakeBackend) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {
+	cfg := backend.MCPServerConfig{
+		Transport: transport,
+		URL:       url,
+		Command:   command,
+		Args:      append([]string(nil), args...),
+		Env:       append([]string(nil), env...),
+		Headers:   headers,
+	}
+	if f.mcpConfigs == nil {
+		f.mcpConfigs = map[string]backend.MCPServerConfig{}
+	}
+	if old, ok := f.mcpConfigs[name]; ok {
+		cfg.Enabled = old.Enabled
+	} else {
+		cfg.Enabled = true
+	}
+	f.mcpConfigs[name] = cfg
+	f.mcpSaves = append(f.mcpSaves, fakeMCPSave{name: name, cfg: cfg})
+	return nil
+}
+
+func (f *fakeBackend) RemoveMCPServer(name string) error { return nil }
+
+// newTestApp 构造测试用 chatApp：状态初始化统一走 newChatApp
+// （与生产 Run 同一构造路径，保证「全部 map 已初始化」的防御只此一处）。
+func newTestApp(nav string) (*chatApp, *fakeBackend) {
+	fake := &fakeBackend{
+		pausedJobs: map[string]bool{},
+		cfg: backend.ConfigInfo{
+			Models:      []backend.ModelEntry{{Name: "m1"}},
+			ActiveModel: "m1",
+		},
+	}
+	app := newChatApp(fake)
+	app.nav = nav
+	app.navForPoll.Store(nav)
+	app.model.models = fake.cfg.Models
+	app.model.activeModel = fake.cfg.ActiveModel
+	app.workspace.current = fake.cfg.WorkDir
+	app.workspace.recent = append([]string(nil), fake.recent...)
+	return app, fake
+}

@@ -55,6 +55,9 @@ type Skill = skill.Skill
 // 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
 type MemoryEntry = memory.MemoryEntry
 
+// MemorySummary 是记忆列表的轻量条目（标题 + 正文摘要），正文按需读取。
+type MemorySummary = memory.MemorySummary
+
 // SMTPConfig 是 send_email 工具使用的 SMTP 发信配置（设置页编辑用）。
 type SMTPConfig = config.SMTPConfig
 

@@ -13,7 +13,10 @@ func TestExportLogsWritesPrivateZipOutsideWorkspace(t *testing.T) {
 	workDir := t.TempDir()
 	s := &System{dataDir: dataDir}
 
-	path := s.ExportLogs()
+	path, err := s.ExportLogs()
+	if err != nil {
+		t.Fatalf("ExportLogs: %v", err)
+	}
 	if path == "" {
 		t.Fatal("导出日志应返回 zip 路径")
 	}
@@ -32,5 +35,21 @@ func TestExportLogsWritesPrivateZipOutsideWorkspace(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Errorf("日志 zip 权限 = %o, want 600", info.Mode().Perm())
 		}
+	}
+}
+
+// 导出失败必须返回明确错误，供 UI 提示用户，而不是空路径假装成功。
+func TestExportLogsReturnsErrorOnFailure(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &System{dataDir: blocker}
+	path, err := s.ExportLogs()
+	if err == nil {
+		t.Fatal("导出目录不可创建时应返回错误")
+	}
+	if path != "" {
+		t.Errorf("失败时路径应为空, got %q", path)
 	}
 }

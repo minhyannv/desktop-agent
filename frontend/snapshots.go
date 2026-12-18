@@ -33,20 +33,51 @@ func (a *chatApp) pollSnapshotsAsync() {
 	})
 }
 
+// minimizedPollEvery 是窗口最小化时的降频间隔（tick 数，2 秒 tick 下约 16 秒）。
+const minimizedPollEvery = 8
+
+// pollAllowed 根据窗口可见/最小化状态决定本轮是否拉快照：
+// 隐藏（托盘/后台）暂停轮询，恢复可见后的下一 tick 立即补拉；
+// 最小化仍可见但降频到每 minimizedPollEvery 个 tick 一次。
+func pollAllowed(visible, minimized bool, skip *int) bool {
+	if !visible {
+		*skip = 0
+		return false
+	}
+	if !minimized {
+		*skip = 0
+		return true
+	}
+	*skip++
+	if *skip < minimizedPollEvery {
+		return false
+	}
+	*skip = 0
+	return true
+}
+
 // statePoller 每 2 秒刷新一次状态快照（后台只读拉取，写回 UI 状态
-// 统一经 win.Update 回到主线程）。
+// 统一经 win.Update 回到主线程）。窗口隐藏时暂停、最小化时降频，
+// 避免后台持续读取快照与文件。
 func (a *chatApp) statePoller() {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
+	skip := 0
 	for range t.C {
+		win := a.win
+		if win != nil && !pollAllowed(win.IsVisible(), win.IsMinimized(), &skip) {
+			continue
+		}
 		a.pollSnapshotsAsync()
 	}
 }
 
-// stateSnapshots 一次轮询拉取的全量状态快照。
+// stateSnapshots 一次轮询拉取的状态快照（按当前页面裁剪）。
+// 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
+// 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
 type stateSnapshots struct {
 	seq              uint64 // 发起序号：旧快照后到时不覆盖新快照
-	workDir          string // 当前工作区目录（来自 Config().WorkDir）
+	workDir          string // 当前工作区目录（本地切换时直接更新，轮询不再读 Config）
 	recentWorkspaces []string
 	todos            []backend.Todo
 	jobs             []backend.CronJob
@@ -55,38 +86,52 @@ type stateSnapshots struct {
 	tools            []backend.ToolInfo
 	mcps             []backend.MCPServerStatus
 	skills           []backend.SkillEntry
-	memories         []backend.MemoryEntry
+	memories         []backend.MemorySummary
 	ctxUsage         backend.ContextUsage
+	ctxUsageSet      bool
 	sessions         []backend.SessionMeta
 	sessionID        string
-	models           []backend.ModelEntry       // 可切换模型列表（来自 Config()）
-	activeModel      string                     // 当前选中模型名（来自 Config()）
+	models           []backend.ModelEntry       // 可切换模型列表（配置变更经 syncConfigNow 直接同步）
+	activeModel      string                     // 当前选中模型名
 	perm             backend.PermissionSettings // 工具审批配置
 }
 
+// nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
+// 快照里 nil 表示「本轮未拉取」，空切片表示「已拉取且为空」。
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
 // fetchStateSnapshots 拉取后端状态（不触碰 UI 状态，可在任意 goroutine 调用）。
-// 运行历史是唯一「每个任务读一次文件」的重操作，只在定时任务页或有任务
-// 正在运行时拉取；切换面板由 setNav 立即补拉一次，用户无需等下一轮轮询。
+// 按当前页面只拉必要数据：
+//   - 侧栏计数依赖的 jobs/tools/skills 与便宜的内存态（cronRunning/审批配置）每轮都取；
+//   - 对话页补 todos/上下文占用/会话列表；工具页补 MCP；记忆页补记忆摘要；
+//   - 运行历史是「每个任务读一次文件」的重操作，只在定时任务页或有任务正在运行时拉取；
+//   - Config() 会读取指令文件，不进入周期轮询：模型/工作区变更由 UI 保存路径即时同步。
 func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 	jobs := a.backend.ListCronJobs()
 	cronRunning := a.backend.CronRunning()
-	cfg := a.backend.Config()
 	sn := stateSnapshots{
-		workDir:          cfg.WorkDir,
-		recentWorkspaces: a.backend.RecentWorkspaces(),
-		todos:            a.backend.ListTodos(),
-		jobs:             jobs,
-		cronRunning:      cronRunning,
-		tools:            a.backend.ListTools(),
-		mcps:             a.backend.ListMCPServers(),
-		skills:           a.backend.ListSkills(),
-		memories:         a.backend.ListMemories(),
-		ctxUsage:         a.backend.ContextUsage(),
-		sessions:         a.backend.ListSessions(),
-		sessionID:        a.backend.SessionID(),
-		models:           cfg.Models,
-		activeModel:      cfg.ActiveModel,
-		perm:             a.backend.Permissions(),
+		jobs:        nonNilSlice(jobs),
+		cronRunning: cronRunning,
+		tools:       nonNilSlice(a.backend.ListTools()),
+		skills:      nonNilSlice(a.backend.ListSkills()),
+		perm:        a.backend.Permissions(),
+	}
+	switch nav {
+	case "chat":
+		sn.todos = nonNilSlice(a.backend.ListTodos())
+		sn.ctxUsage = a.backend.ContextUsage()
+		sn.ctxUsageSet = true
+		sn.sessions = nonNilSlice(a.backend.ListSessions())
+		sn.sessionID = a.backend.SessionID()
+	case "tools":
+		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
+	case "memory":
+		sn.memories = nonNilSlice(a.backend.ListMemories())
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
 		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
@@ -100,8 +145,8 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 
 // applyStateSnapshots 把快照写入 UI 状态（含开关图重建），只能在 UI 主线程调用。
 // 按序号丢弃旧快照；开关提交是即时的，此处覆盖不会丢用户操作。
-// 开关图相关项（tools/mcps/skills/perm）未变化时跳过重建，保持 *bool 指针跨帧稳定。
-// 纯数据项直接赋值，避免不必要的每 2 秒比对成本。
+// nil 列表/可选字段表示本轮未拉取，沿用缓存；开关图相关项（tools/mcps/skills/perm）
+// 未变化时跳过重建，保持 *bool 指针跨帧稳定。
 func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	if sn.seq < a.appliedSeq {
 		return
@@ -116,9 +161,11 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 			a.workspace.recent = append([]string(nil), sn.recentWorkspaces...)
 		}
 	}
-	a.snapshots.todos = sn.todos
+	if sn.todos != nil {
+		a.snapshots.todos = sn.todos
+	}
 	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
-	if sn.seq > a.cron.jobsSeq {
+	if sn.jobs != nil && sn.seq > a.cron.jobsSeq {
 		a.cron.jobs = sn.jobs
 	}
 	if sn.cronRuns != nil { // nil 表示本轮未拉取，沿用缓存
@@ -136,21 +183,27 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		}
 		a.cron.running = merged
 	}
-	if !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
+	if sn.tools != nil && !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
 		a.snapshots.tools = sn.tools
 		a.rebuildToolToggles(sn.tools)
 	}
-	if !reflect.DeepEqual(a.snapshots.mcps, sn.mcps) {
+	if sn.mcps != nil && !reflect.DeepEqual(a.snapshots.mcps, sn.mcps) {
 		a.snapshots.mcps = sn.mcps
 		a.rebuildMCPToggles(sn.mcps)
 	}
-	if !reflect.DeepEqual(a.snapshots.skills, sn.skills) {
+	if sn.skills != nil && !reflect.DeepEqual(a.snapshots.skills, sn.skills) {
 		a.snapshots.skills = sn.skills
 		a.rebuildSkillToggles(sn.skills)
 	}
-	a.snapshots.memories = sn.memories
-	a.ctxUsage = sn.ctxUsage
-	a.model.models = sn.models
+	if sn.memories != nil {
+		a.snapshots.memories = sn.memories
+	}
+	if sn.ctxUsageSet {
+		a.ctxUsage = sn.ctxUsage
+	}
+	if sn.models != nil {
+		a.model.models = sn.models
+	}
 	if sn.activeModel != "" {
 		a.model.activeModel = sn.activeModel
 	}
@@ -158,7 +211,9 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		a.settings.perm = sn.perm
 		a.settings.permSel.replace(permSelectValues(sn.perm))
 	}
-	a.session.sessions = sn.sessions
+	if sn.sessions != nil {
+		a.session.sessions = sn.sessions
+	}
 	a.syncSessionID(sn.sessionID)
 }
 

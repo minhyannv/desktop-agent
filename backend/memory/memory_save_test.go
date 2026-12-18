@@ -189,6 +189,55 @@ func TestSearchDropsFarBelowTop(t *testing.T) {
 	}
 }
 
+// ListSummaries 只带标题与正文开头摘要（不返回完整长正文）；GetMemory 仍能读全文。
+func TestListSummariesTruncatesPreview(t *testing.T) {
+	ms := newTestMemory(t)
+	tail := "TAIL-MARKER-不应出现在摘要"
+	body := strings.Repeat("长", summaryChars+30) + tail
+	if err := ms.SaveMemory("长记忆", body); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.SaveMemory("短记忆", "短正文"); err != nil {
+		t.Fatal(err)
+	}
+	summaries := ms.ListSummaries()
+	if len(summaries) != 2 {
+		t.Fatalf("摘要数 = %d, want 2", len(summaries))
+	}
+	foundLong := false
+	for _, s := range summaries {
+		if s.Title == "长记忆" {
+			foundLong = true
+			if n := len([]rune(s.Preview)); n != summaryChars {
+				t.Errorf("长正文摘要字符数 = %d, want %d", n, summaryChars)
+			}
+			if strings.Contains(s.Preview, "TAIL-MARKER") {
+				t.Error("摘要不应包含正文尾部内容")
+			}
+		}
+		if s.Title == "短记忆" && s.Preview != "短正文" {
+			t.Errorf("短正文摘要 = %q, want 短正文", s.Preview)
+		}
+	}
+	if !foundLong {
+		t.Fatal("缺少长记忆摘要")
+	}
+	full, ok := ms.GetMemory("长记忆")
+	if !ok || full.Body != body {
+		t.Error("GetMemory 应仍能读取完整正文")
+	}
+	// 索引查询只取标题并按上限截断。
+	for i := 0; i < maxIndex+5; i++ {
+		if err := ms.SaveMemory(fmt.Sprintf("idx-%02d", i), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := strings.Split(ms.ReadIndex(), "\n")
+	if len(lines) != maxIndex {
+		t.Errorf("ReadIndex 条数 = %d, want %d", len(lines), maxIndex)
+	}
+}
+
 // 注入预算：超出 injectedBodyBudget 的正文截断并标注，完整内容由模型按需读取。
 func TestLoadMemoriesTruncatesLongBody(t *testing.T) {
 	ms := newTestMemory(t)

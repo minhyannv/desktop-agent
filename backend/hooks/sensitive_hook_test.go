@@ -16,10 +16,7 @@ func newSWService(t *testing.T, words string) *sensitiveword.Service {
 	if err := os.WriteFile(path, []byte(words), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := sensitiveword.New(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc := sensitiveword.New(path)
 	svc.SetEnabled(true)
 	return svc
 }
