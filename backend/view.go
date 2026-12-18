@@ -7,7 +7,6 @@ import (
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/instructions"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
@@ -63,12 +62,6 @@ type SMTPConfig = config.SMTPConfig
 
 // WebSearchConfig 是联网搜索配置（设置页编辑用）。
 type WebSearchConfig = config.WebSearchConfig
-
-// ProjectInstructionsInfo 是当前工作区项目指令 AGENTS.md 的读取状态。
-type ProjectInstructionsInfo = instructions.Info
-
-// MaxInstructionBytes 是单级自定义指令的大小上限（全局 instructions.md 与项目 AGENTS.md 共用）。
-const MaxInstructionBytes = instructions.MaxBytes
 
 // ModelEntry 是设置页展示 / 编辑的一条模型配置。
 // BaseURL / APIKey 必填：每个模型独占自己的连接参数。
@@ -206,22 +199,18 @@ func ParseSkillMD(content []byte) (Skill, error) {
 
 // ConfigInfo 是 UI 设置页与输入框模型选择器共用的配置快照。
 type ConfigInfo struct {
-	Models                []ModelEntry // 全部可切换模型
-	ActiveModel           string       // 当前选中模型名
-	Version               string       // 应用版本（构建时注入，缺省 dev）
-	GoVersion             string       // Go 运行时版本
-	WorkDir               string
-	ConfigPath            string                  // 配置文件路径
-	SensitiveWordPath     string                  // 自定义敏感词库路径（真实绝对路径）
-	SMTP                  SMTPConfig              // send_email 工具使用的 SMTP 配置（密码原样回显供设置页编辑，界面掩码显示）
-	SensitiveWordEnabled  bool                    // 敏感词检测开关（用户输入命中即拦截）
-	WebSearch             WebSearchConfig         // 联网搜索配置（web_search 工具后端/Key/结果数）
-	Timezone              string                  // 时区配置（空 = 跟随系统本地时区）
-	TimezoneOptions       []string                // 常用 IANA 时区选项（不含「跟随系统」）
-	UserInstructions      string                  // 全局用户指令内容（~/.desktop-agent/instructions.md）
-	UserInstructionsPath  string                  // 全局用户指令文件路径
-	UserInstructionsError string                  // 全局指令读取错误（超限等；空 = 正常）
-	ProjectInstructions   ProjectInstructionsInfo // 当前工作区项目指令 AGENTS.md 状态
+	Models               []ModelEntry // 全部可切换模型
+	ActiveModel          string       // 当前选中模型名
+	Version              string       // 应用版本（构建时注入，缺省 dev）
+	GoVersion            string       // Go 运行时版本
+	WorkDir              string
+	ConfigPath           string          // 配置文件路径
+	SensitiveWordPath    string          // 自定义敏感词库路径（真实绝对路径）
+	SMTP                 SMTPConfig      // send_email 工具使用的 SMTP 配置（密码原样回显供设置页编辑，界面掩码显示）
+	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
+	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
+	Timezone             string          // 时区配置（空 = 跟随系统本地时区）
+	TimezoneOptions      []string        // 常用 IANA 时区选项（不含「跟随系统」）
 	// LoadDegraded 表示启动加载配置时读取/解析失败：当前展示的是默认配置，
 	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
 	LoadDegraded   bool

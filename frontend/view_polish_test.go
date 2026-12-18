@@ -317,9 +317,7 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	if app.settings.tab != 1 {
 		t.Fatalf("点击助手分组后 tab = %d, want 1", app.settings.tab)
 	}
-	expectLabel(t, tt, "全局指令", true)
 	expectLabel(t, tt, "时区", true)
-	expectLabel(t, tt, "项目指令", true)
 	expectLabel(t, tt, "模型（2）", false)
 
 	if err := tt.Click("服务"); err != nil {
@@ -330,7 +328,7 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	}
 	expectLabel(t, tt, "邮件发送", true)
 	expectLabel(t, tt, "联网搜索", true)
-	expectLabel(t, tt, "全局指令", false)
+	expectLabel(t, tt, "时区", false)
 
 	if err := tt.Click("审批与安全"); err != nil {
 		t.Fatalf("点击审批与安全分组: %v", err)

@@ -35,7 +35,7 @@ func (a *Agent) SpawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagent(ctx, description)
 }
 
-// subagentSystemPrompt 组装子代理系统提示：固定身份 + 两级自定义指令 +
+// subagentSystemPrompt 组装子代理系统提示：固定身份 +
 // 时间工具使用说明（仅在工具可用时注入，避免下达无法执行的指令）。
 func (a *Agent) subagentSystemPrompt() string {
 	subSystem := fmt.Sprintf(
@@ -44,9 +44,6 @@ func (a *Agent) subagentSystemPrompt() string {
 			"Do not delegate further.",
 		a.currentWorkDir(),
 	)
-	if userInstr, projectInstr := a.instructionSnapshot(); userInstr != "" || projectInstr != "" {
-		subSystem += "\n\n" + instructionPrompt(userInstr, projectInstr)
-	}
 	if a.subagentHasTimeTool() {
 		subSystem += "\n\n" + timeSection
 	}
@@ -80,7 +77,6 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		slog.Info("subagent: done", "run", runID, "status", endStatus)
 	}()
 
-	a.refreshInstructions()
 	subSystem := a.subagentSystemPrompt()
 
 	subMessages := []openai.ChatCompletionMessageParamUnion{

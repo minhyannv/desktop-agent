@@ -110,7 +110,7 @@ func nonNilSlice[T any](s []T) []T {
 //   - 侧栏计数依赖的 jobs/tools/skills 与便宜的内存态（cronRunning/审批配置）每轮都取；
 //   - 对话页补 todos/上下文占用/会话列表；工具页补 MCP；记忆页补记忆摘要；
 //   - 运行历史是「每个任务读一次文件」的重操作，只在定时任务页或有任务正在运行时拉取；
-//   - Config() 会读取指令文件，不进入周期轮询：模型/工作区变更由 UI 保存路径即时同步。
+//   - Config() 不进入周期轮询：模型/工作区变更由 UI 保存路径即时同步。
 func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 	jobs := a.backend.ListCronJobs()
 	cronRunning := a.backend.CronRunning()

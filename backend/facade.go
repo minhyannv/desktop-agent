@@ -1,11 +1,8 @@
 package backend
 
 import (
-	"errors"
-
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
-	"desktop-agent/backend/instructions"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/safego"
 	"log/slog"
@@ -208,38 +205,21 @@ func (s *System) Cancel() { s.engine.Cancel() }
 func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
 	degraded, degradeReason := s.cfg.LoadDegraded()
-	userInstructions, userInstructionsPath, userInstrErrText := "", "", ""
-	if s.dataDir != "" {
-		userInstructionsPath = instructions.GlobalPath(s.dataDir)
-		content, err := instructions.ReadGlobal(s.dataDir)
-		userInstructions = content
-		if err != nil {
-			userInstrErrText = err.Error()
-		}
-	}
-	var projectInfo ProjectInstructionsInfo
-	if s.agent != nil {
-		projectInfo = s.agent.ProjectInstructionsInfo()
-	}
 	return ConfigInfo{
-		Models:                info.Models,
-		ActiveModel:           info.Model,
-		Version:               Version,
-		GoVersion:             runtime.Version(),
-		WorkDir:               s.currentWorkspace(),
-		ConfigPath:            s.cfg.Path(),
-		SensitiveWordPath:     filepath.Join(s.dataDir, "sensitive-words.txt"),
-		SMTP:                  s.cfg.SMTPInfo(),
-		SensitiveWordEnabled:  s.cfg.SensitiveWordEnabled(),
-		WebSearch:             s.cfg.WebSearchInfo(),
-		Timezone:              s.cfg.TimezoneInfo(),
-		TimezoneOptions:       config.TimezoneOptions(),
-		UserInstructions:      userInstructions,
-		UserInstructionsPath:  userInstructionsPath,
-		UserInstructionsError: userInstrErrText,
-		ProjectInstructions:   projectInfo,
-		LoadDegraded:          degraded,
-		DegradedReason:        degradeReason,
+		Models:               info.Models,
+		ActiveModel:          info.Model,
+		Version:              Version,
+		GoVersion:            runtime.Version(),
+		WorkDir:              s.currentWorkspace(),
+		ConfigPath:           s.cfg.Path(),
+		SensitiveWordPath:    filepath.Join(s.dataDir, "sensitive-words.txt"),
+		SMTP:                 s.cfg.SMTPInfo(),
+		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
+		WebSearch:            s.cfg.WebSearchInfo(),
+		Timezone:             s.cfg.TimezoneInfo(),
+		TimezoneOptions:      config.TimezoneOptions(),
+		LoadDegraded:         degraded,
+		DegradedReason:       degradeReason,
 	}
 }
 
@@ -286,22 +266,6 @@ func (s *System) SetWebSearch(cfg WebSearchConfig) error {
 func (s *System) SetTimezone(name string) error {
 	slog.Info("config updated", "op", "setTimezone", "timezone", name)
 	return s.cfg.SetTimezone(name)
-}
-
-// SetUserInstructions 原子写入全局用户指令（数据目录 instructions.md，上限 8KB）。
-// 超过上限返回错误且不落盘；保存后刷新主 Agent 上下文，下一回合生效。
-func (s *System) SetUserInstructions(content string) error {
-	if s.dataDir == "" {
-		return errors.New("数据目录未初始化，无法保存全局指令")
-	}
-	if err := instructions.WriteGlobal(s.dataDir, content); err != nil {
-		return err
-	}
-	slog.Info("config updated", "op", "setUserInstructions", "bytes", len(content))
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
-	return nil
 }
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页验证 send_email 连通性。

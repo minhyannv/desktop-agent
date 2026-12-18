@@ -1,9 +1,7 @@
 package frontend
 
 import (
-	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -12,35 +10,9 @@ import (
 	"desktop-agent/backend"
 )
 
-// assistantPanel 渲染「助手」分组：全局用户指令、时区与当前工作区项目指令状态。
+// assistantPanel 渲染「助手」分组：时区设置。
 func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
-
-	settingsCard(c, func() {
-		components.Text(c, "全局指令").FontSize(fontBody).Bold()
-		components.Text(c, "保存在 "+cfg.UserInstructionsPath+"；全局生效，下一回合起生效，上限 8KB。").
-			FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
-		components.TextBox(c, &a.settings.userInstructionsDraft, components.TextBoxOptions{Multiline: true}).
-			Placeholder("例如：默认用中文回答；改动后先运行测试。\n支持 Markdown，留空不启用。").
-			FillWidth().Height(150)
-		countColor := t.TextMuted
-		if len(a.settings.userInstructionsDraft) > backend.MaxInstructionBytes {
-			countColor = t.Danger
-		}
-		components.Text(c, fmt.Sprintf("已输入 %d 字符 / %d 字节（上限 %d 字节）",
-			utf8.RuneCountInString(a.settings.userInstructionsDraft),
-			len(a.settings.userInstructionsDraft), backend.MaxInstructionBytes)).
-			FontSize(fontCaption).TextColor(countColor)
-		if cfg.UserInstructionsError != "" {
-			components.Text(c, "当前文件读取提示："+cfg.UserInstructionsError).
-				FontSize(fontCaption).TextColor(t.Danger).Selectable()
-		}
-		settingsActionRow(c, a.settings.instrStatus, a.settings.instrStatusOK, func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
-				a.saveUserInstructions()
-			}
-		})
-	})
 
 	settingsCard(c, func() {
 		components.Text(c, "时区").FontSize(fontBody).Bold()
@@ -56,26 +28,6 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 				a.saveTimezone()
 			}
 		})
-	})
-
-	settingsCard(c, func() {
-		components.Text(c, "项目指令").FontSize(fontBody).Bold()
-		components.Text(c, "自动只读加载当前工作区的 AGENTS.md（上限 8KB）；切换或修改后下一回合生效，子代理同样生效。").
-			FontSize(fontCaption).TextColor(t.TextMuted)
-		workDir := cfg.WorkDir
-		if workDir == "" {
-			workDir = "未选择工作区"
-		}
-		settingsRow(c, "当前工作区", workDir)
-		projectPath := cfg.ProjectInstructions.Path
-		if projectPath == "" {
-			projectPath = "未选择工作区"
-		}
-		settingsRow(c, "指令文件", projectPath)
-		settingsRow(c, "状态", projectInstructionsStatus(cfg.ProjectInstructions))
-		if cfg.ProjectInstructions.Error != "" {
-			statusLine(c, cfg.ProjectInstructions.Error, false, false)
-		}
 	})
 }
 
@@ -97,44 +49,6 @@ func (a *chatApp) timezoneSelectOptions(cfg backend.ConfigInfo) []components.Nat
 		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: cur})
 	}
 	return opts
-}
-
-// projectInstructionsStatus 返回项目指令状态的人类可读文案。
-func projectInstructionsStatus(info backend.ProjectInstructionsInfo) string {
-	if info.Error != "" {
-		return "读取失败，未注入系统提示"
-	}
-	if info.Exists {
-		return fmt.Sprintf("已找到（%d 字符 / %d 字节）", info.Chars, info.SizeBytes)
-	}
-	return "未找到（不存在时忽略）"
-}
-
-// saveUserInstructions 校验长度并保存全局指令，回读比对给出成功/失败回执。
-func (a *chatApp) saveUserInstructions() {
-	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
-	content := a.settings.userInstructionsDraft
-	if len(content) > backend.MaxInstructionBytes {
-		setStatus(&a.settings.instrStatus, &a.settings.instrStatusOK,
-			fmt.Sprintf("保存失败：内容超过 %d 字节上限（当前 %d 字节）",
-				backend.MaxInstructionBytes, len(content)), false)
-		return
-	}
-	if err := a.backend.SetUserInstructions(content); err != nil {
-		setStatus(&a.settings.instrStatus, &a.settings.instrStatusOK, "保存失败："+err.Error(), false)
-		return
-	}
-	after := a.backend.Config()
-	if after.UserInstructionsError != "" {
-		setStatus(&a.settings.instrStatus, &a.settings.instrStatusOK, "保存失败："+after.UserInstructionsError, false)
-		return
-	}
-	if after.UserInstructions != content {
-		setStatus(&a.settings.instrStatus, &a.settings.instrStatusOK, "保存未生效：请检查指令文件是否可写", false)
-		return
-	}
-	setStatus(&a.settings.instrStatus, &a.settings.instrStatusOK, "已保存全局指令（下一回合生效）", true)
-	a.refreshCfgPanel("userInstructions")
 }
 
 // saveTimezone 校验并保存时区配置，回读比对给出成功/失败回执。

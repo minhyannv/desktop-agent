@@ -60,7 +60,6 @@ func (a *Agent) llmSnapshot() (openai.Client, string) {
 // 经 llmSnapshot 立即使用新快照。
 func (a *Agent) ApplyConfig() {
 	info := a.cfg.LLMInfo()
-	a.refreshInstructions()
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
 	a.client = NewLLMClient(info.BaseURL, info.APIKey)
@@ -75,7 +74,6 @@ func (a *Agent) ApplyConfig() {
 
 // RefreshContext 重新派生系统提示上下文（工具/技能/MCP 开关变化后调用）。
 func (a *Agent) RefreshContext() {
-	a.refreshInstructions()
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
 	a.sysCtx = a.updateContext()

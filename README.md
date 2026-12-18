@@ -24,7 +24,6 @@
 - **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限 2 万字符。
 - **联网搜索** — `web_search` 支持 Brave / Tavily / DuckDuckGo 三种后端：默认 DuckDuckGo，零配置直接可用；Brave / Tavily 在设置页填入 API Key 启用。默认返回 5 条结果。
 - **当前时间** — `get_current_time` 无参数，返回本地时间、ISO 8601、星期、时区名、UTC 与 Unix 时间戳；主 Agent、定时任务与子代理均可使用。时区在设置页「助手」分组选择（默认跟随系统，保存后下一次查询立即生效）。日期不写入系统提示，避免破坏跨回合前缀缓存；模型遇到日期、时间、星期或相对时间请求时先调用该工具。
-- **两级自定义指令** — 全局指令保存在 `~/.desktop-agent/instructions.md`（设置页「助手」分组编辑），项目指令自动只读读取当前工作区根目录的 `AGENTS.md`，切换工作区后刷新，外部修改在下一回合按 mtime + size 检查生效。单级上限 8KB，超限明确报错而不静默截断；项目指令经工作区安全路径解析并拒绝符号链接逃逸。注入固定顺序为全局指令 → 项目指令 → 工具/技能规则 → 工作目录/记忆；优先级为应用安全规则与权限审批 > 项目指令 > 全局指令 > 记忆中的历史偏好，指令不能覆盖安全与审批限制。子代理与定时任务同样携带两级指令。
 - **模型征询** — 需要用户在几个明确方案间拍板时，主 Agent 可调用 `ask_user` 弹出 2~4 个选项（无自由文本）。关闭弹窗、按 Stop 或无人值守执行都按「未作答」返回，模型会基于已有信息继续；定时任务与子代理拿不到这个工具。
 - **多模型随时切换** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（必填、互不继承）；每个模型可单独填写可选生成参数：温度、Top P、最大 tokens、频率/存在惩罚、随机种子与思考强度（留空使用端点默认值；思考强度可选 none/minimal/low/medium/high/xhigh/max，选择后同时发送 `reasoning_effort` 与 `chat_template_kwargs.enable_thinking` 兼容 Ollama/vLLM/llama.cpp）。输入框旁点选即切换并落盘，主代理与记忆链路同步热切换。
 - **思考过程展示** — 流式与非流式响应都会解析 `reasoning_content` / `reasoning` / `thinking` 等常见思考字段，在回合内以可折叠「思考过程」块实时展示（运行中提示「正在思考…」），定稿后随回合摘要持久化，重启与切换会话后可继续查看。
@@ -119,7 +118,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 
 `provider` 非法值回退 `duckduckgo`；`maxResults` 收敛到 1–10（缺省或 ≤0 为 5）。Key 首尾空白自动去除。
 
-**时区与自定义指令** — 时区保存在 config.json 的 `timezone` 字段（空字符串或字段缺省 = 跟随系统本地时区，其余须为 IANA 时区名，非法值回退为跟随系统）；`get_current_time` 每次执行时实时读取，保存后下一次查询生效。全局指令位于 `~/.desktop-agent/instructions.md`（0600 原子写），项目指令位于当前工作区根目录 `AGENTS.md`（只读、拒绝符号链接逃逸），单级上限 8KB。
+**时区** — 时区保存在 config.json 的 `timezone` 字段（空字符串或字段缺省 = 跟随系统本地时区，其余须为 IANA 时区名，非法值回退为跟随系统）；`get_current_time` 每次执行时实时读取，保存后下一次查询生效。
 
 **敏感词检测** — 设置页开关（`config.json` 的 `sensitiveWord.enabled`），即时生效；内置词库在首次启用并检测时懒加载，关闭状态不构建自动机：
 - 用户输入命中 → 直接拦截返回：不发给模型、不写入历史与落盘，拦截原因（含命中词列表）直接展示给用户；
@@ -147,7 +146,6 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
    │                        ├ recovery 错误恢复
    │                        ├ hooks   Hook 系统
    │                        ├ config  配置域（类型归这里，如 SMTPConfig；mailer → config）
-   │                        ├ instructions 两级自定义指令（全局文件读写 + 项目 AGENTS.md 安全读取与缓存）
    │                        └ mailer  SMTP 发信（标准库 net/smtp）
    │
 基础层                      fileutil（0700/0600 原子写）· textutil（文本工具，零业务依赖）
@@ -169,7 +167,6 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史） |
 | `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 21 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/时区/开关等类型与加载 |
-| `backend/instructions/` | 两级自定义指令：全局 `instructions.md` 原子读写 + 项目 `AGENTS.md` 安全路径解析与 mtime/size 缓存 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |
 | `backend/memory/` | 跨会话记忆：纯 Go SQLite 存储 + 自建倒排索引 BM25 检索 |
 | `backend/skill/` | SKILL.md 加载、frontmatter 解析与校验 |
@@ -193,7 +190,6 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | 路径 | 内容 |
 |------|------|
 | `config.json` | 配置：模型列表 / MCP 服务器 / SMTP / 联网搜索（`webSearch`）/ 敏感词开关（`sensitiveWord`）/ 时区 / 工具与技能开关 / 审批策略（0600，含明文 Key） |
-| `instructions.md` | 全局自定义指令（设置页编辑，上限 8KB；0600 原子写） |
 | `workspace.json` | 当前工作区目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
 | `.sessions/` | 主会话整体快照与索引（重启恢复的权威数据源） |
 | `.cron-sessions/` | 定时任务会话库（与主会话分库，互不串会话） |

@@ -352,58 +352,25 @@ func TestSaveSMTPKeepsOtherPanelDrafts(t *testing.T) {
 	}
 }
 
-// 助手设置：全局指令长度校验/保存回执/写盘失败，时区保存与项目指令状态展示。
+// 助手设置：时区保存、回读与写盘失败。
 func TestAssistantSettings(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg = backend.ConfigInfo{
-		Models:               []backend.ModelEntry{{Name: "m"}},
-		ActiveModel:          "m",
-		UserInstructionsPath: "/data/instructions.md",
-		TimezoneOptions:      []string{"UTC", "Asia/Shanghai"},
-		ProjectInstructions:  backend.ProjectInstructionsInfo{Path: "/work/AGENTS.md", Exists: true, Chars: 12, SizeBytes: 20},
+		Models:          []backend.ModelEntry{{Name: "m"}},
+		ActiveModel:     "m",
+		TimezoneOptions: []string{"UTC", "Asia/Shanghai"},
 	}
 	app.initCfgDraft(fake.cfg)
-	if app.settings.userInstructionsDraft != "" || app.settings.timezoneDraft != "" {
-		t.Errorf("草稿未初始化为空: %q %q", app.settings.userInstructionsDraft, app.settings.timezoneDraft)
+	if app.settings.timezoneDraft != "" {
+		t.Errorf("草稿未初始化为空: %q", app.settings.timezoneDraft)
 	}
 
-	// 打开设置页助手分组应展示项目指令状态与保存入口。
+	// 打开设置页助手分组应展示时区设置与保存入口。
 	app.settings.open = true
 	app.settings.tab = 1
 	app.settings.loaded = true
 	tt := ui.NewTester(app.view, 1000, 760)
-	expectLabel(t, tt, "全局指令", true)
-	expectLabel(t, tt, "已找到（12 字符 / 20 字节）", true)
-
-	// 正常保存全局指令：下发并回读成功，保留其他草稿。
-	app.settings.smtpDraft = backend.SMTPConfig{Host: "unsaved"}
-	app.settings.userInstructionsDraft = "默认用中文回答"
-	app.saveUserInstructions()
-	if !app.settings.instrStatusOK || !strings.Contains(app.settings.instrStatus, "下一回合") {
-		t.Errorf("保存全局指令应成功: %q ok=%v", app.settings.instrStatus, app.settings.instrStatusOK)
-	}
-	if len(fake.userInstrSet) != 1 || fake.userInstrSet[0] != "默认用中文回答" {
-		t.Errorf("全局指令未正确下发: %+v", fake.userInstrSet)
-	}
-	if app.settings.smtpDraft.Host != "unsaved" {
-		t.Error("保存全局指令不应丢弃其它面板草稿")
-	}
-
-	// 超过 8KB 本地拦截，不调用后端。
-	fake.cfg.UserInstructions = "" // 后端快照不代表当前草稿
-	app.settings.userInstructionsDraft = strings.Repeat("x", backend.MaxInstructionBytes+1)
-	app.saveUserInstructions()
-	if app.settings.instrStatusOK || len(fake.userInstrSet) != 1 {
-		t.Errorf("超限应报错且不落盘: status=%q set=%d", app.settings.instrStatus, len(fake.userInstrSet))
-	}
-
-	// 写盘失败：失败回执。
-	fake.cfgReadOnly = true
-	app.settings.userInstructionsDraft = "ok"
-	app.saveUserInstructions()
-	if app.settings.instrStatusOK || len(fake.userInstrSet) != 1 {
-		t.Errorf("写盘失败应有失败回执: status=%q set=%d", app.settings.instrStatus, len(fake.userInstrSet))
-	}
+	expectLabel(t, tt, "时区", true)
 
 	// 时区保存：正常、回读、写盘失败。
 	fake.cfgReadOnly = false
@@ -420,26 +387,5 @@ func TestAssistantSettings(t *testing.T) {
 	app.saveTimezone()
 	if app.settings.tzStatusOK || len(fake.timezoneSet) != 1 {
 		t.Errorf("写盘失败应有失败回执: status=%q set=%+v", app.settings.tzStatus, fake.timezoneSet)
-	}
-}
-
-// 项目指令不存在/读取失败时，状态文案与错误提示应明确。
-func TestProjectInstructionsStatusText(t *testing.T) {
-	if got := projectInstructionsStatus(backend.ProjectInstructionsInfo{}); !strings.Contains(got, "未找到") {
-		t.Errorf("不存在状态文案 = %q", got)
-	}
-	if got := projectInstructionsStatus(backend.ProjectInstructionsInfo{Error: "超限"}); !strings.Contains(got, "读取失败") {
-		t.Errorf("错误状态文案 = %q", got)
-	}
-	app, fake := newTestApp("settings")
-	fake.cfg.ProjectInstructions = backend.ProjectInstructionsInfo{
-		Path: "/work/AGENTS.md", Exists: true, Error: "项目指令超过 8192 字节上限",
-	}
-	app.openSettings()
-	app.settings.tab = 1
-	tt := ui.NewTester(app.view, 1000, 760)
-	expectLabel(t, tt, "读取失败，未注入系统提示", true)
-	if _, ok := tt.Find("项目指令超过 8192 字节上限"); !ok {
-		t.Errorf("应展示项目指令错误详情，texts=%v", tt.Texts())
 	}
 }

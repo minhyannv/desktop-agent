@@ -74,7 +74,6 @@ type Backend interface {
 	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
 	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
 	SetTimezone(name string) error                                                                          // 更新时区配置（空 = 跟随系统；get_current_time 使用）
-	SetUserInstructions(content string) error                                                               // 写入全局用户指令（instructions.md，上限 8KB）
 	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
 	Permissions() backend.PermissionSettings                                                                // 工具审批配置快照（默认/越过工作区/按工具）
 	SetPermissionMode(target, mode string) error                                                            // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）
@@ -216,9 +215,6 @@ type settingsState struct {
 	webSearchResultsDraft string                  // 结果数输入框绑定值（保存时校验并转 int）
 	wsStatus              string                  // 联网搜索保存回执
 	wsStatusOK            bool
-	userInstructionsDraft string // 全局指令编辑草稿（instructions.md）
-	instrStatus           string // 全局指令保存回执
-	instrStatusOK         bool
 	timezoneDraft         string // 时区草稿（空 = 跟随系统）
 	tzStatus              string // 时区保存回执
 	tzStatusOK            bool

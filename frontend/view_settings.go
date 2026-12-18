@@ -90,7 +90,7 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 	}
 }
 
-// openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥、指令与项目状态等），并置 open。
+// openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥等），并置 open。
 func (a *chatApp) openSettings() {
 	a.settings.cfg = nil
 	a.settings.loaded = false
@@ -208,9 +208,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	if want("webSearch") {
 		a.settings.webSearchDraft = cfg.WebSearch
 		a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
-	}
-	if want("userInstructions") {
-		a.settings.userInstructionsDraft = cfg.UserInstructions
 	}
 	if want("timezone") {
 		a.settings.timezoneDraft = cfg.Timezone

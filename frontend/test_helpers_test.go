@@ -34,7 +34,6 @@ type fakeBackend struct {
 	smtpTestCalls int                       // TestSMTP 调用次数
 	webSearchSet  []backend.WebSearchConfig // SetWebSearch 调用记录
 	timezoneSet   []string                  // SetTimezone 调用记录
-	userInstrSet  []string                  // SetUserInstructions 调用记录
 
 	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
 	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
@@ -287,16 +286,6 @@ func (f *fakeBackend) SetTimezone(name string) error {
 	}
 	f.timezoneSet = append(f.timezoneSet, name)
 	f.cfg.Timezone = name
-	return nil
-}
-
-func (f *fakeBackend) SetUserInstructions(content string) error {
-	if f.cfgReadOnly {
-		return errors.New("写盘失败：配置文件只读")
-	}
-	f.userInstrSet = append(f.userInstrSet, content)
-	f.cfg.UserInstructions = content
-	f.cfg.UserInstructionsError = ""
 	return nil
 }
 
