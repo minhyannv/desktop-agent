@@ -1177,6 +1177,9 @@ func TestWebSearchSettings(t *testing.T) {
 	if !app.settings.wsStatusOK || app.settings.wsStatus == "" {
 		t.Errorf("保存应有成功回执: status=%q ok=%v", app.settings.wsStatus, app.settings.wsStatusOK)
 	}
+	if !strings.Contains(app.settings.wsStatus, "下一次搜索") || strings.Contains(app.settings.wsStatus, "重启后生效") {
+		t.Errorf("成功回执不应再提示重启: %q", app.settings.wsStatus)
+	}
 	if len(fake.webSearchSet) != 1 || fake.webSearchSet[0].MaxResults != 8 || fake.webSearchSet[0].Provider != "brave" {
 		t.Errorf("联网搜索未正确下发: %+v", fake.webSearchSet)
 	}

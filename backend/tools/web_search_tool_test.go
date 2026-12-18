@@ -168,6 +168,61 @@ func TestWebSearchFailurePaths(t *testing.T) {
 	})
 }
 
+// 动态配置 provider：配置变更后同一实例的下一次定义与执行立即使用新值。
+func TestWebSearchToolDynamicProvider(t *testing.T) {
+	var (
+		braveKey string
+		postBody struct {
+			APIKey     string `json:"api_key"`
+			MaxResults int    `json:"max_results"`
+		}
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			if err := json.NewDecoder(r.Body).Decode(&postBody); err != nil {
+				t.Errorf("请求体不是合法 JSON: %v", err)
+			}
+			fmt.Fprint(w, `{"results":[{"title":"Tavily Hit","url":"https://example.com/t","content":"summary"}]}`)
+			return
+		}
+		braveKey = r.Header.Get("X-Subscription-Token")
+		if got := r.URL.Query().Get("count"); got != "2" {
+			t.Errorf("Brave count = %q, want 2", got)
+		}
+		fmt.Fprint(w, `{"web":{"results":[{"title":"Brave Hit","url":"https://example.com/b","description":"desc"}]}}`)
+	}))
+	defer srv.Close()
+
+	cur := WebSearchOptions{Provider: "brave", BraveAPIKey: "old-key", MaxResults: 2}
+	tool := NewWebSearchToolWithProvider(func() WebSearchOptions { return cur })
+	tool.client = &http.Client{Timeout: 2 * time.Second}
+	tool.braveEndpoint = srv.URL
+	tool.tavilyEndpoint = srv.URL
+
+	out, status := tool.Execute(`{"query":"golang"}`)
+	if status != ToolStatusSuccess || !strings.Contains(out, "Brave Hit") || braveKey != "old-key" {
+		t.Fatalf("首次执行未走初始配置: status=%s key=%q out=%s", status, braveKey, out)
+	}
+
+	// 切换后端与 Key/结果数后无需重建工具，下一次调用立即生效。
+	cur = WebSearchOptions{Provider: "tavily", TavilyAPIKey: "new-key", MaxResults: 4}
+	def, err := json.Marshal(tool.Definition())
+	if err != nil {
+		t.Fatalf("序列化定义失败: %v", err)
+	}
+	if !strings.Contains(string(def), "default 4, max 10") {
+		t.Errorf("定义中的默认结果数未随配置更新: %s", def)
+	}
+	out, status = tool.Execute(`{"query":"golang"}`)
+	if status != ToolStatusSuccess || !strings.Contains(out, "Tavily Hit") {
+		t.Fatalf("切换后执行失败: status=%s out=%s", status, out)
+	}
+	if postBody.APIKey != "new-key" || postBody.MaxResults != 4 {
+		t.Errorf("切换后请求体未用新配置: %+v", postBody)
+	}
+}
+
 // 构造期将非法 provider 回退为 duckduckgo，并将结果数限定在默认值与上限之间。
 func TestNewWebSearchToolDefaults(t *testing.T) {
 	tool := NewWebSearchTool(WebSearchOptions{Provider: "bogus", MaxResults: 999})

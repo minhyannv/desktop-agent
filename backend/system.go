@@ -256,12 +256,15 @@ func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skil
 	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
 	toolReg.Register(tools.NewCompactTool())
 	toolReg.Register(tools.NewWebFetchTool())
-	webSearch := cfg.WebSearchInfo()
-	toolReg.Register(tools.NewWebSearchTool(tools.WebSearchOptions{
-		Provider:     webSearch.Provider,
-		BraveAPIKey:  webSearch.BraveAPIKey,
-		TavilyAPIKey: webSearch.TavilyAPIKey,
-		MaxResults:   webSearch.MaxResults,
+	// 每次取最新配置快照：保存联网搜索设置后无需重启，下一次搜索立即生效。
+	toolReg.Register(tools.NewWebSearchToolWithProvider(func() tools.WebSearchOptions {
+		webSearch := cfg.WebSearchInfo()
+		return tools.WebSearchOptions{
+			Provider:     webSearch.Provider,
+			BraveAPIKey:  webSearch.BraveAPIKey,
+			TavilyAPIKey: webSearch.TavilyAPIKey,
+			MaxResults:   webSearch.MaxResults,
+		}
 	}))
 	return toolReg
 }

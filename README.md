@@ -102,7 +102,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 
 **SMTP 邮件通知** — 启用后定时任务可将运行结果发到指定邮箱。端口 465 走隐式 TLS，其余走 STARTTLS；QQ/163 等邮箱通常使用授权码而非登录密码。设置页可发测试邮件验证连通性。
 
-**联网搜索** — `web_search` 三种后端（config.json 的 `webSearch` 段）：`duckduckgo`（默认，零配置）、`brave`、`tavily`；Brave / Tavily 需在设置页填入 API Key，默认返回 5 条结果。
+**联网搜索** — `web_search` 三种后端（config.json 的 `webSearch` 段）：`duckduckgo`（默认，零配置）、`brave`、`tavily`；Brave / Tavily 需在设置页填入 API Key，默认返回 5 条结果。设置保存后下一次搜索立即生效，无需重启。
 
 **敏感词检测** — 设置页开关（`config.json` 的 `sensitiveWord.enabled`），即时生效：
 - 用户输入命中 → 直接拦截返回：不发给模型、不写入历史与落盘，拦截原因（含命中词列表）直接展示给用户；

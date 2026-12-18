@@ -14,8 +14,8 @@ import (
 
 // webSearchPanel 渲染联网搜索面板：后端选择、当前后端所需的 API Key、
 // 结果数与保存回执。只展示所选后端的配置：DuckDuckGo 无 Key 输入，
-// Brave / Tavily 只显示各自的 Key。保存后重启生效
-// （web_search 工具在启动时用配置快照构造）。
+// Brave / Tavily 只显示各自的 Key。保存后立即生效，无需重启
+// （web_search 工具每次执行时实时读取配置）。
 func (a *chatApp) webSearchPanel(c *ui.Context) {
 	t := c.Theme()
 	draft := &a.settings.webSearchDraft
@@ -23,7 +23,7 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 		components.Text(c, "联网搜索").FontSize(fontBody).Bold()
 		components.Text(c, "web_search 工具使用的搜索后端；DuckDuckGo 无需 Key，Brave/Tavily 需填写对应 API Key。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		components.Text(c, "保存后重启应用生效。").
+		components.Text(c, "保存后立即生效，下一次搜索即使用新配置（无需重启）。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
@@ -86,7 +86,7 @@ func (a *chatApp) saveWebSearch() {
 	cfg.TavilyAPIKey = strings.TrimSpace(cfg.TavilyAPIKey) // 同上
 	cfg.MaxResults = results
 	if err := a.backend.SetWebSearch(cfg); err != nil {
-		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存失败："+err.Error(), false)
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false)
 		return
 	}
 	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较。
@@ -94,7 +94,7 @@ func (a *chatApp) saveWebSearch() {
 		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存未生效：请检查配置文件是否可写", false)
 		return
 	}
-	msg := "已保存联网搜索配置（重启后生效）"
+	msg := "已保存联网搜索配置（下一次搜索生效）"
 	if !webSearchKeyPresent(cfg) {
 		msg += "；当前后端未填对应 API Key，搜索时会报错"
 	}

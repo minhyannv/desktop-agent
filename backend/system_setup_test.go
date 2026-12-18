@@ -1,8 +1,10 @@
 package backend
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"desktop-agent/backend/config"
@@ -41,6 +43,41 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	}
 	if got := len(reg.Names()); got != 12 {
 		t.Errorf("共享工具数 = %d, want 12；新增内置工具需同步更新本用例", got)
+	}
+}
+
+// TestSetupToolsWebSearchReadsLiveConfig 锁住联网搜索热生效契约：
+// setupTools 注册的 web_search 必须每次读取最新配置，保存设置后无需重启。
+func TestSetupToolsWebSearchReadsLiveConfig(t *testing.T) {
+	dir := t.TempDir()
+	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
+	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
+	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, cfg)
+	tool := reg.Get("web_search")
+	if tool == nil {
+		t.Fatal("共享工具表缺少 web_search")
+	}
+	defBefore, err := json.Marshal(tool.Definition())
+	if err != nil {
+		t.Fatalf("序列化工具定义失败: %v", err)
+	}
+	if !strings.Contains(string(defBefore), "default 5, max 10") {
+		t.Errorf("默认结果数未出现在工具定义中: %s", defBefore)
+	}
+
+	if err := cfg.SetWebSearch(config.WebSearchConfig{
+		Provider:     config.WebSearchProviderTavily,
+		TavilyAPIKey: "tv-key",
+		MaxResults:   8,
+	}); err != nil {
+		t.Fatalf("写入联网搜索配置失败: %v", err)
+	}
+	defAfter, err := json.Marshal(tool.Definition())
+	if err != nil {
+		t.Fatalf("序列化更新后的工具定义失败: %v", err)
+	}
+	if !strings.Contains(string(defAfter), "default 8, max 10") {
+		t.Errorf("保存配置后 web_search 定义未热更新（仍暗示需要重启）: %s", defAfter)
 	}
 }
 

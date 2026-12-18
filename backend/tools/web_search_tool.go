@@ -61,17 +61,19 @@ type webSearchResult struct {
 }
 
 // WebSearchTool 执行联网搜索。client 与各后端端点单独持有，便于测试替换。
+// optsProvider 非 nil 时每次取定义或执行都读取最新配置（设置保存后免重启生效）。
 type WebSearchTool struct {
 	opts           WebSearchOptions
+	optsProvider   func() WebSearchOptions
 	client         *http.Client
 	braveEndpoint  string
 	tavilyEndpoint string
 	ddgEndpoint    string
 }
 
-// NewWebSearchTool 创建联网搜索工具；provider 非法时回退 DuckDuckGo，
+// normalizeWebSearchOptions 规范化配置快照：非法 provider 回退 DuckDuckGo，
 // 结果数限定在默认值与上限之间。
-func NewWebSearchTool(opts WebSearchOptions) *WebSearchTool {
+func normalizeWebSearchOptions(opts WebSearchOptions) WebSearchOptions {
 	opts.Provider = strings.ToLower(strings.TrimSpace(opts.Provider))
 	switch opts.Provider {
 	case "brave", "tavily", "duckduckgo":
@@ -84,13 +86,39 @@ func NewWebSearchTool(opts WebSearchOptions) *WebSearchTool {
 	if opts.MaxResults > webSearchMaxResults {
 		opts.MaxResults = webSearchMaxResults
 	}
+	return opts
+}
+
+// NewWebSearchTool 创建使用静态配置的联网搜索工具。
+func NewWebSearchTool(opts WebSearchOptions) *WebSearchTool {
+	return newWebSearchTool(normalizeWebSearchOptions(opts), nil)
+}
+
+// NewWebSearchToolWithProvider 创建动态读取配置的联网搜索工具：
+// provider 在每次生成定义与执行搜索时调用，必须并发安全（配置中心读锁即可）。
+// 配置变更后无需重启，下一次搜索立即使用新后端/Key/结果数。
+func NewWebSearchToolWithProvider(provider func() WebSearchOptions) *WebSearchTool {
+	return newWebSearchTool(WebSearchOptions{}, provider)
+}
+
+func newWebSearchTool(opts WebSearchOptions, provider func() WebSearchOptions) *WebSearchTool {
 	return &WebSearchTool{
 		opts:           opts,
+		optsProvider:   provider,
 		client:         newWebFetchClient(),
 		braveEndpoint:  braveSearchEndpoint,
 		tavilyEndpoint: tavilySearchEndpoint,
 		ddgEndpoint:    duckDuckGoEndpoint,
 	}
+}
+
+// options 返回本次调用使用的配置快照：动态 provider 每次读取并规范化，
+// 静态配置直接返回构造期值。
+func (t *WebSearchTool) options() WebSearchOptions {
+	if t.optsProvider != nil {
+		return normalizeWebSearchOptions(t.optsProvider())
+	}
+	return t.opts
 }
 
 // Name 返回工具名称。
@@ -101,6 +129,7 @@ func (t *WebSearchTool) Description() string { return webSearchToolDescription }
 
 // Definition 返回 OpenAI function tool 定义。
 func (t *WebSearchTool) Definition() openai.ChatCompletionToolUnionParam {
+	opts := t.options()
 	return functionTool("web_search", webSearchToolDescription, shared.FunctionParameters{
 		"type": "object",
 		"properties": map[string]any{
@@ -110,7 +139,7 @@ func (t *WebSearchTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"max_results": map[string]any{
 				"type":        "integer",
-				"description": fmt.Sprintf("Optional number of results to return (default %d, max %d).", t.opts.MaxResults, webSearchMaxResults),
+				"description": fmt.Sprintf("Optional number of results to return (default %d, max %d).", opts.MaxResults, webSearchMaxResults),
 			},
 		},
 		"required": []string{"query"},
@@ -127,9 +156,11 @@ func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
 	if query == "" {
 		return toolError(errors.New("web_search: query 不能为空"))
 	}
+	// 一次执行内固定使用同一份配置快照，避免中途改设置造成前后不一致。
+	opts := t.options()
 	// 描述声明 max_results「默认 5、上限 10」：漏传走配置默认值，
 	// 显式传 0/负数不在声明语义内，报错而非静默回退默认值。
-	limit := t.opts.MaxResults
+	limit := opts.MaxResults
 	if params.MaxResults != nil {
 		if *params.MaxResults <= 0 {
 			return "Error: 'max_results' must be a positive number", ToolStatusError
@@ -144,11 +175,11 @@ func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
 		results []webSearchResult
 		err     error
 	)
-	switch t.opts.Provider {
+	switch opts.Provider {
 	case "brave":
-		results, err = t.searchBrave(query, limit)
+		results, err = t.searchBrave(query, limit, opts.BraveAPIKey)
 	case "tavily":
-		results, err = t.searchTavily(query, limit)
+		results, err = t.searchTavily(query, limit, opts.TavilyAPIKey)
 	default:
 		results, err = t.searchDuckDuckGo(query, limit)
 	}
@@ -179,8 +210,8 @@ func (t *WebSearchTool) doRequest(req *http.Request) ([]byte, error) {
 }
 
 // searchBrave 调用 Brave Search API。
-func (t *WebSearchTool) searchBrave(query string, limit int) ([]webSearchResult, error) {
-	if t.opts.BraveAPIKey == "" {
+func (t *WebSearchTool) searchBrave(query string, limit int, apiKey string) ([]webSearchResult, error) {
+	if apiKey == "" {
 		return nil, errors.New("web_search: 未配置 Brave API Key")
 	}
 	u, err := url.Parse(t.braveEndpoint)
@@ -197,7 +228,7 @@ func (t *WebSearchTool) searchBrave(query string, limit int) ([]webSearchResult,
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Subscription-Token", t.opts.BraveAPIKey)
+	req.Header.Set("X-Subscription-Token", apiKey)
 	body, err := t.doRequest(req)
 	if err != nil {
 		return nil, err
@@ -227,12 +258,12 @@ func (t *WebSearchTool) searchBrave(query string, limit int) ([]webSearchResult,
 }
 
 // searchTavily 调用 Tavily Search API（JSON POST）。
-func (t *WebSearchTool) searchTavily(query string, limit int) ([]webSearchResult, error) {
-	if t.opts.TavilyAPIKey == "" {
+func (t *WebSearchTool) searchTavily(query string, limit int, apiKey string) ([]webSearchResult, error) {
+	if apiKey == "" {
 		return nil, errors.New("web_search: 未配置 Tavily API Key")
 	}
 	reqBody, err := json.Marshal(map[string]any{
-		"api_key":     t.opts.TavilyAPIKey,
+		"api_key":     apiKey,
 		"query":       query,
 		"max_results": limit,
 	})

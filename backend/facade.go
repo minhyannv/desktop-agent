@@ -250,8 +250,8 @@ func (s *System) SetSMTP(cfg SMTPConfig) error {
 	return s.cfg.SetSMTP(cfg)
 }
 
-// SetWebSearch 更新联网搜索配置并落盘。web_search 工具在启动时用配置快照构造，
-// 已运行进程内不会热切换——保存后重启生效（设置页回执已明示）。
+// SetWebSearch 更新联网搜索配置并落盘。web_search 工具每次执行时实时读取配置，
+// 保存后无需重启，下一次搜索立即使用新后端/Key/结果数。
 // 规范化（provider 回退、Key 去空白、结果数收敛）由 config.SetWebSearch 负责。
 func (s *System) SetWebSearch(cfg WebSearchConfig) error {
 	slog.Info("config updated", "op", "setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
