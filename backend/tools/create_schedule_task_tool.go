@@ -12,7 +12,7 @@ import (
 )
 
 // createScheduleTaskParams 是 create_schedule_task 的参数。
-// 模型只决定「何时 + 跑什么」；通知、超时等执行策略属于全局配置。
+// 模型只决定「何时 + 跑什么」；超时等执行策略属于全局配置。
 type createScheduleTaskParams struct {
 	Kind   string `json:"kind"`
 	At     string `json:"at"`

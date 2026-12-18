@@ -2,12 +2,9 @@ package backend
 
 import (
 	"context"
-	"fmt"
 
 	"desktop-agent/backend/agent"
-	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
-	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
@@ -85,22 +82,4 @@ func (s cronEventSink) CronEnded(jobID, status, result, detail string) {
 		Text:   result,
 		Detail: detail,
 	})
-}
-
-// smtpNotifier 实现 cron.Notifier：每次发信现取最新 SMTP 配置（支持
-// 设置页热更新），收件人取全局通知地址（留空回退发件人）；未配置完整时
-// 返回错误由调用方静默降级。
-type smtpNotifier struct{ cfg *config.Config }
-
-// NotifyResult 发送一封运行结果邮件。
-func (n smtpNotifier) NotifyResult(subject, body string) error {
-	smtpCfg := n.cfg.SMTPInfo()
-	if !smtpCfg.EnabledConfigured() {
-		return fmt.Errorf("SMTP 未配置")
-	}
-	to := smtpCfg.NotifyAddress()
-	if to == "" {
-		return fmt.Errorf("未配置通知收件人")
-	}
-	return mailer.New(smtpCfg).Send(to, subject, body)
 }

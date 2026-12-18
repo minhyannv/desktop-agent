@@ -19,7 +19,7 @@
 ## 特性
 
 - **原生 UI 流式对话** — 纯 Go 绘制（mygo + onevra，无 WebView、无 cgo）。模型输出逐块实时渲染，工具调用之间的多段文本全部保留；流式失败自动重试且不留半截文本，端点不支持流式时自动降级为普通请求。
-- **完整工具集** — 20 个内置工具，一个工具一个文件：bash、read_file / write_file / edit_file、glob、todo_write（计划）、spawn_subagent（子代理）、compact（上下文压缩）、load_skill / list_skills / load_skill_resource、memory_write / memory_read、web_fetch、web_search、get_current_time（当前时间）、ask_user、create_schedule_task / list_schedule_tasks / delete_schedule_task。工具一律在回合内同步执行，结果即调即用；MCP 工具动态注册。
+- **完整工具集** — 21 个内置工具，一个工具一个文件：bash、read_file / write_file / edit_file、glob、todo_write（计划）、spawn_subagent（子代理）、compact（上下文压缩）、load_skill / list_skills / load_skill_resource、memory_write / memory_read、web_fetch、web_search、send_email（邮件发送）、get_current_time（当前时间）、ask_user、create_schedule_task / list_schedule_tasks / delete_schedule_task。工具一律在回合内同步执行，结果即调即用；MCP 工具动态注册。
 - **可切换工作目录** — 侧栏显示当前工作区目录，可打开弹窗选择文件夹或点最近目录一键切换。切换仅改变文件工具根目录、bash 当前目录、系统提示工作目录与越界审批边界；会话、历史、记忆、技能与定时任务始终全局共享。目标必须是已存在目录且不能位于数据目录内或包含数据目录（含符号链接解析），回合或定时任务运行中拒绝切换；当前目录与最近目录（合计上限 8 项）持久化到 `workspace.json`，重启自动恢复有效目录。
 - **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限 2 万字符。
 - **联网搜索** — `web_search` 支持 Brave / Tavily / DuckDuckGo 三种后端：默认 DuckDuckGo，零配置直接可用；Brave / Tavily 在设置页填入 API Key 启用。默认返回 5 条结果。
@@ -28,7 +28,7 @@
 - **模型征询** — 需要用户在几个明确方案间拍板时，主 Agent 可调用 `ask_user` 弹出 2~4 个选项（无自由文本）。关闭弹窗、按 Stop 或无人值守执行都按「未作答」返回，模型会基于已有信息继续；定时任务与子代理拿不到这个工具。
 - **多模型随时切换** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（必填、互不继承）；每个模型可单独填写可选生成参数：温度、Top P、最大 tokens、频率/存在惩罚、随机种子与思考强度（留空使用端点默认值；思考强度可选 none/minimal/low/medium/high/xhigh/max，选择后同时发送 `reasoning_effort` 与 `chat_template_kwargs.enable_thinking` 兼容 Ollama/vLLM/llama.cpp）。输入框旁点选即切换并落盘，主代理与记忆链路同步热切换。
 - **思考过程展示** — 流式与非流式响应都会解析 `reasoning_content` / `reasoning` / `thinking` 等常见思考字段，在回合内以可折叠「思考过程」块实时展示（运行中提示「正在思考…」），定稿后随回合摘要持久化，重启与切换会话后可继续查看。
-- **定时任务** — 周期任务（5 字段 cron 表达式）与一次性任务（指定绝对时刻）两类，状态机 active / paused / completed / missed。到点先申请执行准入，被拒绝（关机 / 重入）时定义原样保留、下次到点重试；一次性任务触发后转 completed，错过时刻转 missed、不补跑，定义均保留供查看。默认单次超时 600s，重叠触发自动跳过，运行历史环形保留（每任务 20 条），支持邮件通知。无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
+- **定时任务** — 周期任务（5 字段 cron 表达式）与一次性任务（指定绝对时刻）两类，状态机 active / paused / completed / missed。到点先申请执行准入，被拒绝（关机 / 重入）时定义原样保留、下次到点重试；一次性任务触发后转 completed，错过时刻转 missed、不补跑，定义均保留供查看。默认单次超时 600s，重叠触发自动跳过，运行历史环形保留（每任务 20 条），结果在任务卡历史记录中查看，不自动发系统通知或邮件。无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。
 - **MCP 插件** — 启用即连接、启动自动重连，单次调用 120s 超时；服务器与工具均可逐个开关，连接错误就地展示。
 - **Skill 系统** — SKILL.md 严格规范（agentskills.io spec），支持 references/、assets/、scripts/ 资源目录与 zip 导入。
 - **跨会话记忆** — 纯 Go SQLite（modernc.org/sqlite）+ 自建倒排索引 BM25 检索；`memory_write` 是唯一写入口，由模型决定何时写入，没有后台自动提取流水线。每回合用当前用户输入检索并自动注入最多 5 条相关记忆（低于相关性下限的不注入，长正文截断到 2KB），索引里的标题没被注入或被截断时，模型用 `memory_read` 按标题读取全文；记忆库不可用时优雅降级（写入报错、检索为空），不影响对话主流程。
@@ -38,7 +38,7 @@
 - **会话持久化** — 对话历史（含失败/取消回合、工具步骤、计划快照）整体落盘，重启自动恢复最近对话，支持多会话管理。
 - **随时中断** — 回合进行中可随时 Stop，工具调用安全收尾，不留悬挂状态。
 - **运行中引导（Steering）** — 回合运行中仍可继续输入：补充消息插入当前回合（按钮显示「插入」），在工具结果落史之后、下一次模型请求之前或模型准备收尾时作为新的用户消息生效，不另起新回合；历史消息保持合法的角色交替，引导内容随回合摘要持久化，重启后仍可在对话中查看。
-- **桌面集成** — 单实例锁防止重复启动，二次启动唤起已有主窗口（隐藏到托盘时同样生效）；系统托盘常驻（打开主窗口、快速提问、设置、开机自启、退出）；全局快捷键 `CmdOrCtrl+Shift+Space`（不可用时回退 `CmdOrCtrl+Alt+Space`）唤起快速提问面板，空闲时新开回合并切到对话页，运行中则插入当前回合。关闭主窗口隐藏到托盘/后台，退出走托盘菜单。系统通知覆盖定时任务完成/失败/超时、后台回合完成/失败、权限确认与模型选择题（点击通知打开对应页面）；通知能力不可用时静默降级。
+- **桌面集成** — 单实例锁防止重复启动，二次启动唤起已有主窗口（隐藏到托盘时同样生效）；系统托盘常驻（打开主窗口、快速提问、设置、开机自启、退出）；全局快捷键 `CmdOrCtrl+Shift+Space`（不可用时回退 `CmdOrCtrl+Alt+Space`）唤起快速提问面板，空闲时新开回合并切到对话页，运行中则插入当前回合。关闭主窗口隐藏到托盘/后台，退出走托盘菜单。系统通知覆盖后台回合完成/失败、权限确认与模型选择题（点击通知打开对应页面）；通知能力不可用时静默降级。定时任务结果只在定时任务页查看。
 
 ## 快速开始
 
@@ -102,7 +102,7 @@ $env:GOOS="darwin"; $env:GOARCH="arm64"; go build -buildvcs=false -trimpath -ldf
 }
 ```
 
-**SMTP 邮件通知** — 启用后定时任务可将运行结果发到指定邮箱。端口 465 走隐式 TLS，其余走 STARTTLS；QQ/163 等邮箱通常使用授权码而非登录密码。设置页可发测试邮件验证连通性。
+**SMTP 邮件发送** — 为 `send_email` 工具提供发信账号：主 Agent、定时任务与子代理均可按任务要求显式发送邮件（收件人由调用参数指定，不会自动发送通知）。端口 465 走隐式 TLS，其余走 STARTTLS；QQ/163 等邮箱通常使用授权码而非登录密码。设置页可发测试邮件验证连通性。
 
 **联网搜索** — `web_search` 三种后端（config.json 的 `webSearch` 段）：`duckduckgo`（默认，零配置）、`brave`、`tavily`；Brave / Tavily 需在设置页填入 API Key，默认返回 5 条结果。设置保存后下一次搜索立即生效，无需重启。
 
@@ -153,8 +153,8 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `main.go` | 入口：信号处理 + `backend.Setup()` + `frontend.Run` |
 | `backend/` | 组装根：system.go（Setup）、engine.go（TurnEngine）、facade.go / workspace_switch.go（System 门面）、cron_adapters.go（cron 端口适配器） |
 | `backend/agent/` | Agent 核心循环、系统提示词、子代理 |
-| `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史 / 通知） |
-| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 20 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
+| `backend/cron/` | 定时任务领域：调度器（定义持久化 + gocron 活跃调度）+ 执行器 Runner（到点准入回执 / 重叠 / 超时 / 运行历史） |
+| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 21 个内置工具；web_fetch / web_search 共用 web_http.go 的统一 HTTP 外发边界 |
 | `backend/config/` | 配置域：模型/MCP/SMTP/时区/开关等类型与加载 |
 | `backend/instructions/` | 两级自定义指令：全局 `instructions.md` 原子读写 + 项目 `AGENTS.md` 安全路径解析与 mtime/size 缓存 |
 | `backend/mcp/` | MCP 插件系统（官方 SDK） |

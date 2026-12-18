@@ -1165,7 +1165,7 @@ func TestSMTPSettings(t *testing.T) {
 	}
 }
 
-// 启用邮件通知但缺必填项时保存被本地拦截，不落到后端。
+// 启用邮件发送但缺必填项时保存被本地拦截，不落到后端。
 func TestSMTPSaveValidation(t *testing.T) {
 	app, fake := newTestApp("settings")
 	app.settings.smtpDraft = backend.SMTPConfig{Enabled: true, Host: "", User: "", Password: ""}

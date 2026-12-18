@@ -91,6 +91,7 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewWebSearchTool(WebSearchOptions{}),
 		NewGetCurrentTimeTool(),
 		NewAskUserTool(nil),
+		NewSendEmailTool(nil),
 	}
 	for _, tool := range cases {
 		t.Run(tool.Name(), func(t *testing.T) {
@@ -239,6 +240,8 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 		{"todo_write 漏传 todos", NewTodoWriteToolWithStore(todoStore), `{}`},
 		{"web_search 非法 max_results", NewWebSearchTool(WebSearchOptions{}), `{"query":"go","max_results":0}`},
 		{"web_search 负数 max_results", NewWebSearchTool(WebSearchOptions{}), `{"query":"go","max_results":-3}`},
+		{"send_email 漏传全部", NewSendEmailTool(nil), `{}`},
+		{"send_email 空白收件人", NewSendEmailTool(nil), `{"to":" ","subject":"s","body":"b"}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

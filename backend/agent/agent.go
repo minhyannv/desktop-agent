@@ -186,13 +186,20 @@ func NewAgent(p Params) *Agent {
 	// 弹主界面审批框且取消不掉。
 	a.tools.Register(tools.NewSpawnSubagentTool(a))
 
-	// 子代理工具注册表：工作区文件工具 + 时间工具，
+	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
 	// 不含 task/todo_write（禁止递归）。
 	a.subTools = tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
 	// 子代理同样需要准确的当前日期/时间：与主 Agent 共用配置中心，
 	// 设置页保存时区后下一次查询立即生效。
 	a.subTools.Register(tools.NewGetCurrentTimeToolWithProvider(p.Cfg.TimezoneInfo))
+	// send_email 与主 Agent / cron 共用同一实例（同一发信端口），
+	// 是否可发仍由设置页工具开关与权限审批控制。
+	if p.Tools != nil {
+		if mailTool := p.Tools.Get("send_email"); mailTool != nil {
+			a.subTools.Register(mailTool)
+		}
+	}
 
 	// 固定会话绑定：cron 等场景不恢复最近会话，而是切换/创建指定会话。
 	// 不先 initSessions 可避免无意义地载入另一个会话，也避免 cron 专用

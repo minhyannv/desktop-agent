@@ -14,6 +14,7 @@ import (
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/logger"
+	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
@@ -157,7 +158,7 @@ func Setup(rootCtx context.Context) *System {
 	hookSys.SetSession(mainAgent.SessionID())
 
 	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属会话执行），
-	// 事件/邮件端口经 Options 注入；调度器与执行器在组装根会合，两个领域包
+	// 事件端口经 Options 注入；调度器与执行器在组装根会合，两个领域包
 	// 互不依赖。任务存在性经函数端口注入，Runner 不反向依赖调度器类型。
 	cronRunner := cron.NewRunner(
 		newAgentCronExecutor(agent.Params{
@@ -172,7 +173,6 @@ func Setup(rootCtx context.Context) *System {
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
-		cron.WithNotifier(smtpNotifier{cfg: cfg}),
 		cron.WithJobAlive(func(id string) bool {
 			_, ok := cronScheduler.GetJob(id)
 			return ok
@@ -181,7 +181,7 @@ func Setup(rootCtx context.Context) *System {
 	cronScheduler.SetOnFire(cronRunner.Fire)
 	// 任务删除通知执行器：取消正在运行的执行（RemoveJob，运行态一并摘除）。
 	// 尚未开始的迟到触发由 fire 拿锁后复查任务存在性自行丢弃；
-	// 两层合起来保证已删任务不再执行、不发结果邮件。
+	// 两层合起来保证已删任务不再执行、不产生幽灵结果事件。
 	cronScheduler.SetOnCancel(cronRunner.RemoveJob)
 
 	cronScheduler.Start()
@@ -246,7 +246,7 @@ func setupSkills(dataDir string, cfg *config.Config) *skill.SkillCatalog {
 	return catalog
 }
 
-// setupTools 初始化内置工具注册表（bash/文件类/glob/todo/load_skill/compact/time/web）。
+// setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
 func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
@@ -267,6 +267,10 @@ func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skil
 			TavilyAPIKey: webSearch.TavilyAPIKey,
 			MaxResults:   webSearch.MaxResults,
 		}
+	}))
+	// 邮件发送工具每次执行读取最新 SMTP 配置：保存设置后下一次调用立即生效。
+	toolReg.Register(tools.NewSendEmailTool(func(to, subject, body string) error {
+		return mailer.New(cfg.SMTPInfo()).Send(to, subject, body)
 	}))
 	return toolReg
 }

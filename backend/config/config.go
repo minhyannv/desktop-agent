@@ -27,7 +27,7 @@ type fileConfig struct {
 	DisabledTools  []string                   `json:"disabledTools"`
 	DisabledSkills []string                   `json:"disabledSkills"`
 	Permissions    PermissionsConfig          `json:"permissions"`             // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
-	SMTP           SMTPConfig                 `json:"smtp"`                    // 定时任务邮件通知的 SMTP 配置（含明文密码，文件 0600）
+	SMTP           SMTPConfig                 `json:"smtp"`                    // send_email 工具使用的 SMTP 配置（含明文密码，文件 0600）
 	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
 	Timezone       string                     `json:"timezone,omitempty"`      // 用户配置时区（空 = 跟随系统）
@@ -53,7 +53,7 @@ type Config struct {
 	disabledTools  map[string]bool             // 被禁用的内置工具
 	disabledSkills map[string]bool             // 被禁用的技能
 	permissions    PermissionsConfig           // 工具审批配置（读写走锁；Tools 为独立副本）
-	smtp           SMTPConfig                  // SMTP 邮件通知配置（含明文密码，读写走锁）
+	smtp           SMTPConfig                  // SMTP 邮件发送配置（含明文密码，读写走锁）
 	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
 	webSearch      WebSearchConfig             // 联网搜索配置（读写走锁）
 	timezone       string                      // 时区配置（空 = 跟随系统；读写走锁）

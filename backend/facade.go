@@ -266,7 +266,7 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 	return nil
 }
 
-// SetSMTP 更新 SMTP 邮件通知配置并落盘。Runner 每次发信实时读配置，无需额外热切换。
+// SetSMTP 更新 SMTP 邮件发送配置并落盘。send_email 工具每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg SMTPConfig) error {
 	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
 	return s.cfg.SetSMTP(cfg)
@@ -304,12 +304,12 @@ func (s *System) SetUserInstructions(content string) error {
 	return nil
 }
 
-// TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页「发送测试邮件」验证连通性。
+// TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页验证 send_email 连通性。
 func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 	// 测试发信强制启用，避免草稿里 Enabled 未勾就测不了；其余必填项仍由 Send 校验。
 	c := cfg
 	c.Enabled = true
-	return mailer.New(c).Send(to, "desktop-agent 邮件通知测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置正确。")
+	return mailer.New(c).Send(to, "desktop-agent 邮件测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置可用于 send_email 工具。")
 }
 
 // SetToolEnabled 设置内置工具开关（下一回合的工具池与系统提示生效）。

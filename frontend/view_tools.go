@@ -73,7 +73,7 @@ func builtinToolGroup(name string) string {
 	switch name {
 	case "bash", "read_file", "write_file", "edit_file", "glob":
 		return "文件与执行"
-	case "web_fetch", "web_search":
+	case "web_fetch", "web_search", "send_email":
 		return "网络"
 	case "create_schedule_task", "list_schedule_tasks", "delete_schedule_task":
 		return "定时任务"

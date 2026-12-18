@@ -334,8 +334,8 @@ func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 		delete(a.cron.running, ev.Tool)
 		a.cron.runningSeq = a.snapshotSeq.Load()
 		// 结果即时落地：运行历史、运行次数经快照通道刷新。
+		// 定时任务不发桌面系统通知，用户直接在定时任务页查看结果与历史。
 		a.pollSnapshotsAsync()
-		a.notifyCronEnd(ev)
 	}
 }
 

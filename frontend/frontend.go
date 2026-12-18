@@ -70,7 +70,7 @@ type Backend interface {
 	ExportLogs() string                                                                                     // 导出日志文件夹为 zip
 	SetActiveModel(name string) error                                                                       // 切换当前模型
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
-	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 SMTP 邮件通知配置
+	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 send_email 工具使用的 SMTP 配置
 	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
 	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
 	SetTimezone(name string) error                                                                          // 更新时区配置（空 = 跟随系统；get_current_time 使用）

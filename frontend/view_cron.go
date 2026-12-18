@@ -107,6 +107,8 @@ func (a *chatApp) cronView(c *ui.Context) {
 
 	pageLayout(c, func() {
 		a.cronHeader(c, len(jobs))
+		components.Text(c, "运行结果保存在任务卡的历史记录中；如需邮件结果，请在任务内容里要求 Agent 使用 send_email 工具。").
+			FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 		if a.cron.createOpen {
 			a.cronCreatePanel(c)
 		}

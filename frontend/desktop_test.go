@@ -186,38 +186,24 @@ func TestTurnEndNotificationOnlyWhenWindowAway(t *testing.T) {
 	}
 }
 
-func TestCronEndNotification(t *testing.T) {
+// 定时任务结束不再发桌面系统通知：结果只在定时任务页/运行历史中展示。
+func TestCronEndDoesNotSendDesktopNotification(t *testing.T) {
 	app, _ := newTestApp("chat")
 	notes := captureDesktopNotes(app)
 	app.nav = "chat"
 	app.cron.jobs = []backend.CronJob{{ID: "j1", Prompt: "每日项目摘要"}}
+	app.cron.running["j1"] = true
+	app.cron.pending["j1"] = true
 
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1", Status: "completed", Text: "摘要已生成"})
-	if len(*notes) != 1 {
-		t.Fatalf("定时任务完成应发通知: %+v", *notes)
-	}
-	n := (*notes)[0]
-	if n.title != "定时任务完成" || !strings.Contains(n.body, "每日项目摘要") || !strings.Contains(n.body, "摘要已生成") {
-		t.Errorf("完成通知 = %+v", n)
-	}
-	if n.onClick != nil {
-		n.onClick()
-		if app.nav != "cron" {
-			t.Errorf("点击通知应切到定时任务页，nav=%q", app.nav)
+	for _, status := range []string{"completed", "failed", "timeout", "cancelled"} {
+		app.cron.running["j1"] = true
+		app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1", Status: status, Text: "结果"})
+		if len(*notes) != 0 {
+			t.Fatalf("定时任务结束（%s）不应发系统通知: %+v", status, *notes)
 		}
-	}
-
-	*notes = nil
-	app.cron.jobs = append(app.cron.jobs, backend.CronJob{ID: "j2", Prompt: "失败任务"})
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j2", Status: "failed", Text: "超时"})
-	if len(*notes) != 1 || (*notes)[0].title != "定时任务失败" || !strings.Contains((*notes)[0].body, "超时") {
-		t.Errorf("失败通知 = %+v", *notes)
-	}
-
-	*notes = nil
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j2", Status: "cancelled", Text: "已取消"})
-	if len(*notes) != 0 {
-		t.Errorf("取消运行不应发完成通知: %+v", *notes)
+		if app.cron.running["j1"] || app.cron.pending["j1"] {
+			t.Errorf("事件后应清除运行态: running=%v pending=%v", app.cron.running, app.cron.pending)
+		}
 	}
 }
 

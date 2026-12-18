@@ -92,54 +92,6 @@ func TestShouldReportSkipsDeletedRecurringJob(t *testing.T) {
 	}
 }
 
-// fakeNotifier 是通知桩，记录调用次数与最后一封邮件内容。
-// 收件人由实现从配置解析，故桩不接收也不记录收件人。
-type fakeNotifier struct {
-	calls   int
-	subject string
-	body    string
-	err     error
-}
-
-func (f *fakeNotifier) NotifyResult(subject, body string) error {
-	f.calls++
-	f.subject, f.body = subject, body
-	return f.err
-}
-
-// 邮件通知由注入的 Notifier 端口承载：注入则发信、内容含任务提示与结果；
-// 未注入则静默；发信失败仅记录不 panic。是否发信（SMTP 是否配置）由 Notifier 决定。
-func TestNotifyByEmail(t *testing.T) {
-	job := CronJob{ID: "cron_test", Prompt: "检查每日构建"}
-
-	t.Run("注入端口=发信", func(t *testing.T) {
-		fn := &fakeNotifier{}
-		r := &Runner{notifier: fn}
-		r.notifyByEmail(job, "构建成功", "耗时 3s")
-		if fn.calls != 1 {
-			t.Fatalf("发信次数 = %d, want 1", fn.calls)
-		}
-		if !strings.Contains(fn.subject, "cron_test") || !strings.Contains(fn.body, "构建成功") ||
-			!strings.Contains(fn.body, "检查每日构建") {
-			t.Errorf("邮件内容不符：subject=%q body=%q", fn.subject, fn.body)
-		}
-	})
-
-	t.Run("发信失败仅忽略不影响", func(t *testing.T) {
-		fn := &fakeNotifier{err: context.DeadlineExceeded}
-		r := &Runner{notifier: fn}
-		r.notifyByEmail(job, "结果", "耗时 1s") // 不应 panic 或阻塞
-		if fn.calls != 1 {
-			t.Errorf("应尝试发信一次，calls=%d", fn.calls)
-		}
-	})
-
-	t.Run("未注入通知端口=静默", func(t *testing.T) {
-		r := &Runner{}
-		r.notifyByEmail(job, "结果", "耗时 1s") // 不应 panic
-	})
-}
-
 // classifyCronRun 四种状态边界的表驱动测试：
 // completed/cancelled/timeout/failed，含 cause 区分与文案断言。
 func TestClassifyCronRun(t *testing.T) {

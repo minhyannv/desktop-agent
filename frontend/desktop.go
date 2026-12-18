@@ -279,12 +279,6 @@ func (a *chatApp) openChatFromNotification() {
 	a.runOnUI(func() { a.setNav("chat") })
 }
 
-// openCronFromNotification 点击通知后打开主窗口并切到定时任务页。
-func (a *chatApp) openCronFromNotification() {
-	a.showMainWindow()
-	a.runOnUI(func() { a.setNav("cron") })
-}
-
 // notifyTurnFinished 在主回合结束且主窗口不在前台时发系统通知。
 func (a *chatApp) notifyTurnFinished(tr *turnRecord) {
 	if tr == nil || !a.mainWindowAway() {
@@ -306,35 +300,6 @@ func (a *chatApp) notifyTurnFinished(tr *turnRecord) {
 		}
 		a.desktopNotify("回复已完成", body, "desktop-agent-turn", a.openChatFromNotification)
 	}
-}
-
-// notifyCronEnd 在定时任务结束时发系统通知（取消不通知）。
-func (a *chatApp) notifyCronEnd(ev backend.AgentEvent) {
-	if ev.Status == "cancelled" {
-		return
-	}
-	title := "定时任务完成"
-	switch ev.Status {
-	case "completed":
-	case "timeout":
-		title = "定时任务超时"
-	default:
-		title = "定时任务失败"
-	}
-	label := "定时任务"
-	for _, job := range a.cron.jobs {
-		if job.ID == ev.Tool {
-			if prompt := strings.TrimSpace(job.Prompt); prompt != "" {
-				label = clipText(prompt, 60)
-			}
-			break
-		}
-	}
-	body := label
-	if text := strings.TrimSpace(ev.Text); text != "" {
-		body += "：" + clipText(text, 160)
-	}
-	a.desktopNotify(title, body, "desktop-agent-cron-"+ev.Tool, a.openCronFromNotification)
 }
 
 // notifyPermissionRequest 在权限确认弹窗出现且主窗口不在前台时提醒用户。

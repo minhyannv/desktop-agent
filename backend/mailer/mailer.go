@@ -13,7 +13,7 @@ import (
 	"desktop-agent/backend/config"
 )
 
-// Sender 是发信接口：cron Runner 依赖此接口而非具体实现，便于测试注入桩。
+// Sender 是发信端口：工具与测试可依赖此接口而非具体实现。
 type Sender interface {
 	Send(to, subject, body string) error
 }
@@ -27,8 +27,7 @@ type SMTPMailer struct {
 func New(cfg config.SMTPConfig) *SMTPMailer { return &SMTPMailer{cfg: cfg} }
 
 // sendTimeout 单次发信全链路超时：连接、TLS 握手、全部 SMTP 往返共用一个
-// 总额度。SMTP 服务器挂起时若无 deadline，cron 执行 goroutine 会被永久
-// 阻塞并锁死该任务的执行锁。
+// 总额度。SMTP 服务器挂起时若无 deadline，工具调用 goroutine 会被永久阻塞。
 const sendTimeout = 30 * time.Second
 
 // dialTimeout TCP 连接建立超时。

@@ -7,7 +7,6 @@ import (
 	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -41,15 +40,9 @@ type EventSink interface {
 	CronEnded(jobID, status, result, detail string)
 }
 
-// Notifier 发送运行结果邮件通知；实现自行处理 SMTP 配置读取、收件人解析
-// 与就绪检查（收件人属于配置域，Runner 不持有配置）。
-type Notifier interface {
-	NotifyResult(subject, body string) error
-}
-
 // errCronCancelled 是手动取消运行的 cause 标记，区别于超时 DeadlineExceeded。
 // Runner 由 JobExecutor 隔离执行每个任务，并发重叠由 gocron 的 singleton mode 跳过，
-// 超时默认 600 秒经 ctx 终止回合，结果经 EventSink 播报、由 Notifier 按配置决定是否发信。
+// 超时默认 600 秒经 ctx 终止回合，结果经 EventSink 播报并落运行历史供页面查看。
 var errCronCancelled = errors.New("cron run cancelled by user")
 
 const (
@@ -92,7 +85,6 @@ type cronRun struct {
 type Runner struct {
 	executor JobExecutor       // 执行端口：真正跑一次任务提示
 	sink     EventSink         // 事件端口：生命周期播报（nil 时静默）
-	notifier Notifier          // 通知端口：结果邮件（nil 时跳过）
 	jobAlive func(string) bool // 任务存在性查询（nil = 不检查，迟到结果照常播报）
 	baseCtx  context.Context
 	runsDir  string // 运行记录目录（dataDir/cron-runs）
@@ -115,17 +107,14 @@ type RunnerOption func(*Runner)
 // WithEventSink 注入生命周期事件播报端口。
 func WithEventSink(s EventSink) RunnerOption { return func(r *Runner) { r.sink = s } }
 
-// WithNotifier 注入结果邮件通知端口。
-func WithNotifier(n Notifier) RunnerOption { return func(r *Runner) { r.notifier = n } }
-
 // WithJobAlive 注入任务存在性查询：周期性任务运行中若被用户删除，
 // 其结果不再播报邮件/事件（一次性任务触发后退役调度，仍需播报）。
 func WithJobAlive(fn func(string) bool) RunnerOption {
 	return func(r *Runner) { r.jobAlive = fn }
 }
 
-// NewRunner 创建执行器。executor 为必选依赖；事件播报、邮件通知与
-// 任务存在性查询为可选端口（测试与最小组装可不注入）。runsDir 为运行记录目录。
+// NewRunner 创建执行器。executor 为必选依赖；事件播报与任务存在性查询为
+// 可选端口（测试与最小组装可不注入）。runsDir 为运行记录目录。
 func NewRunner(executor JobExecutor, baseCtx context.Context, runsDir string, opts ...RunnerOption) *Runner {
 	r := &Runner{
 		executor: executor,
@@ -216,7 +205,6 @@ func (r *Runner) executeAdmitted(job CronJob, run *cronRun) {
 		}
 		detail := "耗时 " + rec.Duration.Truncate(time.Second).String()
 		r.emitEnded(job.ID, rec.Status, result, detail)
-		r.notifyByEmail(job, result, detail)
 	}
 }
 
@@ -256,8 +244,8 @@ func (r *Runner) Wait(timeout time.Duration) {
 }
 
 // shouldReport 过滤「用户已删除的周期性任务」的迟到结果：
-// 一次性任务触发后仅退出调度（定义保留），仍须播报结果与发通知；
-// 周期性任务被用户删除时，被取消的那次运行不应再产生邮件/幽灵事件。
+// 一次性任务触发后仅退出调度（定义保留），仍须播报结果；
+// 周期性任务被用户删除时，被取消的那次运行不应再产生幽灵事件。
 func (r *Runner) shouldReport(job CronJob) bool {
 	if r.jobAlive == nil || job.Kind == KindOnce {
 		return true
@@ -280,24 +268,6 @@ func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context, star
 	r.recordRun(rec)
 	slog.Info("cron run finished", "job", job.ID, "status", rec.Status, "duration", rec.Duration)
 	return rec
-}
-
-// notifyByEmail 把运行结果发一封邮件。
-// 通知属于全局策略：是否发信由 Notifier 实现按 SMTP 配置判定，
-// 未配置或未注入 Notifier 时静默跳过（实现返回错误仅记 warn），
-// 绝不影响任务本体的执行。
-func (r *Runner) notifyByEmail(job CronJob, result, detail string) {
-	if r.notifier == nil {
-		return
-	}
-	subject := fmt.Sprintf("[定时任务] %s — %s", job.ID, textutil.TruncateStr(job.Prompt, 40))
-	body := fmt.Sprintf("任务：%s\n\n%s\n\n%s\n\n—— 由 desktop-agent 自动发送",
-		job.Prompt, result, detail)
-	if err := r.notifier.NotifyResult(subject, body); err != nil {
-		slog.Warn("cron: notify email failed", "job", job.ID, "error", err)
-		return
-	}
-	slog.Info("cron: notify email sent", "job", job.ID)
 }
 
 // emitFired 播报任务开始（事件端口未注入时静默）。

@@ -12,15 +12,17 @@ import (
 	"desktop-agent/backend"
 )
 
-// smtpPanel 渲染 SMTP 邮件通知面板（定时任务完成后发信）——
-// 独立于模型配置单独保存。
+// smtpPanel 渲染 SMTP 邮件发送面板：为 send_email 工具提供发信账号，
+// 独立于模型配置单独保存；不会自动发送定时任务结果邮件。
 func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "邮件通知（SMTP）").FontSize(fontBody).Bold()
+		components.Text(c, "邮件发送（SMTP）").FontSize(fontBody).Bold()
+		components.Text(c, "配置后 Agent（含定时任务与子代理）可通过 send_email 工具发送邮件；这里只提供发信账号，不会自动发送任何通知。").
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.Switch(c, &a.settings.smtpDraft.Enabled, "启用邮件通知",
+			components.Switch(c, &a.settings.smtpDraft.Enabled, "启用邮件发送",
 				components.SwitchOptions{HideLabel: true, Compact: true})
 		})
 		settingsField(c, "SMTP 服务器", &a.settings.smtpDraft.Host, "如 smtp.qq.com", false, "")
@@ -31,9 +33,6 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 			"当前："+maskKey(a.settings.smtpDraft.Password)+"（框内即最终值）", true,
 			"QQ / 163 等邮箱通常用「授权码」而非登录密码")
 		settingsField(c, "发件人", &a.settings.smtpDraft.From, "留空则使用账号作为发件人", false, "")
-		settingsField(c, "通知收件人", &a.settings.smtpDraft.NotifyTo,
-			"留空则发给自己（发件人地址）", false,
-			"定时任务开启「邮件通知」后，运行结果发送到该地址")
 		settingsField(c, "测试收件人", &a.settings.smtpTestTo, "me@example.com", false,
 			"填写后点「发送测试邮件」验证当前草稿，不必先保存")
 		settingsActionRow(c, a.settings.smtpStatus, a.settings.smtpStatusOK, func() {
@@ -56,8 +55,6 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 // 非法端口（非数字 / 越界）就地报错，避免笔误把邮件发往错误端口。
 func (a *chatApp) smtpDraftConfig() (backend.SMTPConfig, error) {
 	cfg := a.settings.smtpDraft
-	// 与后端 SetSMTP 的规范化对齐：不去空白会让保存后的回读比对误报「未生效」。
-	cfg.NotifyTo = strings.TrimSpace(cfg.NotifyTo)
 	s := strings.TrimSpace(a.settings.smtpPortDraft)
 	if s == "" {
 		cfg.Port = 465

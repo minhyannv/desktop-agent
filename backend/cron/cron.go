@@ -56,7 +56,7 @@ type CronJob struct {
 }
 
 // JobSpec 是创建/编辑任务的输入（面板与 create_schedule_task 工具共用）。
-// 执行策略（通知、超时）不在此列：它们属于全局配置。
+// 执行策略（超时）不在此列：它属于全局配置；是否发邮件由任务内容经工具决定。
 type JobSpec struct {
 	Kind   Kind      // 调度类型
 	Cron   string    // Kind=recurring 时的 cron 表达式

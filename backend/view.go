@@ -52,7 +52,7 @@ type Skill = skill.Skill
 // 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
 type MemoryEntry = memory.MemoryEntry
 
-// SMTPConfig 是 SMTP 发信配置（设置页编辑用）。
+// SMTPConfig 是 send_email 工具使用的 SMTP 发信配置（设置页编辑用）。
 type SMTPConfig = config.SMTPConfig
 
 // WebSearchConfig 是联网搜索配置（设置页编辑用）。
@@ -207,7 +207,7 @@ type ConfigInfo struct {
 	WorkDir               string
 	ConfigPath            string                  // 配置文件路径
 	SensitiveWordPath     string                  // 自定义敏感词库路径（真实绝对路径）
-	SMTP                  SMTPConfig              // 定时任务邮件通知配置（密码原样回显供设置页编辑，界面掩码显示）
+	SMTP                  SMTPConfig              // send_email 工具使用的 SMTP 配置（密码原样回显供设置页编辑，界面掩码显示）
 	SensitiveWordEnabled  bool                    // 敏感词检测开关（用户输入命中即拦截）
 	WebSearch             WebSearchConfig         // 联网搜索配置（web_search 工具后端/Key/结果数）
 	Timezone              string                  // 时区配置（空 = 跟随系统本地时区）

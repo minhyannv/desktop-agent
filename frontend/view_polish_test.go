@@ -207,7 +207,7 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	if app.settings.tab != 2 {
 		t.Fatalf("点击服务分组后 tab = %d, want 2", app.settings.tab)
 	}
-	expectLabel(t, tt, "邮件通知（SMTP）", true)
+	expectLabel(t, tt, "邮件发送（SMTP）", true)
 	expectLabel(t, tt, "联网搜索", true)
 	expectLabel(t, tt, "全局指令", false)
 
