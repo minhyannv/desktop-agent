@@ -72,10 +72,10 @@ func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
 	app.snapshots.memories = []backend.MemoryEntry{{Title: "m1"}, {Title: "m2"}, {Title: "m3"}, {Title: "m4"}, {Title: "m5"}}
 
 	nav := ui.NewTester(app.leftNav, 320, 640)
-	expectLabel(t, nav, "工作目录", true)
+	expectLabel(t, nav, "工作区", true)
 	expectLabel(t, nav, "demo", true)
 	expectLabel(t, nav, "协作", true)
-	expectLabel(t, nav, "工作区", false)
+	expectLabel(t, nav, "工作目录", false)
 	// 任务数 2、已启用工具 2、已启用技能 1；记忆无启用态，不显示 5 的徽标。
 	expectLabel(t, nav, "2", true)
 	expectLabel(t, nav, "1", true)
@@ -126,21 +126,21 @@ func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
 	app, _ := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
 	tt := ui.NewTester(app.view, 1000, 740)
-	expectLabel(t, tt, "新增 MCP 服务器", false)
+	expectLabel(t, tt, "新增服务器", false)
 	expectLabel(t, tt, "添加", false)
 
-	if err := tt.Click("新增服务器"); err != nil {
-		t.Fatalf("点击新增服务器: %v", err)
+	if err := tt.Click("新增"); err != nil {
+		t.Fatalf("点击新增: %v", err)
 	}
 	if !app.toolPanel.addOpen {
-		t.Fatal("点击新增服务器应展开表单")
+		t.Fatal("点击新增应展开表单")
 	}
-	expectLabel(t, tt, "新增 MCP 服务器", true)
-	if err := tt.Click("收起表单"); err != nil {
-		t.Fatalf("点击收起表单: %v", err)
+	expectLabel(t, tt, "新增服务器", true)
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("点击收起: %v", err)
 	}
 	if app.toolPanel.addOpen {
-		t.Fatal("点击收起表单应收起新增表单")
+		t.Fatal("点击收起应收起新增表单")
 	}
 
 	app.snapshots.mcps = []backend.MCPServerStatus{
@@ -179,6 +179,84 @@ func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
 	}
 }
 
+// MCP 服务器创建后可编辑：编辑按钮回填完整配置，保存走 upsert 并断开旧连接，
+// 校验失败就地报错且保留草稿；名称固定不随编辑修改。
+func TestMCPEditPrefillsAndSaves(t *testing.T) {
+	app, fake := newTestApp("tools")
+	app.toolPanel.tab = "mcp"
+	fake.mcpConfigs = map[string]backend.MCPServerConfig{
+		"filesystem": {
+			Transport: "stdio",
+			Command:   "npx",
+			Args:      []string{"-y", "@modelcontextprotocol/server-filesystem", "/tmp/with space"},
+			Env:       []string{"TOKEN=a=b"},
+			Enabled:   true,
+		},
+	}
+	app.snapshots.mcps = []backend.MCPServerStatus{
+		{Name: "filesystem", Transport: "stdio", Endpoint: "npx", Enabled: true, Connected: true, ToolCount: 1, ToolNames: []string{"read_file"}},
+	}
+	tt := ui.NewTester(app.view, 1000, 740)
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("点击编辑: %v", err)
+	}
+	if app.toolPanel.editing != "filesystem" {
+		t.Fatalf("编辑状态 = %q, want filesystem", app.toolPanel.editing)
+	}
+	d := app.toolPanel.editDraft
+	if d.transport != "stdio" || d.cmd != "npx" || d.env != "TOKEN=a=b" {
+		t.Errorf("编辑草稿回填不完整: %+v", d)
+	}
+	wantArgs := `-y @modelcontextprotocol/server-filesystem "/tmp/with space"`
+	if d.args != wantArgs {
+		t.Errorf("args 回填 = %q, want %q", d.args, wantArgs)
+	}
+	tt = ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "编辑 · filesystem", true)
+	expectLabel(t, tt, "保存", true)
+
+	// 校验失败：就地报错、保留编辑态、不落盘。
+	app.toolPanel.editDraft.cmd = " "
+	tt = ui.NewTester(app.view, 1000, 740)
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("点击保存(失败用例): %v", err)
+	}
+	if app.toolPanel.editErr == "" || app.toolPanel.editing != "filesystem" {
+		t.Fatalf("校验失败应保留编辑态并报错: editing=%q err=%q", app.toolPanel.editing, app.toolPanel.editErr)
+	}
+	if len(fake.mcpSaves) != 0 {
+		t.Fatalf("校验失败不应调用后端: %+v", fake.mcpSaves)
+	}
+
+	// 修正后保存：写入更新后的配置并断开旧连接。
+	app.toolPanel.editDraft.cmd = "node"
+	app.toolPanel.editDraft.args = `server.js "a b"`
+	app.toolPanel.editDraft.env = "TOKEN=xyz"
+	tt = ui.NewTester(app.view, 1000, 740)
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("点击保存: %v", err)
+	}
+	if app.toolPanel.editing != "" || app.toolPanel.editErr != "" {
+		t.Errorf("保存成功后应收起编辑态: editing=%q err=%q", app.toolPanel.editing, app.toolPanel.editErr)
+	}
+	if len(fake.mcpSaves) != 1 {
+		t.Fatalf("保存调用次数 = %d, want 1", len(fake.mcpSaves))
+	}
+	saved := fake.mcpSaves[0]
+	if saved.name != "filesystem" || saved.cfg.Transport != "stdio" || saved.cfg.Command != "node" {
+		t.Errorf("保存配置 = %+v", saved)
+	}
+	if len(saved.cfg.Args) != 2 || saved.cfg.Args[0] != "server.js" || saved.cfg.Args[1] != "a b" {
+		t.Errorf("保存 args = %v", saved.cfg.Args)
+	}
+	if len(saved.cfg.Env) != 1 || saved.cfg.Env[0] != "TOKEN=xyz" {
+		t.Errorf("保存 env = %v", saved.cfg.Env)
+	}
+	if len(fake.mcpDisconnected) != 1 || fake.mcpDisconnected[0] != "filesystem" {
+		t.Errorf("已连接服务器保存后应断开旧连接: %v", fake.mcpDisconnected)
+	}
+}
+
 func TestSettingsTabsAndUniformClose(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2"}}
@@ -186,8 +264,8 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	app.openSettings()
 
 	tt := ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "可切换模型（2）", true)
-	expectLabel(t, tt, "模型与连接", true)
+	expectLabel(t, tt, "模型（2）", true)
+	expectLabel(t, tt, "模型", true)
 	expectLabel(t, tt, "服务", true)
 
 	if err := tt.Click("助手"); err != nil {
@@ -198,8 +276,8 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	}
 	expectLabel(t, tt, "全局指令", true)
 	expectLabel(t, tt, "时区", true)
-	expectLabel(t, tt, "项目指令（AGENTS.md）", true)
-	expectLabel(t, tt, "可切换模型（2）", false)
+	expectLabel(t, tt, "项目指令", true)
+	expectLabel(t, tt, "模型（2）", false)
 
 	if err := tt.Click("服务"); err != nil {
 		t.Fatalf("点击服务分组: %v", err)
@@ -207,7 +285,7 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	if app.settings.tab != 2 {
 		t.Fatalf("点击服务分组后 tab = %d, want 2", app.settings.tab)
 	}
-	expectLabel(t, tt, "邮件发送（SMTP）", true)
+	expectLabel(t, tt, "邮件发送", true)
 	expectLabel(t, tt, "联网搜索", true)
 	expectLabel(t, tt, "全局指令", false)
 
@@ -296,7 +374,6 @@ func TestCronRunningAccentAndPausedManualRun(t *testing.T) {
 	if !app.cron.createOpen {
 		t.Fatal("点击新建任务应展开创建面板")
 	}
-	expectLabel(t, tt, "新建定时任务", true)
 	expectLabel(t, tt, "新建任务", true)
 	expectLabel(t, tt, "收起", false)
 }
@@ -369,7 +446,7 @@ func TestEmptyStatesGuideNextStep(t *testing.T) {
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "暂无记忆", true)
 	expectLabel(t, tt, "新建记忆", true)
-	expectLabel(t, tt, "把长期有效的偏好或约定交给 agent 记住，随时可在这里编辑。", true)
+	expectLabel(t, tt, "保存长期偏好或约定，随时可编辑。", true)
 
 	appNav, _ := newTestApp("skills")
 	tt2 := ui.NewTester(appNav.view, 900, 700)

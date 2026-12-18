@@ -67,7 +67,7 @@ func TestSwitchWorkspaceFailureKeepsDialogAndShowsError(t *testing.T) {
 	if app.workspace.err == "" || !strings.Contains(app.workspace.err, "有回合正在运行") {
 		t.Errorf("弹窗错误 = %q", app.workspace.err)
 	}
-	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "切换工作目录失败") {
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "切换工作区失败") {
 		t.Errorf("失败回执 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
 	}
 }

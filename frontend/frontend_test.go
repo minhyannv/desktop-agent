@@ -51,6 +51,16 @@ type fakeBackend struct {
 	perm      backend.PermissionSettings // 工具审批配置快照
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
 	permErr   error                      // SetPermissionMode 固定错误（写盘失败测试用）
+
+	mcpConfigs      map[string]backend.MCPServerConfig // GetMCPServerConfig 背景数据
+	mcpSaves        []fakeMCPSave                      // AddMCPServer 调用记录
+	mcpDisconnected []string                           // DisconnectMCPServer 调用记录
+}
+
+// fakeMCPSave 记录一次 AddMCPServer 调用（编辑测试断言用）。
+type fakeMCPSave struct {
+	name string
+	cfg  backend.MCPServerConfig
 }
 
 // cronJobFromSpec 把 JobSpec 映射为 fakeBackend 返回的 CronJob 快照。
@@ -294,8 +304,32 @@ func (f *fakeBackend) DeleteSkill(name string) error {
 	return nil
 }
 func (f *fakeBackend) ConnectMCPServer(name string) string { return "" }
-func (f *fakeBackend) DisconnectMCPServer(name string)     {}
+func (f *fakeBackend) DisconnectMCPServer(name string) {
+	f.mcpDisconnected = append(f.mcpDisconnected, name)
+}
+func (f *fakeBackend) GetMCPServerConfig(name string) (backend.MCPServerConfig, bool) {
+	cfg, ok := f.mcpConfigs[name]
+	return cfg, ok
+}
 func (f *fakeBackend) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {
+	cfg := backend.MCPServerConfig{
+		Transport: transport,
+		URL:       url,
+		Command:   command,
+		Args:      append([]string(nil), args...),
+		Env:       append([]string(nil), env...),
+		Headers:   headers,
+	}
+	if f.mcpConfigs == nil {
+		f.mcpConfigs = map[string]backend.MCPServerConfig{}
+	}
+	if old, ok := f.mcpConfigs[name]; ok {
+		cfg.Enabled = old.Enabled
+	} else {
+		cfg.Enabled = true
+	}
+	f.mcpConfigs[name] = cfg
+	f.mcpSaves = append(f.mcpSaves, fakeMCPSave{name: name, cfg: cfg})
 	return nil
 }
 func (f *fakeBackend) RemoveMCPServer(name string) error { return nil }
@@ -908,7 +942,7 @@ func TestSettingsRendersModelList(t *testing.T) {
 	fake.cfg.ActiveModel = "m1"
 	app.openSettings() // 设置是模态弹窗：先打开，默认「常规」分类展示模型列表
 	tt := ui.NewTester(app.view, 900, 640)
-	if !tt.HasText("可切换模型（2）") {
+	if !tt.HasText("模型（2）") {
 		t.Errorf("设置页应展示模型数量，texts=%v", tt.Texts())
 	}
 	if err := tt.Click("+ 添加模型"); err != nil {

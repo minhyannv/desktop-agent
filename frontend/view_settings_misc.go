@@ -20,10 +20,9 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 			components.Switch(c, &a.settings.swDraft, "启用敏感词检测",
 				components.SwitchOptions{HideLabel: true, Compact: true})
 		})
-		settingsRow(c, "内置词库", "约 1.6 万条分类敏感词（go-swd，含色情低俗/涉政/暴恐/违禁等）")
+		settingsRow(c, "内置词库", "约 1.6 万条分类敏感词（go-swd）")
 		settingsRow(c, "自定义词库", dictPath)
-		components.Text(c, "自定义词库一行一词（# 开头为注释），修改保存后自动热加载；"+
-			"开启后用户输入命中敏感词即拦截返回，不会发送给模型。").
+		components.Text(c, "一行一词（# 开头为注释），保存后自动生效；命中即拦截，不发送给模型。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		settingsActionRow(c, a.settings.swStatus, a.settings.swStatusOK, func() {
 			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
@@ -49,7 +48,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	settingsCard(c, func() {
 		components.Text(c, "环境信息").FontSize(fontBody).Bold()
 		settingsRow(c, "当前模型", cfg.ActiveModel)
-		settingsRow(c, "工作目录", cfg.WorkDir)
+		settingsRow(c, "工作区", cfg.WorkDir)
 		settingsRow(c, "配置文件", cfg.ConfigPath)
 		settingsRow(c, "版本", cfg.Version)
 		settingsRow(c, "Go 版本", cfg.GoVersion)

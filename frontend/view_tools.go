@@ -50,7 +50,7 @@ func (a *chatApp) toolsView(c *ui.Context) {
 
 		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组。
 		if a.runningNow() {
-			components.Text(c, "回合进行中：开关立即保存，当前回合继续使用已组装的工具池，下一回合生效。").
+			components.Text(c, "回合进行中：改动即时保存，下一回合生效。").
 				FontSize(fontCaption).TextColor(t.Warning)
 		}
 
@@ -122,12 +122,12 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		return
 	}
 	components.TextBox(c, &a.lists.toolSearch, components.TextBoxOptions{}).
-		Placeholder("搜索内置工具（名称 / 描述）").Width(280)
+		Placeholder("搜索名称 / 描述").Width(280)
 	filtered := filterByKey(a.snapshots.tools, a.lists.toolSearch, func(tool backend.ToolInfo) string {
 		return tool.Name + " " + tool.Description
 	})
 	if len(filtered) == 0 {
-		emptyState(c, lucide.Wrench(), "没有匹配的工具", "换个关键词试试，或清空搜索查看全部工具。",
+		emptyState(c, lucide.Wrench(), "没有匹配的工具", "换个关键词，或清空搜索。",
 			"清空搜索", func() { a.lists.toolSearch = "" })
 		return
 	}

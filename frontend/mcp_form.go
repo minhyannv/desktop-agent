@@ -2,16 +2,17 @@ package frontend
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
 // splitArgs 把参数串按 shell 风格切分：空白分隔，双引号/单引号可包裹
-// 含空格的参数（如 `-y "@scope/name with spaces"`）。
+// 含空格的参数（如 `-y "@scope/name with spaces"`）；双引号内支持 `\"` 与 `\\` 转义。
 func splitArgs(s string) []string {
 	var args []string
 	var cur strings.Builder
 	hasToken := false
-	inSingle, inDouble := false, false
+	inSingle, inDouble, escaped := false, false, false
 	flush := func() {
 		if hasToken {
 			args = append(args, cur.String())
@@ -28,7 +29,15 @@ func splitArgs(s string) []string {
 				cur.WriteRune(r)
 			}
 		case inDouble:
-			if r == '"' {
+			if escaped {
+				if r != '"' && r != '\\' {
+					cur.WriteRune('\\')
+				}
+				cur.WriteRune(r)
+				escaped = false
+			} else if r == '\\' {
+				escaped = true
+			} else if r == '"' {
 				inDouble = false
 			} else {
 				cur.WriteRune(r)
@@ -46,8 +55,56 @@ func splitArgs(s string) []string {
 			hasToken = true
 		}
 	}
+	if escaped {
+		cur.WriteRune('\\')
+	}
 	flush()
 	return args
+}
+
+// formatMCPArgs 把参数列表格式化成 splitArgs 可无损解析的输入串。
+// 含空白、引号或空串的参数用双引号包裹，并转义 `"` 与 `\`。
+func formatMCPArgs(args []string) string {
+	parts := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "" || strings.ContainsAny(arg, " \t\n\r\"") {
+			var b strings.Builder
+			b.WriteByte('"')
+			for _, r := range arg {
+				if r == '"' || r == '\\' {
+					b.WriteByte('\\')
+				}
+				b.WriteRune(r)
+			}
+			b.WriteByte('"')
+			parts = append(parts, b.String())
+			continue
+		}
+		parts = append(parts, arg)
+	}
+	return strings.Join(parts, " ")
+}
+
+// formatMCPEnv 把环境变量列表格式化为每行一条 KEY=VALUE。
+func formatMCPEnv(env []string) string {
+	return strings.Join(env, "\n")
+}
+
+// formatMCPHeaders 把 HTTP 头格式化为每行一条 Key: Value（按键排序，回填稳定）。
+func formatMCPHeaders(headers map[string]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		lines = append(lines, k+": "+headers[k])
+	}
+	return strings.Join(lines, "\n")
 }
 
 // parseMCPHeaders 解析 HTTP 头草稿（多行文本，每行一条 "Key: Value"）：

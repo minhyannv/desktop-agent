@@ -17,8 +17,8 @@ import (
 func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "邮件发送（SMTP）").FontSize(fontBody).Bold()
-		components.Text(c, "配置后 Agent（含定时任务与子代理）可通过 send_email 工具发送邮件；这里只提供发信账号，不会自动发送任何通知。").
+		components.Text(c, "邮件发送").FontSize(fontBody).Bold()
+		components.Text(c, "供 Agent（含定时任务与子代理）通过 send_email 发信；不会自动发送通知。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
@@ -44,7 +44,7 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 			if btn := components.Button(c, testLabel, components.ButtonOutline).Disabled(a.settings.smtpTesting); btn.Clicked() {
 				a.testSMTP()
 			}
-			if btn := components.Button(c, "保存邮件配置", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveSMTP()
 			}
 		})

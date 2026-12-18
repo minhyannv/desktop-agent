@@ -37,7 +37,7 @@ func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 	if cur != "" {
 		label = workspaceBase(cur)
 	}
-	tip := "切换工作目录"
+	tip := "切换工作区"
 	if cur != "" {
 		tip += "：" + cur
 	}
@@ -48,7 +48,7 @@ func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 			ui.Row(c).Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.FolderOpen()).Size(14, 14).TextColor(t.TextMuted)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					components.Text(c, "工作目录").FontSize(fontCaption).TextColor(t.TextMuted)
+					components.Text(c, "工作区").FontSize(fontCaption).TextColor(t.TextMuted)
 					components.Text(c, label).FontSize(fontSmall).SingleLine().
 						Ellipsis("…").TextColor(t.Text)
 				})
@@ -84,7 +84,7 @@ func (a *chatApp) switchWorkspace(dir string) {
 		a.workspace.busy = false
 		if err != nil {
 			a.workspace.err = err.Error()
-			a.showNotice("切换工作目录失败："+err.Error(), false)
+			a.showNotice("切换工作区失败："+err.Error(), false)
 			return
 		}
 		a.workspace.open = false
@@ -94,7 +94,7 @@ func (a *chatApp) switchWorkspace(dir string) {
 		a.workspace.recent = append([]string(nil), a.backend.RecentWorkspaces()...)
 		a.workspace.seq = a.snapshotSeq.Load()
 		a.settings.cfg = nil // 设置页环境信息缓存失效（工作目录行需刷新）
-		a.showNotice("已切换工作目录："+cfg.WorkDir, true)
+		a.showNotice("已切换工作区："+cfg.WorkDir, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -110,7 +110,7 @@ func (a *chatApp) pickWorkspace() {
 	var err error
 	runAsync(a, "ui.pickWorkspace", func() {
 		paths, derr := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:       "选择工作目录",
+			Title:       "选择工作区",
 			DefaultPath: defaultPath,
 			ButtonLabel: "选择",
 			Directory:   true,
@@ -148,8 +148,8 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 	}
 	frameDialog(c, &a.workspace.open, 540, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "切换工作目录", func() { a.workspace.open = false })
-			components.Text(c, "只改变文件工具根目录、bash 当前目录与越界审批边界；会话、记忆、技能与定时任务保持全局共享。").
+			dialogHeader(c, "切换工作区", func() { a.workspace.open = false })
+			components.Text(c, "只影响文件与命令的作用目录及越界审批；会话、记忆、技能、定时任务仍全局共享。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 
 			ui.Column(c).FillWidth().Gap(6).Children(func() {

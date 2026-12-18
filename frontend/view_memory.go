@@ -29,10 +29,10 @@ func (a *chatApp) memoryView(c *ui.Context) {
 		})
 
 		components.TextBox(c, &a.lists.memSearch, components.TextBoxOptions{}).
-			Placeholder("搜索记忆（标题 / 正文）").Width(280)
+			Placeholder("搜索标题 / 正文").Width(280)
 
 		if len(a.snapshots.memories) == 0 {
-			emptyState(c, lucide.Brain(), "暂无记忆", "把长期有效的偏好或约定交给 agent 记住，随时可在这里编辑。",
+			emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
 				"新建记忆", func() { a.openMemEdit(true, "") })
 			return
 		}

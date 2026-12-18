@@ -39,14 +39,14 @@ type modelDraftRow struct {
 // reasoningEffortOptions 是模型思考强度的下拉选项；值需与后端
 // config.ValidReasoningEffort 保持一致，留空表示不发送思考参数。
 var reasoningEffortOptions = []components.NativeSelectOption[string]{
-	{Value: "", Label: "默认（不传）"},
-	{Value: "none", Label: "关闭（none）"},
-	{Value: "minimal", Label: "极低（minimal）"},
-	{Value: "low", Label: "低（low）"},
-	{Value: "medium", Label: "中（medium）"},
-	{Value: "high", Label: "高（high）"},
-	{Value: "xhigh", Label: "很高（xhigh）"},
-	{Value: "max", Label: "最高（max）"},
+	{Value: "", Label: "默认"},
+	{Value: "none", Label: "关闭"},
+	{Value: "minimal", Label: "极低"},
+	{Value: "low", Label: "低"},
+	{Value: "medium", Label: "中"},
+	{Value: "high", Label: "高"},
+	{Value: "xhigh", Label: "很高"},
+	{Value: "max", Label: "最高"},
 }
 
 func formatOptionalFloat(v *float64) string {
@@ -168,8 +168,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 	pendingAdd, pendingRemove, pendingCurrent := false, -1, -1
 
 	settingsCard(c, func() {
-		components.Text(c, fmt.Sprintf("可切换模型（%d）", len(a.settings.draft.models))).FontSize(fontBody).Bold()
-		components.Text(c, "API 地址与密钥须为 OpenAI API 兼容格式；采样参数留空使用端点默认值，思考强度留空不发送思考参数。").
+		components.Text(c, fmt.Sprintf("模型（%d）", len(a.settings.draft.models))).FontSize(fontBody).Bold()
+		components.Text(c, "API 地址与密钥须兼容 OpenAI；留空项使用默认值，思考留空不发送。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		for i := range a.settings.draft.models {
@@ -234,7 +234,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 				a.settings.loaded = false
 				setStatus(&a.settings.status, &a.settings.statusOK, "已恢复为当前生效配置", true)
 			}
-			if btn := components.Button(c, "保存模型与连接配置", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveConfig()
 			}
 		})

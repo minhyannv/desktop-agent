@@ -441,6 +441,16 @@ func (s *System) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	return s.cfg.SetMCPToolEnabled(server, tool, enabled)
 }
 
+// GetMCPServerConfig 返回指定 MCP 服务器的完整配置（编辑表单回填用）。
+// 返回副本；服务器不存在时 ok 为 false。
+func (s *System) GetMCPServerConfig(name string) (MCPServerConfig, bool) {
+	sc, ok := s.cfg.MCPServerConfigs()[name]
+	if !ok {
+		return MCPServerConfig{}, false
+	}
+	return *sc, true
+}
+
 // AddMCPServer 新增或更新一个 MCP 服务器配置。
 // transport 需显式提供 stdio/sse/http；sse/http 需提供 url（可带 headers），stdio 需提供 command。
 func (s *System) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {

@@ -18,10 +18,10 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 
 	settingsCard(c, func() {
 		components.Text(c, "全局指令").FontSize(fontBody).Bold()
-		components.Text(c, "保存在 "+cfg.UserInstructionsPath+"，对所有工作区生效；保存后下一回合生效，单个文件上限 8KB（超限明确报错，不会截断）。").
+		components.Text(c, "保存在 "+cfg.UserInstructionsPath+"；全局生效，下一回合起生效，上限 8KB。").
 			FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		components.TextBox(c, &a.settings.userInstructionsDraft, components.TextBoxOptions{Multiline: true}).
-			Placeholder("例如：默认用中文回答；改动后先运行测试；不要自动提交。\n支持 Markdown，留空表示不启用全局指令。").
+			Placeholder("例如：默认用中文回答；改动后先运行测试。\n支持 Markdown，留空不启用。").
 			FillWidth().Height(150)
 		countColor := t.TextMuted
 		if len(a.settings.userInstructionsDraft) > backend.MaxInstructionBytes {
@@ -36,7 +36,7 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 				FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		}
 		settingsActionRow(c, a.settings.instrStatus, a.settings.instrStatusOK, func() {
-			if btn := components.Button(c, "保存全局指令", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveUserInstructions()
 			}
 		})
@@ -44,7 +44,7 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 
 	settingsCard(c, func() {
 		components.Text(c, "时区").FontSize(fontBody).Bold()
-		components.Text(c, "get_current_time 工具使用的时区；默认跟随系统本地时区，保存后下一次时间查询立即生效。").
+		components.Text(c, "get_current_time 使用的时区，保存后立即生效。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "时区").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
@@ -52,15 +52,15 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 				Trigger.Label("时区")
 		})
 		settingsActionRow(c, a.settings.tzStatus, a.settings.tzStatusOK, func() {
-			if btn := components.Button(c, "保存时区", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveTimezone()
 			}
 		})
 	})
 
 	settingsCard(c, func() {
-		components.Text(c, "项目指令（AGENTS.md）").FontSize(fontBody).Bold()
-		components.Text(c, "自动只读读取当前工作区根目录的 AGENTS.md，切换工作区后刷新；外部修改在下一回合按 mtime + size 检查生效。按工作区安全路径解析并拒绝符号链接逃逸，上限 8KB；子代理同样生效。").
+		components.Text(c, "项目指令").FontSize(fontBody).Bold()
+		components.Text(c, "自动只读加载当前工作区的 AGENTS.md（上限 8KB）；切换或修改后下一回合生效，子代理同样生效。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		workDir := cfg.WorkDir
 		if workDir == "" {

@@ -260,9 +260,9 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 					}
 				}
 			})
-			hint := "该操作的审批模式为「每次审批」，每次调用都需要确认（可在设置的权限审批中调整）。"
+			hint := "该操作每次调用都需确认（可在设置中调整）。"
 			if req.SessionAllowed {
-				hint = "「本会话允许」：当前会话内同一审批对象不再询问；新建或切换会话后重新确认。"
+				hint = "本会话内同一审批对象不再询问，切换会话后重新确认。"
 			}
 			components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
@@ -296,7 +296,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 					}
 				}
 			})
-			components.Text(c, "只能选择一项；关闭弹窗或按 Stop 视为未作答。").
+			components.Text(c, "单选；关闭或按 Stop 视为未作答。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})

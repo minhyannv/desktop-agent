@@ -32,10 +32,10 @@ func (a *chatApp) skillsView(c *ui.Context) {
 		})
 
 		components.TextBox(c, &a.lists.skillSearch, components.TextBoxOptions{}).
-			Placeholder("搜索技能（名称 / 描述）").Width(280)
+			Placeholder("搜索名称 / 描述").Width(280)
 
 		if len(a.snapshots.skills) == 0 {
-			emptyState(c, lucide.BookOpen(), "暂无技能", "在 skills 目录放置技能，或从压缩包导入 / 新建一个技能。",
+			emptyState(c, lucide.BookOpen(), "暂无技能", "在 skills 目录放置，或导入 / 新建技能。",
 				"新建技能", func() { a.openSkillEdit(true, "") })
 			return
 		}

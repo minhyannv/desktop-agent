@@ -82,6 +82,7 @@ type Backend interface {
 	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关
 	SetMCPServerEnabled(name string, enabled bool) error                                                    // MCP 服务器开关
 	SetMCPToolEnabled(server, tool string, enabled bool) error                                              // 服务器内单个 MCP 工具开关
+	GetMCPServerConfig(name string) (backend.MCPServerConfig, bool)                                         // 读取单个 MCP 服务器完整配置（编辑回填用）
 	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器
 	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
 }
@@ -169,26 +170,32 @@ type cronEditDraft struct {
 	opts   cronKindDraft
 }
 
-// toolsPanelState：工具面板状态（子标签、MCP 连接态与新增服务器草稿）。
+// mcpServerDraft 是 MCP 服务器新增/编辑表单的一份草稿（两个表单各持一份，互不串写）。
+type mcpServerDraft struct {
+	name      string // 名称（仅新增表单；编辑时名称固定）
+	cmd       string
+	args      string // 空格分隔的参数（stdio）
+	env       string // 环境变量（stdio）：每行一条 "KEY=VALUE"
+	url       string // 远程服务器 URL（sse/http）
+	headers   string // 附加 HTTP 头（sse/http）：每行一条 "Key: Value"
+	transport string // 传输类型：stdio（默认）/ sse / http
+}
+
+// toolsPanelState：工具面板状态（子标签、MCP 连接态与新增/编辑服务器草稿）。
 type toolsPanelState struct {
 	tab        string          // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
 	connecting map[string]bool // 正在连接中的 MCP 服务器（key: 服务器名）
 	addOpen    bool            // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
-
-	// 新增 MCP 服务器表单草稿。
-	draftName      string
-	draftCmd       string
-	draftArgs      string // 空格分隔的参数（stdio）
-	draftEnv       string // 环境变量（stdio）：每行一条 "KEY=VALUE"
-	draftURL       string // 远程服务器 URL（sse/http）
-	draftHeaders   string // 附加 HTTP 头（sse/http）：每行一条 "Key: Value"
-	draftTransport string // 传输类型：stdio（默认）/ sse / http
-	draftErr       string // 新增表单校验失败原因（成功后清空）
+	draft      mcpServerDraft  // 新增表单草稿
+	draftErr   string          // 新增表单校验失败原因（成功后清空）
+	editing    string          // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
+	editDraft  mcpServerDraft  // 编辑表单草稿
+	editErr    string          // 编辑表单校验/保存失败原因（成功后清空）
 }
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
-	tab                   int      // 设置弹窗当前分组：0 模型与连接 / 1 服务 / 2 审批与安全 / 3 关于
+	tab                   int      // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
 	loaded                bool     // 草稿已从后端配置初始化（保存/重置后置 false 重建）
 	draft                 cfgDraft // 模型列表编辑草稿（BaseURL/APIKey 每模型独立必填）
 	status                string   // 保存/重置结果提示

@@ -8,7 +8,7 @@ import (
 	"desktop-agent/backend"
 )
 
-// permissionsPanel 渲染权限审批面板：工具调用审批（默认模式 + 按工具模式）与工作区边界审批。
+// permissionsPanel 渲染权限审批面板：工具审批（默认模式 + 按工具模式）与越界审批。
 // 两组独立可叠加：工具设为「无需审批」时，越界访问仍按边界模式确认。
 // 修改即时保存，下一次工具调用按新值判定；可配置工具含内置工具与 MCP 工具。
 func (a *chatApp) permissionsPanel(c *ui.Context) {
@@ -16,19 +16,19 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 	sel := &a.settings.permSel
 	settingsCard(c, func() {
 		components.Text(c, "权限审批").FontSize(fontBody).Bold()
-		components.Text(c, "每次审批：每次调用都确认；本会话审批：当前会话内同一操作确认一次；无需审批：直接放行。").
+		components.Text(c, "「本会话审批」仅当前会话有效，同一操作只确认一次。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		components.Text(c, "定时任务无人值守，无法弹窗确认，只能执行「无需审批」的工具。").
+		components.Text(c, "定时任务无人值守，仅能执行「无需审批」的工具。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
-		components.Text(c, "工具调用审批").FontSize(fontCaption).Bold()
+		components.Text(c, "工具审批").FontSize(fontCaption).Bold()
 		components.Text(c, "决定调用某个工具本身是否需要确认。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "默认审批").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default), false).
 				Trigger.Label("默认审批")
-			components.Text(c, "未单独设置的工具").FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, "其余工具").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		for _, name := range a.settings.perm.ToolNames {
 			ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
@@ -40,13 +40,13 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 		}
 		a.commitPermission(backend.PermissionTargetDefault)
 
-		components.Text(c, "工作区边界审批").FontSize(fontCaption).Bold()
-		components.Text(c, "访问工作区外路径时叠加的一道闸门，与上面的工具审批叠加：工具即使「无需审批」，越界访问仍按此模式确认。").
+		components.Text(c, "越界审批").FontSize(fontCaption).Bold()
+		components.Text(c, "访问工作区外路径时额外适用；工具为「无需审批」时，越界仍需确认。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "越过工作区").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Text(c, "越界访问").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
-				Trigger.Label("越过工作区")
+				Trigger.Label("越界访问")
 			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		a.commitPermission(backend.PermissionTargetOutsideWorkspace)

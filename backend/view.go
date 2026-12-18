@@ -42,6 +42,9 @@ type ToolInfo = tools.ToolInfo
 // MCPServerStatus 是一个 MCP 服务器的状态快照（UI 展示用）。
 type MCPServerStatus = mcp.MCPServerStatus
 
+// MCPServerConfig 是一个 MCP 服务器的完整持久化配置（编辑表单回填用）。
+type MCPServerConfig = config.MCPServerConfig
+
 // SkillEntry 是技能的只读快照（UI 展示用，不含完整内容）。
 type SkillEntry = skill.SkillEntry
 

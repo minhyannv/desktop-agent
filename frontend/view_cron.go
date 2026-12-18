@@ -59,7 +59,7 @@ func cronStatusBadge(kind cronJobStatusKind) (string, components.BadgeTone) {
 
 // cronJobActionsSet 是卡片操作条的按钮显示集。
 type cronJobActionsSet struct {
-	cancelRun bool // 「取消运行」：运行中
+	cancelRun bool // 「停止」：运行中
 	runNow    bool // 「立即运行」：空闲且未停用
 	enable    bool // 「启用」：已停用（后端 SetPaused(false) 即恢复调度）
 	pause     bool // 「停用」：未停用（运行中也可停：只影响后续调度）
@@ -107,13 +107,13 @@ func (a *chatApp) cronView(c *ui.Context) {
 
 	pageLayout(c, func() {
 		a.cronHeader(c, len(jobs))
-		components.Text(c, "运行结果保存在任务卡的历史记录中；如需邮件结果，请在任务内容里要求 Agent 使用 send_email 工具。").
+		components.Text(c, "结果保存在任务卡历史中；需要邮件时，在任务内容里让 Agent 调用 send_email。").
 			FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 		if a.cron.createOpen {
 			a.cronCreatePanel(c)
 		}
 		if len(jobs) == 0 {
-			emptyState(c, lucide.AlarmClock(), "暂无定时任务", "点「新建任务」创建，或在对话里让 agent 帮你安排。",
+			emptyState(c, lucide.AlarmClock(), "暂无定时任务", "点「新建任务」，或在对话里让 Agent 创建。",
 				"新建任务", func() { a.cron.createOpen = true })
 			return
 		}
@@ -153,20 +153,20 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 		if tt, ok := parseOnceTime(e); ok {
 			if tt.After(time.Now()) {
 				components.Text(c, "→ 将于 "+fmtTime(tt)+" 执行一次").
-					FontSize(fontCaption).TextColor(t.Accent)
+					FontSize(fontCaption).TextColor(t.TextMuted)
 			} else {
-				components.Text(c, "→ 时刻已过：cron 不含年份，明年才会触发").
+				components.Text(c, "→ 已过期，将在明年触发").
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			return
 		}
 	}
 	if d := cronScheduleText(e); d != e {
-		components.Text(c, "→ "+d).FontSize(fontCaption).TextColor(t.Accent)
+		components.Text(c, "→ "+d).FontSize(fontCaption).TextColor(t.TextMuted)
 		return
 	}
 	if once {
-		components.Text(c, "→ 请输入 2026-11-25 22:00 这样的时刻").
+		components.Text(c, "→ 格式如 2026-11-25 22:00").
 			FontSize(fontCaption).TextColor(t.Warning)
 		return
 	}
@@ -185,7 +185,7 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 		})
 		sel.Trigger.Label("任务类型")
 		if d.kind == backend.CronKindOnce {
-			components.Text(c, "到点执行一次后停止调度，保留记录").
+			components.Text(c, "执行一次后停止，保留记录").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 	})
@@ -217,7 +217,7 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
-		components.Text(c, "新建定时任务").FontSize(fontBody).Bold()
+		components.Text(c, "新建任务").FontSize(fontBody).Bold()
 
 		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
 			"cron 表达式，如 0 9 * * *", "触发时执行的内容，如 总结昨天的任务进展")
@@ -320,7 +320,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 			Background(t.Background.Mix(t.Text, .03)).Children(func() {
 			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 				if acts.cancelRun {
-					if btn := components.Button(c, "取消运行", components.ButtonSecondary); btn.Clicked() {
+					if btn := components.Button(c, "停止", components.ButtonSecondary); btn.Clicked() {
 						if a.backend.CancelCronRun(j.ID) {
 							// 取消只是发信号，回合在检查点才结束；运行态交由 CronEnd 清除，
 							// 避免本地先删又被在途快照写回。

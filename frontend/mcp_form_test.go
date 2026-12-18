@@ -45,3 +45,40 @@ func TestParseMCPEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestMCPArgFormattingRoundTrip 参数回填需能被 splitArgs 无损解析：
+// 含空白、引号、反斜杠与空串的参数全部往返一致。
+func TestMCPArgFormattingRoundTrip(t *testing.T) {
+	cases := [][]string{
+		{},
+		{"-y", "@scope/pkg", "/tmp"},
+		{"server.js", "with space", ""},
+		{`say "hi"`, `back\slash`, `"quoted"`},
+	}
+	for _, want := range cases {
+		formatted := formatMCPArgs(want)
+		got := splitArgs(formatted)
+		if len(got) == 0 && len(want) == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("args 往返失败: want=%q formatted=%q got=%q", want, formatted, got)
+		}
+	}
+}
+
+// TestMCPHeaderAndEnvFormatting 回填格式稳定且能被对应解析函数读回。
+func TestMCPHeaderAndEnvFormatting(t *testing.T) {
+	headers := map[string]string{"X-Token": "abc", "Authorization": "Bearer t"}
+	if got, want := formatMCPHeaders(headers), "Authorization: Bearer t\nX-Token: abc"; got != want {
+		t.Errorf("formatMCPHeaders = %q, want %q", got, want)
+	}
+	parsed, err := parseMCPHeaders(formatMCPHeaders(headers))
+	if err != nil || !reflect.DeepEqual(parsed, headers) {
+		t.Errorf("headers 往返失败: parsed=%v err=%v", parsed, err)
+	}
+	env := []string{"A=1", "TOKEN=x=y"}
+	if parsed, err := parseMCPEnv(formatMCPEnv(env)); err != nil || !reflect.DeepEqual(parsed, env) {
+		t.Errorf("env 往返失败: parsed=%v err=%v", parsed, err)
+	}
+}

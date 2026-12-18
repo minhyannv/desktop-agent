@@ -114,7 +114,7 @@ func settingsScrollHeight(c *ui.Context) float32 {
 	return height
 }
 
-// settingsDialog 渲染设置弹窗（全局模态浮层）：按分组标签（模型与连接 / 助手 /
+// settingsDialog 渲染设置弹窗（全局模态浮层）：按分组标签（模型 / 助手 /
 // 服务 / 审批与安全 / 关于）组织内容，一次只展示当前分组，减少单页纵向长度。
 // 各面板独立成函数，此处只负责装配。
 func (a *chatApp) settingsDialog(c *ui.Context) {
@@ -156,7 +156,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			// 分组标签：点击切换只展示当前分组，避免所有配置一次平铺。
 			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				"模型与连接", "助手", "服务", "审批与安全", "关于")
+				"模型", "助手", "服务", "审批与安全", "关于")
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(16).Children(func() {

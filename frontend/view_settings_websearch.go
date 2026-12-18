@@ -21,9 +21,7 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 	draft := &a.settings.webSearchDraft
 	settingsCard(c, func() {
 		components.Text(c, "联网搜索").FontSize(fontBody).Bold()
-		components.Text(c, "web_search 工具使用的搜索后端；DuckDuckGo 无需 Key，Brave/Tavily 需填写对应 API Key。").
-			FontSize(fontCaption).TextColor(t.TextMuted)
-		components.Text(c, "保存后立即生效，下一次搜索即使用新配置（无需重启）。").
+		components.Text(c, "web_search 使用的搜索后端，保存后立即生效。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
@@ -51,7 +49,7 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 		settingsField(c, "结果数", &a.settings.webSearchResultsDraft, "默认 5，范围 1-10", false,
 			"单次返回的结果条数（上限 10）")
 		settingsActionRow(c, a.settings.wsStatus, a.settings.wsStatusOK, func() {
-			if btn := components.Button(c, "保存联网搜索配置", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
 				a.saveWebSearch()
 			}
 		})
