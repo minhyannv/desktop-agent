@@ -212,6 +212,18 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	if want("timezone") {
 		a.settings.timezoneDraft = cfg.Timezone
 	}
+	if want("hooks") {
+		a.settings.hooksDraft = a.backend.ScriptHooks()
+		a.settings.hookEditing = false
+		a.settings.hookEdit = hookDraft{}
+		a.settings.hookEditErr = ""
+		a.settings.hookAddErr = ""
+		a.settings.hooksStatus = ""
+		if len(panels) == 0 {
+			a.settings.hookAddOpen = false
+			a.settings.hookAdd = hookDraft{}
+		}
+	}
 	a.settings.loaded = true
 }
 

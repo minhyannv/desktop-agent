@@ -76,6 +76,14 @@ type PermissionRequest = hooks.PermissionRequest
 // ScriptHookConfig 是一条用户脚本 hook 配置（事件/命令/参数/超时）。
 type ScriptHookConfig = hooks.ScriptHookConfig
 
+// 脚本 hook 的失败策略取值与超时上下限（设置页选项与校验复用后端常量）。
+const (
+	ScriptHookFailureBlock          = hooks.ScriptFailureBlock
+	ScriptHookFailureAllow          = hooks.ScriptFailureAllow
+	ScriptHookDefaultTimeoutSeconds = hooks.DefaultScriptTimeoutSeconds
+	ScriptHookMaxTimeoutSeconds     = hooks.MaxScriptTimeoutSeconds
+)
+
 // PermissionDecision 是权限确认的显式决策语义（允许一次 / 本会话允许；拒绝为默认）。
 type PermissionDecision = hooks.PermissionDecision
 

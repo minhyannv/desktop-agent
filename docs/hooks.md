@@ -1,6 +1,6 @@
 # 用户脚本 Hooks 使用指南
 
-本文档说明如何通过 `config.json` 的 `hooks` 列表扩展 desktop-agent 的事件处理：在固定生命周期点执行外部命令，实现拦截、参数改写、工具输出替换、附加上下文注入与会话记录。
+本文档说明如何通过 `config.json` 的 `hooks` 列表（或在设置页「助手 → 脚本 Hooks」中维护）扩展 desktop-agent 的事件处理：在固定生命周期点执行外部命令，实现拦截、参数改写、工具输出替换、附加上下文注入与会话记录。
 
 > 内置安全/观察 hook（权限硬拒绝与审批、敏感词拦截、调用日志、大输出告警）固定注册且始终先于用户脚本执行，用户脚本不能绕过。
 
@@ -66,7 +66,7 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
 }
 ```
 
-手工编辑 `config.json` 后需重启应用生效；通过 `System.SetScriptHooks` 保存配置后，下一次事件触发即生效。
+可在设置页「助手 → 脚本 Hooks」新增/编辑/删除（即时保存，无需重启）；手工编辑 `config.json` 后需重启应用生效；通过 `System.SetScriptHooks` 保存配置后，下一次事件触发即生效。
 
 ---
 
@@ -120,8 +120,10 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
 }
 ```
 
-- Linux/macOS 经 `sh -c` 执行；Windows 经 `cmd.exe /C` 执行。
-- 同时配置 `args` 时，每个参数会被加引号后追加到命令字符串末尾。
+- Linux/macOS 经 `sh -c` 执行；Windows 经 `cmd.exe /d /v:off /s /c` 执行（关闭 AutoRun 与延迟扩展，避免 `!` 被展开）。
+- 同时配置 `args` 时，每个参数会被加引号后追加到命令字符串末尾；`command` 本身保留 shell 语义（可含管道、重定向、变量等）。
+  - Windows 下 `args` 先按 MSVCRT 规则加双引号并转义反斜杠/引号，再做 cmd 脱字符转义，空格、引号、反斜杠、`& | < > ( ) ^` 等字符均会原样传给子进程。
+  - 受 `cmd.exe` 限制，Windows 下 `args` 不能包含 `%`（即使双引号内也会展开 `%VAR%` 且无法安全转义）或换行、回车、NUL；这类配置在保存/加载与执行时都会被拒绝，请把变量写进 `command` 或改用 `shell: false`。
 - shell 模式会带来命令注入与平台差异风险；参数中可能包含空格/引号时优先考虑默认模式或显式调用解释器脚本。
 
 ### 脚本运行环境
@@ -136,7 +138,7 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
 ### 配置加载与校验
 
 - 加载 `config.json` 时：非法条目（未知事件、空命令、非法 matcher、未知 `onFailure`、负超时等）跳过并记录告警，不影响应用启动。
-- 通过 `System.SetScriptHooks` 保存时：遇到非法条目直接返回错误，不修改当前配置也不写盘。
+- 在设置页「助手 → 脚本 Hooks」保存或调用 `System.SetScriptHooks` 保存时：遇到非法条目直接返回错误，不修改当前配置也不写盘。
 - 清空列表后保存会移除配置中的 `hooks` 字段。
 - 配置快照在每次事件触发时实时读取，因此保存后无需重建 HookSystem。
 

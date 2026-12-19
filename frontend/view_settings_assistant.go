@@ -10,7 +10,7 @@ import (
 	"desktop-agent/backend"
 )
 
-// assistantPanel 渲染「助手」分组：时区设置。
+// assistantPanel 渲染「助手」分组：时区设置与脚本 hooks。
 func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 
@@ -29,6 +29,7 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 			}
 		})
 	})
+	a.hooksPanel(c)
 }
 
 // timezoneSelectOptions 构造时区下拉选项：首项为跟随系统，其余来自后端常用列表；

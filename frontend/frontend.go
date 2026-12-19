@@ -73,6 +73,8 @@ type Backend interface {
 	SetActiveModel(name string) error                                                                       // 切换当前模型
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
 	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 send_email 工具使用的 SMTP 配置
+	ScriptHooks() []backend.ScriptHookConfig                                                                // 用户脚本 hook 配置快照（按配置顺序）
+	SetScriptHooks(list []backend.ScriptHookConfig) error                                                   // 整体替换用户脚本 hook 列表（下一次事件触发生效）
 	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
 	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
 	SetTimezone(name string) error                                                                          // 更新时区配置（空 = 跟随系统；get_current_time 使用）
@@ -220,6 +222,16 @@ type settingsState struct {
 	timezoneDraft         string // 时区草稿（空 = 跟随系统）
 	tzStatus              string // 时区保存回执
 	tzStatusOK            bool
+	hooksDraft            []backend.ScriptHookConfig // 脚本 hook 列表草稿（与后端快照同步）
+	hooksStatus           string                     // hook 保存/删除回执
+	hooksStatusOK         bool
+	hookAddOpen           bool                       // 新增 hook 表单展开
+	hookAdd               hookDraft                  // 新增草稿
+	hookAddErr            string                     // 新增校验/保存失败原因
+	hookEditing           bool                       // 行内编辑表单展开
+	hookEditIdx           int                        // 正在编辑的 hook 索引（hookEditing 为 true 时有效）
+	hookEdit              hookDraft                  // 编辑草稿
+	hookEditErr           string                     // 编辑校验/保存失败原因
 	perm                  backend.PermissionSettings // 工具审批配置快照（每 2 秒刷新；变化时重建下拉绑定）
 	permSel               selectSet                  // 审批模式下拉绑定（key：default / outside_workspace / 工具名）
 	permStatus            string                     // 审批模式保存回执

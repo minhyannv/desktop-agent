@@ -27,13 +27,15 @@ type fakeBackend struct {
 	todos         []backend.Todo
 	createdSpec   backend.JobSpec
 	updatedSpec   backend.JobSpec
-	updatedJob    backend.CronJob           // UpdateCronJob 最近一次调用快照
-	submitBusy    bool                      // true = 模拟引擎忙（Submit 返回 false）
-	smtpSet       []backend.SMTPConfig      // SetSMTP 调用记录
-	smtpTestErr   error                     // TestSMTP 返回值（模拟发送失败）
-	smtpTestCalls int                       // TestSMTP 调用次数
-	webSearchSet  []backend.WebSearchConfig // SetWebSearch 调用记录
-	timezoneSet   []string                  // SetTimezone 调用记录
+	updatedJob    backend.CronJob              // UpdateCronJob 最近一次调用快照
+	submitBusy    bool                         // true = 模拟引擎忙（Submit 返回 false）
+	smtpSet       []backend.SMTPConfig         // SetSMTP 调用记录
+	smtpTestErr   error                        // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls int                          // TestSMTP 调用次数
+	webSearchSet  []backend.WebSearchConfig    // SetWebSearch 调用记录
+	timezoneSet   []string                     // SetTimezone 调用记录
+	hooks         []backend.ScriptHookConfig   // ScriptHooks 当前快照
+	hookSet       [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
 
 	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
 	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
@@ -308,6 +310,46 @@ func (f *fakeBackend) SetTimezone(name string) error {
 	}
 	f.timezoneSet = append(f.timezoneSet, name)
 	f.cfg.Timezone = name
+	return nil
+}
+
+func (f *fakeBackend) ScriptHooks() []backend.ScriptHookConfig {
+	out := make([]backend.ScriptHookConfig, len(f.hooks))
+	copy(out, f.hooks)
+	for i := range out {
+		out[i].Args = append([]string(nil), out[i].Args...)
+	}
+	return out
+}
+
+// SetScriptHooks 与真实配置一致：整体替换、校验事件与命令非空，
+// 失败策略/超时留空按默认回填；cfgReadOnly 时模拟写盘失败且不改当前配置。
+func (f *fakeBackend) SetScriptHooks(list []backend.ScriptHookConfig) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	norm := make([]backend.ScriptHookConfig, 0, len(list))
+	for i, h := range list {
+		if strings.TrimSpace(h.Event) == "" {
+			return fmt.Errorf("hooks[%d]: 未知事件", i)
+		}
+		if strings.TrimSpace(h.Command) == "" {
+			return fmt.Errorf("hooks[%d]: 命令不能为空", i)
+		}
+		h.Args = append([]string(nil), h.Args...)
+		if h.OnFailure == "" {
+			h.OnFailure = backend.ScriptHookFailureBlock
+		}
+		if h.TimeoutSeconds == 0 {
+			h.TimeoutSeconds = backend.ScriptHookDefaultTimeoutSeconds
+		}
+		norm = append(norm, h)
+	}
+	if len(norm) == 0 {
+		norm = nil
+	}
+	f.hooks = norm
+	f.hookSet = append(f.hookSet, norm)
 	return nil
 }
 
