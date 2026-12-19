@@ -296,6 +296,34 @@ func TestLoadConfigCorruptFallsBackToDefault(t *testing.T) {
 	}
 }
 
+// 备份失败时降级原因必须如实说明，不能声称「已备份」误导用户。
+func TestLoadConfigCorruptBackupFailureReported(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 让 .corrupt 目标成为非空目录，rename 必然失败。
+	blocker := path + ".corrupt"
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocker, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := LoadConfigFrom(path)
+	ok, reason := cfg.LoadDegraded()
+	if !ok {
+		t.Fatal("损坏配置应进入降级")
+	}
+	if !strings.Contains(reason, "备份失败") {
+		t.Errorf("备份失败应写入降级原因，实际: %q", reason)
+	}
+	if strings.Contains(reason, "原文已备份为") {
+		t.Errorf("备份失败时不得声称已备份: %q", reason)
+	}
+}
+
 func TestEnabledConfigured(t *testing.T) {
 	cases := []struct {
 		name string

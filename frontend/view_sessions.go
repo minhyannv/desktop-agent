@@ -3,6 +3,7 @@ package frontend
 import (
 	"desktop-agent/backend"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -48,6 +49,11 @@ func (a *chatApp) sessionBar(c *ui.Context) {
 		if btn := components.Button(c, "新建对话", components.ButtonPrimary).
 			Disabled(a.runningNow()); btn.Clicked() {
 			a.newSessionAction(false)
+		}
+		// 导出会话：把当前会话全部回合写成 Markdown，落到数据目录 exports/。
+		if btn := components.Button(c, "导出会话", components.ButtonGhost).
+			Disabled(len(a.entries) == 0); btn.Clicked() {
+			a.exportSession()
 		}
 		// 历史对话：全窗口遮罩 + 右侧全高抽屉（Esc / 遮罩点击收起）。
 		if histBtn := components.Button(c, "历史对话", components.ButtonGhost); histBtn.Clicked() {
@@ -97,6 +103,13 @@ func (a *chatApp) historyList(c *ui.Context) {
 	ui.Box(c).FillWidth().Padding(14, 16).Children(func() {
 		dialogHeader(c, "历史对话", func() { a.session.historyExpanded = false })
 	})
+	// 搜索框：会话多了以后按标题快速定位（忽略大小写）。
+	if len(a.session.sessions) > 0 {
+		components.TextBox(c, &a.session.search, components.TextBoxOptions{}).
+			Placeholder("搜索会话标题").FillWidth().Margin(0, 14, 10, 14)
+	}
+	query := a.session.search
+	filtered := filterSessionMetas(a.session.sessions, query)
 	// 会话列表：可滚动，占满抽屉剩余高度。
 	components.ScrollView(c, components.ScrollViewOptions{}).
 		FillWidth().Grow(1).Padding(0, 4).Gap(2).Children(func() {
@@ -104,8 +117,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 			emptyState(c, lucide.BotMessageSquare(), "暂无会话", "发送第一条消息后会自动创建会话。", "", nil)
 			return
 		}
-		for _, s := range a.session.sessions {
-			s := s
+		for _, s := range filtered {
 			title := s.Title
 			if title == "" {
 				title = "未命名会话"
@@ -132,6 +144,11 @@ func (a *chatApp) historyList(c *ui.Context) {
 					components.Text(c, fmtRelative(time.Unix(s.UpdatedAt, 0))).
 						FontSize(fontCaption).TextColor(t.TextMuted)
 					ui.Box(c).Grow(1)
+					if btn := components.Button(c, "重命名", components.ButtonGhost); btn.Clicked() {
+						a.session.renameID = s.ID
+						a.session.renameTitle = s.Title
+						a.session.renameOpen = true
+					}
 					if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
 						id, name := s.ID, title
 						a.askConfirm("删除会话",
@@ -148,7 +165,81 @@ func (a *chatApp) historyList(c *ui.Context) {
 				})
 			})
 		}
+		if len(filtered) == 0 && len(a.session.sessions) > 0 {
+			emptyState(c, lucide.BotMessageSquare(), "没有匹配的会话", "换个关键词试试，或清空搜索框。", "", nil)
+		}
 	})
+}
+
+// filterSessionMetas 按标题过滤会话：空查询返回原列表，忽略首尾空白与大小写；
+// 无标题会话按前端展示的「未命名会话」参与匹配，保证搜得到也搜得准。
+func filterSessionMetas(sessions []backend.SessionMeta, query string) []backend.SessionMeta {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return sessions
+	}
+	var out []backend.SessionMeta
+	for _, s := range sessions {
+		title := s.Title
+		if title == "" {
+			title = "未命名会话"
+		}
+		if strings.Contains(strings.ToLower(title), q) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// renameSessionDialog 渲染会话重命名浮层：只改索引标题，不改会话内容。
+// 保存时校验非空，失败就地提示且保持浮层打开，成功关闭并刷新列表。
+func (a *chatApp) renameSessionDialog(c *ui.Context) {
+	if !a.session.renameOpen {
+		return
+	}
+	frameDialog(c, &a.session.renameOpen, 420, func() {
+		t := c.Theme()
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, "重命名会话", func() { a.session.renameOpen = false })
+			components.Text(c, "标题最多 100 个字符，留空无效。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
+			components.TextBox(c, &a.session.renameTitle, components.TextBoxOptions{}).
+				Placeholder("会话标题").FillWidth()
+			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
+				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
+					a.session.renameOpen = false
+				}
+				if components.Button(c, "保存", components.ButtonPrimary).Clicked() {
+					a.saveSessionRename()
+				}
+			})
+		})
+	})
+}
+
+// saveSessionRename 校验并提交重命名：成功关闭浮层并刷新列表，失败保留浮层并提示。
+func (a *chatApp) saveSessionRename() {
+	title := strings.TrimSpace(a.session.renameTitle)
+	if title == "" {
+		a.showNotice("会话标题不能为空", false)
+		return
+	}
+	if !a.backend.RenameSession(a.session.renameID, title) {
+		a.showNotice("重命名失败：会话不存在", false)
+		return
+	}
+	a.session.renameOpen = false
+	a.refreshSessions()
+}
+
+// exportSession 导出当前会话为 Markdown：成功提示文件路径，失败给出原因。
+func (a *chatApp) exportSession() {
+	path, err := a.backend.ExportSession()
+	if err != nil {
+		a.showNotice("导出会话失败："+err.Error(), false)
+		return
+	}
+	a.showNotice("会话已导出："+path, true)
 }
 
 // syncSessionID 把当前会话与后端对齐：后端删除当前会话后会自动切到最近会话，

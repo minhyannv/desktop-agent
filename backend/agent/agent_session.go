@@ -238,6 +238,12 @@ func (a *Agent) DeleteSession(id string) bool {
 	return true
 }
 
+// RenameSession 重命名会话标题（仅改索引元数据，不影响会话内容与进行中的回合）。
+// 标题为空或会话不存在返回 false。
+func (a *Agent) RenameSession(id, title string) bool {
+	return a.sessions.SetTitle(id, title)
+}
+
 // SessionID 返回当前会话 ID。
 func (a *Agent) SessionID() string {
 	return a.currentSessionID()

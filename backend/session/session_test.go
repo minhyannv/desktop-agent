@@ -44,6 +44,35 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	}
 }
 
+// 备份失败时仍应保持降级并拒绝覆盖原文件（备份错误不能放行写盘）。
+func TestLoadCorruptSessionBackupFailureStillDegrades(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	id := NewSessionID()
+	path := filepath.Join(dir, id, "session.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blocker := path + ".corrupt"
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocker, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Load(id)
+	if err := s.Save(id, nil, nil); err == nil {
+		t.Fatal("备份失败仍应保持降级并拒绝覆盖")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "{broken" {
+		t.Errorf("原文件不应被覆盖: %q, %v", data, err)
+	}
+}
+
 // 回合摘要必须完整往返工具步骤、系统行与计划快照，
 // 否则重启后只剩 Prompt/Final，失败原因与待办条全丢。
 func TestTurnSummaryRoundTrip(t *testing.T) {
@@ -128,5 +157,36 @@ func TestTurnSummaryEmptyTodosPersists(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"todos":[]`) {
 		t.Errorf("空计划应落盘为 []，实际 %s", data)
+	}
+}
+
+// 用户重命名：去空白、拒绝空标题、截断超长、只改目标会话且落盘。
+func TestSetTitleRenamesPersistedSession(t *testing.T) {
+	s := NewStore(t.TempDir())
+	id := NewSessionID()
+	s.UpdateIndex(id, "首回合标题")
+	if !s.SetTitle(id, "  手动改名  ") {
+		t.Fatal("已存在的会话应允许重命名")
+	}
+	metas := s.LoadIndex()
+	if len(metas) != 1 || metas[0].Title != "手动改名" {
+		t.Fatalf("重命名未落盘: %+v", metas)
+	}
+	if s.SetTitle(id, "   ") {
+		t.Error("空白标题应被拒绝")
+	}
+	if s.SetTitle("missing", "x") {
+		t.Error("不存在的会话应返回 false")
+	}
+	long := strings.Repeat("长", maxSessionTitleRunes+5)
+	if !s.SetTitle(id, long) {
+		t.Fatal("超长标题应截断而非拒绝")
+	}
+	if got := []rune(s.LoadIndex()[0].Title); len(got) != maxSessionTitleRunes {
+		t.Errorf("超长标题应截断到 %d 字符，实际 %d", maxSessionTitleRunes, len(got))
+	}
+	// 重新打开 Store 模拟重启，确认改名已持久化。
+	if again := NewStore(s.dir).LoadIndex(); len(again) != 1 || len([]rune(again[0].Title)) != maxSessionTitleRunes {
+		t.Errorf("重命名应持久化: %+v", again)
 	}
 }

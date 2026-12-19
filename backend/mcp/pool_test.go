@@ -1,0 +1,77 @@
+package mcp
+
+import (
+	"context"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"desktop-agent/backend/config"
+)
+
+// 工具池：跳过禁用服务器与禁用工具；normalize 后撞名分配确定性后缀；
+// 内置工具占用的名字（reserved）也参与去重。
+func TestToolPoolNamingAndFiltering(t *testing.T) {
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	for _, name := range []string{"srv.a", "srv-b", "off"} {
+		if err := cfg.SetMCPServer(name, config.MCPServerConfig{
+			Transport: config.TransportStdio, Command: "x",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cfg.SetMCPToolEnabled("srv.a", "skip", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetMCPServerEnabled("off", false); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMCPManager(cfg, context.Background())
+	defer m.CloseAll()
+	m.clients["srv.a"] = &MCPClient{Name: "srv.a", Tools: []MCPToolDef{
+		{Name: "read.data", Description: "读取"},
+		{Name: "skip"},
+		{Name: "read_data"},
+	}}
+	m.clients["off"] = &MCPClient{Name: "off", Tools: []MCPToolDef{{Name: "x"}}}
+
+	want := []string{"mcp__srv_a__read_data", "mcp__srv_a__read_data-2"}
+	if got := m.ToolPoolNames(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("工具池名称 = %v, want %v", got, want)
+	}
+
+	// reserved 占用首选名后整体后移：-2、-3。
+	m.mu.Lock()
+	pool := m.poolTools(map[string]bool{want[0]: true})
+	m.mu.Unlock()
+	var reserved []string
+	for _, p := range pool {
+		reserved = append(reserved, p.name)
+	}
+	if w := []string{"mcp__srv_a__read_data-2", "mcp__srv_a__read_data-3"}; !reflect.DeepEqual(reserved, w) {
+		t.Errorf("reserved 冲突分配 = %v, want %v", reserved, w)
+	}
+
+	tools, handlers := m.AssembleToolPool(nil, nil)
+	if len(tools) != 2 || len(handlers) != 2 {
+		t.Fatalf("AssembleToolPool 数量 = %d/%d, want 2/2", len(tools), len(handlers))
+	}
+	for _, name := range want {
+		if handlers[name] == nil {
+			t.Errorf("缺少 handler %q", name)
+		}
+	}
+	// 未知工具名不应存在 handler。
+	if handlers["mcp__off__x"] != nil {
+		t.Error("禁用服务器工具不应进入工具池")
+	}
+}
+
+func TestNormalizeMCPName(t *testing.T) {
+	if got := normalizeMCPName("a.b/c d"); got != "a_b_c_d" {
+		t.Errorf("normalizeMCPName = %q", got)
+	}
+	if got := normalizeMCPName("ok-_9"); got != "ok-_9" {
+		t.Errorf("合法字符应保留: %q", got)
+	}
+}

@@ -45,18 +45,20 @@ type fakeBackend struct {
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
 	permErr   error                      // SetPermissionMode 固定错误（写盘失败测试用）
 
-	mcpConfigs      map[string]backend.MCPServerConfig // GetMCPServerConfig 背景数据
-	mcpSaves        []fakeMCPSave                      // AddMCPServer 调用记录
-	mcpDisconnected []string                           // DisconnectMCPServer 调用记录
-	mcpConnects     []string                           // ConnectMCPServer 调用记录
-	mcpConnectErr   string                             // ConnectMCPServer 固定失败原因
-	exportPath      string                             // ExportLogs 返回路径（空 = logs.zip）
-	exportErr       error                              // ExportLogs 固定错误
-	configCalls     int                                // Config() 调用计数（轮询不应触发）
-	todoCalls       int                                // ListTodos() 调用计数
-	mcpListCalls    int                                // ListMCPServers() 调用计数
-	memoryCalls     int                                // ListMemories() 调用计数
-	sessionCalls    int                                // ListSessions() 调用计数
+	mcpConfigs       map[string]backend.MCPServerConfig // GetMCPServerConfig 背景数据
+	mcpSaves         []fakeMCPSave                      // AddMCPServer 调用记录
+	mcpDisconnected  []string                           // DisconnectMCPServer 调用记录
+	mcpConnects      []string                           // ConnectMCPServer 调用记录
+	mcpConnectErr    string                             // ConnectMCPServer 固定失败原因
+	exportPath       string                             // ExportLogs 返回路径（空 = logs.zip）
+	exportErr        error                              // ExportLogs 固定错误
+	configCalls      int                                // Config() 调用计数（轮询不应触发）
+	todoCalls        int                                // ListTodos() 调用计数
+	mcpListCalls     int                                // ListMCPServers() 调用计数
+	memoryCalls      int                                // ListMemories() 调用计数
+	sessionCalls     int                                // ListSessions() 调用计数
+	sessions         []backend.SessionMeta              // ListSessions 返回值（重命名/搜索测试用）
+	exportSessionErr error                              // ExportSession 固定错误
 }
 
 // fakeMCPSave 记录一次 AddMCPServer 调用（编辑测试断言用）。
@@ -96,7 +98,7 @@ func (f *fakeBackend) ContextUsage() backend.ContextUsage { return backend.Conte
 
 func (f *fakeBackend) ListSessions() []backend.SessionMeta {
 	f.sessionCalls++
-	return nil
+	return append([]backend.SessionMeta(nil), f.sessions...)
 }
 
 func (f *fakeBackend) SessionID() string { return f.sessionID }
@@ -105,7 +107,27 @@ func (f *fakeBackend) NewSession() string { return "" }
 
 func (fake *fakeBackend) SwitchSession(id string) bool { return true }
 
+func (f *fakeBackend) RenameSession(id, title string) bool {
+	if f.sessions == nil {
+		return false
+	}
+	for i := range f.sessions {
+		if f.sessions[i].ID == id {
+			f.sessions[i].Title = title
+			return true
+		}
+	}
+	return false
+}
+
 func (fake *fakeBackend) DeleteSession(id string) bool { return true }
+
+func (f *fakeBackend) ExportSession() (string, error) {
+	if f.exportSessionErr != nil {
+		return "", f.exportSessionErr
+	}
+	return "exports/session.md", nil
+}
 
 func (f *fakeBackend) HistoryTurns() []backend.TurnSummary { return f.history }
 

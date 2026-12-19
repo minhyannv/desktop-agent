@@ -107,3 +107,21 @@ func TestCleanTempFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteStringCreatesParentAndOverwrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "dir", "note.txt")
+	if err := WriteString(path, "第一版"); err != nil {
+		t.Fatalf("WriteString: %v", err)
+	}
+	if err := WriteString(path, "第二版"); err != nil {
+		t.Fatalf("覆盖写失败: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "第二版" {
+		t.Errorf("内容 = %q", data)
+	}
+}

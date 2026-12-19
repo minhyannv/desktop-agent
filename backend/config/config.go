@@ -127,10 +127,17 @@ func LoadConfigFrom(path string) *Config {
 		var disk fileConfig
 		if uerr := json.Unmarshal(data, &disk); uerr != nil {
 			// 损坏的配置文件：保留现场供用户手动恢复，当前进程用默认值
-			// 备份含原文（可能有 Key），同样按 0600 原子写
-			_ = fileutil.WriteFile(path+".corrupt", data)
+			// 备份含原文（可能有 Key），同样按 0600 原子写。
+			// 备份失败时必须如实告知：此时原文件是唯一副本，不能让用户
+			// 误以为现场已保住。
 			f = defaultFileConfig()
-			degraded, degradedReason = true, "配置文件解析失败，原文已备份为 "+path+".corrupt"
+			if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
+				slog.Error("config: backup corrupt file failed", "path", path, "error", berr)
+				degraded, degradedReason = true, fmt.Sprintf(
+					"配置文件解析失败（%v），且原文备份失败（%v）：请手动备份 %s 后修复", uerr, berr, path)
+			} else {
+				degraded, degradedReason = true, "配置文件解析失败，原文已备份为 "+path+".corrupt"
+			}
 		} else {
 			// model 段：列表非空才采用（空列表 = 尚未配置模型，保持空、
 			// 前端引导补齐）；其余字段仅在磁盘上出现时覆盖默认值。

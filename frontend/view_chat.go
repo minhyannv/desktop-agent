@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -11,6 +13,21 @@ import (
 	"github.com/oneo-me/onevra/source/components/chat"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 )
+
+// copyText 把文本写入系统剪贴板并给出提示；单测/窗口未就绪时不触碰原生剪贴板。
+func (a *chatApp) copyText(text, okMsg string) {
+	if strings.TrimSpace(text) == "" {
+		a.showNotice("没有可复制的内容", false)
+		return
+	}
+	if a.win != nil {
+		if err := mygo.Clipboard.Write(transfer.TextData(text)); err != nil {
+			a.showNotice("复制失败："+err.Error(), false)
+			return
+		}
+	}
+	a.showNotice(okMsg, true)
+}
 
 // suggestions 是空会话时欢迎页展示的建议提问。
 var suggestions = []string{
@@ -154,6 +171,13 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 				}
 				if rendered != "" {
 					markdown.View(c, rendered, &a.md)
+					if tr.status == chat.Completed || tr.status == chat.Cancelled {
+						ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+							if btn := components.Button(c, "复制回复", components.ButtonGhost); btn.Clicked() {
+								a.copyText(body, "已复制回复")
+							}
+						})
+					}
 				}
 			})
 		}

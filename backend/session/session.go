@@ -131,7 +131,10 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 	}
 	var metas []SessionMeta
 	if uerr := json.Unmarshal(data, &metas); uerr != nil {
-		_ = fileutil.WriteFile(filepath.Join(s.dir, "index.json.corrupt"), data)
+		// 备份失败要留日志：索引原文件是唯一副本，不能静默。
+		if berr := fileutil.WriteFile(filepath.Join(s.dir, "index.json.corrupt"), data); berr != nil {
+			slog.Error("session: backup corrupt index failed", "error", berr)
+		}
 		s.indexDegraded = true
 		slog.Error("session: index load degraded, refuse to overwrite", "error", uerr)
 		return nil
@@ -180,6 +183,35 @@ func (s *Store) UpdateIndex(id, title string) {
 	s.writeIndexLocked(append(metas, SessionMeta{ID: id, Title: title, UpdatedAt: time.Now().Unix()}))
 }
 
+// maxSessionTitleRunes 是用户自定义会话标题的长度上限（按字符计）。
+// 首回合自动标题固定 40 字符（见 Title），重命名允许写得更具体。
+const maxSessionTitleRunes = 100
+
+// SetTitle 覆盖指定会话的标题（用户重命名）。去首尾空白后为空则拒绝，
+// 超长截断到 maxSessionTitleRunes；会话不在索引中返回 false。
+// 只改索引元数据，不触碰会话内容，因此回合进行中也可调用。
+func (s *Store) SetTitle(id, title string) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false
+	}
+	if r := []rune(title); len(r) > maxSessionTitleRunes {
+		title = string(r[:maxSessionTitleRunes])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	metas := append([]SessionMeta(nil), s.loadIndexLocked()...)
+	for i := range metas {
+		if metas[i].ID != id {
+			continue
+		}
+		metas[i].Title = title
+		s.writeIndexLocked(metas)
+		return true
+	}
+	return false
+}
+
 // DeleteIndex 从索引移除一个会话条目并落盘，返回是否找到该 id。
 func (s *Store) DeleteIndex(id string) bool {
 	s.mu.Lock()
@@ -212,8 +244,12 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 	}
 	var snap snapshot
 	if uerr := json.Unmarshal(data, &snap); uerr != nil {
-		_ = fileutil.WriteFile(path+".corrupt", data)
-		s.markSessionDegraded(id, fmt.Sprintf("会话文件解析失败（%v）", uerr))
+		reason := fmt.Sprintf("会话文件解析失败（%v）", uerr)
+		if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
+			slog.Error("session: backup corrupt session failed", "path", path, "error", berr)
+			reason += fmt.Sprintf("，且原文备份失败（%v）", berr)
+		}
+		s.markSessionDegraded(id, reason)
 		return nil, nil
 	}
 	return snap.Messages, snap.Turns

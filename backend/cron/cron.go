@@ -264,7 +264,11 @@ func (cs *CronScheduler) loadJobs() {
 	var jobs []CronJob
 	if err := json.Unmarshal(data, &jobs); err != nil {
 		// 保留损坏现场，避免下次保存覆盖；备份同样按应用数据 0600 原子写。
-		_ = fileutil.WriteFile(cs.jobsPath+".corrupt", data)
+		// 备份失败时降级原因必须点明：原文件是唯一副本。
+		if berr := fileutil.WriteFile(cs.jobsPath+".corrupt", data); berr != nil {
+			cs.markJobsDegraded(fmt.Sprintf("任务文件解析失败（%v），且原文备份失败（%v）：请手动备份 %s", err, berr, cs.jobsPath))
+			return
+		}
 		cs.markJobsDegraded(fmt.Sprintf("任务文件解析失败（%v），原文已备份为 %s.corrupt", err, cs.jobsPath))
 		return
 	}

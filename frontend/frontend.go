@@ -32,6 +32,8 @@ type Backend interface {
 	SessionID() string                             // 后端当前会话 ID（会话同步的权威来源）
 	NewSession() string                            // 新建会话并切换（返回新会话 ID）
 	SwitchSession(id string) bool                  // 切换会话（重置并加载目标会话历史）
+	RenameSession(id, title string) bool           // 重命名会话标题（空标题/不存在返回 false）
+	ExportSession() (string, error)                // 导出当前会话为 Markdown（返回文件路径）
 	DeleteSession(id string) bool                  // 删除会话
 	ListTodos() []backend.Todo                     // agent 计划快照（todo_write 写入，按会话隔离）
 	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
@@ -369,6 +371,10 @@ type sessionState struct {
 	sessionID       string                // 当前会话 ID（以后端 SessionID() 为权威来源同步）
 	historyExpanded bool                  // 历史抽屉打开意图
 	historyOpen     bool                  // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
+	search          string                // 历史抽屉搜索词（按标题过滤，忽略大小写）
+	renameOpen      bool                  // 重命名浮层开关
+	renameID        string                // 待重命名会话 ID
+	renameTitle     string                // 重命名草稿
 }
 
 // noticeState：全局提示条状态（showNotice 置位、noticeBar 渲染，

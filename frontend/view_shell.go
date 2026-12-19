@@ -40,6 +40,7 @@ func (a *chatApp) view(c *ui.Context) {
 	a.permissionDialog(c)
 	a.userQuestionDialog(c)
 	a.confirmDialog(c)
+	a.renameSessionDialog(c)
 	a.skillDialog(c)
 	a.memDialog(c)
 	a.workspaceDialog(c)

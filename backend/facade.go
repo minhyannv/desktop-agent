@@ -73,6 +73,11 @@ func (s *System) DeleteSession(id string) bool {
 	return true
 }
 
+// RenameSession 重命名会话标题（仅改索引元数据）。标题为空或会话不存在返回 false。
+func (s *System) RenameSession(id, title string) bool {
+	return s.agent.RenameSession(id, title)
+}
+
 // ListTodos 返回 agent 当前计划快照（todo_write 写入的待办列表）。
 func (s *System) ListTodos() []Todo { return s.todos.Snapshot() }
 

@@ -1,0 +1,148 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"sync"
+
+	"desktop-agent/backend/config"
+	"desktop-agent/backend/safeenv"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// stderrCap 是 stdio 子进程 stderr 有界缓冲的上限：超限丢头部保尾部
+// （尾部通常是崩溃前的最后几行诊断）。
+const stderrCap = 8 * 1024
+
+// stderrBuf 是 stdio MCP 子进程 stderr 的有界缓冲。
+// 服务器启动失败时，Node/Python 等运行时的诊断信息全部写往 stderr，
+// 不接管就全部被丢弃，UI 只能看到 SDK 的「连接失败」，无法排障。
+type stderrBuf struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+// Write 实现 io.Writer（exec.Command.Stderr）。
+func (b *stderrBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data = append(b.data, p...)
+	if len(b.data) > stderrCap {
+		b.data = b.data[len(b.data)-stderrCap:]
+	}
+	return len(p), nil
+}
+
+// tail 返回缓冲内容（已是最近 stderrCap 字节）；nil 接收者返回空串。
+func (b *stderrBuf) tail() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.data)
+}
+
+// buildTransport 按配置构建 MCP 传输层（stdio / sse / http 三分支），返回传输、stderr 缓冲与错误。
+// stdio 分支接管子进程 stderr 用于失败诊断，父环境打底后合并用户配置环境变量。
+// sse / http 分支经 RoundTripper 把配置的 Headers 注入每个请求，无 stderr 缓冲。
+// ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
+func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string) (mcp.Transport, *stderrBuf, error) {
+	switch cfg.Transport {
+	case config.TransportSSE:
+		if cfg.URL == "" {
+			return nil, nil, fmt.Errorf("MCP server '%s' (sse) has no URL configured", name)
+		}
+		return &mcp.SSEClientTransport{
+			Endpoint:   cfg.URL,
+			HTTPClient: httpClientWithHeaders(cfg.Headers),
+		}, nil, nil
+	case config.TransportHTTP:
+		if cfg.URL == "" {
+			return nil, nil, fmt.Errorf("MCP server '%s' (http) has no URL configured", name)
+		}
+		return &mcp.StreamableClientTransport{
+			Endpoint:   cfg.URL,
+			HTTPClient: httpClientWithHeaders(cfg.Headers),
+		}, nil, nil
+	case config.TransportStdio:
+		if cfg.Command == "" {
+			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
+		}
+		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
+		// 父环境打底、用户配置覆盖：cmd.Env 非 nil 即整体替换，只写 cfg.Env 会丢 PATH/HOME 等。
+		// 打底前剥离主机凭据（AWS_SECRET_ACCESS_KEY / GH_TOKEN 等），无论 cfg.Env 是否为空都执行，
+		// 否则子进程会继承父进程全部秘密。
+		// 用户为服务器显式配置的 cfg.Env 属有意授权（常含该服务器自己的 API key），不做过滤。
+		base, stripped := safeenv.Filter(os.Environ())
+		if len(stripped) > 0 {
+			slog.Debug("mcp: stripped sensitive env vars for stdio server",
+				"server", name, "keys", stripped)
+		}
+		cmd.Env = append(base, cfg.Env...)
+		stderr := &stderrBuf{}
+		cmd.Stderr = stderr
+		return &mcp.CommandTransport{Command: cmd}, stderr, nil
+	}
+	return nil, nil, fmt.Errorf("MCP server '%s' has unsupported transport %q", name, cfg.Transport)
+}
+
+// headerRoundTripper 在请求上补注入配置的 HTTP 头（Authorization、X-Api-Key 等）。
+// originHost 锁住首次请求主机：跨主机重定向不注入，并主动删除这些头。
+// 初始请求可能已由 SDK 或调用方带上同名头，Go 仅剥离少数敏感头，故主动删除才是确定的保证。
+type headerRoundTripper struct {
+	base       http.RoundTripper
+	headers    map[string]string
+	mu         sync.Mutex
+	originHost string
+}
+
+func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.sameOrigin(req.URL.Host) {
+		for k, v := range t.headers {
+			req.Header.Set(k, v)
+		}
+	} else {
+		for k := range t.headers {
+			req.Header.Del(k)
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// sameOrigin 以首次请求的主机为准；同主机换路径（或 http→https 升级）的
+// 重定向仍属合法场景，自定义头必须保留。
+func (t *headerRoundTripper) sameOrigin(host string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.originHost == "" {
+		t.originHost = host
+	}
+	return t.originHost == host
+}
+
+// httpClientWithHeaders 返回附加自定义头的 HTTP 客户端；
+// 无自定义头时返回 nil（传输层使用默认客户端）。
+func httpClientWithHeaders(headers map[string]string) *http.Client {
+	if len(headers) == 0 {
+		return nil
+	}
+	return &http.Client{Transport: &headerRoundTripper{
+		base:    http.DefaultTransport,
+		headers: headers,
+	}}
+}
+
+// failWithStderr 拼接失败消息与 stdio 子进程的 stderr 尾部诊断
+// （非 stdio 传输或无输出时原样返回 base）。
+func failWithStderr(base string, stderr *stderrBuf) string {
+	if tail := stderr.tail(); tail != "" {
+		return base + "\nServer stderr:\n" + tail
+	}
+	return base
+}
