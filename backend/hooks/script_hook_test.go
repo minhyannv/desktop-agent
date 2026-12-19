@@ -203,6 +203,10 @@ func TestScriptHookHelperProcess(t *testing.T) {
 			fmt.Fprint(os.Stdout, "leaked secret")
 		}
 		os.Exit(0)
+	case "shell-args":
+		out, _ := json.Marshal(extra)
+		fmt.Fprint(os.Stdout, string(out))
+		os.Exit(0)
 	default:
 		fmt.Fprintln(os.Stderr, "unknown helper mode", mode)
 		os.Exit(4)

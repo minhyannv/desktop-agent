@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -166,5 +167,25 @@ func TestScriptHooksSupportLifecycleEvents(t *testing.T) {
 		got[2].Event != hooks.ScriptEventPreCompact ||
 		got[3].Event != hooks.ScriptEventSubagentStop {
 		t.Fatalf("事件规范化结果不符: %+v", got)
+	}
+}
+
+// Windows 下 shell:true 的 args 含 % 时在保存配置阶段即被拒绝；其他平台 % 是普通字符。
+func TestScriptHookShellArgValidation(t *testing.T) {
+	c := testConfig(t)
+	err := c.SetScriptHooks([]hooks.ScriptHookConfig{{
+		Event:   hooks.ScriptEventPreToolUse,
+		Command: "echo",
+		Args:    []string{"%PATH%"},
+		Shell:   true,
+	}})
+	if runtime.GOOS == "windows" {
+		if err == nil || !strings.Contains(err.Error(), "%") {
+			t.Fatalf("Windows 下含 %% 的 shell 参数应被拒绝，err=%v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("非 Windows 平台不应拒绝 %% 参数: %v", err)
 	}
 }

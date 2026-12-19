@@ -59,7 +59,7 @@ type Agent struct {
 	memory          *memory.MemorySystem                     // 记忆系统
 	messages        []openai.ChatCompletionMessageParamUnion // 对话历史（不含 system 消息；mu 保护）
 	sessionTurns    []session.TurnSummary                    // 已持久化的回合摘要（时间正序；mu 保护）
-	sessionContexts []string                                 // SessionStart hook 注入的会话级上下文（mu 保护）
+	sessionContexts map[string][]string                      // SessionStart hook 会话级上下文，按 source 分槽存最近一次（mu 保护）
 	sessions        *session.Store                           // 会话存储（快照/索引 IO + 跨 Agent 互斥）
 	roundsSinceTodo atomic.Int32                             // 距上次 todo 更新的轮数（nag 计数器；并发防御用原子操作）
 	dataDir         string                                   // 用户级数据根（transcripts 等）

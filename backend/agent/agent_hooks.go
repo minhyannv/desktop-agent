@@ -13,6 +13,8 @@ import (
 const maxSubagentStopNags = 3
 
 // triggerSessionStart 触发 SessionStart 并缓存附加上下文，下一请求起注入模型。
+// 上下文按 source 分槽：同一来源每次覆盖旧值（compact 只保留最近一次压缩结果）；
+// 本次无输出则清空该槽，避免过期提示残留。
 func (a *Agent) triggerSessionStart(source string) {
 	if a.hooks == nil {
 		return
@@ -26,11 +28,15 @@ func (a *Agent) triggerSessionStart(source string) {
 		Model:     model,
 		SessionID: a.currentSessionID(),
 	})
-	if len(contexts) == 0 {
-		return
-	}
 	a.mu.Lock()
-	a.sessionContexts = appendUniqueStrings(a.sessionContexts, contexts...)
+	if len(contexts) == 0 {
+		delete(a.sessionContexts, source)
+	} else {
+		if a.sessionContexts == nil {
+			a.sessionContexts = make(map[string][]string)
+		}
+		a.sessionContexts[source] = appendUniqueStrings(nil, contexts...)
+	}
 	a.mu.Unlock()
 }
 
@@ -53,11 +59,19 @@ func (a *Agent) EndSession(reason string) {
 	a.triggerSessionEnd(reason)
 }
 
+// sessionContextOrder 是 SessionStart 各来源槽的注入顺序：
+// 最新 compact 优先（预算不足时保证最新压缩提示完整），其余按会话生命周期排列。
+// 新增 SessionStart source 时需同步补充。
+var sessionContextOrder = []string{"compact", "startup", "resume", "clear"}
+
 // requestHookContexts 返回本轮请求需要注入模型的 hook 上下文字符串：
-// 会话级 SessionStart 上下文 + 本回合 UserPromptSubmit/PreCompact 反馈。
+// 会话级 SessionStart 上下文（按来源分槽，compact 优先）+ 本回合 UserPromptSubmit/PreCompact 反馈。
 func (a *Agent) requestHookContexts(st *turnState) []string {
+	var contexts []string
 	a.mu.RLock()
-	contexts := append([]string(nil), a.sessionContexts...)
+	for _, source := range sessionContextOrder {
+		contexts = append(contexts, a.sessionContexts[source]...)
+	}
 	a.mu.RUnlock()
 	if st != nil {
 		contexts = append(contexts, st.additionalContext...)

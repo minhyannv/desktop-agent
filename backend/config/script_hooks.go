@@ -41,6 +41,11 @@ func normalizeScriptHook(cfg hooks.ScriptHookConfig) (hooks.ScriptHookConfig, er
 		cfg.TimeoutSeconds = hooks.MaxScriptTimeoutSeconds
 	}
 	cfg.Args = append([]string(nil), cfg.Args...)
+	if cfg.Shell {
+		if err := hooks.ValidateShellHook(cfg.Command, cfg.Args); err != nil {
+			return cfg, err
+		}
+	}
 	return cfg, nil
 }
 

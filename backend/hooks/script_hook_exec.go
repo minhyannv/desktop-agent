@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,7 +30,10 @@ func executeScriptHook(parent context.Context, cfg ScriptHookConfig, payload scr
 	ctx, cancel := context.WithTimeout(parent, time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
 
-	cmd := buildScriptCommand(ctx, cfg)
+	cmd, err := buildScriptCommand(ctx, cfg)
+	if err != nil {
+		return scriptRunResult{err: err}
+	}
 	if payload.Cwd != "" {
 		cmd.Dir = payload.Cwd
 	}
@@ -61,29 +62,6 @@ func executeScriptHook(parent context.Context, cfg ScriptHookConfig, payload scr
 		}
 	}
 	return res
-}
-
-// buildScriptCommand 构造要执行的命令：默认直接 exec；Shell=true 时经系统 shell 执行。
-func buildScriptCommand(ctx context.Context, cfg ScriptHookConfig) *exec.Cmd {
-	if !cfg.Shell {
-		return exec.CommandContext(ctx, cfg.Command, cfg.Args...)
-	}
-	line := cfg.Command
-	for _, arg := range cfg.Args {
-		line += " " + shellQuoteArg(arg)
-	}
-	if runtime.GOOS == "windows" {
-		return exec.CommandContext(ctx, "cmd.exe", "/C", line)
-	}
-	return exec.CommandContext(ctx, "sh", "-c", line)
-}
-
-// shellQuoteArg 为 shell 模式下的 args 加引号，避免参数中的空格/元字符被二次解析。
-func shellQuoteArg(arg string) string {
-	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
-	}
-	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 // firstNonEmpty 返回第一个去空白后非空的字符串（保留原文）。
