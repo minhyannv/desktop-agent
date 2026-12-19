@@ -310,6 +310,15 @@ func (s *System) SetPermissionMode(target, mode string) error {
 	return s.cfg.SetPermission(target, mode)
 }
 
+// ScriptHooks 返回用户脚本 hook 配置快照（内置安全 hook 不在其中）。
+func (s *System) ScriptHooks() []ScriptHookConfig { return s.cfg.ScriptHooksInfo() }
+
+// SetScriptHooks 校验并整体替换用户脚本 hook 列表，落盘后下一次事件触发即生效。
+func (s *System) SetScriptHooks(list []ScriptHookConfig) error {
+	slog.Info("config updated", "op", "setScriptHooks", "count", len(list))
+	return s.cfg.SetScriptHooks(list)
+}
+
 // SetSkillEnabled 设置技能开关（下一回合的系统提示生效，load_skill 同步拦截）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetSkillEnabled(name string, enabled bool) error {

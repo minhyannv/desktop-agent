@@ -84,6 +84,10 @@ func (s *System) Shutdown() {
 		})
 		wg.Wait()
 
+		// 在飞回合已结束、日志尚未关闭时触发 SessionEnd，脚本可记录/清理会话。
+		if s.agent != nil {
+			s.agent.EndSession("prompt_input_exit")
+		}
 		s.mcp.CloseAll()
 		// 在飞回合已结束（或超时放弃等待），此时关闭记忆库；
 		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
@@ -277,25 +281,49 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler 
 }
 
 // setupHooks 创建 Hook 系统并注册全部 hook
-// （类型化事件 + UI 权限询问通道）。
+// （类型化事件 + UI 权限询问通道 + 用户脚本 hook）。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
 func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider) *hooks.HookSystem {
-	hookSys := newBaseHooks(cfg, sw)
+	hookSys := hooks.NewHookSystem()
+	registerBaseHooks(hookSys, cfg, sw)
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws))
+	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws,
+		hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
 	return hookSys
 }
 
-// newBaseHooks 创建主对话与 cron 共用的基础 hook 链：
-// 工具审批（按配置中心的审批策略）、调用日志、大输出观察、敏感词拦截。
-func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service) *hooks.HookSystem {
+// newBaseHooks 创建 cron 子代理使用的基础 hook 链：
+// 内置安全 hook 固定在先，用户脚本 hook 追加在后且不可绕过内置检查。
+func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service, ws ...workspace.Provider) *hooks.HookSystem {
+	var provider workspace.Provider
+	if len(ws) > 0 {
+		provider = ws[0]
+	}
 	hookSys := hooks.NewHookSystem()
+	registerBaseHooks(hookSys, cfg, sw)
+	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), provider,
+		hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
+	return hookSys
+}
+
+// registerBaseHooks 注册内置安全/观察 hook：工具审批、调用日志、大输出观察、敏感词拦截。
+func registerBaseHooks(hookSys *hooks.HookSystem, cfg *config.Config, sw *sensitiveword.Service) {
 	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
 	hookSys.RegisterPreToolUse(hooks.NewLogHook())
 	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook())
 	if sw != nil {
 		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw))
 	}
-	return hookSys
+}
+
+// scriptHookProvider 返回实时读取配置的脚本 hook 提供者；cfg 为 nil 时保持空列表。
+func scriptHookProvider(cfg *config.Config) hooks.ScriptHookProvider {
+	return func() []hooks.ScriptHookConfig {
+		if cfg == nil {
+			return nil
+		}
+		return cfg.ScriptHooksInfo()
+	}
 }
 
 // setupSensitiveWord 初始化敏感词检测服务：内置词库 + 自定义词库热加载。

@@ -10,14 +10,17 @@ import (
 // 全部字段仅回合 goroutine 读写，无需加锁；跨 goroutine 的回合级计数
 // （roundsSinceTodo、turnActive、streamDisabled）放在 Agent 的原子字段上。
 type turnState struct {
-	status          string // 回合结束状态（turnDone / turnError / turnCancelled / turnMaxTokens / turnBlocked）
-	errText         string // 错误文本（成功为空）
-	reactiveRetries int    // prompt 超长应急压缩已重试次数（上限 maxReactiveRetries）
-	cancelReported  bool   // EventTurnCancel 是否已上报（取消检查点多个，事件只发一次）
-	pendingTool     string // 已发 ToolStart 但尚未发 ToolEnd 的工具名
-	pendingDetail   string // 该工具的参数预览（落档回合步骤用）
-	todoFinishNags  int    // 回合末因 todo 未完成而强制继续的次数（上限 maxTodoFinishNags）
-	finalized       bool   // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
+	status            string   // 回合结束状态（turnDone / turnError / turnCancelled / turnMaxTokens / turnBlocked）
+	errText           string   // 错误文本（成功为空）
+	reactiveRetries   int      // prompt 超长应急压缩已重试次数（上限 maxReactiveRetries）
+	cancelReported    bool     // EventTurnCancel 是否已上报（取消检查点多个，事件只发一次）
+	pendingTool       string   // 已发 ToolStart 但尚未发 ToolEnd 的工具名
+	pendingDetail     string   // 该工具的参数预览（落档回合步骤用）
+	todoFinishNags    int      // 回合末因 todo 未完成而强制继续的次数（上限 maxTodoFinishNags）
+	stopHookNags      int      // 回合末 Stop hook 要求继续的次数（上限 maxStopHookNags）
+	finalized         bool     // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
+	additionalContext []string // 本回合 UserPromptSubmit / PreCompact 等 hook 附加上下文
+	preCompactBlock   string   // 最近一次 PreCompact 阻止压缩的原因
 }
 
 // cancellationReclassifies 判断收尾窗口内到达的取消信号是否改判回合状态。

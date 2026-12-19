@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"strings"
 	"sync"
 )
 
@@ -21,11 +22,32 @@ type ToolCallCtx struct {
 	// 用户批准（或越过工作区配置为免审批）后置位，Agent 按次传给路径类工具。
 	// 模型无法通过工具参数伪造 —— 它不在 Execute 的入参里。
 	OutsideApproved bool
+
+	// InputUpdated 标记 PreToolUse 脚本已通过 updatedInput 改写本次工具参数：
+	// Agent 需按改写后的 Input 重新序列化参数再执行工具。
+	InputUpdated bool
+
+	// AdditionalContext 是 PreToolUse 脚本返回的附加上下文：
+	// Agent 在工具结果旁以 system-reminder 形式送给模型。
+	AdditionalContext []string
 }
+
+// StopHook 回合结束前回调（模型已给出最终文本）。
+// 返回值语义："" = 放行收尾；非空 = 要求模型带着该反馈继续本轮。
+type StopHook func(lastAssistantMessage string) string
 
 // UserPromptSubmitHook 用户输入提交后的回调。
 // 返回值语义："" = 放行；非空 = 拦截原因（输入不发给模型，直接展示给用户）。
 type UserPromptSubmitHook func(prompt string) string
+
+// UserPromptSubmitResult 是用户输入提交事件的完整结果。
+type UserPromptSubmitResult struct {
+	BlockReason       string   // 非空 = 拦截（输入不发给模型，直接展示给用户）
+	AdditionalContext []string // 与提交的输入一起注入模型上下文
+}
+
+// UserPromptSubmitResultHook 是支持附加上下文的用户输入提交回调。
+type UserPromptSubmitResultHook func(prompt string) UserPromptSubmitResult
 
 // PreToolUseHook 工具执行前回调。
 // 返回值语义："" = 放行；非空 = 短路（作为 tool result 直接返回给模型）。
@@ -33,6 +55,70 @@ type PreToolUseHook func(tc *ToolCallCtx) string
 
 // PostToolUseHook 工具执行后回调（观察者：只读输出，不改写）。
 type PostToolUseHook func(tc *ToolCallCtx, output string)
+
+// PostToolUseResult 是工具执行后回调的合并结果。
+type PostToolUseResult struct {
+	Output            string   // OutputUpdated=true 时替换工具输出
+	OutputUpdated     bool     // 是否有 hook 替换了输出
+	AdditionalContext []string // 工具结果旁的附加说明
+	Feedback          []string // 面向模型的反馈（如 decision=block 的 reason）
+}
+
+// PostToolUseResultHook 是支持替换输出与反馈的工具执行后回调。
+type PostToolUseResultHook func(tc *ToolCallCtx, output string) PostToolUseResult
+
+// StopWithStateHook 是带 stop_hook_active 状态的 Stop 回调。
+type StopWithStateHook func(lastAssistantMessage string, stopHookActive bool) string
+
+// SessionStartEvent 是会话开始（或恢复/清空/压缩后重启上下文）事件。
+type SessionStartEvent struct {
+	Source    string // startup / resume / clear / compact / fork
+	Cwd       string
+	Model     string
+	SessionID string
+}
+
+// SessionStartHook 会话开始回调；返回值非空时作为上下文注入模型。
+type SessionStartHook func(ev SessionStartEvent) string
+
+// SessionEndEvent 是会话结束事件。
+type SessionEndEvent struct {
+	Reason    string // clear / resume / logout / prompt_input_exit / other
+	SessionID string
+}
+
+// SessionEndHook 会话结束回调（仅副作用，不能阻塞）。
+type SessionEndHook func(ev SessionEndEvent)
+
+// PreCompactEvent 是上下文压缩前事件。
+type PreCompactEvent struct {
+	Trigger            string // manual / auto
+	CustomInstructions string
+	SessionID          string
+	Ctx                context.Context // 脚本执行上下文（取消时中止脚本）
+}
+
+// PreCompactResult 是压缩前事件的合并结果。
+type PreCompactResult struct {
+	BlockReason  string // 非空 = 阻止本次压缩
+	Instructions string // 追加给摘要模型的指示
+}
+
+// PreCompactHook 压缩前回调。
+type PreCompactHook func(ev PreCompactEvent) PreCompactResult
+
+// SubagentStopEvent 是子代理结束事件。
+type SubagentStopEvent struct {
+	AgentID              string
+	AgentType            string
+	LastAssistantMessage string
+	StopHookActive       bool
+	SessionID            string
+	Ctx                  context.Context // 脚本执行上下文（取消时中止脚本）
+}
+
+// SubagentStopHook 子代理结束回调；返回值非空要求子代理带着反馈继续。
+type SubagentStopHook func(ev SubagentStopEvent) string
 
 // PermissionRequest 是一次需要用户决策的权限确认请求。
 type PermissionRequest struct {
@@ -89,9 +175,14 @@ type UserAsker func(ctx context.Context, q UserQuestion) UserAnswer
 type HookSystem struct {
 	mu    sync.Mutex
 	hooks struct {
-		userPromptSubmit []UserPromptSubmitHook // 用户输入提交 hook 列表
-		preToolUse       []PreToolUseHook       // 工具执行前 hook 列表
-		postToolUse      []PostToolUseHook      // 工具执行后 hook 列表
+		userPromptSubmit []UserPromptSubmitResultHook // 用户输入提交 hook 列表
+		preToolUse       []PreToolUseHook             // 工具执行前 hook 列表
+		postToolUse      []PostToolUseResultHook      // 工具执行后 hook 列表
+		stop             []StopWithStateHook          // 回合结束前 hook 列表
+		sessionStart     []SessionStartHook           // 会话开始 hook 列表
+		sessionEnd       []SessionEndHook             // 会话结束 hook 列表
+		preCompact       []PreCompactHook             // 压缩前 hook 列表
+		subagentStop     []SubagentStopHook           // 子代理结束 hook 列表
 	}
 	asker     PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
 	userAsker UserAsker       // 提问通道（nil = 无人值守，ask_user 明确降级）
@@ -113,6 +204,13 @@ func (h *HookSystem) SetSession(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sessionID = id
+}
+
+// CurrentSessionID 返回当前会话 ID（空 = 尚未绑定会话），供脚本 hook 载荷使用。
+func (h *HookSystem) CurrentSessionID() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sessionID
 }
 
 // DropSession 丢弃一个会话的全部审批记忆（会话被删除时调用）。
@@ -167,6 +265,13 @@ func snapshotHooks[T any](h *HookSystem, lst *[]T) []T {
 
 // RegisterUserPromptSubmit 注册用户输入提交 hook。
 func (h *HookSystem) RegisterUserPromptSubmit(cb UserPromptSubmitHook) {
+	h.RegisterUserPromptSubmitResult(func(prompt string) UserPromptSubmitResult {
+		return UserPromptSubmitResult{BlockReason: cb(prompt)}
+	})
+}
+
+// RegisterUserPromptSubmitResult 注册带附加上下文的用户输入提交 hook。
+func (h *HookSystem) RegisterUserPromptSubmitResult(cb UserPromptSubmitResultHook) {
 	appendHook(h, &h.hooks.userPromptSubmit, cb)
 }
 
@@ -175,9 +280,47 @@ func (h *HookSystem) RegisterPreToolUse(cb PreToolUseHook) {
 	appendHook(h, &h.hooks.preToolUse, cb)
 }
 
-// RegisterPostToolUse 注册工具执行后 hook。
+// RegisterPostToolUse 注册工具执行后观察 hook。
 func (h *HookSystem) RegisterPostToolUse(cb PostToolUseHook) {
+	h.RegisterPostToolUseResult(func(tc *ToolCallCtx, output string) PostToolUseResult {
+		cb(tc, output)
+		return PostToolUseResult{}
+	})
+}
+
+// RegisterPostToolUseResult 注册可替换工具输出/返回反馈的工具执行后 hook。
+func (h *HookSystem) RegisterPostToolUseResult(cb PostToolUseResultHook) {
 	appendHook(h, &h.hooks.postToolUse, cb)
+}
+
+// RegisterStop 注册回合结束前 hook。
+func (h *HookSystem) RegisterStop(cb StopHook) {
+	h.RegisterStopWithState(func(msg string, _ bool) string { return cb(msg) })
+}
+
+// RegisterStopWithState 注册带 stop_hook_active 状态的回合结束前 hook。
+func (h *HookSystem) RegisterStopWithState(cb StopWithStateHook) {
+	appendHook(h, &h.hooks.stop, cb)
+}
+
+// RegisterSessionStart 注册会话开始 hook。
+func (h *HookSystem) RegisterSessionStart(cb SessionStartHook) {
+	appendHook(h, &h.hooks.sessionStart, cb)
+}
+
+// RegisterSessionEnd 注册会话结束 hook。
+func (h *HookSystem) RegisterSessionEnd(cb SessionEndHook) {
+	appendHook(h, &h.hooks.sessionEnd, cb)
+}
+
+// RegisterPreCompact 注册上下文压缩前 hook。
+func (h *HookSystem) RegisterPreCompact(cb PreCompactHook) {
+	appendHook(h, &h.hooks.preCompact, cb)
+}
+
+// RegisterSubagentStop 注册子代理结束 hook。
+func (h *HookSystem) RegisterSubagentStop(cb SubagentStopHook) {
+	appendHook(h, &h.hooks.subagentStop, cb)
 }
 
 // SetAsker 注册权限询问通道（UI 启动时注入；传 nil 清除）。
@@ -246,14 +389,23 @@ func (h *HookSystem) askPermission(req PermissionRequest, sessionScopes []string
 	return dec
 }
 
-// TriggerUserPromptSubmit 触发用户输入提交事件，返回第一个非空结果。
+// TriggerUserPromptSubmit 触发用户输入提交事件，返回第一个非空拦截原因。
 func (h *HookSystem) TriggerUserPromptSubmit(prompt string) string {
+	return h.TriggerUserPromptSubmitResult(prompt).BlockReason
+}
+
+// TriggerUserPromptSubmitResult 触发用户输入提交事件，合并全部附加上下文；
+// 任一 hook 拦截时短路返回拦截原因（不再收集上下文）。
+func (h *HookSystem) TriggerUserPromptSubmitResult(prompt string) UserPromptSubmitResult {
+	var res UserPromptSubmitResult
 	for _, cb := range snapshotHooks(h, &h.hooks.userPromptSubmit) {
-		if result := cb(prompt); result != "" {
-			return result
+		r := cb(prompt)
+		if r.BlockReason != "" {
+			return UserPromptSubmitResult{BlockReason: r.BlockReason}
 		}
+		res.AdditionalContext = appendNonEmptyStrings(res.AdditionalContext, r.AdditionalContext...)
 	}
-	return ""
+	return res
 }
 
 // TriggerPreToolUse 触发工具执行前事件，返回第一个非空结果（短路）。
@@ -266,9 +418,96 @@ func (h *HookSystem) TriggerPreToolUse(tc *ToolCallCtx) string {
 	return ""
 }
 
-// TriggerPostToolUse 触发工具执行后事件（观察者通知，无返回值）。
+// TriggerPostToolUse 触发工具执行后事件（兼容旧调用：忽略输出替换与反馈）。
 func (h *HookSystem) TriggerPostToolUse(tc *ToolCallCtx, output string) {
+	h.TriggerPostToolUseResult(tc, output)
+}
+
+// TriggerPostToolUseResult 触发工具执行后事件，按注册顺序合并输出替换、
+// 附加上下文与反馈；后续 hook 收到前面 hook 替换后的输出。
+func (h *HookSystem) TriggerPostToolUseResult(tc *ToolCallCtx, output string) PostToolUseResult {
+	var merged PostToolUseResult
+	current := output
 	for _, cb := range snapshotHooks(h, &h.hooks.postToolUse) {
-		cb(tc, output)
+		r := cb(tc, current)
+		if r.OutputUpdated {
+			current = r.Output
+			merged.Output = r.Output
+			merged.OutputUpdated = true
+		}
+		merged.AdditionalContext = appendNonEmptyStrings(merged.AdditionalContext, r.AdditionalContext...)
+		merged.Feedback = appendNonEmptyStrings(merged.Feedback, r.Feedback...)
 	}
+	return merged
+}
+
+// TriggerStop 触发回合结束前事件（stop_hook_active=false）。
+func (h *HookSystem) TriggerStop(lastAssistantMessage string) string {
+	return h.TriggerStopWithState(lastAssistantMessage, false)
+}
+
+// TriggerStopWithState 触发回合结束前事件，返回第一个非空反馈（要求模型继续本轮）。
+func (h *HookSystem) TriggerStopWithState(lastAssistantMessage string, stopHookActive bool) string {
+	for _, cb := range snapshotHooks(h, &h.hooks.stop) {
+		if result := cb(lastAssistantMessage, stopHookActive); result != "" {
+			return result
+		}
+	}
+	return ""
+}
+
+// TriggerSessionStart 触发会话开始事件，收集全部附加上下文。
+func (h *HookSystem) TriggerSessionStart(ev SessionStartEvent) []string {
+	var contexts []string
+	for _, cb := range snapshotHooks(h, &h.hooks.sessionStart) {
+		if text := cb(ev); text != "" {
+			contexts = appendNonEmptyStrings(contexts, text)
+		}
+	}
+	return contexts
+}
+
+// TriggerSessionEnd 触发会话结束事件（仅副作用）。
+func (h *HookSystem) TriggerSessionEnd(ev SessionEndEvent) {
+	for _, cb := range snapshotHooks(h, &h.hooks.sessionEnd) {
+		cb(ev)
+	}
+}
+
+// TriggerPreCompact 触发压缩前事件：任一 hook 阻止即短路返回阻止原因；
+// 未阻止时合并全部附加指示。
+func (h *HookSystem) TriggerPreCompact(ev PreCompactEvent) PreCompactResult {
+	var res PreCompactResult
+	var instructions []string
+	for _, cb := range snapshotHooks(h, &h.hooks.preCompact) {
+		r := cb(ev)
+		if r.BlockReason != "" {
+			return PreCompactResult{BlockReason: r.BlockReason}
+		}
+		if r.Instructions != "" {
+			instructions = appendNonEmptyStrings(instructions, r.Instructions)
+		}
+	}
+	res.Instructions = strings.Join(instructions, "\n\n")
+	return res
+}
+
+// TriggerSubagentStop 触发子代理结束事件，返回第一个非空反馈（要求继续）。
+func (h *HookSystem) TriggerSubagentStop(ev SubagentStopEvent) string {
+	for _, cb := range snapshotHooks(h, &h.hooks.subagentStop) {
+		if result := cb(ev); result != "" {
+			return result
+		}
+	}
+	return ""
+}
+
+// appendNonEmptyStrings 追加去空白后非空的文本，保持顺序。
+func appendNonEmptyStrings(dst []string, values ...string) []string {
+	for _, v := range values {
+		if v != "" {
+			dst = append(dst, v)
+		}
+	}
+	return dst
 }

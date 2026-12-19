@@ -56,9 +56,16 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		// 只压缩在飞 assistant(tool_calls) 之前的前缀并回接，保证后续 tool result
 		// 仍有配对的 tool_calls（否则孤儿 tool_use 会被 API 拒绝）。
 		if name == "compact" {
+			pre := a.triggerPreCompact("manual", "")
+			if pre.BlockReason != "" {
+				a.onPreCompactBlocked(st, "manual", pre.BlockReason)
+				msg := "Compaction blocked by PreCompact hook: " + pre.BlockReason
+				finish(msg, toolEndDenied, msg)
+				continue
+			}
 			a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
 				client, model := a.llmSnapshot()
-				return compact.CompactPrefix(a.auxCtx(), client, model, a.transcriptDir, a.msgsSnapshot(), reasoningSuppressOpts()...)
+				return compact.CompactPrefixWithInstructions(a.auxCtx(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
 			})
 			finish("[Compacted. Conversation history has been summarized.]",
 				toolEndCompleted, "上下文已压缩")
@@ -74,13 +81,26 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 
 		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.currentWorkDir(),
 			Ctx: ctx, Unattended: a.unattended}
-		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
-			finish(blocked, toolEndDenied, blocked)
-			continue
+		if a.hooks != nil {
+			if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
+				finish(blocked, toolEndDenied, blocked)
+				continue
+			}
+		}
+		argsJSON := tc.Function.Arguments
+		if tcc.InputUpdated {
+			encoded, err := json.Marshal(tcc.Input)
+			if err != nil {
+				msgText := fmt.Sprintf("Error encoding updated arguments: %v", err)
+				finish(msgText, toolEndError, msgText)
+				continue
+			}
+			argsJSON = string(encoded)
+			args = tcc.Input
 		}
 
-		output, status := a.runForegroundTool(ctx, tcc, tc.Function.Arguments, args, mcpHandlers)
-		a.hooks.TriggerPostToolUse(tcc, output)
+		output, status := a.runForegroundTool(ctx, tcc, argsJSON, args, mcpHandlers)
+		output = a.applyPostToolUseHooks(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
 		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output)

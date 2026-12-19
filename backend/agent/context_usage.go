@@ -42,4 +42,7 @@ func (a *Agent) emitCompactEvents(fn func() []openai.ChatCompletionMessageParamU
 	a.Emit(AgentEvent{Kind: EventCompactEnd, Text: "上下文已压缩"})
 	// 写入回合摘要，重启后仍能还原这条系统提示行（实时展示由事件驱动）
 	a.turnNotices = append(a.turnNotices, "上下文已压缩")
+	a.compacting.Store(false)
+	// 压缩后触发 SessionStart(source=compact)，其附加上下文注入后续请求。
+	a.triggerSessionStart("compact")
 }

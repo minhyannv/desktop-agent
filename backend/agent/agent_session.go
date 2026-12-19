@@ -24,7 +24,11 @@ func (a *Agent) bindSession(id string, msgs []openai.ChatCompletionMessageParamU
 	a.sessionID = id
 	a.messages = msgs
 	a.sessionTurns = turns
+	a.sessionContexts = nil
 	a.mu.Unlock()
+	if a.hooks != nil {
+		a.hooks.SetSession(id)
+	}
 	a.restoreTodos(turns)
 }
 
@@ -39,6 +43,9 @@ func (a *Agent) loadSession(id string) []openai.ChatCompletionMessageParamUnion 
 // restoreTodos 从会话历史恢复计划快照：Todos 字段必写，直接取最后一回合。
 // 空切片表示计划已清空（会清掉上次的待办条）；无回合时视为无计划。
 func (a *Agent) restoreTodos(turns []session.TurnSummary) {
+	if a.todos == nil {
+		return
+	}
 	if len(turns) == 0 {
 		a.todos.Set(nil)
 		return
@@ -52,8 +59,15 @@ func (a *Agent) restoreTodos(turns []session.TurnSummary) {
 func (a *Agent) initSessions() {
 	metas := a.ListSessions()
 	if len(metas) == 0 {
-		a.sessionID = session.NewSessionID()
-		slog.Info("session: new", "id", a.sessionID)
+		id := session.NewSessionID()
+		a.mu.Lock()
+		a.sessionID = id
+		a.sessionContexts = nil
+		a.mu.Unlock()
+		if a.hooks != nil {
+			a.hooks.SetSession(id)
+		}
+		slog.Info("session: new", "id", id)
 		return
 	}
 	msgs := a.loadSession(metas[0].ID)
@@ -170,8 +184,10 @@ func (a *Agent) NewSession() string {
 	if a.turnActive.Load() {
 		return ""
 	}
+	a.triggerSessionEnd("clear")
 	id := session.NewSessionID()
 	a.bindSession(id, nil, nil) // 新会话不继承上一会话的计划
+	a.triggerSessionStart("clear")
 	return id
 }
 
@@ -192,7 +208,9 @@ func (a *Agent) SwitchSession(id string) bool {
 	if !found {
 		return false
 	}
+	a.triggerSessionEnd("other")
 	a.loadSession(id)
+	a.triggerSessionStart("resume")
 	return true
 }
 
@@ -207,10 +225,14 @@ func (a *Agent) DeleteSession(id string) bool {
 	}
 	a.sessions.Remove(id)
 	if a.currentSessionID() == id {
+		a.triggerSessionEnd("other")
 		if metas := a.ListSessions(); len(metas) > 0 {
-			a.SwitchSession(metas[0].ID)
+			a.loadSession(metas[0].ID)
+			a.triggerSessionStart("resume")
 		} else {
-			a.NewSession()
+			newID := session.NewSessionID()
+			a.bindSession(newID, nil, nil)
+			a.triggerSessionStart("clear")
 		}
 	}
 	return true

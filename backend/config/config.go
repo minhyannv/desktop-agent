@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/hooks"
 )
 
 // SensitiveWordConfig 敏感词检测配置。
@@ -31,6 +32,7 @@ type fileConfig struct {
 	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
 	Timezone       string                     `json:"timezone,omitempty"`      // 用户配置时区（空 = 跟随系统）
+	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`         // 用户脚本 hook 列表（内置安全 hook 不在此列）
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -57,6 +59,7 @@ type Config struct {
 	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
 	webSearch      WebSearchConfig             // 联网搜索配置（读写走锁）
 	timezone       string                      // 时区配置（空 = 跟随系统；读写走锁）
+	scriptHooks    []hooks.ScriptHookConfig    // 用户脚本 hook 列表（读写走锁）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -146,6 +149,7 @@ func LoadConfigFrom(path string) *Config {
 			f.SensitiveWord = disk.SensitiveWord
 			f.WebSearch = disk.WebSearch
 			f.Timezone = disk.Timezone
+			f.Hooks = disk.Hooks
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -195,6 +199,7 @@ func LoadConfigFrom(path string) *Config {
 	cfg.sensitiveWord = f.SensitiveWord
 	cfg.webSearch = normalizeWebSearch(f.WebSearch)
 	cfg.timezone = normalizeTimezone(f.Timezone)
+	cfg.scriptHooks = normalizeScriptHooks(f.Hooks)
 	if raw := strings.TrimSpace(f.Timezone); raw != "" && cfg.timezone == "" {
 		slog.Warn("config: invalid timezone, fallback to system local", "timezone", raw)
 	}
@@ -236,6 +241,7 @@ func (c *Config) Reload() error {
 	c.sensitiveWord = fresh.sensitiveWord
 	c.webSearch = fresh.webSearch
 	c.timezone = fresh.timezone
+	c.scriptHooks = copyScriptHooks(fresh.scriptHooks)
 	c.loadDegraded, c.degradedReason = false, ""
 	return nil
 }
@@ -271,6 +277,7 @@ func (c *Config) save() error {
 	f.SensitiveWord = c.sensitiveWord
 	f.WebSearch = c.webSearch
 	f.Timezone = c.timezone
+	f.Hooks = copyScriptHooks(c.scriptHooks)
 
 	buf, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

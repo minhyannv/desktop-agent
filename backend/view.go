@@ -73,6 +73,9 @@ type CronRunRecord = cron.CronRunRecord
 // PermissionRequest 是一次需要用户决策的权限确认请求。
 type PermissionRequest = hooks.PermissionRequest
 
+// ScriptHookConfig 是一条用户脚本 hook 配置（事件/命令/参数/超时）。
+type ScriptHookConfig = hooks.ScriptHookConfig
+
 // PermissionDecision 是权限确认的显式决策语义（允许一次 / 本会话允许；拒绝为默认）。
 type PermissionDecision = hooks.PermissionDecision
 

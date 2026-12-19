@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"desktop-agent/backend/compact"
+	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
 	"log/slog"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -33,15 +35,21 @@ func (a *Agent) handleLLMError(ctx context.Context, st *turnState, err error) bo
 // compressPipeline 依次执行 L3→L1→L2 三层压缩，仍超限则触发 L4 完整摘要
 // （经 emitCompactEvents 维护压缩事件对与回合摘要提示行）。
 // 返回压缩后可直接用于本轮请求的历史快照。
-func (a *Agent) compressPipeline(msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
+func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
 	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes)
 	msgs = compact.Snip(msgs, compact.MaxMessages)
 	msgs = compact.Micro(msgs)
 	if compact.EstimateSize(msgs) > compact.ContextLimit {
+		pre := a.triggerPreCompact("auto", "")
+		if pre.BlockReason != "" {
+			a.onPreCompactBlocked(st, "auto", pre.BlockReason)
+			a.msgsReplace(msgs)
+			return msgs
+		}
 		slog.Info("compact: auto compact triggered")
 		a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
 			client, model := a.llmSnapshot()
-			return compact.CompactHistory(a.auxCtx(), client, model, a.transcriptDir, msgs, reasoningSuppressOpts()...)
+			return compact.CompactHistoryWithInstructions(a.auxCtx(), client, model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
 		})
 		return a.msgsSnapshot()
 	}
@@ -53,16 +61,31 @@ func (a *Agent) compressPipeline(msgs []openai.ChatCompletionMessageParamUnion) 
 // user 消息。注入位置每轮动态定位（压缩流水线可能移动历史，
 // 固定索引会错位）；无记忆时原样返回。
 func buildRequestMessages(msgs []openai.ChatCompletionMessageParamUnion, memoriesContent string) []openai.ChatCompletionMessageParamUnion {
-	if memoriesContent == "" {
+	return buildRequestMessagesWithContext(msgs, memoriesContent)
+}
+
+// buildRequestMessagesWithContext 在 buildRequestMessages 基础上把 hook 附加上下文
+// 以 system-reminder 形式拼到最后一条 user 消息前；不写入持久化历史，不作为聊天消息展示。
+func buildRequestMessagesWithContext(msgs []openai.ChatCompletionMessageParamUnion,
+	memoriesContent string, hookContexts ...string) []openai.ChatCompletionMessageParamUnion {
+	var parts []string
+	if memoriesContent != "" {
+		parts = append(parts, memoriesContent)
+	}
+	if reminder := hooks.SystemReminderBlocks(hookContexts...); reminder != "" {
+		parts = append(parts, reminder)
+	}
+	if len(parts) == 0 {
 		return msgs
 	}
+	prefix := strings.Join(parts, "\n\n")
 	requestMessages := make([]openai.ChatCompletionMessageParamUnion, len(msgs))
 	copy(requestMessages, msgs)
 	for i := len(requestMessages) - 1; i >= 0; i-- {
 		m := requestMessages[i]
 		if m.OfUser != nil && m.OfUser.Content.OfString.Valid() {
 			orig := m.OfUser.Content.OfString.Value
-			requestMessages[i] = openai.UserMessage(memoriesContent + "\n\n" + orig)
+			requestMessages[i] = openai.UserMessage(prefix + "\n\n" + orig)
 			break
 		}
 	}
@@ -88,10 +111,15 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 		return outcomeNotTooLong
 	}
 	if st.reactiveRetries < compact.MaxReactiveRetries {
+		pre := a.triggerPreCompact("auto", "")
+		if pre.BlockReason != "" {
+			a.onPreCompactBlocked(st, "auto", pre.BlockReason)
+			return outcomeExhausted
+		}
 		slog.Warn("compact: reactive compact triggered")
 		a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
 			client, model := a.llmSnapshot()
-			return compact.ReactiveCompact(a.auxCtx(), client, model, a.transcriptDir, a.msgsSnapshot(), reasoningSuppressOpts()...)
+			return compact.ReactiveCompactWithInstructions(a.auxCtx(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
 		})
 		st.reactiveRetries++
 		return outcomeRecovered
@@ -140,7 +168,11 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 // （压缩手段已全部尝试，对话无法继续）。
 func (a *Agent) terminateTooLong(st *turnState, err error) {
 	slog.Warn("turn: unrecoverable, still too long after compact")
-	errText := textutil.TruncateStr(err.Error(), 200)
+	errText := err.Error()
+	if st.preCompactBlock != "" {
+		errText = "Context too large; PreCompact hook blocked compaction: " + st.preCompactBlock
+	}
+	errText = textutil.TruncateStr(errText, 200)
 	a.Emit(AgentEvent{Kind: EventError, Text: errText})
 	st.status = turnMaxTokens
 	st.errText = errText

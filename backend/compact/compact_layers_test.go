@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -284,5 +285,25 @@ func TestSummarizeInputKeepsLatestMessages(t *testing.T) {
 	}
 	if len(text) > summarizeHeadBytes+summarizeTailBytes+200 {
 		t.Errorf("摘要输入未受预算约束: %d 字节", len(text))
+	}
+}
+
+// PreCompact hook 的附加指示必须进入摘要模型请求。
+func TestSummarizeWithInstructionsIncludesInstructions(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		body = string(data)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"summary"}}]}`)
+	}))
+	defer srv.Close()
+	client := openai.NewClient(option.WithBaseURL(srv.URL))
+	msgs := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")}
+	if _, err := SummarizeWithInstructions(context.Background(), client, "m", "keep API details", msgs); err != nil {
+		t.Fatalf("SummarizeWithInstructions 失败: %v", err)
+	}
+	if !strings.Contains(body, "Additional summary instructions") || !strings.Contains(body, "keep API details") {
+		t.Fatalf("摘要请求未携带 PreCompact 附加指示: %s", body)
 	}
 }

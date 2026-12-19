@@ -34,6 +34,7 @@
 - **Skill 系统** — 严格按 agentskills.io 规范解析 SKILL.md frontmatter（`name` 与目录名一致，未知字段报错），支持 references/、assets/、scripts/ 资源目录与 zip 导入（限制文件数、单文件与解压总量）；技能支持启用开关、新建、编辑、改名、删除与搜索。不合规的技能目录扫描时跳过，被禁用的技能不进入提示词且无法加载。
 - **跨会话记忆** — 纯 Go SQLite（modernc.org/sqlite）+ 自建倒排索引 BM25 检索；`memory_write` 是模型侧唯一写入口，由模型决定何时写入，没有后台自动提取流水线（界面也可新建/编辑/删除）。每回合用当前用户输入检索并自动注入最多 5 条相关记忆（低于相关性下限的不注入，单条正文截断到 2KB）；系统提示列出最近 30 条标题，未注入或被截断时模型用 `memory_read` 按标题读取全文。标题上限 100 字符、正文上限 32KB；记忆库不可用时优雅降级（写入报错、检索为空），不影响对话主流程。
 - **权限控制** — 所有工具调用统一审批：硬拒绝（`sudo`、`shutdown`、`reboot`、`dd`、`fdisk`、根/家目录 `rm -rf` 等，不可配置）+ 工具审批（默认模式与按工具覆盖，支持「每次审批 / 本会话审批 / 无需审批」）+ 越过工作区独立审批。同一调用的多道待确认闸门合并一次弹窗；定时任务和子代理无人值守，需审批即安全拒绝。
+- **Hook 系统** — 内置安全/观察 hook（权限硬拒绝与审批、敏感词拦截、调用日志、大输出告警）固定注册且不可绕过；可在 `config.json` 的 `hooks` 列表追加用户脚本 hook，覆盖 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`，经 stdin JSON 接收载荷，支持 matcher、超时控制、shell 模式、附加上下文注入、工具输出替换与拦截/观察语义。
 - **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
 - **配置保护与日志** — 配置读取/解析失败时保护原文件不被覆盖（解析失败先备份为 `config.json.corrupt`，当前进程禁止保存并提示修复后重启）；日志全局脱敏、按 10MB 滚动保留最多 7 份/7 天并压缩，可在设置页导出为 zip（写入数据根 `exports/`，0600）。
 - **桌面集成** — 单实例锁防止重复启动，二次启动唤起已有主窗口（隐藏到托盘时同样生效）；系统托盘常驻（打开主窗口、快速提问、设置、开机自启、退出）；全局快捷键 `CmdOrCtrl+Shift+Space`（不可用时回退 `CmdOrCtrl+Alt+Space`）唤起快速提问面板（Esc/失焦隐藏），空闲时新开回合并切到对话页，运行中则插入当前回合。应用快捷键：`Ctrl/Cmd+N` 新建会话、`Ctrl/Cmd+,` 打开设置。关闭主窗口默认隐藏到托盘/后台，退出走托盘菜单或系统退出。系统通知覆盖后台回合完成/失败、权限确认与模型提问（点击通知打开对应页面）；通知能力不可用时静默降级。
@@ -147,6 +148,33 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldfla
 ```
 
 取值：`ask`（每次审批，仅「允许一次」）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。内置默认：`read_file`、`glob`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
+
+**用户脚本 hooks** — `hooks` 段为有序列表（可选，缺省不启用）。完整配置字段、输入输出协议与 8 类事件示例见 [docs/hooks.md](docs/hooks.md)。
+
+```json
+{
+  "hooks": [
+    {
+      "event": "PreToolUse",
+      "command": "/path/to/hook",
+      "args": ["--mode", "guard"],
+      "matcher": "bash|write_file",
+      "shell": false,
+      "onFailure": "block",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+- `event` 支持 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`（大小写、连字符、下划线不敏感）。`matcher` 可选正则按事件匹配目标字段：工具事件匹配工具名，`SessionStart` 匹配 `source`，`SessionEnd` 匹配 `reason`，`PreCompact` 匹配 `trigger`，`SubagentStop` 匹配 `agent_type`；空或 `*` 匹配全部，`UserPromptSubmit` / `Stop` 忽略 matcher。`timeoutSeconds` 留空或 ≤0 默认 10 秒，上限 300 秒。
+- `command` 默认直接经 exec 启动（`args` 逐项传入、不经过 shell）；`shell: true` 时经系统 shell 执行 `command` 并将 `args` 加引号追加，支持管道、重定向等 shell 语法。
+- `onFailure` 为脚本失败（启动失败、普通非零退出、超时、取消）策略：默认 `block`（fail-closed）；`allow` 时放行并记告警。退出码 `2` 始终拦截。
+- 脚本从 stdin 读取 JSON 载荷，同时提供主流产品字段别名：`event` / `hook_event_name`、`cwd`、`session_id`；输入事件带 `prompt`；工具事件带 `tool` / `tool_name`、`toolCallId` / `tool_use_id`、`input` / `tool_input`；`PostToolUse` 额外带 `output` / `tool_response`（超过 1MB 截断并置 `outputTruncated: true`）；`Stop` 带 `last_assistant_message` 与 `stop_hook_active`；`SessionStart` 带 `source`（startup/resume/clear/compact）与 `model`；`SessionEnd` 带 `reason`（clear/prompt_input_exit/other 等）；`PreCompact` 带 `trigger`（manual/auto）与 `custom_instructions`；`SubagentStop` 带 `agent_id`、`agent_type`、`last_assistant_message` 与 `stop_hook_active`。环境变量提供 `DESKTOP_AGENT_HOOK_EVENT`，宿主敏感环境变量经 `safeenv` 过滤不继承。
+- 返回语义：退出码 0 且 stdout 为空放行；stdout 为 JSON 决策时支持 `decision: "block"` + `reason`、`hookSpecificOutput.permissionDecision: "deny"` + `permissionDecisionReason`、`continue: false`（拦截），`permissionDecision: "allow"` 或 `decision: "approve"` 放行；`PreToolUse` 支持 `hookSpecificOutput.updatedInput` 改写工具参数（Agent 重新序列化后执行；改写结果会先重跑内置权限/硬拒绝检查，未通过则拒绝本次调用）；阻塞类事件中 stdout 为非 JSON 普通文本时仍以其为拦截原因；退出码 2 拦截（优先 JSON 原因或 stderr）。
+- 附加上下文与工具结果改写：`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop`、`SessionStart`、`SubagentStop` 可返回 `additionalContext` 或 `hookSpecificOutput.additionalContext`；上下文以 `<system-reminder>` 注入模型请求或工具结果，不作为普通 UI 聊天消息落盘，嵌套标签会转义，全部上下文合计超过 10000 字符时截断并标注。`PostToolUse` 支持 `hookSpecificOutput.updatedToolOutput` / `updatedMCPToolOutput`（或顶层 `updatedToolOutput` / `updatedOutput` / `updatedMCPToolOutput`）替换工具输出，`decision: "block"` + `reason` 作为反馈附加在结果旁（不丢弃工具输出）；多个匹配脚本并发执行，替换输出按配置顺序以后者为准，失败转成反馈告警而不改变原结果。
+- 生命周期：`SessionStart` 在启动/恢复/新建/切换/压缩后触发，普通文本 stdout 或 `additionalContext` 作为会话上下文注入后续模型请求（不可阻塞）；`SessionEnd` 在切换/关闭应用时触发，仅作观察副作用；`PreCompact` 在手动或自动压缩前触发，`decision: "block"` / 退出码 2 阻止本次压缩并反馈原因，普通文本 stdout 或 `additionalContext` 作为追加给摘要模型的指示；`SubagentStop` 在子代理结束（正常/异常/取消/撞顶）时触发，返回非空反馈时子代理继续执行，最多 3 次（`stop_hook_active` 会置为 true）。`Stop` 返回非空原因时模型带着该反馈继续本轮（最多 3 次，防止死循环）。内置权限、敏感词等安全 hook 始终先于脚本执行，脚本不能绕过。
+- 非法条目加载时跳过并告警；手工编辑 `config.json` 后重启生效，经 `SetScriptHooks` 保存后下一次事件触发即生效。
 
 **SMTP 邮件发送** — 为 `send_email` 工具提供发信账号，由主 Agent、定时任务与子代理按调用参数显式发信（不会自动发送通知或定时任务结果）：
 
@@ -280,7 +308,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/plan/` | 待办计划存储 |
 | `backend/compact/` | 上下文压缩纯函数库（L1–L4、反思压缩与尾部裁剪） |
 | `backend/recovery/` | 错误恢复：瞬时重试、PromptTooLong 检测与回合内恢复状态 |
-| `backend/hooks/` | Hook 系统：权限审批、bash 硬拒绝与越界静态检查、日志、大输出、敏感词拦截 |
+| `backend/hooks/` | Hook 系统：权限审批、bash 硬拒绝与越界静态检查、日志、大输出、敏感词拦截 + 用户脚本 hook 执行 |
 | `backend/sensitiveword/` | 敏感词检测服务（go-swd 封装：开关 + 自定义词库原子热加载 + Check） |
 | `backend/logger/` | 日志初始化、lumberjack 滚动与全局凭据脱敏 |
 | `backend/mailer/` | SMTP 发信（465 隐式 TLS / 其余 STARTTLS） |

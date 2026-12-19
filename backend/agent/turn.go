@@ -7,7 +7,11 @@ import (
 	"github.com/openai/openai-go/v3"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/textutil"
 )
+
+// maxStopHookNags 是 Stop hook 要求继续时最多重启请求的次数，避免脚本异常导致死循环。
+const maxStopHookNags = 3
 
 // turnInputs 是回合起点算一次、整个回合固定不变的请求上下文。
 // 压缩流水线可能移动历史，所以记忆注入位置每轮动态定位，不存索引。
@@ -75,10 +79,15 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 
 // blockedPrompt 在提交阶段拦截输入（敏感词等）：不发给模型，只回一条错误事件。
 func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
-	reason := a.hooks.TriggerUserPromptSubmit(userInput)
-	if reason == "" {
+	if a.hooks == nil {
 		return false
 	}
+	res := a.hooks.TriggerUserPromptSubmitResult(userInput)
+	if res.BlockReason == "" {
+		st.additionalContext = append(st.additionalContext, res.AdditionalContext...)
+		return false
+	}
+	reason := res.BlockReason
 	slog.Warn("turn: prompt blocked", "reason", reason)
 	st.status = turnBlocked
 	st.errText = reason
@@ -151,9 +160,10 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 		a.roundsSinceTodo.Store(0)
 	}
 
-	requestMessages := a.compressPipeline(a.msgsSnapshot())
+	requestMessages := a.compressPipeline(st, a.msgsSnapshot())
 
-	resp, err := a.callLLM(ctx, in.system, buildRequestMessages(requestMessages, in.memories), in.toolDefs)
+	resp, err := a.callLLM(ctx, in.system,
+		buildRequestMessagesWithContext(requestMessages, in.memories, a.requestHookContexts(st)...), in.toolDefs)
 	if err != nil {
 		if a.handleLLMError(ctx, st, err) {
 			return roundFinish
@@ -182,7 +192,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 	}
 
 	if len(msg.ToolCalls) == 0 {
-		return a.finishWithoutToolCalls(ctx, st)
+		return a.finishWithoutToolCalls(ctx, st, msg.Content)
 	}
 
 	a.roundsSinceTodo.Add(1)
@@ -199,12 +209,27 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 
 // finishWithoutToolCalls 处理模型给出最终文本的路径：todo 未收尾时先提醒继续，
 // 否则标记回合实质完成，再刷新 sysCtx（工具开关、记忆索引等变化反映到下一回合）。
-func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState) roundOutcome {
+func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastAssistantMessage string) roundOutcome {
 	if reminder := unfinishedTodoReminder(a, st); reminder != "" {
 		st.todoFinishNags++
 		a.msgsAppend(openai.UserMessage(reminder))
 		a.turnNotices = append(a.turnNotices, "待办未完成，已提醒继续")
 		return roundRetry
+	}
+	// Stop hook（主流产品同名机制）：模型给出最终答案后仍可反馈要求继续；
+	// 限制次数避免脚本异常导致回合无法结束。
+	if a.hooks != nil {
+		if reason := a.hooks.TriggerStopWithState(lastAssistantMessage, st.stopHookNags > 0); reason != "" {
+			if st.stopHookNags >= maxStopHookNags {
+				slog.Warn("turn: stop hook feedback limit reached",
+					"reason", textutil.TruncateStr(reason, 200))
+			} else {
+				st.stopHookNags++
+				a.msgsAppend(openai.UserMessage("Stop hook feedback: " + reason))
+				a.turnNotices = append(a.turnNotices, "Stop hook 要求继续本轮")
+				return roundRetry
+			}
+		}
 	}
 	// 结束前原子检查运行中引导：有则注入并继续同一回合；没有则同时关闭
 	// 接收窗口，避免模型准备收尾时刚接受的消息被吞掉。

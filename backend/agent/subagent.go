@@ -66,9 +66,21 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	slog.Info("subagent: spawned", "run", runID)
 
 	// 收尾统一发 sub_end：无论正常/出错/撞顶/取消，前端都能收敛子步骤。
+	// SubagentStop 在正常给出最终答案时内联触发（可返回反馈继续）；
+	// 异常/取消/撞顶路径由 defer 兜底触发一次，避免漏事件。
 	endStatus := toolEndCompleted
 	endText := ""
+	stopNags := 0
+	stopTriggered := false
+	lastAssistantMessage := ""
 	defer func() {
+		if !stopTriggered && a.hooks != nil {
+			stopTriggered = true
+			if feedback := a.triggerSubagentStop(ctx, runID, "subagent", lastAssistantMessage, false); feedback != "" {
+				slog.Warn("subagent: SubagentStop feedback ignored on terminal path",
+					"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
+			}
+		}
 		if endText == "" {
 			endText = "子代理已结束"
 		}
@@ -127,6 +139,9 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		}
 
 		msg := resp.Choices[0].Message
+		if msg.Content != "" {
+			lastAssistantMessage = msg.Content
+		}
 		if msg.Content != "" || len(msg.ToolCalls) > 0 {
 			subMessages = append(subMessages, msg.ToParam())
 		}
@@ -136,6 +151,22 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 
 		if len(msg.ToolCalls) == 0 {
 			reachedLimit = false // 模型给出了最终答复，不是撞轮数上限
+			// SubagentStop：可返回反馈要求子代理继续（带次数上限避免死循环）。
+			stopTriggered = true
+			feedback := a.triggerSubagentStop(subCtx, runID, "subagent", msg.Content, stopNags > 0)
+			if feedback != "" && subCtx.Err() == nil {
+				if stopNags >= maxSubagentStopNags {
+					slog.Warn("subagent: SubagentStop feedback limit reached",
+						"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
+				} else {
+					stopNags++
+					stopTriggered = false
+					subMessages = append(subMessages,
+						openai.UserMessage("SubagentStop hook feedback: "+feedback))
+					slog.Info("subagent: continuing after SubagentStop hook", "run", runID, "nag", stopNags)
+					continue
+				}
+			}
 			break
 		}
 
@@ -171,6 +202,13 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		result = "Subagent finished without a final answer."
 		endStatus = toolEndError
 	}
+	if !stopTriggered {
+		stopTriggered = true
+		if feedback := a.triggerSubagentStop(ctx, runID, "subagent", result, false); feedback != "" {
+			slog.Warn("subagent: SubagentStop feedback ignored after turn limit/empty result",
+				"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
+		}
+	}
 	endText = textutil.TruncateStr(result, 160)
 
 	return result // 只返回摘要，整个子消息历史丢弃
@@ -202,22 +240,33 @@ func (a *Agent) runSubagentToolCall(
 	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
 
-	if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
-		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
-			Status: toolEndDenied, Text: blocked})
-		return blocked, true
+	if a.hooks != nil {
+		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
+			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+				Status: toolEndDenied, Text: blocked})
+			return blocked, true
+		}
 	}
 
+	argsJSON := tc.Function.Arguments
+	if tcc.InputUpdated {
+		encoded, err := json.Marshal(tcc.Input)
+		if err != nil {
+			return fmt.Sprintf("Error encoding updated arguments: %v", err), true
+		}
+		argsJSON = string(encoded)
+		args = tcc.Input
+	}
 	tool := a.subTools.Get(tcc.Name)
 	var status tools.ToolStatus
 	if tool != nil {
 		// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
-		output, status = tools.ExecuteTool(subCtx, tool, tc.Function.Arguments, tcc.OutsideApproved)
+		output, status = tools.ExecuteTool(subCtx, tool, argsJSON, tcc.OutsideApproved)
 	} else {
 		output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 	}
 
-	a.hooks.TriggerPostToolUse(tcc, output)
+	output = a.applyPostToolUseHooks(tcc, output)
 
 	// 输出预览：日志与事件共用同一份脱敏+截断，避免 UI 与日志口径不一致。
 	preview := textutil.RedactSecrets(textutil.TruncateStr(output, 160))
