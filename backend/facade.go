@@ -5,7 +5,6 @@ import (
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/safego"
-	"log/slog"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -89,10 +88,10 @@ func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
 func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
 	job, err := s.cron.Schedule(fromJobSpec(spec))
 	if err != nil {
-		slog.Warn("cron create failed", "kind", spec.Kind, "error", err)
+		s.logger().Warn("cron create failed", "kind", spec.Kind, "error", err)
 		return CronJob{}, err
 	}
-	slog.Info("cron created", "id", job.ID, "kind", job.Kind)
+	s.logger().Info("cron created", "id", job.ID, "kind", job.Kind)
 	return toCronJob(job), nil
 }
 
@@ -101,10 +100,10 @@ func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
 // 定义非法或任务不存在返回错误。
 func (s *System) UpdateCronJob(id string, spec JobSpec) error {
 	if _, err := s.cron.Reschedule(id, fromJobSpec(spec)); err != nil {
-		slog.Warn("cron update failed", "id", id, "kind", spec.Kind, "error", err)
+		s.logger().Warn("cron update failed", "id", id, "kind", spec.Kind, "error", err)
 		return err
 	}
-	slog.Info("cron updated", "id", id, "kind", spec.Kind)
+	s.logger().Info("cron updated", "id", id, "kind", spec.Kind)
 	return nil
 }
 
@@ -113,7 +112,7 @@ func (s *System) DeleteCronJob(id string) bool {
 	if !s.cron.Delete(id) {
 		return false
 	}
-	slog.Info("cron deleted", "id", id)
+	s.logger().Info("cron deleted", "id", id)
 	return true
 }
 
@@ -177,7 +176,7 @@ func (s *System) WriteMemory(title, body string) error {
 		return err
 	}
 	// 成功后才记日志：写失败时不得谎报成功。
-	slog.Info("memory written", "title", title)
+	s.logger().Info("memory written", "title", title)
 	s.agent.RefreshContext()
 	return nil
 }
@@ -189,7 +188,7 @@ func (s *System) DeleteMemory(title string) error {
 		return err
 	}
 	// 成功后才记日志：删除失败时不得谎报成功。
-	slog.Info("memory deleted", "title", title)
+	s.logger().Info("memory deleted", "title", title)
 	s.agent.RefreshContext()
 	return nil
 }
@@ -232,7 +231,7 @@ func (s *System) Config() ConfigInfo {
 
 // SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
 func (s *System) SetActiveModel(name string) error {
-	slog.Info("config updated", "op", "setActiveModel", "model", name)
+	s.logger().Info("config updated", "op", "setActiveModel", "model", name)
 	if err := s.cfg.SetActiveModel(name); err != nil {
 		return err
 	}
@@ -243,7 +242,7 @@ func (s *System) SetActiveModel(name string) error {
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
-	slog.Info("config updated", "op", "saveModels", "count", len(models), "active", active)
+	s.logger().Info("config updated", "op", "saveModels", "count", len(models), "active", active)
 	if err := s.cfg.SetModels(models, active); err != nil {
 		return err
 	}
@@ -253,7 +252,7 @@ func (s *System) SaveModels(models []ModelEntry, active string) error {
 
 // SetSMTP 更新 SMTP 邮件发送配置并落盘。send_email 工具每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg SMTPConfig) error {
-	slog.Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
+	s.logger().Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
 	return s.cfg.SetSMTP(cfg)
 }
 
@@ -261,7 +260,7 @@ func (s *System) SetSMTP(cfg SMTPConfig) error {
 // 保存后无需重启，下一次搜索立即使用新后端/Key/结果数。
 // 规范化（provider 回退、Key 去空白、结果数收敛）由 config.SetWebSearch 负责。
 func (s *System) SetWebSearch(cfg WebSearchConfig) error {
-	slog.Info("config updated", "op", "setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
+	s.logger().Info("config updated", "op", "setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
 	return s.cfg.SetWebSearch(cfg)
 }
 
@@ -269,7 +268,7 @@ func (s *System) SetWebSearch(cfg WebSearchConfig) error {
 // get_current_time 每次执行时实时读取配置，保存后下一次查询立即生效；
 // 非法 IANA 名称返回错误且不改动配置。
 func (s *System) SetTimezone(name string) error {
-	slog.Info("config updated", "op", "setTimezone", "timezone", name)
+	s.logger().Info("config updated", "op", "setTimezone", "timezone", name)
 	return s.cfg.SetTimezone(name)
 }
 
@@ -284,7 +283,7 @@ func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 // SetToolEnabled 设置内置工具开关（下一回合的工具池与系统提示生效）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetToolEnabled(name string, enabled bool) error {
-	slog.Info("config updated", "op", "setToolEnabled", "tool", name, "enabled", enabled)
+	s.logger().Info("config updated", "op", "setToolEnabled", "tool", name, "enabled", enabled)
 	if err := s.cfg.SetToolEnabled(name, enabled); err != nil {
 		return err
 	}
@@ -311,7 +310,7 @@ func (s *System) Permissions() PermissionSettings {
 // target 为 PermissionTargetDefault / PermissionTargetOutsideWorkspace 或工具名；
 // 工具名 target 传空 mode 表示删除该工具的覆盖（改回跟随默认）。
 func (s *System) SetPermissionMode(target, mode string) error {
-	slog.Info("config updated", "op", "setPermissionMode", "target", target, "mode", mode)
+	s.logger().Info("config updated", "op", "setPermissionMode", "target", target, "mode", mode)
 	return s.cfg.SetPermission(target, mode)
 }
 
@@ -320,14 +319,14 @@ func (s *System) ScriptHooks() []ScriptHookConfig { return s.cfg.ScriptHooksInfo
 
 // SetScriptHooks 校验并整体替换用户脚本 hook 列表，落盘后下一次事件触发即生效。
 func (s *System) SetScriptHooks(list []ScriptHookConfig) error {
-	slog.Info("config updated", "op", "setScriptHooks", "count", len(list))
+	s.logger().Info("config updated", "op", "setScriptHooks", "count", len(list))
 	return s.cfg.SetScriptHooks(list)
 }
 
 // SetSkillEnabled 设置技能开关（下一回合的系统提示生效，load_skill 同步拦截）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetSkillEnabled(name string, enabled bool) error {
-	slog.Info("config updated", "op", "setSkillEnabled", "skill", name, "enabled", enabled)
+	s.logger().Info("config updated", "op", "setSkillEnabled", "skill", name, "enabled", enabled)
 	if err := s.cfg.SetSkillEnabled(name, enabled); err != nil {
 		return err
 	}
@@ -339,7 +338,7 @@ func (s *System) SetSkillEnabled(name string, enabled bool) error {
 // 先切内存（主代理与 cron 子代理共用同一 Service，即时生效）再落盘：
 // 写盘失败时本进程内已生效，与 SetToolEnabled 同口径。
 func (s *System) SetSensitiveWordEnabled(enabled bool) error {
-	slog.Info("config updated", "op", "setSensitiveWordEnabled", "enabled", enabled)
+	s.logger().Info("config updated", "op", "setSensitiveWordEnabled", "enabled", enabled)
 	if s.sw != nil {
 		s.sw.SetEnabled(enabled)
 	}
@@ -353,7 +352,7 @@ func (s *System) GetSkill(name string) (Skill, bool) { return s.skills.Get(name)
 // srcName 非空表示编辑该既有技能（支持改名）；校验错误原样返回给 UI。
 // 成功后刷新系统提示上下文：新技能从下一回合即可被模型发现，无需重启。
 func (s *System) WriteSkill(srcName, content string) error {
-	slog.Info("skill written", "src", srcName)
+	s.logger().Info("skill written", "src", srcName)
 	if err := s.skills.WriteSkill(srcName, content); err != nil {
 		return err
 	}
@@ -368,7 +367,7 @@ func (s *System) ImportSkillZip(zipPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	slog.Info("skill imported", "name", name, "zip", zipPath)
+	s.logger().Info("skill imported", "name", name, "zip", zipPath)
 	s.agent.RefreshContext()
 	return name, nil
 }
@@ -376,7 +375,7 @@ func (s *System) ImportSkillZip(zipPath string) (string, error) {
 // DeleteSkill 删除一个技能并刷新注册表（UI 编辑入口）。
 // 成功后刷新系统提示上下文，被删技能不再出现在下一回合的系统提示里。
 func (s *System) DeleteSkill(name string) error {
-	slog.Info("skill deleted", "name", name)
+	s.logger().Info("skill deleted", "name", name)
 	if err := s.skills.DeleteSkill(name); err != nil {
 		return err
 	}
@@ -394,7 +393,7 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果。
 		safego.Go("mcp.enable", func() {
 			if msg := s.mcp.Connect(name); msg != "" {
-				slog.Warn("mcp: connect on enable failed", "server", name, "msg", msg)
+				s.logger().Warn("mcp: connect on enable failed", "server", name, "msg", msg)
 			}
 		})
 	} else {

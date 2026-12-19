@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"fmt"
@@ -152,7 +153,8 @@ func Micro(messages []openai.ChatCompletionMessageParamUnion) []openai.ChatCompl
 }
 
 // PersistLargeOutput L3: 将大工具结果持久化到磁盘，返回占位符引用。
-func PersistLargeOutput(dir, toolUseID, output string) string {
+func PersistLargeOutput(dir, toolUseID, output string, loggers ...*slog.Logger) string {
+	log := logkit.Or(loggers...)
 	if len(output) <= PersistThreshold {
 		return output
 	}
@@ -161,7 +163,7 @@ func PersistLargeOutput(dir, toolUseID, output string) string {
 	path := filepath.Join(dir, textutil.SanitizeFilename(toolUseID)+".txt")
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		if err := fileutil.WriteFile(path, []byte(output)); err != nil {
-			slog.Warn("compact: persist large output failed", "error", err)
+			log.Warn("compact: persist large output failed", "error", err)
 			return output // 落盘失败时保留原文，不返回指向不存在文件的占位符。
 		}
 	}
@@ -175,7 +177,7 @@ func PersistLargeOutput(dir, toolUseID, output string) string {
 // ToolResultBudget L3: 针对「最新一批连续的工具结果」（消息尾部连续的 tool 消息）
 // 按大小排序持久化，直到该批次总大小回到预算内。更早历史上工具结果由 Micro
 // 层做占位符替换，不在此处预算范围内。
-func ToolResultBudget(dir string, messages []openai.ChatCompletionMessageParamUnion, maxBytes int) []openai.ChatCompletionMessageParamUnion {
+func ToolResultBudget(dir string, messages []openai.ChatCompletionMessageParamUnion, maxBytes int, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	start := len(messages)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].OfTool == nil {
@@ -210,7 +212,7 @@ func ToolResultBudget(dir string, messages []openai.ChatCompletionMessageParamUn
 			continue
 		}
 		tid := messages[idx].OfTool.ToolCallID
-		newContent := PersistLargeOutput(dir, tid, content)
+		newContent := PersistLargeOutput(dir, tid, content, loggers...)
 		total = total - len(content) + len(newContent)
 		messages[idx] = openai.ToolMessage(newContent, tid)
 	}
@@ -218,7 +220,8 @@ func ToolResultBudget(dir string, messages []openai.ChatCompletionMessageParamUn
 }
 
 // WriteTranscript 保存完整 transcript 到指定目录（0600 + 原子写）。
-func WriteTranscript(dir string, messages []openai.ChatCompletionMessageParamUnion) string {
+func WriteTranscript(dir string, messages []openai.ChatCompletionMessageParamUnion, loggers ...*slog.Logger) string {
+	log := logkit.Or(loggers...)
 	path := filepath.Join(dir, fmt.Sprintf("transcript_%d.jsonl", time.Now().Unix()))
 	var buf bytes.Buffer
 	for _, m := range messages {
@@ -230,7 +233,7 @@ func WriteTranscript(dir string, messages []openai.ChatCompletionMessageParamUni
 		buf.WriteByte('\n')
 	}
 	if err := fileutil.WriteFile(path, buf.Bytes()); err != nil {
-		slog.Warn("compact: transcript persist failed", "error", err)
+		log.Warn("compact: transcript persist failed", "error", err)
 		return ""
 	}
 	return path
@@ -329,17 +332,18 @@ const compactTailKeep = 6
 // 最近 compactTailKeep 条消息（按 tool 批次对齐）原样接在摘要之后。
 // 摘要失败时返回原历史：调用方整体写回，
 // 「压缩失败 = 保留原历史」是唯一失败语义。
-func CompactHistory(ctx context.Context, client openai.Client, model, transcriptDir string,
+func CompactHistory(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	return CompactHistoryWithInstructions(ctx, client, model, transcriptDir, "", messages, extraOpts...)
+	return CompactHistoryWithInstructions(ctx, log, client, model, transcriptDir, "", messages, extraOpts...)
 }
 
 // CompactHistoryWithInstructions 与 CompactHistory 相同，并把 instructions
 // 传递给摘要模型（PreCompact hook 的附加指示）。
-func CompactHistoryWithInstructions(ctx context.Context, client openai.Client, model, transcriptDir, instructions string,
+func CompactHistoryWithInstructions(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	transcriptPath := WriteTranscript(transcriptDir, messages)
-	slog.Info("compact: transcript saved", "path", transcriptPath)
+	log = logkit.Or(log)
+	transcriptPath := WriteTranscript(transcriptDir, messages, log)
+	log.Info("compact: transcript saved", "path", transcriptPath)
 	tailStart := len(messages) - compactTailKeep
 	if tailStart < 0 {
 		tailStart = 0
@@ -348,7 +352,7 @@ func CompactHistoryWithInstructions(ctx context.Context, client openai.Client, m
 	tailStart = alignTailToBatchStart(messages, tailStart)
 	summary, err := SummarizeWithInstructions(ctx, client, model, instructions, messages[:tailStart], extraOpts...)
 	if err != nil {
-		slog.Warn("compact: summary failed, keeping original history", "error", err)
+		log.Warn("compact: summary failed, keeping original history", "error", err)
 		return messages
 	}
 	out := []openai.ChatCompletionMessageParamUnion{
@@ -361,13 +365,13 @@ func CompactHistoryWithInstructions(ctx context.Context, client openai.Client, m
 // 接回摘要之后。历史末尾是在飞的 assistant 工具调用（其 tool result 尚未
 // 回填），必须摘出压缩范围：否则摘要后 append 的 tool result 会成为无配对
 // tool_calls 的孤儿消息，下一轮 LLM 请求被 API 拒绝且坏状态被持久化。
-func CompactPrefix(ctx context.Context, client openai.Client, model, transcriptDir string,
+func CompactPrefix(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	return CompactPrefixWithInstructions(ctx, client, model, transcriptDir, "", messages, extraOpts...)
+	return CompactPrefixWithInstructions(ctx, log, client, model, transcriptDir, "", messages, extraOpts...)
 }
 
 // CompactPrefixWithInstructions 与 CompactPrefix 相同，并传递摘要附加指示。
-func CompactPrefixWithInstructions(ctx context.Context, client openai.Client, model, transcriptDir, instructions string,
+func CompactPrefixWithInstructions(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
 	var inflight openai.ChatCompletionMessageParamUnion
 	hasInflight := false
@@ -376,7 +380,7 @@ func CompactPrefixWithInstructions(ctx context.Context, client openai.Client, mo
 		hasInflight = true
 		messages = messages[:n-1]
 	}
-	out := CompactHistoryWithInstructions(ctx, client, model, transcriptDir, instructions, messages, extraOpts...)
+	out := CompactHistoryWithInstructions(ctx, log, client, model, transcriptDir, instructions, messages, extraOpts...)
 	if hasInflight {
 		out = append(out, inflight)
 	}
@@ -385,15 +389,16 @@ func CompactPrefixWithInstructions(ctx context.Context, client openai.Client, mo
 
 // ReactiveCompact Emergency: API 报 prompt_too_long 时的应急压缩。
 // 摘要失败时退化为尾部裁剪：保证回合能继续而不是卡死在超长 prompt。
-func ReactiveCompact(ctx context.Context, client openai.Client, model, transcriptDir string,
+func ReactiveCompact(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	return ReactiveCompactWithInstructions(ctx, client, model, transcriptDir, "", messages, extraOpts...)
+	return ReactiveCompactWithInstructions(ctx, log, client, model, transcriptDir, "", messages, extraOpts...)
 }
 
 // ReactiveCompactWithInstructions 与 ReactiveCompact 相同，并传递摘要附加指示。
-func ReactiveCompactWithInstructions(ctx context.Context, client openai.Client, model, transcriptDir, instructions string,
+func ReactiveCompactWithInstructions(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	_ = WriteTranscript(transcriptDir, messages)
+	log = logkit.Or(log)
+	_ = WriteTranscript(transcriptDir, messages, log)
 
 	tailStart := len(messages) - reactiveTailKeep
 	if tailStart < 0 {
@@ -405,8 +410,8 @@ func ReactiveCompactWithInstructions(ctx context.Context, client openai.Client, 
 
 	summary, err := SummarizeWithInstructions(ctx, client, model, instructions, messages[:tailStart], extraOpts...)
 	if err != nil {
-		slog.Warn("reactive compact: summary failed, falling back to tail trim", "error", err)
-		return ReactiveTailTrim(messages)
+		log.Warn("reactive compact: summary failed, falling back to tail trim", "error", err)
+		return ReactiveTailTrim(messages, log)
 	}
 	out := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("[Reactive compact]\n\n" + summary),
@@ -417,8 +422,8 @@ func ReactiveCompactWithInstructions(ctx context.Context, client openai.Client, 
 // ReactiveTailTrim 应急尾部裁剪 —— 保留最后 reactiveTailKeep 条消息，
 // 前置一条说明。ReactiveCompact 仍不够时的最后手段，每回合至多执行
 // 一次（由调用方的回合级恢复状态门控）。
-func ReactiveTailTrim(messages []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
-	slog.Warn("reactive compact: trimming to last 5 messages")
+func ReactiveTailTrim(messages []openai.ChatCompletionMessageParamUnion, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
+	logkit.Or(loggers...).Warn("reactive compact: trimming to last 5 messages")
 	start := len(messages) - reactiveTailKeep
 	if start < 0 {
 		start = 0

@@ -11,7 +11,14 @@ import (
 
 // EmailSender 是发信端口：组装根注入真实 SMTP 发信器，
 // 工具层不反向依赖配置域或 mailer 包，便于测试注入桩。
-type EmailSender func(to, subject, body string) error
+type EmailSender interface {
+	Send(to, subject, body string) error
+}
+
+// EmailSenderFunc 把函数适配为 EmailSender（测试与轻量注入用）。
+type EmailSenderFunc func(to, subject, body string) error
+
+func (f EmailSenderFunc) Send(to, subject, body string) error { return f(to, subject, body) }
 
 // sendEmailToolDescription 是工具的人类可读描述，Definition 与 Description 共用。
 const sendEmailToolDescription = "Send an email through the user's configured SMTP account. " +
@@ -83,7 +90,7 @@ func (t *SendEmailTool) Execute(args string) (string, ToolStatus) {
 	if t.send == nil {
 		return toolError(errors.New("send_email: email sender unavailable"))
 	}
-	if err := t.send(to, subject, body); err != nil {
+	if err := t.send.Send(to, subject, body); err != nil {
 		return toolError(fmt.Errorf("send_email: %w", err))
 	}
 	return fmt.Sprintf("Email sent to %s (subject: %s)", to, subject), ToolStatusSuccess

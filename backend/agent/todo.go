@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"log/slog"
 	"strings"
 )
 
@@ -38,7 +37,7 @@ func unfinishedTodoReminder(a *Agent, st *turnState) string {
 		return ""
 	}
 	if st.todoFinishNags >= maxTodoFinishNags {
-		slog.Warn("todo: unfinished at turn end, nag limit reached",
+		a.logger().Warn("todo: unfinished at turn end, nag limit reached",
 			"nags", st.todoFinishNags, "unfinished", len(unfinished))
 		return ""
 	}

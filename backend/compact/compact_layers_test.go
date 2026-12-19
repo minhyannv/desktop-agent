@@ -218,7 +218,7 @@ func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
 	msgs := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("目标"), openai.UserMessage("关键决定"),
 	}
-	failed := CompactHistory(context.Background(), stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
+	failed := CompactHistory(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
 		"m", t.TempDir(), msgs)
 	if len(failed) != len(msgs) || userText(failed[0]) != "目标" {
 		t.Errorf("摘要失败未保留原历史: %+v", failed)
@@ -227,7 +227,7 @@ func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
 		t.Error("摘要失败应返回同一个切片（当前实现），而不是重建")
 	}
 
-	ok := CompactHistory(context.Background(), summaryStubClient(t), "m", t.TempDir(), msgs)
+	ok := CompactHistory(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), msgs)
 	if len(ok) != 3 || !strings.Contains(userText(ok[0]), "[Compacted]") {
 		t.Errorf("摘要成功应为「[Compacted] + 最近原文」, got %d 条", len(ok))
 	}
@@ -242,7 +242,7 @@ func TestCompactPrefixReattachesInflightToolCalls(t *testing.T) {
 	msgs := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("a"), openai.UserMessage("b"), batchAssistant(2),
 	}
-	out := CompactPrefix(context.Background(), summaryStubClient(t), "m", t.TempDir(), msgs)
+	out := CompactPrefix(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), msgs)
 	if len(out) != 4 {
 		t.Fatalf("压缩后长度=%d, want 4（摘要 + 最近原文 2 条 + 在飞 assistant）", len(out))
 	}
@@ -259,7 +259,7 @@ func TestReactiveCompactFallsBackToTailTrim(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
-	out := ReactiveCompact(context.Background(), stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
+	out := ReactiveCompact(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
 		"m", t.TempDir(), msgs)
 	if len(out) != reactiveTailKeep+1 {
 		t.Errorf("退化后长度=%d, want %d（说明行 + 尾部）", len(out), reactiveTailKeep+1)

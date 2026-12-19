@@ -9,7 +9,7 @@ import (
 // 无人值守调用（cron 及其子代理）即使全局注入 UI 询问通道也绝不弹窗，需确认时安全拒绝。
 func TestUnattendedPermissionNeverAsks(t *testing.T) {
 	h, asked := recordingHook(PermissionAllowOnce)
-	hook := NewPermissionHook(h, fakePolicy{})
+	hook := NewPermissionHook(h.Approvals(), fakePolicy{})
 	tc := &ToolCallCtx{Name: "bash", Unattended: true, Ctx: context.Background(),
 		Input: map[string]any{"command": "echo hi"}}
 	if got := hook(tc); !strings.Contains(got, "unattended") {
@@ -19,7 +19,7 @@ func TestUnattendedPermissionNeverAsks(t *testing.T) {
 		t.Error("无人值守调用不应触发审批弹窗")
 	}
 	// 配置为「无需审批」时仍可放行，且不弹窗
-	allowHook := NewPermissionHook(h, fakePolicy{toolModes: map[string]PermissionMode{"bash": ModeAllow}})
+	allowHook := NewPermissionHook(h.Approvals(), fakePolicy{toolModes: map[string]PermissionMode{"bash": ModeAllow}})
 	if got := allowHook(tc); got != "" {
 		t.Errorf("无需审批的无人值守调用应放行, got %q", got)
 	}

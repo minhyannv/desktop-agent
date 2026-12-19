@@ -66,15 +66,18 @@ func TestSystemSwitchWorkspaceRejectedWhileTurnRunning(t *testing.T) {
 	}
 	ws := workspace.NewRoot(a, workspace.Options{})
 	sys := &System{ws: ws, ctx: context.Background(), todos: plan.NewStore()}
-	engine := NewTurnEngine(sys)
-	sys.engine = engine
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	engine.runTurn = func(ctx context.Context, input string) {
-		close(entered)
-		<-release
-	}
+	engine := NewTurnEngine(TurnDeps{
+		Ctx:   sys.ctx,
+		Todos: sys.todos,
+		RunTurn: func(ctx context.Context, input string) {
+			close(entered)
+			<-release
+		},
+	})
+	sys.engine = engine
 	if !engine.Submit("运行中的回合") {
 		t.Fatal("Submit 应成功")
 	}

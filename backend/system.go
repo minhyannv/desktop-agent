@@ -13,7 +13,7 @@ import (
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/logger"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
@@ -28,6 +28,7 @@ import (
 
 // System 是后端的组装结果。
 type System struct {
+	log     *slog.Logger // 未注入时回退进程默认日志器
 	cfg     *config.Config
 	ctx     context.Context
 	cancel  context.CancelFunc // ctx 的取消函数（Shutdown 时中止运行中的回合）
@@ -51,6 +52,9 @@ type System struct {
 	shutdownOnce sync.Once
 }
 
+// logger 返回注入的日志器（未注入时回退进程默认日志器）。
+func (s *System) logger() *slog.Logger { return logkit.Or(s.log) }
+
 // Shutdown 是优雅退出的统一清理入口（窗口关闭 / SIGINT / SIGTERM 时调用）。
 // 幂等：信号 goroutine 与主线程并发或重复调用时清理只跑一次。
 // 依次关门（拒绝新回合）、取消运行中工作、三路并行收尾（停调度循环、等主回合、
@@ -58,7 +62,7 @@ type System struct {
 // 前端 poller goroutine 随进程退出自然终止，关闭记忆库后读到空列表不报错。
 func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
-		slog.Info("shutdown started")
+		s.logger().Info("shutdown started")
 		// 先关门再取消/等待：否则新回合可能在 Wait 归零与 inflight.Add 之间复活。
 		s.engine.BeginShutdown()
 		s.cancel()
@@ -93,7 +97,7 @@ func (s *System) Shutdown() {
 		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
 		s.memory.Close()
 		// 最后关日志：之后的 slog 输出丢弃（进程即将退出），提前关会丢收尾日志。
-		logger.Close()
+		logkit.Close()
 	})
 }
 
@@ -103,36 +107,39 @@ func (s *System) Shutdown() {
 func Setup(rootCtx context.Context) *System {
 	startupDir := workspace.Cwd()      // 启动时工作目录（持久化无效时的回退）
 	dataDir := userDataDir(startupDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
+	// 日志最先初始化：后续装配的组件都以它为注入日志器，启动期告警也能落盘。
+	logPath := logkit.Init(dataDir)
+	log := slog.Default()
 	ws := workspace.LoadRoot(startupDir, workspace.Options{
 		StatePath: filepath.Join(dataDir, "workspace.json"),
 		DataDir:   dataDir,
+		Logger:    log,
 	})
 	workDir := ws.Current()
 	// 配置必须挂在隔离后的 dataDir 下：数据根被移出工作区时，
 	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
-	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir))
-	logPath := logger.Init(dataDir)
+	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir), log)
 	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）。
 	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
 	// 传播到 TurnEngine 回合 / cron runner 派生 ctx，中止运行中工作。
 	ctx, cancel := context.WithCancel(rootCtx)
-	slog.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
+	log.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
 
-	catalog := setupSkills(dataDir, cfg)
-	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
+	catalog := setupSkills(dataDir, cfg, log)
+	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), log)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
-	toolReg := setupTools(ws, todoStore, catalog, cfg)
-	cronScheduler := setupCron(dataDir, toolReg)
-	mcpManager := mcp.NewMCPManager(cfg, rootCtx)
-	swSvc := setupSensitiveWord(dataDir, cfg)
-	hookSys := setupHooks(cfg, swSvc, ws)
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
+	cronScheduler := setupCron(dataDir, toolReg, log)
+	mcpManager := mcp.NewMCPManager(cfg, rootCtx, log)
+	swSvc := setupSensitiveWord(dataDir, cfg, log)
+	hookSys := setupHooks(cfg, swSvc, ws, log)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
 	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
-	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
-	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"))
+	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"), log)
+	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"), log)
 
-	// 创建 Agent（sysCtx 在 NewAgent 中初始化；依赖经 Params 显式注入）。
+	// 创建 Agent（依赖经 Params 显式注入；会话恢复与 SessionStart 在 Start 中完成）。
 	mainAgent := agent.NewAgent(agent.Params{
 		Cfg:       cfg,
 		Tools:     toolReg,
@@ -144,10 +151,15 @@ func Setup(rootCtx context.Context) *System {
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
+		Log:       log,
 	})
 
 	// ask_user 只挂主 Agent：cron / 子代理没有 UI 通道，问了也只会降级。
 	registerMainOnlyTools(toolReg, mainAgent, memSys, askUserAdapter(hookSys))
+
+	// 装配完成后再走启动生命周期：恢复/新建会话、初始化系统提示上下文并触发
+	// SessionStart(startup)；此时候选的专属工具已挂好。
+	mainAgent.Start()
 
 	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
 	// 会话新建/切换/删除入口同步（见 facade.go）。
@@ -166,25 +178,25 @@ func Setup(rootCtx context.Context) *System {
 			DataDir:   dataDir,
 			MCP:       mcpManager,
 			Sessions:  cronSessions,
+			Log:       log,
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
+		cron.WithLogger(log),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
 		cron.WithJobAlive(func(id string) bool {
 			_, ok := cronScheduler.GetJob(id)
 			return ok
 		}),
 	)
-	cronScheduler.SetOnFire(cronRunner.Fire)
 	// 任务删除通知执行器：取消正在运行的执行（RemoveJob，运行态一并摘除）。
 	// 尚未开始的迟到触发由 fire 拿锁后复查任务存在性自行丢弃；
 	// 两层合起来保证已删任务不再执行、不产生幽灵结果事件。
-	cronScheduler.SetOnCancel(cronRunner.RemoveJob)
+	cronScheduler.Start(cronRunner.Fire, cronRunner.RemoveJob)
 
-	cronScheduler.Start()
-
-	startMCPReconnect(mcpManager)
+	startMCPReconnect(mcpManager, log)
 
 	sys := &System{
+		log:     log,
 		cfg:     cfg,
 		ctx:     ctx,
 		cancel:  cancel,
@@ -201,7 +213,7 @@ func Setup(rootCtx context.Context) *System {
 		cronR:   cronRunner,
 		sw:      swSvc,
 	}
-	sys.engine = NewTurnEngine(sys)
+	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	return sys
 }
 
@@ -221,12 +233,12 @@ func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, 
 
 // startMCPReconnect 按持久化的启用状态恢复 MCP 连接：stdio 子进程随进程退出
 // 关闭，重启后逐个串行重连；失败只记 warn，不阻断启动。
-func startMCPReconnect(m *mcp.MCPManager) {
+func startMCPReconnect(m *mcp.MCPManager, log *slog.Logger) {
 	safego.Go("mcp.reconnect", func() {
 		for _, st := range m.ServerStatuses() {
 			if st.Enabled && !st.Connected {
 				if msg := m.Connect(st.Name); msg != "" {
-					slog.Warn("mcp: auto-reconnect failed", "server", st.Name, "msg", msg)
+					log.Warn("mcp: auto-reconnect failed", "server", st.Name, "msg", msg)
 				}
 			}
 		}
@@ -235,45 +247,59 @@ func startMCPReconnect(m *mcp.MCPManager) {
 
 // setupSkills 初始化技能目录与注册表
 // （用户级：与配置同在 ~/.desktop-agent，跨项目共享；禁用判定接入配置中心）。
-func setupSkills(dataDir string, cfg *config.Config) *skill.SkillCatalog {
+func setupSkills(dataDir string, cfg *config.Config, loggers ...*slog.Logger) *skill.SkillCatalog {
 	skillsDir := filepath.Join(dataDir, "skills")
-	catalog := skill.NewSkillCatalog(skillsDir)
+	catalog := skill.NewSkillCatalog(skillsDir, loggers...)
 	catalog.SetEnabledFn(cfg.IsSkillEnabled)
 	return catalog
 }
 
+// toolConfigPorts 是内置工具所需的动态配置端口集合：
+// 时区、联网搜索、发信均每次调用读取最新配置，设置保存后免重启生效。
+type toolConfigPorts interface {
+	tools.TimezoneProvider
+	tools.WebSearchOptionsProvider
+	tools.EmailSender
+}
+
+// configToolPorts 把配置中心适配为内置工具依赖的三个小接口。
+type configToolPorts struct{ cfg *config.Config }
+
+func (p configToolPorts) TimezoneInfo() string { return p.cfg.TimezoneInfo() }
+
+func (p configToolPorts) WebSearchOptions() tools.WebSearchOptions {
+	webSearch := p.cfg.WebSearchInfo()
+	return tools.WebSearchOptions{
+		Provider:     webSearch.Provider,
+		BraveAPIKey:  webSearch.BraveAPIKey,
+		TavilyAPIKey: webSearch.TavilyAPIKey,
+		MaxResults:   webSearch.MaxResults,
+	}
+}
+
+func (p configToolPorts) Send(to, subject, body string) error {
+	return mailer.New(p.cfg.SMTPInfo()).Send(to, subject, body)
+}
+
 // setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
-func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, cfg *config.Config) *tools.ToolRegistry {
+func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
-	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore))
+	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore, loggers...))
 	toolReg.Register(tools.NewLoadSkillTool(catalog))
 	toolReg.Register(tools.NewListSkillsTool(catalog))
 	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
 	toolReg.Register(tools.NewCompactTool())
 	toolReg.Register(tools.NewWebFetchTool())
-	// 每次取最新配置快照：保存时区设置后下一次查询立即生效，无需重启。
-	toolReg.Register(tools.NewGetCurrentTimeToolWithProvider(cfg.TimezoneInfo))
-	// 每次取最新配置快照：保存联网搜索设置后无需重启，下一次搜索立即生效。
-	toolReg.Register(tools.NewWebSearchToolWithProvider(func() tools.WebSearchOptions {
-		webSearch := cfg.WebSearchInfo()
-		return tools.WebSearchOptions{
-			Provider:     webSearch.Provider,
-			BraveAPIKey:  webSearch.BraveAPIKey,
-			TavilyAPIKey: webSearch.TavilyAPIKey,
-			MaxResults:   webSearch.MaxResults,
-		}
-	}))
-	// 邮件发送工具每次执行读取最新 SMTP 配置：保存设置后下一次调用立即生效。
-	toolReg.Register(tools.NewSendEmailTool(func(to, subject, body string) error {
-		return mailer.New(cfg.SMTPInfo()).Send(to, subject, body)
-	}))
+	toolReg.Register(tools.NewGetCurrentTimeToolWithProvider(ports))
+	toolReg.Register(tools.NewWebSearchToolWithProvider(ports))
+	toolReg.Register(tools.NewSendEmailTool(ports))
 	return toolReg
 }
 
 // setupCron 初始化 cron 调度器，并注册 cron 工具。
-func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler {
-	cronScheduler := cron.NewCronScheduler(dataDir)
+func setupCron(dataDir string, toolReg *tools.ToolRegistry, loggers ...*slog.Logger) *cron.CronScheduler {
+	cronScheduler := cron.NewCronScheduler(dataDir, loggers...)
 	toolReg.Register(tools.NewCreateScheduleTaskTool(cronScheduler))
 	toolReg.Register(tools.NewListScheduleTasksTool(cronScheduler))
 	toolReg.Register(tools.NewDeleteScheduleTaskTool(cronScheduler))
@@ -283,36 +309,35 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry) *cron.CronScheduler 
 // setupHooks 创建 Hook 系统并注册全部 hook
 // （类型化事件 + UI 权限询问通道 + 用户脚本 hook）。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
-func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider) *hooks.HookSystem {
-	hookSys := hooks.NewHookSystem()
-	registerBaseHooks(hookSys, cfg, sw)
-	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws))
+func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
+	log := logkit.Or(loggers...)
+	hookSys := hooks.NewHookSystem(log)
+	registerBaseHooks(hookSys, cfg, sw, log)
+	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, log))
 	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws,
-		hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
+		hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log))
 	return hookSys
 }
 
 // newBaseHooks 创建 cron 子代理使用的基础 hook 链：
 // 内置安全 hook 固定在先，用户脚本 hook 追加在后且不可绕过内置检查。
-func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service, ws ...workspace.Provider) *hooks.HookSystem {
-	var provider workspace.Provider
-	if len(ws) > 0 {
-		provider = ws[0]
-	}
-	hookSys := hooks.NewHookSystem()
-	registerBaseHooks(hookSys, cfg, sw)
-	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), provider,
-		hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
+func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
+	log := logkit.Or(loggers...)
+	hookSys := hooks.NewHookSystem(log)
+	registerBaseHooks(hookSys, cfg, sw, log)
+	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws,
+		hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log))
 	return hookSys
 }
 
 // registerBaseHooks 注册内置安全/观察 hook：工具审批、调用日志、大输出观察、敏感词拦截。
-func registerBaseHooks(hookSys *hooks.HookSystem, cfg *config.Config, sw *sensitiveword.Service) {
-	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys, permissionPolicy{cfg: cfg}))
-	hookSys.RegisterPreToolUse(hooks.NewLogHook())
-	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook())
+func registerBaseHooks(hookSys *hooks.HookSystem, cfg *config.Config, sw *sensitiveword.Service, loggers ...*slog.Logger) {
+	log := logkit.Or(loggers...)
+	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log))
+	hookSys.RegisterPreToolUse(hooks.NewLogHook(log))
+	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook(log))
 	if sw != nil {
-		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw))
+		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw, log))
 	}
 }
 
@@ -328,8 +353,8 @@ func scriptHookProvider(cfg *config.Config) hooks.ScriptHookProvider {
 
 // setupSensitiveWord 初始化敏感词检测服务：内置词库 + 自定义词库热加载。
 // 初始化失败返回 nil：hook 注册处跳过，敏感词功能整体禁用但不影响启动。
-func setupSensitiveWord(dataDir string, cfg *config.Config) *sensitiveword.Service {
-	svc := sensitiveword.New(filepath.Join(dataDir, "sensitive-words.txt"))
+func setupSensitiveWord(dataDir string, cfg *config.Config, loggers ...*slog.Logger) *sensitiveword.Service {
+	svc := sensitiveword.New(filepath.Join(dataDir, "sensitive-words.txt"), loggers...)
 	svc.SetEnabled(cfg.SensitiveWordEnabled())
 	return svc
 }

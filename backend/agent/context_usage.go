@@ -31,7 +31,7 @@ func (a *Agent) ContextUsage() ContextUsage {
 // emitCompactEvents 包装一次上下文压缩执行：
 // 发射 CompactStart/CompactEnd 事件对、维护 compacting 标志、
 // 并把压缩结果写回对话历史。
-func (a *Agent) emitCompactEvents(fn func() []openai.ChatCompletionMessageParamUnion) {
+func (a *Agent) emitCompactEvents(st *turnState, fn func() []openai.ChatCompletionMessageParamUnion) {
 	a.Emit(AgentEvent{Kind: EventCompactStart, Text: "正在压缩上下文…"})
 	// 复位用 defer 保护：fn 内部 panic 或早期返回时标志同样正确复位，
 	// 否则 UI 的压缩态永久卡死
@@ -41,7 +41,7 @@ func (a *Agent) emitCompactEvents(fn func() []openai.ChatCompletionMessageParamU
 	a.msgsReplace(result)
 	a.Emit(AgentEvent{Kind: EventCompactEnd, Text: "上下文已压缩"})
 	// 写入回合摘要，重启后仍能还原这条系统提示行（实时展示由事件驱动）
-	a.turnNotices = append(a.turnNotices, "上下文已压缩")
+	st.notices = append(st.notices, "上下文已压缩")
 	a.compacting.Store(false)
 	// 压缩后触发 SessionStart(source=compact)，其附加上下文注入后续请求。
 	a.triggerSessionStart("compact")

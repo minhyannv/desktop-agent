@@ -1,6 +1,12 @@
 package frontend
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
@@ -84,17 +90,48 @@ func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	})
 }
 
-// exportLogs 导出运行日志为 zip。压缩是磁盘 IO：后台执行、完成后回主线程
-// 展示路径或错误原因；进行中禁用按钮防重复点击。窗口未就绪（测试路径）时同步执行。
+// exportLogs 调起系统保存对话框选择日志导出位置，确认后压缩落盘。
+// 对话框阻塞放后台执行；默认路径在主线程先取值再传入，避免跨线程读状态。
 func (a *chatApp) exportLogs() {
 	if a.settings.exporting {
 		return
 	}
 	a.settings.exporting = true
-	var path string
+	defaultPath := logsExportDefaultPath()
+	var chosen string
+	var derr error
+	runAsync(a, "ui.exportLogs", func() {
+		chosen, derr = mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Title:       "导出日志",
+			DefaultPath: defaultPath,
+			ButtonLabel: "导出",
+			Filters:     []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
+		})
+	}, func() {
+		a.settings.exporting = false
+		if derr != nil {
+			a.settings.diagPath = ""
+			a.settings.diagErr = "打开保存对话框失败：" + derr.Error()
+			a.showNotice("打开保存对话框失败："+derr.Error(), false)
+			return
+		}
+		if chosen == "" {
+			return // 用户取消
+		}
+		a.writeLogsExport(chosen)
+	})
+}
+
+// writeLogsExport 把日志压缩包写到用户选定路径并展示结果（对话框确认后的落盘步骤）。
+// 压缩是磁盘 IO：后台执行、完成后回主线程展示路径或错误原因；导出中禁用按钮。
+func (a *chatApp) writeLogsExport(path string) {
+	if a.settings.exporting {
+		return
+	}
+	a.settings.exporting = true
 	var err error
 	runAsync(a, "ui.exportLogs", func() {
-		path, err = a.backend.ExportLogs()
+		err = a.backend.ExportLogs(path)
 	}, func() {
 		a.settings.exporting = false
 		if err != nil {
@@ -106,4 +143,14 @@ func (a *chatApp) exportLogs() {
 		a.settings.diagPath = path
 		a.settings.diagErr = ""
 	})
+}
+
+// logsExportDefaultPath 返回日志导出的默认保存路径：
+// 用户主目录下的 logs-<时间戳>.zip，取主目录失败时退化为裸文件名。
+func logsExportDefaultPath() string {
+	name := fmt.Sprintf("logs-%s.zip", time.Now().Format("20060102-150405"))
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, name)
+	}
+	return name
 }

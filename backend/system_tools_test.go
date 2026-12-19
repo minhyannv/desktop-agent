@@ -35,6 +35,7 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 	})
 
 	registerMainOnlyTools(toolReg, ag, memSys, nil)
+	ag.Start()
 
 	// spawn_subagent 必须进共享表：cron Agent 从它克隆，定时任务才能派发子代理。
 	if toolReg.Get("spawn_subagent") == nil {

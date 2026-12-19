@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 
@@ -43,9 +44,14 @@ type MCPClient struct {
 	session *mcp.ClientSession
 	Tools   []MCPToolDef // 在 Connect 时通过 ListTools 缓存
 
+	log *slog.Logger // 未注入时回退进程默认日志器
+
 	mu     sync.Mutex // 保护 closed：Disconnect 后，回合已组装的 handler 闭包仍持有本 client
 	closed bool       // session 已关闭：后续调用直接返回友好错误，防 use-after-close
 }
+
+// logger 返回注入的日志器（未注入时回退进程默认日志器）。
+func (c *MCPClient) logger() *slog.Logger { return logkit.Or(c.log) }
 
 // CallTool 通过 SDK 调用 MCP 工具，返回文本结果。
 // 取消语义：ctx 为回合 ctx（用户 Stop 即时中断），再叠加 mcpToolTimeout 兜底
@@ -54,7 +60,7 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, args map[stri
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		slog.Warn("mcp call on closed session", "server", c.Name, "tool", toolName)
+		c.logger().Warn("mcp call on closed session", "server", c.Name, "tool", toolName)
 		return fmt.Sprintf("MCP server '%s' is disconnected; reconnect it in Settings and retry.", c.Name)
 	}
 	c.mu.Unlock()
@@ -66,11 +72,11 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, args map[stri
 		Arguments: args,
 	})
 	if err != nil {
-		slog.Warn("mcp call failed", "server", c.Name, "tool", toolName, "error", err)
+		c.logger().Warn("mcp call failed", "server", c.Name, "tool", toolName, "error", err)
 		return fmt.Sprintf("MCP error calling '%s': %v", toolName, err)
 	}
 	if result.IsError {
-		slog.Warn("mcp tool error", "server", c.Name, "tool", toolName)
+		c.logger().Warn("mcp tool error", "server", c.Name, "tool", toolName)
 		return fmt.Sprintf("MCP tool '%s' returned error: %s", toolName, extractText(result.Content))
 	}
 	return extractText(result.Content)
@@ -136,9 +142,14 @@ type MCPManager struct {
 	// root 是管理器的生命周期 ctx（由进程根 ctx 派生）：Connect 的握手 ctx 由它派生，
 	// stdio 子进程挂在它上面 —— 根 ctx 取消（Shutdown）或 CloseAll 即时中止在飞连接
 	// 并回收子进程，连接不再脱离退出流程管控。
+	log *slog.Logger // 未注入时回退进程默认日志器
+
 	root context.Context
 	stop context.CancelFunc
 }
+
+// logger 返回注入的日志器（未注入时回退进程默认日志器）。
+func (m *MCPManager) logger() *slog.Logger { return logkit.Or(m.log) }
 
 // closeAllWait 是 CloseAll 等待在飞连接收尾的兜底时长。
 // ctx 取消后连接通常立即返回；但对端「接受连接却永不应答」时，SDK 的取消路径
@@ -147,13 +158,14 @@ const closeAllWait = 10 * time.Second
 
 // NewMCPManager 创建 MCPManager，从配置中心读取 MCP 服务器配置。
 // root 为进程生命周期根 ctx（nil 时退化为 Background，仅测试使用）。
-func NewMCPManager(cfg *config.Config, root context.Context) *MCPManager {
+func NewMCPManager(cfg *config.Config, root context.Context, loggers ...*slog.Logger) *MCPManager {
 	if root == nil {
 		root = context.Background()
 	}
 	root, stop := context.WithCancel(root)
 	return &MCPManager{
 		cfg:        cfg,
+		log:        logkit.Or(loggers...),
 		clients:    make(map[string]*MCPClient),
 		connecting: make(map[string]bool),
 		lastErr:    make(map[string]string),
@@ -175,7 +187,7 @@ func (m *MCPManager) AvailableServers() []string {
 // failLocked 在已持锁时记录连接失败错误并返回该错误
 // （每个失败分支统一走这里，供 UI 展示）。
 func (m *MCPManager) failLocked(name, msg string) string {
-	slog.Error("mcp connect failed", "server", name, "error", msg)
+	m.logger().Error("mcp connect failed", "server", name, "error", msg)
 	m.lastErr[name] = msg
 	return msg
 }
@@ -211,7 +223,8 @@ func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string)
 
 // discoverTools 通过 ListTools 发现工具并缓存定义（锁外）。
 // 返回 (客户端, 工具名列表)；ListTools 失败由调用方拼 stderr 后走 fail。
-func discoverTools(ctx context.Context, session *mcp.ClientSession, name string) (*MCPClient, []string, error) {
+func discoverTools(ctx context.Context, session *mcp.ClientSession, name string, log *slog.Logger) (*MCPClient, []string, error) {
+	log = logkit.Or(log)
 	listResult, err := session.ListTools(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -219,12 +232,13 @@ func discoverTools(ctx context.Context, session *mcp.ClientSession, name string)
 	mcpClient := &MCPClient{
 		Name:    name,
 		session: session,
+		log:     log,
 	}
 	var toolNames []string
 	for _, tool := range listResult.Tools {
 		desc := tool.Description
 		if len(desc) > mcpToolDescLimit {
-			slog.Warn("mcp: tool description truncated", "server", name, "tool", tool.Name)
+			log.Warn("mcp: tool description truncated", "server", name, "tool", tool.Name)
 			desc = textutil.TruncateStr(desc, mcpToolDescLimit)
 		}
 		def := MCPToolDef{
@@ -236,7 +250,7 @@ func discoverTools(ctx context.Context, session *mcp.ClientSession, name string)
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
 		if buf, jerr := json.Marshal(schema); jerr == nil && len(buf) > mcpToolSchemaLimit {
-			slog.Warn("mcp: tool input schema too large, using empty schema",
+			log.Warn("mcp: tool input schema too large, using empty schema",
 				"server", name, "tool", tool.Name, "bytes", len(buf))
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
@@ -254,7 +268,7 @@ func (m *MCPManager) registerLocked(name string, mcpClient *MCPClient, session *
 	defer m.mu.Unlock()
 	if m.closed {
 		_ = session.Close()
-		slog.Warn("mcp connect discarded: manager is shutting down", "server", name)
+		m.logger().Warn("mcp connect discarded: manager is shutting down", "server", name)
 		return fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
 	}
 	if _, ok := m.clients[name]; ok {
@@ -284,7 +298,7 @@ func (m *MCPManager) Connect(name string) string {
 	}()
 
 	// 按传输类型构建 transport（锁外）
-	transport, stderr, err := buildTransport(m.root, *cfg, name)
+	transport, stderr, err := buildTransport(m.root, *cfg, name, m.logger())
 	if err != nil {
 		m.mu.Lock()
 		msg := m.failLocked(name, err.Error())
@@ -312,7 +326,7 @@ func (m *MCPManager) Connect(name string) string {
 	}
 
 	// 发现工具（锁外）
-	mcpClient, toolNames, err := discoverTools(ctx, session, name)
+	mcpClient, toolNames, err := discoverTools(ctx, session, name, m.logger())
 	if err != nil {
 		_ = session.Close()
 		m.mu.Lock()
@@ -326,7 +340,7 @@ func (m *MCPManager) Connect(name string) string {
 		return msg
 	}
 
-	slog.Info("mcp connected", "server", name, "tools", strings.Join(toolNames, ","))
+	m.logger().Info("mcp connected", "server", name, "tools", strings.Join(toolNames, ","))
 	return fmt.Sprintf("Connected to MCP server '%s'. Discovered %d tools: %s",
 		name, len(mcpClient.Tools), strings.Join(toolNames, ", "))
 }
@@ -423,6 +437,6 @@ func (m *MCPManager) CloseAll() {
 	select {
 	case <-done:
 	case <-time.After(closeAllWait):
-		slog.Warn("mcp: timed out waiting for in-flight connects on shutdown")
+		m.logger().Warn("mcp: timed out waiting for in-flight connects on shutdown")
 	}
 }

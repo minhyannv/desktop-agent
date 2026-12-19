@@ -24,7 +24,7 @@ type scriptRunResult struct {
 //   - 退出码 0 且 stdout 为普通文本：作为拦截原因（兼容简单脚本）；
 //   - 退出码 2：始终拦截，优先使用 JSON 原因或 stderr；
 //   - 其它非零退出、启动失败、超时/取消：默认 fail-closed；onFailure=allow 时放行并告警。
-func evaluateScriptResult(cfg ScriptHookConfig, res scriptRunResult) (string, *ScriptHookOutput) {
+func evaluateScriptResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRunResult) (string, *ScriptHookOutput) {
 	if res.err != nil {
 		var exitErr *exec.ExitError
 		isExit := errors.As(res.err, &exitErr)
@@ -41,7 +41,7 @@ func evaluateScriptResult(cfg ScriptHookConfig, res scriptRunResult) (string, *S
 			return fmt.Sprintf("blocked by hook script (exit 2, %s)", cfg.Event), nil
 		}
 		if cfg.OnFailure == ScriptFailureAllow {
-			slog.Warn("hook: script failed (allowed by onFailure=allow)",
+			log.Warn("hook: script failed (allowed by onFailure=allow)",
 				"event", cfg.Event,
 				"command", cfg.Command,
 				"error", res.err)

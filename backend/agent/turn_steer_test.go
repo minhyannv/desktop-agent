@@ -16,6 +16,7 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 
+	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/tools"
 )
@@ -287,8 +288,9 @@ func TestSteerRejectedWhenNoActiveTurnOrBlocked(t *testing.T) {
 	}))
 	defer srv.Close()
 	blockedMu.Lock()
-	ag2 = buildRunTestAgent(t, srv.URL)
-	ag2.hooks.RegisterUserPromptSubmit(func(prompt string) string {
+	var h2 *hooks.HookSystem
+	ag2, _, h2 = buildRunTestAgentWith(t, srv.URL)
+	h2.RegisterUserPromptSubmit(func(prompt string) string {
 		if strings.Contains(prompt, "敏感") {
 			return "输入包含敏感词"
 		}

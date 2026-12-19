@@ -50,7 +50,7 @@
 - **Hook 系统** — 内置安全/观察 hook（权限硬拒绝与审批、敏感词拦截、调用日志、大输出告警）固定注册且不可绕过；可在设置页「助手 → 脚本 Hooks」或 `config.json` 的 `hooks` 列表追加用户脚本 hook，覆盖 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`，经 stdin JSON 接收载荷，支持 matcher、超时控制、shell 模式、附加上下文注入、工具输出替换与拦截/观察语义。
 - **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
 - **多模型与生成参数** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（Key 必填、互不继承，地址留空默认 OpenAI 官方地址）；每个模型可单独填写可选生成参数：温度（0–2）、Top P（0–1）、最大 tokens（正整数）、频率/存在惩罚（-2~2）、随机种子与思考强度（留空使用端点默认值；思考强度可选 none/minimal/low/medium/high/xhigh/max，选择后同时发送 `reasoning_effort` 与 `chat_template_kwargs.enable_thinking` 兼容 Ollama/vLLM/llama.cpp）。输入框旁点选即切换并落盘，主 Agent 与记忆链路同步热切换。
-- **配置保护与日志** — 配置读取/解析失败时保护原文件不被覆盖（解析失败先备份为 `config.json.corrupt`，当前进程禁止保存并提示修复后重启）；日志全局脱敏、按 10MB 滚动保留最多 7 份/7 天并压缩，可在设置页导出为 zip（写入数据根 `exports/`，0600）。
+- **配置保护与日志** — 配置读取/解析失败时保护原文件不被覆盖（解析失败先备份为 `config.json.corrupt`，当前进程禁止保存并提示修复后重启）；日志全局脱敏、按 10MB 滚动保留最多 7 份/7 天并压缩，可在设置页导出为 zip（经保存对话框自选路径，0600）。
 
 ---
 
@@ -429,7 +429,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `.transcripts/` | 上下文压缩前的对话 transcript 快照 |
 | `.tool-results/` | 大工具结果落盘（对话历史留占位符引用 + 预览） |
 | `logs/` | 运行日志 `agent.log`（10MB 滚动，最多 7 份 / 7 天，gzip 压缩） |
-| `exports/` | 导出的日志压缩包 `logs-<时间戳>.zip` 与「导出会话」生成的 `session-<时间戳>.md`（均 0600） |
+| `exports/` | 旧版本日志导出目录，现已改为保存对话框自选路径（`logs-<时间戳>.zip`，0600）；会话导出同样自选路径 |
 | `config.json.corrupt` | 配置解析失败时的原文备份（含密钥，按 0600 落盘） |
 
 - 配置文件含明文 API Key 与 SMTP 密码，按 `0600` 落盘、目录 `0700`；全部应用数据（会话快照、cron 定义与运行记录、记忆、日志、配置）走 `backend/fileutil` 原子替换（临时文件 + `fsync` + `rename`），崩溃不留半份数据；崩溃/退出残留的 `.<name>.tmp-*` 文件在启动时自动清扫。用户工作区源码文件不走此链路，仍按常规权限写入。运行历史读入旧记录时逐行校验 JSON，存量半行不计入 20 条环形名额，下次写入时随整体重写清除。

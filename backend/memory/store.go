@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 
 	_ "modernc.org/sqlite"
 )
@@ -18,8 +19,11 @@ import (
 // store 是记忆的 SQLite 存储：memories 表存记忆本体，postings 表是自建倒排索引。
 // database/sql 连接池本身线程安全，WAL + busy_timeout 让并发读写不互相阻塞。
 type store struct {
-	db *sql.DB
+	db  *sql.DB
+	log *slog.Logger
 }
+
+func (s *store) logger() *slog.Logger { return logkit.Or(s.log) }
 
 // schema：memories 是记忆本体，标题即主键（NOCASE：ASCII 字母大小写不敏感，
 // "My Pref" 与 "my pref" 是同一条记忆），postings 是倒排索引
@@ -44,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_postings_mem ON postings(title);`
 
 // openStore 打开记忆库并建表。目录不存在时先建（数据目录可能首次运行）。
 // 不处理旧版库结构：库文件的结构只认当前 schema。
-func openStore(dbPath string) (*store, error) {
+func openStore(dbPath string, loggers ...*slog.Logger) (*store, error) {
 	if err := mkdirParent(dbPath); err != nil {
 		return nil, err
 	}
@@ -58,7 +62,7 @@ func openStore(dbPath string) (*store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化记忆库失败: %w", err)
 	}
-	return &store{db: db}, nil
+	return &store{db: db, log: logkit.Or(loggers...)}, nil
 }
 
 // Save upsert 一条记忆并重建其倒排索引，单事务保证本体与索引一致。
@@ -196,7 +200,7 @@ func (s *store) Get(title string) (MemoryEntry, bool) {
 		return MemoryEntry{}, false
 	}
 	if err != nil {
-		slog.Warn("memory: get failed", "title", title, "error", err)
+		s.logger().Warn("memory: get failed", "title", title, "error", err)
 		return MemoryEntry{}, false
 	}
 	return e, true

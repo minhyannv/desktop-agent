@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	logkit "desktop-agent/backend/logger"
 	swd "github.com/kirklin/go-swd"
 )
 
@@ -17,6 +18,7 @@ import (
 // 构造完整新引擎后一次原子替换，Check 读到的永远是完整词库（旧的或新的），
 // 没有中间态。
 type Service struct {
+	log        *slog.Logger // 注入日志器
 	enabled    atomic.Bool
 	engine     atomic.Pointer[swd.Engine]
 	customPath string // 自定义词库路径（可不存在，存在则加载并热更新）
@@ -34,9 +36,12 @@ type Service struct {
 // New 创建检测服务。customPath 为用户自定义词库路径，传空表示只用内置词库。
 // 内置与自定义词库都不在构造时加载：首次启用或检测时才构建自动机，
 // 关闭状态下不占用内存与启动时间。
-func New(customPath string) *Service {
-	return &Service{customPath: customPath}
+func New(customPath string, loggers ...*slog.Logger) *Service {
+	return &Service{log: logkit.Or(loggers...), customPath: customPath}
 }
+
+// logger 返回注入的日志器；未注入时回退默认日志器。
+func (s *Service) logger() *slog.Logger { return logkit.Or(s.log) }
 
 // SetEnabled 切换检测开关（即时生效）。首次启用时按需加载词库；
 // 关闭只切开关，不释放已加载的引擎以便再次启用立即生效。
@@ -44,7 +49,7 @@ func (s *Service) SetEnabled(on bool) {
 	s.enabled.Store(on)
 	if on && s.engine.Load() == nil {
 		if err := s.ensureEngine(); err != nil {
-			slog.Warn("sensitiveword: lazy load failed, detection degraded", "err", err)
+			s.logger().Warn("sensitiveword: lazy load failed, detection degraded", "err", err)
 		}
 	}
 }
@@ -57,7 +62,7 @@ func (s *Service) Check(text string) swd.Result {
 	}
 	if s.engine.Load() == nil {
 		if err := s.ensureEngine(); err != nil {
-			slog.Warn("sensitiveword: lazy load failed, detection degraded", "err", err)
+			s.logger().Warn("sensitiveword: lazy load failed, detection degraded", "err", err)
 			return swd.Result{}
 		}
 	}
@@ -89,15 +94,15 @@ func (s *Service) ensureEngine() error {
 			if rerr == nil {
 				next, nerr := swd.New(swd.WithLabeledWords(labelWords(words)))
 				if nerr != nil {
-					slog.Warn("sensitiveword: builtin+custom dict load failed", "err", nerr)
+					s.logger().Warn("sensitiveword: builtin+custom dict load failed", "err", nerr)
 					return nerr
 				}
 				s.engine.Store(next)
 				s.customMtime, s.customSize = fi.ModTime(), fi.Size()
-				slog.Info("sensitiveword: dict loaded lazily", "words", len(words), "path", s.customPath)
+				s.logger().Info("sensitiveword: dict loaded lazily", "words", len(words), "path", s.customPath)
 				return nil
 			}
-			slog.Warn("sensitiveword: custom dict load failed", "err", rerr)
+			s.logger().Warn("sensitiveword: custom dict load failed", "err", rerr)
 		}
 	}
 	next, err := swd.New()
@@ -105,7 +110,7 @@ func (s *Service) ensureEngine() error {
 		return err
 	}
 	s.engine.Store(next)
-	slog.Info("sensitiveword: builtin dict loaded lazily", "words", next.Len())
+	s.logger().Info("sensitiveword: builtin dict loaded lazily", "words", next.Len())
 	return nil
 }
 
@@ -127,13 +132,13 @@ func (s *Service) reloadCustom() {
 	}
 	words, err := readWords(s.customPath)
 	if err != nil {
-		slog.Warn("sensitiveword: custom dict reload failed", "err", err)
+		s.logger().Warn("sensitiveword: custom dict reload failed", "err", err)
 		return
 	}
 	// swd.New 内部把内置词库与 labeled 一起构建，只 rebuild 一次，新引擎构造期间对外完全不可见，失败则保留旧引擎。
 	next, err := swd.New(swd.WithLabeledWords(labelWords(words)))
 	if err != nil {
-		slog.Warn("sensitiveword: custom dict rebuild failed", "err", err)
+		s.logger().Warn("sensitiveword: custom dict rebuild failed", "err", err)
 		return
 	}
 	if s.swapProbe != nil {
@@ -141,7 +146,7 @@ func (s *Service) reloadCustom() {
 	}
 	s.engine.Store(next)
 	s.customMtime, s.customSize = fi.ModTime(), fi.Size()
-	slog.Info("sensitiveword: custom dict loaded", "words", len(words), "path", s.customPath)
+	s.logger().Info("sensitiveword: custom dict loaded", "words", len(words), "path", s.customPath)
 }
 
 // labelWords 把自定义词映射为 go-swd 自定义标签（Custom 分类、高风险、置信 100）。

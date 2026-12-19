@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/workspace"
 )
 
@@ -381,7 +382,8 @@ func outOfWorkspace(base, p string) bool {
 
 // checkBashCommand 对 bash 命令做硬拒绝检查，返回 "" 放行、非空为拒绝原因。
 // deny list 命令与 rm -rf 根目录/家目录出现即拒绝，不进入审批流程。
-func checkBashCommand(cmd string) string {
+func checkBashCommand(cmd string, loggers ...*slog.Logger) string {
+	log := logkit.Or(loggers...)
 	for _, seg := range bashSegments(cmd) {
 		fields := shellTokens(seg)
 		if len(fields) == 0 {
@@ -392,12 +394,12 @@ func checkBashCommand(cmd string) string {
 		// 只看首词会让 `env sudo shutdown` / `X=1 sudo shutdown` 绕过硬拒绝。
 		for _, name := range commandPositions(fields) {
 			if denied := deniedCommand(name); denied != "" {
-				slog.Warn("blocked: command on deny list", "command", name)
+				log.Warn("blocked: command on deny list", "command", name)
 				return "Permission denied: command '" + denied + "' is on the deny list"
 			}
 		}
 		if commandName(fields) == "rm" && rmForcesRootHome(fields[1:]) {
-			slog.Warn("blocked: rm -rf on root/home")
+			log.Warn("blocked: rm -rf on root/home")
 			return "Permission denied: rm -rf on root or home directory is forbidden"
 		}
 	}

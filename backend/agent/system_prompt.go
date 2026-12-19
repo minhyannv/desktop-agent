@@ -144,8 +144,8 @@ func (a *Agent) updateContext() map[string]any {
 		"skills":        a.catalog.ListXML(),
 	}
 
-	if a.mcpManager != nil {
-		ctx["mcp_servers"] = a.mcpManager.ConnectedServers()
+	if a.mcp != nil {
+		ctx["mcp_servers"] = a.mcp.ConnectedServers()
 	}
 
 	return ctx

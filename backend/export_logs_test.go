@@ -1,31 +1,45 @@
 package backend
 
 import (
+	"archive/zip"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 )
 
-func TestExportLogsWritesPrivateZipOutsideWorkspace(t *testing.T) {
+func TestExportLogsWritesPrivateZipToChosenPath(t *testing.T) {
 	dataDir := t.TempDir()
-	workDir := t.TempDir()
+	logsDir := filepath.Join(dataDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "agent.log"), []byte("hello log"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s := &System{dataDir: dataDir}
 
-	path, err := s.ExportLogs()
-	if err != nil {
+	path := filepath.Join(t.TempDir(), "nested", "logs.zip")
+	if err := s.ExportLogs(path); err != nil {
 		t.Fatalf("ExportLogs: %v", err)
 	}
-	if path == "" {
-		t.Fatal("导出日志应返回 zip 路径")
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatalf("打开导出 zip 失败: %v", err)
 	}
-	exportDir := filepath.Join(dataDir, "exports")
-	if rel, err := filepath.Rel(exportDir, path); err != nil || strings.HasPrefix(rel, "..") {
-		t.Fatalf("zip 应写入 %s，实际 %s", exportDir, path)
+	defer func() { _ = zr.Close() }()
+	if len(zr.File) != 1 || zr.File[0].Name != "logs/agent.log" {
+		t.Fatalf("zip 条目 = %+v，期望 logs/agent.log", zr.File)
 	}
-	if rel, err := filepath.Rel(workDir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		t.Fatalf("zip 不应写入工作区 %s", workDir)
+	rc, err := zr.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || string(data) != "hello log" {
+		t.Errorf("zip 内容 = %q, %v", data, err)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(path)
@@ -38,18 +52,17 @@ func TestExportLogsWritesPrivateZipOutsideWorkspace(t *testing.T) {
 	}
 }
 
-// 导出失败必须返回明确错误，供 UI 提示用户，而不是空路径假装成功。
+// 导出失败必须返回明确错误，供 UI 提示用户。
 func TestExportLogsReturnsErrorOnFailure(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := &System{dataDir: blocker}
-	path, err := s.ExportLogs()
-	if err == nil {
-		t.Fatal("导出目录不可创建时应返回错误")
+	s := &System{dataDir: t.TempDir()}
+	if err := s.ExportLogs(filepath.Join(blocker, "logs.zip")); err == nil {
+		t.Error("目标目录不可创建时应返回错误")
 	}
-	if path != "" {
-		t.Errorf("失败时路径应为空, got %q", path)
+	if err := s.ExportLogs(""); err == nil {
+		t.Error("空导出路径应返回错误")
 	}
 }

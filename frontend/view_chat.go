@@ -105,7 +105,8 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		Status:  tr.status,
 		Summary: fmt.Sprintf("执行了 %d 个工具", len(tr.tools)),
 		Working: working,
-		Prompt:  func(c *ui.Context) { renderTurnPrompt(c, prompt, tr.steers) },
+		// 用户输入气泡由外层单独渲染：chat.Turn 会把 Prompt 内容整个塞进
+		// 气泡里，复制图标放进 Prompt 就会和输入文字挤在同一气泡中。
 	}
 	if len(tr.tools) > 0 {
 		acts := make([]chat.Activity, 0, len(tr.tools))
@@ -172,8 +173,8 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 				if rendered != "" {
 					markdown.View(c, rendered, &a.md)
 					if tr.status == chat.Completed || tr.status == chat.Cancelled {
-						ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-							if btn := components.Button(c, "复制回复", components.ButtonGhost); btn.Clicked() {
+						ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+							if btn := components.IconButton(c, lucide.Copy(), "复制回复", components.IconButtonPlain); btn.Clicked() {
 								a.copyText(body, "已复制回复")
 							}
 						})
@@ -202,7 +203,26 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 			})
 		}
 	}
-	chat.Turn(c, &tr.state, opts)
+	// 用户输入气泡与回复分离渲染：气泡内只放输入正文，复制图标作为气泡
+	// 下方独立一行（右对齐，与气泡同侧），不再和输入文字挤在同一个气泡里。
+	t := c.Theme()
+	// 不用外层 Gap：气泡自带 8px 下内边距，复制图标紧贴气泡即可让正文到图标
+	// 保持 ~10px，与回复侧 Gap(10) 一致；图标行再用下边距隔开与回复的距离。
+	ui.Column(c).FillWidth().MinWidth(0).Shrink(0).Children(func() {
+		if prompt != "" {
+			chat.Message(c, true, func(c *ui.Context) {
+				chat.Bubble(c, func(c *ui.Context) {
+					renderTurnPrompt(c, prompt, tr.steers)
+				})
+			})
+			ui.Row(c).FillWidth().Justify(ui.End).Margin(2, 0, t.Space(2), 0).Children(func() {
+				if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
+					a.copyText(prompt, "已复制输入")
+				}
+			})
+		}
+		chat.Turn(c, &tr.state, opts)
+	})
 }
 
 // renderTurnThinking 渲染模型思考过程（可折叠）：标题行带状态与收起/展开入口，
@@ -235,15 +255,16 @@ func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 	})
 }
 
-// renderTurnPrompt 渲染用户回合的提示词与运行中插入的引导消息。
+// renderTurnPrompt 渲染用户气泡内容：提示词与运行中插入的引导消息。
 // 引导消息与原始提示同属当前回合，用副标签与左侧强调线区分，避免与下一回合混淆。
+// 复制图标不在这里——它由 turnView 放在气泡外部下方，避免与输入正文挤在同一气泡。
 func renderTurnPrompt(c *ui.Context, prompt string, steers []string) {
 	if len(steers) == 0 {
 		ui.Text(c, prompt).Selectable()
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+	ui.Column(c).MinWidth(0).Gap(6).Children(func() {
 		ui.Text(c, prompt).Selectable()
 		for _, steer := range steers {
 			ui.Column(c).FillWidth().MinWidth(0).Gap(2).

@@ -2,30 +2,22 @@ package agent
 
 import (
 	"desktop-agent/backend/session"
-	"log/slog"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
 )
 
-// currentSessionID 返回当前会话 ID 的快照（mu 读侧）。
+// currentSessionID 返回当前会话 ID 的快照。
 func (a *Agent) currentSessionID() string {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.sessionID
+	return a.session.SessionID()
 }
 
-// bindSession 统一「绑定会话」的锁内字段写入：置位会话 ID、整体替换
+// bindSession 统一「绑定会话」：置位会话 ID、整体替换
 // 消息历史与回合摘要，并按新会话的计划快照恢复待办条（无记录清空）。
 // ensureSession/NewSession/SwitchSession 三个入口复用，
-// 保证「锁内置换 + 计划跟随会话」的绑定约定只有一份实现。
+// 保证「置换会话状态 + 计划跟随会话」的绑定约定只有一份实现。
 func (a *Agent) bindSession(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []session.TurnSummary) {
-	a.mu.Lock()
-	a.sessionID = id
-	a.messages = msgs
-	a.sessionTurns = turns
-	a.sessionContexts = nil
-	a.mu.Unlock()
+	a.session.Bind(id, msgs, turns)
 	if a.hooks != nil {
 		a.hooks.SetSession(id)
 	}
@@ -60,18 +52,28 @@ func (a *Agent) initSessions() {
 	metas := a.ListSessions()
 	if len(metas) == 0 {
 		id := session.NewSessionID()
-		a.mu.Lock()
-		a.sessionID = id
-		a.sessionContexts = nil
-		a.mu.Unlock()
-		if a.hooks != nil {
-			a.hooks.SetSession(id)
-		}
-		slog.Info("session: new", "id", id)
+		a.bindSession(id, nil, nil)
+		a.logger().Info("session: new", "id", id)
 		return
 	}
 	msgs := a.loadSession(metas[0].ID)
-	slog.Info("session: restored", "id", metas[0].ID, "messages", len(msgs))
+	a.logger().Info("session: restored", "id", metas[0].ID, "messages", len(msgs))
+}
+
+// Start 完成启动生命周期：绑定/恢复会话、初始化系统提示上下文并触发
+// SessionStart(startup)。在 NewAgent 纯装配之后调用一次。
+func (a *Agent) Start() {
+	if a.fixedSessionID != "" {
+		title := a.fixedSessionTitle
+		if title == "" {
+			title = a.fixedSessionID
+		}
+		a.ensureSession(a.fixedSessionID, title)
+	} else {
+		a.initSessions()
+	}
+	a.setSysCtx()
+	a.triggerSessionStart("startup")
 }
 
 // ensureSession 确保代理绑定到指定 ID 的会话：索引中存在则切换载入历史，
@@ -93,20 +95,19 @@ func (a *Agent) ensureSession(id, title string) bool {
 }
 
 // saveSession 在回合结束后调用：追加回合摘要并持久化。
-// result 是回合结束状态（done/error/cancelled/max_tokens），errText 为错误文本。
-func (a *Agent) saveSession(userInput, result, errText string) {
+func (a *Agent) saveSession(st *turnState, userInput string) {
 	msgs := a.msgsSnapshot()
 	turns := a.turnsSnapshot()
 
 	t := session.TurnSummary{
 		Prompt:   userInput,
 		Final:    a.LastAssistantText(),
-		Result:   result,
-		Error:    errText,
-		Thinking: strings.Join(a.turnThinking, "\n\n"),
-		Steps:    append([]session.TurnStep(nil), a.turnSteps...),
-		Notices:  append([]string(nil), a.turnNotices...),
-		Steers:   append([]string(nil), a.turnSteers...),
+		Result:   st.status,
+		Error:    st.errText,
+		Thinking: strings.Join(st.thinking, "\n\n"),
+		Steps:    append([]session.TurnStep(nil), st.steps...),
+		Notices:  append([]string(nil), st.notices...),
+		Steers:   append([]string(nil), st.steers...),
 		Todos:    a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
 	}
 	turns = append(turns, t)
@@ -114,7 +115,7 @@ func (a *Agent) saveSession(userInput, result, errText string) {
 
 	id := a.currentSessionID()
 	if err := a.sessions.Save(id, msgs, turns); err != nil {
-		slog.Warn("session: persist failed", "err", err)
+		a.logger().Warn("session: persist failed", "err", err)
 	}
 
 	// 标题取首回合 prompt（索引中已有标题时保持不变；
@@ -174,6 +175,29 @@ func (a *Agent) HistoryTurns() []session.TurnSummary {
 // ListSessions 返回会话元数据（按更新时间倒序，最新在前）。
 func (a *Agent) ListSessions() []session.SessionMeta {
 	return a.sessions.LoadIndex()
+}
+
+// SessionTurns 返回指定会话的标题与回合摘要副本（空标题回退空串），
+// 供历史会话导出。当前会话取内存态；历史会话须在索引中登记，按存储读取。
+func (a *Agent) SessionTurns(id string) (string, []session.TurnSummary, bool) {
+	if id == "" {
+		return "", nil, false
+	}
+	title, listed := "", false
+	for _, m := range a.ListSessions() {
+		if m.ID == id {
+			title, listed = m.Title, true
+			break
+		}
+	}
+	if id == a.currentSessionID() {
+		return title, a.turnsSnapshot(), true
+	}
+	if !listed {
+		return "", nil, false
+	}
+	_, turns := a.sessions.Load(id)
+	return title, append([]session.TurnSummary(nil), turns...), true
 }
 
 // NewSession 新建一个空会话并切换过去（清空 agent 内存历史），返回新会话 ID。

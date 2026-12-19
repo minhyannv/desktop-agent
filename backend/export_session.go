@@ -2,10 +2,7 @@ package backend
 
 import (
 	"fmt"
-	"log/slog"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"desktop-agent/backend/fileutil"
 )
@@ -68,34 +65,24 @@ func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-// ExportSession 把当前会话的全部回合导出为 Markdown，写入数据根
-// exports/session-<时间戳>.md，返回文件路径。对话可能含敏感信息，
-// 按 0600 落盘且不写进用户工作区；没有回合时返回明确错误。
-func (s *System) ExportSession() (string, error) {
-	turns := s.HistoryTurns()
+// ExportSession 把指定会话的全部回合导出为 Markdown，写入用户选定的目标路径。
+// 会话可从历史列表任选（当前会话取内存态，其余读会话存储）；没有可导出回合时返回错误。
+// 目标路径由保存对话框决定，不受数据根限制；对话可能含敏感信息，按 0600 原子写。
+func (s *System) ExportSession(id, path string) error {
+	if path == "" {
+		return fmt.Errorf("未指定导出路径")
+	}
+	title, turns, ok := s.agent.SessionTurns(id)
+	if !ok {
+		return fmt.Errorf("会话不存在")
+	}
 	if len(turns) == 0 {
-		return "", fmt.Errorf("当前会话没有可导出的回合")
+		return fmt.Errorf("该会话没有可导出的回合")
 	}
-	title := ""
-	if id := s.SessionID(); id != "" {
-		for _, m := range s.ListSessions() {
-			if m.ID == id {
-				title = m.Title
-				break
-			}
-		}
-	}
-	dir := filepath.Join(s.dataDir, "exports")
-	if err := fileutil.MkdirAll(dir); err != nil {
-		slog.Warn("export session: create export dir failed", "dir", dir, "error", err)
-		return "", fmt.Errorf("创建导出目录失败：%w", err)
-	}
-	name := fmt.Sprintf("session-%s.md", time.Now().Format("20060102-150405-000"))
-	path := filepath.Join(dir, name)
 	if err := fileutil.WriteFile(path, []byte(FormatSessionMarkdown(title, turns))); err != nil {
-		slog.Warn("export session: write markdown failed", "path", path, "error", err)
-		return "", fmt.Errorf("保存会话文件失败：%w", err)
+		s.logger().Warn("export session: write markdown failed", "path", path, "error", err)
+		return fmt.Errorf("保存会话文件失败：%w", err)
 	}
-	slog.Info("session exported", "path", path, "turns", len(turns))
-	return path, nil
+	s.logger().Info("session exported", "id", id, "path", path, "turns", len(turns))
+	return nil
 }

@@ -80,14 +80,14 @@ func TestHookContextInjectedIntoRequestAsSystemReminder(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ag := buildRunTestAgent(t, srv.URL)
-	ag.hooks.RegisterSessionStart(func(ev hooks.SessionStartEvent) string {
+	ag, _, h := buildRunTestAgentWith(t, srv.URL)
+	h.RegisterSessionStart(func(ev hooks.SessionStartEvent) string {
 		if ev.Source == "clear" {
 			return "session-start <system-reminder> context"
 		}
 		return ""
 	})
-	ag.hooks.RegisterUserPromptSubmitResult(func(prompt string) hooks.UserPromptSubmitResult {
+	h.RegisterUserPromptSubmitResult(func(prompt string) hooks.UserPromptSubmitResult {
 		return hooks.UserPromptSubmitResult{AdditionalContext: []string{"prompt context"}}
 	})
 	ag.NewSession()
@@ -131,13 +131,13 @@ func TestPostToolUseReplacesOutputAndAttachesContext(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ag := buildRunTestAgent(t, srv.URL)
+	ag, _, h := buildRunTestAgentWith(t, srv.URL)
 	ag.tools.Register(echoTool{})
-	ag.hooks.RegisterPreToolUse(func(tc *hooks.ToolCallCtx) string {
+	h.RegisterPreToolUse(func(tc *hooks.ToolCallCtx) string {
 		tc.AdditionalContext = append(tc.AdditionalContext, "pre context")
 		return ""
 	})
-	ag.hooks.RegisterPostToolUseResult(func(tc *hooks.ToolCallCtx, output string) hooks.PostToolUseResult {
+	h.RegisterPostToolUseResult(func(tc *hooks.ToolCallCtx, output string) hooks.PostToolUseResult {
 		return hooks.PostToolUseResult{
 			Output:            "replaced output",
 			OutputUpdated:     true,
@@ -183,9 +183,9 @@ func TestPreCompactBlocksManualCompact(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ag := buildRunTestAgent(t, srv.URL)
+	ag, _, h := buildRunTestAgentWith(t, srv.URL)
 	var gotTrigger string
-	ag.hooks.RegisterPreCompact(func(ev hooks.PreCompactEvent) hooks.PreCompactResult {
+	h.RegisterPreCompact(func(ev hooks.PreCompactEvent) hooks.PreCompactResult {
 		gotTrigger = ev.Trigger
 		return hooks.PreCompactResult{BlockReason: "keep all details"}
 	})
@@ -232,15 +232,15 @@ func TestPreCompactInstructionsAndCompactSessionStart(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ag := buildRunTestAgent(t, srv.URL)
-	ag.hooks.RegisterPreCompact(func(ev hooks.PreCompactEvent) hooks.PreCompactResult {
+	ag, _, h := buildRunTestAgentWith(t, srv.URL)
+	h.RegisterPreCompact(func(ev hooks.PreCompactEvent) hooks.PreCompactResult {
 		if ev.Trigger != "manual" {
 			return hooks.PreCompactResult{}
 		}
 		return hooks.PreCompactResult{Instructions: "focus on API decisions"}
 	})
 	var startSources []string
-	ag.hooks.RegisterSessionStart(func(ev hooks.SessionStartEvent) string {
+	h.RegisterSessionStart(func(ev hooks.SessionStartEvent) string {
 		startSources = append(startSources, ev.Source)
 		if ev.Source == "compact" {
 			return "post-compact context"
@@ -300,7 +300,7 @@ func TestSubagentStopContinuesSubagent(t *testing.T) {
 		}
 		return ""
 	})
-	ag := &Agent{client: client, model: "m", hooks: h, subTools: tools.NewToolRegistry()}
+	ag := &Agent{llm: ModelSelector{client: client, model: "m"}, hooks: h, subTools: tools.NewToolRegistry()}
 
 	result := ag.spawnSubagent(context.Background(), "do task")
 	if result != "FINAL" {
@@ -328,14 +328,14 @@ func TestSubagentStopContinuesSubagent(t *testing.T) {
 func TestSessionLifecycleHooks(t *testing.T) {
 	srv := finalAnswerServer()
 	defer srv.Close()
-	ag := buildRunTestAgent(t, srv.URL)
+	ag, _, h := buildRunTestAgentWith(t, srv.URL)
 
 	var starts, ends []string
-	ag.hooks.RegisterSessionStart(func(ev hooks.SessionStartEvent) string {
+	h.RegisterSessionStart(func(ev hooks.SessionStartEvent) string {
 		starts = append(starts, ev.Source+":"+ev.SessionID)
 		return "ctx-" + ev.Source
 	})
-	ag.hooks.RegisterSessionEnd(func(ev hooks.SessionEndEvent) {
+	h.RegisterSessionEnd(func(ev hooks.SessionEndEvent) {
 		ends = append(ends, ev.Reason+":"+ev.SessionID)
 	})
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -393,6 +394,81 @@ func TestChatHeaderDoesNotDuplicateModel(t *testing.T) {
 	expectLabel(t, tt, "1 个回合 · m1", false)
 	expectLabel(t, tt, "新建对话", true)
 	expectLabel(t, tt, "模型：m1", true)
+}
+
+// 用户输入气泡内正文下方也应有复制图标（与回复下方复制图标同款），点击后提示已复制输入。
+func TestChatPromptHasCopyIcon(t *testing.T) {
+	app, _ := newTestApp("chat")
+	tr := app.appendTurn("用户的问题", chat.Completed)
+	tr.final = "回复内容"
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(contentTheme(c))
+		app.view(c)
+	}, 900, 700)
+	text, ok := tt.Find("用户的问题")
+	if !ok {
+		t.Fatalf("应渲染用户输入，texts=%v", tt.Texts())
+	}
+	icon, ok := tt.Find("复制输入")
+	if !ok {
+		t.Fatalf("用户输入下方应有复制图标，texts=%v", tt.Texts())
+	}
+	// 复制图标必须落在气泡外部下方、靠右（与右对齐的输入气泡同侧），
+	// 而不是和输入文字挤在同一个气泡里。
+	if icon.Y <= text.Y {
+		t.Errorf("复制图标应在输入文字下方：icon.y=%v text.y=%v", icon.Y, text.Y)
+	}
+	if icon.X <= 450 {
+		t.Errorf("复制图标应靠右跟随输入气泡，实际 x=%v", icon.X)
+	}
+	// 正文到图标的间距须与回复侧一致（都是 10px），否则两侧视觉不齐。
+	inGap := icon.Y - (text.Y + text.H)
+	reText, ok1 := tt.Find("回复内容")
+	reIcon, ok2 := tt.Find("复制回复")
+	if ok1 && ok2 {
+		reGap := reIcon.Y - (reText.Y + reText.H)
+		if inGap != reGap {
+			t.Errorf("两侧正文到图标的间距不一致：输入=%.1f 回复=%.1f", inGap, reGap)
+		}
+	}
+	if err := tt.Click("复制输入"); err != nil {
+		t.Fatalf("点击复制输入: %v", err)
+	}
+	if !app.notice.noticeOK || app.notice.notice != "已复制输入" {
+		t.Errorf("复制输入回执 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+}
+
+// 回复下方的复制按钮：图标按钮左对齐、位于回复内容之下，悬浮给出「复制回复」提示。
+func TestChatCopyButtonIsLeftIconWithTooltip(t *testing.T) {
+	app, _ := newTestApp("chat")
+	tr := app.appendTurn("问题", chat.Completed)
+	tr.final = "回复内容"
+	// 与生产 Shell 一致先套内容主题（含缩短后的 TooltipDelay）。
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(contentTheme(c))
+		app.view(c)
+	}, 900, 700)
+	r, ok := tt.Find("复制回复")
+	if !ok {
+		t.Fatalf("已完成回复下方应有复制图标按钮，texts=%v", tt.Texts())
+	}
+	if r.X > 450 {
+		t.Errorf("复制图标应靠左对齐在回复下方，实际 x=%v（按钮 %+v）", r.X, r)
+	}
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame() // 先登记悬浮，再推进时钟等待提示延迟
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	count := 0
+	for _, s := range tt.Texts() {
+		if s == "复制回复" {
+			count++
+		}
+	}
+	if count < 2 {
+		t.Errorf("悬浮 300ms 后应出现「复制回复」提示，texts=%v", tt.Texts())
+	}
 }
 
 func TestCronRunningAccentAndPausedManualRun(t *testing.T) {

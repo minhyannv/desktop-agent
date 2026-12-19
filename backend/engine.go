@@ -8,14 +8,41 @@ import (
 	"sync/atomic"
 	"time"
 
+	logkit "desktop-agent/backend/logger"
+	"desktop-agent/backend/plan"
 	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 )
 
+// TurnAgent 是回合引擎驱动的代理端口（主对话 Agent 或测试桩）。
+type TurnAgent interface {
+	Run(ctx context.Context, input string)
+	Steer(input string) error
+	OpenSteering()
+}
+
+// TodoResetter 是回合开始前需要清空的计划存储端口。
+type TodoResetter interface {
+	Set(todos []plan.Todo)
+}
+
+// TurnDeps 是 TurnEngine 的全部依赖：引擎只认识自己用到的端口，
+// 不反向持有组装根 System，可脱离完整后端独立测试。
+type TurnDeps struct {
+	Ctx     context.Context                         // 进程根 ctx（取消即中止回合）
+	Agent   TurnAgent                               // 执行回合与接收引导消息的代理（nil = 无代理，仅关闭语义）
+	Todos   TodoResetter                            // 用户回合从空计划开始（nil = 不经引擎清空）
+	RunTurn func(ctx context.Context, input string) // 可选：替代 Agent.Run（测试桩）
+	Log     *slog.Logger                            // 可选：nil 时用 slog.Default()
+}
+
 // TurnEngine 是 agent 回合的统一调度器。
 type TurnEngine struct {
-	sys *System
-	mu  sync.Mutex // 回合串行锁
+	ctx    context.Context
+	agent  TurnAgent
+	todos  TodoResetter
+	logger *slog.Logger
+	mu     sync.Mutex // 回合串行锁
 
 	cancel atomic.Pointer[context.CancelFunc] // 当前回合的取消函数（无回合进行时为 nil）
 
@@ -30,18 +57,27 @@ type TurnEngine struct {
 	gate         sync.Mutex
 	shuttingDown bool
 
-	// runTurn 执行一个回合，默认调 Agent.Run；测试可替换为桩，
-	// 以便在不启动 LLM 的情况下验证 Submit 的前置行为。
+	// runTurn 执行一个回合，默认调 Agent.Run；测试可经 TurnDeps.RunTurn 注入桩。
 	runTurn func(ctx context.Context, input string)
 }
 
-// NewTurnEngine 创建绑定到 sys 的回合引擎。
-func NewTurnEngine(sys *System) *TurnEngine {
+// NewTurnEngine 按显式依赖创建回合引擎。
+func NewTurnEngine(deps TurnDeps) *TurnEngine {
+	ctx := deps.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	log := logkit.Or(deps.Log)
+	runTurn := deps.RunTurn
+	if runTurn == nil && deps.Agent != nil {
+		runTurn = deps.Agent.Run
+	}
 	return &TurnEngine{
-		sys: sys,
-		runTurn: func(ctx context.Context, input string) {
-			sys.agent.Run(ctx, input)
-		},
+		ctx:     ctx,
+		agent:   deps.Agent,
+		todos:   deps.Todos,
+		logger:  log,
+		runTurn: runTurn,
 	}
 }
 
@@ -59,7 +95,7 @@ func (e *TurnEngine) setCancel(c context.CancelFunc) {
 // 会等当前工具返回后在下一检查点结束回合。
 func (e *TurnEngine) Cancel() {
 	if c := e.cancel.Load(); c != nil {
-		slog.Info("cancel requested")
+		e.logger.Info("cancel requested")
 		(*c)()
 	}
 }
@@ -79,7 +115,7 @@ func (e *TurnEngine) Submit(input string) bool {
 // Steer 向当前运行中的回合插入一条引导消息（steering）。
 // 无进行中回合、已进入关闭流程或输入被 hook 拦截时返回原因。
 func (e *TurnEngine) Steer(input string) error {
-	if e == nil || e.sys == nil || e.sys.agent == nil {
+	if e == nil || e.agent == nil {
 		return errors.New("当前没有进行中的回合")
 	}
 	e.gate.Lock()
@@ -88,7 +124,7 @@ func (e *TurnEngine) Steer(input string) error {
 	if shuttingDown {
 		return errors.New("应用正在关闭，无法插入消息")
 	}
-	return e.sys.agent.Steer(input)
+	return e.agent.Steer(input)
 }
 
 // tryLockOpen 抢回合锁并通过 Shutdown 检查（Submit 入口）。
@@ -102,7 +138,7 @@ func (e *TurnEngine) tryLockOpen() bool {
 	e.gate.Lock()
 	shuttingDown := e.shuttingDown
 	e.gate.Unlock()
-	if shuttingDown || e.sys.ctx.Err() != nil {
+	if shuttingDown || e.ctx.Err() != nil {
 		e.mu.Unlock()
 		return false
 	}
@@ -133,15 +169,17 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 	// todo 按回合：用户主动发起的新回合从空清单开始，上一回合完成的
 	// 计划不保留在侧栏。cron 子代理持有独立 store，也不受影响。
 	// 仅在确认派发成功后清空与记日志，避免关门失败时误清用户计划、谎报提交。
-	e.sys.todos.Set(nil)
-	slog.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
+	if e.todos != nil {
+		e.todos.Set(nil)
+	}
+	e.logger.Info("turn submitted", "prompt", textutil.TruncateStr(input, 200))
 	// 回合派发即打开引导接收窗口：Submit 返回后紧接着的 Steer（用户极快
 	// 追加输入）在 Agent.Run 尚未被调度时也能入队，不丢消息。
-	if e.sys.agent != nil {
-		e.sys.agent.OpenSteering()
+	if e.agent != nil {
+		e.agent.OpenSteering()
 	}
 
-	ctx, cancel := context.WithCancel(e.sys.ctx)
+	ctx, cancel := context.WithCancel(e.ctx)
 	e.setCancel(cancel)
 	safego.Go("engine.turn", func() { e.runLocked(ctx, cancel, input) })
 	return true
@@ -157,7 +195,7 @@ func (e *TurnEngine) TryLockIdle() (func(), bool) {
 	e.gate.Lock()
 	shuttingDown := e.shuttingDown
 	e.gate.Unlock()
-	if shuttingDown || e.sys.ctx.Err() != nil {
+	if shuttingDown || e.ctx.Err() != nil {
 		e.mu.Unlock()
 		return nil, false
 	}
@@ -176,7 +214,7 @@ func (e *TurnEngine) Wait(timeout time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		slog.Warn("engine: timed out waiting for in-flight turn", "timeout", timeout)
+		e.logger.Warn("engine: timed out waiting for in-flight turn", "timeout", timeout)
 	}
 }
 
@@ -188,6 +226,8 @@ func (e *TurnEngine) runLocked(ctx context.Context, cancel context.CancelFunc, i
 	// cancel 幂等：Cancel() 主动取消不受影响；正常结束也释放 WithCancel
 	// 节点，否则每次回合泄漏一个 cancelCtx 直到进程退出。
 	defer cancel()
-	defer slog.Info("turn finished")
-	e.runTurn(ctx, input)
+	defer e.logger.Info("turn finished")
+	if e.runTurn != nil {
+		e.runTurn(ctx, input)
+	}
 }

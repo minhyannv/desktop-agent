@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"sort"
 
@@ -72,7 +71,7 @@ func (m *MCPManager) poolTools(reserved map[string]bool) []poolTool {
 			// normalize 后撞名（跨服务器或同服务器重名工具）时追加确定性序号后缀，
 			// 不覆盖既有 handler，保证工具名到 handler 的映射单射且可复现。
 			if taken[prefixed] {
-				slog.Warn("mcp tool name conflict, suffix appended",
+				m.logger().Warn("mcp tool name conflict, suffix appended",
 					"server", serverName, "tool", toolDef.Name, "name", prefixed)
 			}
 			prefixed = uniqueToolName(prefixed, taken)

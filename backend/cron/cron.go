@@ -2,6 +2,7 @@ package cron
 
 import (
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"errors"
@@ -95,19 +96,26 @@ type CronScheduler struct {
 	loadDegraded   bool
 	degradedReason string
 
+	log *slog.Logger
+
 	lock sync.Mutex // 保护 jobs、gjobs、idSeq、loadDegraded、onFire 与 onCancel
 }
 
+// logger 返回注入的日志器（未注入时回退进程默认日志器）。
+func (cs *CronScheduler) logger() *slog.Logger { return logkit.Or(cs.log) }
+
 // NewCronScheduler 创建 cron 调度器并加载持久化任务。
 // 加载的任务先注册进 gocron（Start 前入队，Start 时统一激活）。
-func NewCronScheduler(workDir string) *CronScheduler {
+func NewCronScheduler(workDir string, loggers ...*slog.Logger) *CronScheduler {
+	log := logkit.Or(loggers...)
 	s, err := gocron.NewScheduler()
 	if err != nil {
 		// NewScheduler 仅因非法 Option 报错，此处未传 Option。
 		// 真发生时调度层不可用，任务定义仍可加载，仅不再触发。
-		slog.Error("cron: gocron scheduler init failed", "error", err)
+		log.Error("cron: gocron scheduler init failed", "error", err)
 	}
 	cs := &CronScheduler{
+		log:      log,
 		jobs:     make(map[string]CronJob),
 		gjobs:    make(map[string]gocron.Job),
 		sched:    s,
@@ -173,7 +181,7 @@ func (cs *CronScheduler) registerLocked(job CronJob) error {
 func (cs *CronScheduler) unregisterLocked(jobID string) {
 	if gj, ok := cs.gjobs[jobID]; ok {
 		if err := cs.sched.RemoveJob(gj.ID()); err != nil {
-			slog.Warn("cron: remove scheduled job failed", "job", jobID, "error", err)
+			cs.logger().Warn("cron: remove scheduled job failed", "job", jobID, "error", err)
 		}
 		delete(cs.gjobs, jobID)
 	}
@@ -193,7 +201,7 @@ func (cs *CronScheduler) saveJobsLocked() {
 	// 加载失败时不得用「0 个任务」覆盖现场：原文件已另行备份，
 	// 加载降级期间任何任务变更都只能报错，不能静默清空定义。
 	if cs.loadDegraded {
-		slog.Error("cron: jobs load degraded, refuse to overwrite file",
+		cs.logger().Error("cron: jobs load degraded, refuse to overwrite file",
 			"path", cs.jobsPath, "reason", cs.degradedReason)
 		return
 	}
@@ -207,7 +215,7 @@ func (cs *CronScheduler) saveJobsLocked() {
 	}
 	// 任务定义里含用户 prompt，按应用数据走 0600 + 原子写。
 	if err := fileutil.WriteFile(cs.jobsPath, data); err != nil {
-		slog.Warn("cron: jobs persist failed", "error", err)
+		cs.logger().Warn("cron: jobs persist failed", "error", err)
 	}
 }
 
@@ -216,7 +224,7 @@ func (cs *CronScheduler) markJobsDegraded(reason string) {
 	cs.lock.Lock()
 	cs.loadDegraded, cs.degradedReason = true, reason
 	cs.lock.Unlock()
-	slog.Error("cron: jobs load degraded, refuse to overwrite file", "path", cs.jobsPath, "reason", reason)
+	cs.logger().Error("cron: jobs load degraded, refuse to overwrite file", "path", cs.jobsPath, "reason", reason)
 }
 
 // LoadDegraded 报告任务文件加载是否降级及原因，供 UI 提示修复。
@@ -242,7 +250,7 @@ func (cs *CronScheduler) RecoverJobs() error {
 	for _, job := range jobs {
 		cs.jobs[job.ID] = job
 		if err := cs.registerLocked(job); err != nil {
-			slog.Warn("cron: register on recover failed", "job", job.ID, "error", err)
+			cs.logger().Warn("cron: register on recover failed", "job", job.ID, "error", err)
 		}
 	}
 	cs.loadDegraded, cs.degradedReason = false, ""
@@ -287,16 +295,16 @@ func (cs *CronScheduler) loadJobs() {
 		}
 		cs.jobs[job.ID] = job
 		if err := cs.registerLocked(job); err != nil {
-			slog.Warn("cron: register on load failed", "job", job.ID, "error", err)
+			cs.logger().Warn("cron: register on load failed", "job", job.ID, "error", err)
 		}
 		loaded++
 	}
 	if missed > 0 {
 		cs.saveJobsLocked()
-		slog.Info("cron: one-shot jobs marked missed", "count", missed)
+		cs.logger().Info("cron: one-shot jobs marked missed", "count", missed)
 	}
 	if loaded > 0 {
-		slog.Info("cron: jobs loaded", "total", loaded, "active", len(cs.gjobs))
+		cs.logger().Info("cron: jobs loaded", "total", loaded, "active", len(cs.gjobs))
 	}
 }
 
@@ -361,7 +369,7 @@ func (cs *CronScheduler) Schedule(spec JobSpec) (CronJob, error) {
 
 	cs.jobs[job.ID] = job
 	cs.saveJobsLocked()
-	slog.Info("cron: registered", "job", job.ID, "kind", job.Kind, "prompt", textutil.TruncateStr(spec.Prompt, 40))
+	cs.logger().Info("cron: registered", "job", job.ID, "kind", job.Kind, "prompt", textutil.TruncateStr(spec.Prompt, 40))
 	return job, nil
 }
 
@@ -392,13 +400,13 @@ func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error)
 		// 定义仍是旧值，任务会静默停止却继续显示在列表里，直到重启才恢复。
 		cs.jobs[jobID] = old
 		if rerr := cs.registerLocked(old); rerr != nil {
-			slog.Warn("cron: restore old schedule after failed reschedule", "job", jobID, "error", rerr)
+			cs.logger().Warn("cron: restore old schedule after failed reschedule", "job", jobID, "error", rerr)
 		}
 		return CronJob{}, err
 	}
 	cs.jobs[jobID] = j
 	cs.saveJobsLocked()
-	slog.Info("cron: rescheduled", "job", jobID, "kind", j.Kind)
+	cs.logger().Info("cron: rescheduled", "job", jobID, "kind", j.Kind)
 	return j, nil
 }
 
@@ -424,7 +432,7 @@ func (cs *CronScheduler) Delete(jobID string) bool {
 	if onCancel != nil {
 		onCancel(jobID)
 	}
-	slog.Info("cron: deleted", "job", jobID)
+	cs.logger().Info("cron: deleted", "job", jobID)
 	return true
 }
 
@@ -503,18 +511,13 @@ func (cs *CronScheduler) List() string {
 }
 
 // Start 启动 gocron 调度器：已注册的任务开始计时。
-func (cs *CronScheduler) Start() {
-	cs.sched.Start()
-	slog.Info("cron: scheduler started")
-}
-
 // Stop 停止调度器（优雅退出；幂等，重复调用安全）。
 // 已在执行中的任务由 Runner 的 ctx 生命周期管理，此处只停调度。
 // 最坏耗时 ≈ 12s（gocron 内部 stopTimeout 10s + 2s）；可与 Runner.Wait
 // 并行调用（迟到触发拿已取消的 ctx 立即返回，admission 门防计数竞态）。
 func (cs *CronScheduler) Stop() {
 	if err := cs.sched.Shutdown(); err != nil {
-		slog.Warn("cron: scheduler shutdown", "error", err)
+		cs.logger().Warn("cron: scheduler shutdown", "error", err)
 	}
 }
 
@@ -537,7 +540,7 @@ func (cs *CronScheduler) fire(jobID string) {
 	}
 	if !handle.Accepted {
 		cs.lock.Unlock()
-		slog.Warn("cron: fire rejected, job kept for retry",
+		cs.logger().Warn("cron: fire rejected, job kept for retry",
 			"job", jobID, "reason", handle.Reason)
 		return
 	}
@@ -553,7 +556,7 @@ func (cs *CronScheduler) fire(jobID string) {
 	cs.saveJobsLocked()
 	cs.lock.Unlock()
 
-	slog.Info("cron: fired", "job", jobID, "prompt", textutil.TruncateStr(j.Prompt, 40))
+	cs.logger().Info("cron: fired", "job", jobID, "prompt", textutil.TruncateStr(j.Prompt, 40))
 	handle.Start()
 }
 
@@ -583,7 +586,7 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 		if job.Kind == KindOnce && job.OnceAt != nil && !job.OnceAt.After(time.Now()) {
 			job.State = StateMissed
 		} else if err := cs.registerLocked(job); err != nil {
-			slog.Warn("cron: re-register failed on resume", "job", jobID, "error", err)
+			cs.logger().Warn("cron: re-register failed on resume", "job", jobID, "error", err)
 		}
 	}
 	cs.jobs[jobID] = job
@@ -591,18 +594,15 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 	return true
 }
 
-// SetOnFire 注册到点准入回调（gocron task goroutine 每次命中任务时调用）。
-func (cs *CronScheduler) SetOnFire(fn func(CronJob) FireHandle) {
+// Start 装配到点准入与任务删除回调并启动调度循环。
+// 回调作为启动参数一次性注入，装配后不再变更（无运行期 setter）。
+func (cs *CronScheduler) Start(onFire func(CronJob) FireHandle, onCancel func(jobID string)) {
 	cs.lock.Lock()
-	cs.onFire = fn
+	cs.onFire = onFire
+	cs.onCancel = onCancel
 	cs.lock.Unlock()
-}
-
-// SetOnCancel 注册任务删除回调（Cancel 删除任务后在锁外同步调用）。
-func (cs *CronScheduler) SetOnCancel(fn func(jobID string)) {
-	cs.lock.Lock()
-	cs.onCancel = fn
-	cs.lock.Unlock()
+	cs.sched.Start()
+	cs.logger().Info("cron: scheduler started")
 }
 
 // GetJob 返回指定任务（含运行状态）。

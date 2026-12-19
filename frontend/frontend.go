@@ -17,29 +17,34 @@ import (
 	"desktop-agent/backend/textutil"
 )
 
-// Backend 是 chatApp 依赖的全部后端端口，按领域分四组：对话/会话、
-// 定时任务、能力（工具/MCP/技能/记忆）、运行时配置。backend.System
-// 实现该接口；测试时可替换为任意实现。
-// 接口定义在消费方；不拆成无独立消费者的子接口（分组用注释表达）。
-type Backend interface {
+// 前端按领域定义后端端口（接口定义在消费方）：ChatAPI 对话回合、
+// SessionAPI 会话与计划、CronAPI 定时任务、CapabilityAPI 工具/MCP/技能/记忆、
+// SettingsAPI 运行时配置。backend.System 实现全部角色；测试可整体替换，
+// 新页面也可只依赖所需角色接口。
+type ChatAPI interface {
 	Submit(input string) bool                      // 提交用户输入开始回合；忙时返回 false
 	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
 	Cancel()                                       // 请求中断当前进行中的回合（幂等）
 	LastAssistantText() string                     // 最近一条助手文本回复
 	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
 	HistoryTurns() []backend.TurnSummary           // 跨重启持久化的回合摘要（恢复对话展示）
-	ListSessions() []backend.SessionMeta           // 会话列表（按更新时间倒序）
-	SessionID() string                             // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                            // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool                  // 切换会话（重置并加载目标会话历史）
-	RenameSession(id, title string) bool           // 重命名会话标题（空标题/不存在返回 false）
-	ExportSession() (string, error)                // 导出当前会话为 Markdown（返回文件路径）
-	DeleteSession(id string) bool                  // 删除会话
-	ListTodos() []backend.Todo                     // agent 计划快照（todo_write 写入，按会话隔离）
 	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
 	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
 	SetUserAsker(fn backend.UserAsker)             // 注册用户提问通道（未注册时 ask_user 自动降级）
+}
 
+type SessionAPI interface {
+	ListSessions() []backend.SessionMeta // 会话列表（按更新时间倒序）
+	SessionID() string                   // 后端当前会话 ID（会话同步的权威来源）
+	NewSession() string                  // 新建会话并切换（返回新会话 ID）
+	SwitchSession(id string) bool        // 切换会话（重置并加载目标会话历史）
+	RenameSession(id, title string) bool // 重命名会话标题（空标题/不存在返回 false）
+	ExportSession(id, path string) error // 把指定会话导出为 Markdown 到用户选定路径
+	DeleteSession(id string) bool        // 删除会话
+	ListTodos() []backend.Todo           // agent 计划快照（todo_write 写入，按会话隔离）
+}
+
+type CronAPI interface {
 	ListCronJobs() []backend.CronJob                             // cron 任务快照
 	CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) // 创建定时任务
 	UpdateCronJob(id string, spec backend.JobSpec) error         // 修改定时任务（保 ID；调度定义/内容）
@@ -49,7 +54,9 @@ type Backend interface {
 	RunCronNow(jobID string) bool                                // 手动触发一次定时任务（与到点触发同路径）
 	PauseCronJob(id string, paused bool) bool                    // 停用/启用定时任务（落盘持久化）
 	CancelCronRun(jobID string) bool                             // 取消任务正在执行中的运行
+}
 
+type CapabilityAPI interface {
 	ListTools() []backend.ToolInfo                      // 内置工具快照
 	ListMCPServers() []backend.MCPServerStatus          // MCP 服务器状态快照
 	ListSkills() []backend.SkillEntry                   // 技能快照
@@ -63,13 +70,15 @@ type Backend interface {
 	DeleteSkill(name string) error                      // 删除技能
 	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；返回结果/失败原因）
 	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
+}
 
+type SettingsAPI interface {
 	Config() backend.ConfigInfo // 配置快照（含当前工作目录）
 	// SwitchWorkspace 切换当前工作目录（校验存在、排除数据目录、回合/任务运行中拒绝）
 	SwitchWorkspace(dir string) error
 	// RecentWorkspaces 返回最近使用过的工作目录（最近在前，不含当前目录）
 	RecentWorkspaces() []string
-	ExportLogs() (string, error)                                                                            // 导出日志文件夹为 zip（失败返回原因）
+	ExportLogs(path string) error                                                                           // 把日志文件夹打包为 zip 写入用户选定路径
 	SetActiveModel(name string) error                                                                       // 切换当前模型
 	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
 	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 send_email 工具使用的 SMTP 配置
@@ -88,6 +97,15 @@ type Backend interface {
 	GetMCPServerConfig(name string) (backend.MCPServerConfig, bool)                                         // 读取单个 MCP 服务器完整配置（编辑回填用）
 	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器
 	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
+}
+
+// Backend 是 chatApp 依赖的完整后端能力组合。
+type Backend interface {
+	ChatAPI
+	SessionAPI
+	CronAPI
+	CapabilityAPI
+	SettingsAPI
 }
 
 // convEntry 是对话流中的一项：一个回合或一条系统提示。
@@ -433,7 +451,7 @@ type listStates struct {
 	skillList   components.ListState // 技能列表状态
 	memList     components.ListState // 记忆列表状态
 	skillSearch string               // 技能页搜索词（按名称/描述过滤）
-	memSearch   string               // 记忆页搜索词（按名称/描述过滤）
+	memSearch   string               // 记忆页搜索词（按标题过滤）
 	toolSearch  string               // 工具页内置工具搜索词（按名称/描述过滤）
 	mcpSearch   string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
 }

@@ -2,7 +2,6 @@ package backend
 
 import (
 	"errors"
-	"log/slog"
 
 	"desktop-agent/backend/workspace"
 )
@@ -42,7 +41,7 @@ func (s *System) SwitchWorkspace(dir string) error {
 	if s.agent != nil {
 		s.agent.RefreshContext()
 	}
-	slog.Info("workspace switched", "workDir", s.ws.Current())
+	s.logger().Info("workspace switched", "workDir", s.ws.Current())
 	return nil
 }
 

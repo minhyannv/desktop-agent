@@ -40,8 +40,7 @@ func TestSpawnSubagentEmitsProgressEvents(t *testing.T) {
 		option.WithUnsafeAllowHTTP(),
 	)
 	ag := &Agent{
-		client:   client,
-		model:    "m",
+		llm:      ModelSelector{client: client, model: "m"},
 		hooks:    hooks.NewHookSystem(),
 		subTools: tools.NewToolRegistry(),
 	}
@@ -110,8 +109,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 		option.WithUnsafeAllowHTTP(),
 	)
 	ag := &Agent{
-		client:   client,
-		model:    "m",
+		llm:      ModelSelector{client: client, model: "m"},
 		hooks:    hooks.NewHookSystem(),
 		subTools: tools.NewToolRegistry(),
 	}
@@ -147,10 +145,10 @@ func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 		option.WithAPIKey("test"),
 		option.WithUnsafeAllowHTTP(),
 	)
+	h := hooks.NewHookSystem()
 	ag := &Agent{
-		client:   client,
-		model:    "m",
-		hooks:    hooks.NewHookSystem(),
+		llm:      ModelSelector{client: client, model: "m"},
+		hooks:    h,
 		subTools: tools.NewToolRegistry(),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,7 +159,7 @@ func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 
 	// 第一次 LLM 返回工具调用后立刻取消：工具间隙检查应触发，不再发第二次请求。
 	// 用 hooks 在第一次 PreToolUse 时取消，模拟"Stop 落在工具执行前"。
-	ag.hooks.RegisterPreToolUse(func(*hooks.ToolCallCtx) string {
+	h.RegisterPreToolUse(func(*hooks.ToolCallCtx) string {
 		cancel()
 		return ""
 	})
@@ -193,7 +191,7 @@ func TestSpawnSubagentReportsMaxTurns(t *testing.T) {
 	defer srv.Close()
 
 	client := openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithUnsafeAllowHTTP())
-	ag := &Agent{client: client, model: "m", hooks: hooks.NewHookSystem(), subTools: tools.NewToolRegistry()}
+	ag := &Agent{llm: ModelSelector{client: client, model: "m"}, hooks: hooks.NewHookSystem(), subTools: tools.NewToolRegistry()}
 	var events []AgentEvent
 	ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
 

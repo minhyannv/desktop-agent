@@ -1,7 +1,5 @@
 package agent
 
-import "sync/atomic"
-
 // AgentEvent 是前后端交互的统一事件协议：回合的全部阶段、步骤和细节
 // 都通过这一条通道流向 UI（对话流内就地展示：回合卡片 / 系统提示行）。
 type AgentEvent struct {
@@ -17,10 +15,6 @@ type AgentEvent struct {
 	// 前端据此把子步骤归到触发它的 task 工具卡下（同一回合可多次 task，互不串号）。
 	RunID string
 }
-
-// streamSeq 为每次 LLM 输出尝试分配全局唯一 ID。
-// 只用于事件分组，不参与业务逻辑；重试时换新 ID 是前端回滚预览的依据。
-var streamSeq atomic.Uint64
 
 // AgentEventKind 标识前后端事件的类型。
 type AgentEventKind string
@@ -46,9 +40,6 @@ const (
 	EventSubToolEnd      AgentEventKind = "sub_tool_end"     // 子代理工具结束（RunID；Tool=工具名；Status；Text=输出预览）
 	EventSubEnd          AgentEventKind = "sub_end"          // 子代理结束（RunID；Status=completed|error|max_turns|cancelled；Text=结果摘要）
 )
-
-// subRunSeq 为每次子代理运行分配全局唯一 ID（仅用于事件分组，不参与业务逻辑）。
-var subRunSeq atomic.Uint64
 
 // SetOnEvent 注册事件回调（nil 清除）。回调在产生事件的 goroutine 中调用。
 func (a *Agent) SetOnEvent(fn func(AgentEvent)) {

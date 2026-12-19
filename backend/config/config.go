@@ -14,6 +14,7 @@ import (
 
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/hooks"
+	logkit "desktop-agent/backend/logger"
 )
 
 // SensitiveWordConfig 敏感词检测配置。
@@ -118,7 +119,8 @@ func defaultFileConfig() fileConfig {
 // 测试/多实例可直接传临时路径。配置文件不存在时写入默认配置；文件损坏时将
 // 原文件备份为 config.json.corrupt 并以默认配置继续（避免下次落盘用默认值
 // 静默覆盖用户配置）；审批配置取值非法时按最严格处理。
-func LoadConfigFrom(path string) *Config {
+func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
+	log := logkit.Or(loggers...)
 	f := defaultFileConfig()
 	fixedActive := false
 	degraded, degradedReason := false, ""
@@ -132,7 +134,7 @@ func LoadConfigFrom(path string) *Config {
 			// 误以为现场已保住。
 			f = defaultFileConfig()
 			if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
-				slog.Error("config: backup corrupt file failed", "path", path, "error", berr)
+				log.Error("config: backup corrupt file failed", "path", path, "error", berr)
 				degraded, degradedReason = true, fmt.Sprintf(
 					"配置文件解析失败（%v），且原文备份失败（%v）：请手动备份 %s 后修复", uerr, berr, path)
 			} else {
@@ -167,7 +169,7 @@ func LoadConfigFrom(path string) *Config {
 		// 文件存在但读取失败（权限/占用/磁盘错误）：保留现场绝不写盘，
 		// 否则默认值会覆盖用户配置；当前进程以默认值继续运行，
 		// 并置降级标志拒绝本次进程内的一切后续保存。
-		slog.Error("config: read failed, keep file untouched", "path", path, "error", err)
+		log.Error("config: read failed, keep file untouched", "path", path, "error", err)
 		degraded, degradedReason = true, fmt.Sprintf("配置文件读取失败（%v）：可能被占用或权限不足", err)
 	}
 
@@ -206,13 +208,13 @@ func LoadConfigFrom(path string) *Config {
 	cfg.sensitiveWord = f.SensitiveWord
 	cfg.webSearch = normalizeWebSearch(f.WebSearch)
 	cfg.timezone = normalizeTimezone(f.Timezone)
-	cfg.scriptHooks = normalizeScriptHooks(f.Hooks)
+	cfg.scriptHooks = normalizeScriptHooks(f.Hooks, log)
 	if raw := strings.TrimSpace(f.Timezone); raw != "" && cfg.timezone == "" {
-		slog.Warn("config: invalid timezone, fallback to system local", "timezone", raw)
+		log.Warn("config: invalid timezone, fallback to system local", "timezone", raw)
 	}
 	if fixedActive {
 		if err := cfg.save(); err != nil {
-			slog.Warn("config: fixed active model persist failed", "error", err)
+			log.Warn("config: fixed active model persist failed", "error", err)
 		}
 	}
 	return cfg

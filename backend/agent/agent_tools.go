@@ -9,7 +9,6 @@ import (
 	"desktop-agent/backend/tools"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -34,7 +33,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			return results, true
 		}
 		name := tc.Function.Name
-		slog.Info("tool: call", "tool", name)
+		a.logger().Info("tool: call", "tool", name)
 
 		a.startTool(st, name, tc.Function.Arguments)
 
@@ -63,9 +62,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 				finish(msg, toolEndDenied, msg)
 				continue
 			}
-			a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-				client, model := a.llmSnapshot()
-				return compact.CompactPrefixWithInstructions(a.auxCtx(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
+			a.emitCompactEvents(st, func() []openai.ChatCompletionMessageParamUnion {
+				client, model := a.llm.Snapshot()
+				return compact.CompactPrefixWithInstructions(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
 			})
 			finish("[Compacted. Conversation history has been summarized.]",
 				toolEndCompleted, "上下文已压缩")
@@ -103,7 +102,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		output = a.applyPostToolUseHooks(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
-		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output)
+		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output, a.logger())
 		// 工具状态直达 tool_end 事件，失败如实标记为 error。
 		// 预览只留 80 字（落档/卡片摘要），完整输出经 Detail 供 UI 展开。
 		a.endTool(st, toolEventStatus(status), textutil.TruncateStr(output, 80), output)
@@ -111,7 +110,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		// 输出预览必须脱敏：`cat .env` 的结果会经日志与「导出日志」外发。
 		// 按 rune 截断，避免切坏 UTF-8；logger 的全局 handler 另有一层兜底。
 		preview := textutil.RedactSecrets(textutil.TruncateStr(output, 200))
-		slog.Info("tool: output", "tool", tcc.Name, "preview", preview)
+		a.logger().Info("tool: output", "tool", tcc.Name, "preview", preview)
 
 		results = append(results, openai.ToolMessage(output, tc.ID))
 	}
@@ -180,7 +179,7 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 		reserved[name] = true
 	}
 
-	return a.mcpManager.AssembleToolPool(builtinDefs, reserved)
+	return a.mcp.AssembleToolPool(builtinDefs, reserved)
 }
 
 // toolEnabled 是工具开关的唯一执行层判定：配置中心未注入时默认放行（测试用）。

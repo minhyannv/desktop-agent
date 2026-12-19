@@ -76,8 +76,8 @@ func TestRunBlockedWithCancelledContextDoesNotPersist(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL)
-	ag.hooks.RegisterUserPromptSubmit(func(string) string { return "敏感词拦截" })
+	ag, _, h := buildRunTestAgentWith(t, mainSrv.URL)
+	h.RegisterUserPromptSubmit(func(string) string { return "敏感词拦截" })
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -132,8 +132,8 @@ func TestBlockedTurnDoesNotReusePreviousOutcome(t *testing.T) {
 	defer firstSrv.Close()
 
 	var blocked atomic.Bool
-	ag := buildRunTestAgent(t, firstSrv.URL)
-	ag.hooks.RegisterUserPromptSubmit(func(string) string {
+	ag, _, h := buildRunTestAgentWith(t, firstSrv.URL)
+	h.RegisterUserPromptSubmit(func(string) string {
 		if blocked.Load() {
 			return "敏感词拦截"
 		}

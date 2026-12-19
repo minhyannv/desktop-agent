@@ -149,15 +149,15 @@ func TestModelParamsIncludedInRequest(t *testing.T) {
 	captureRequestBody(t, &srv, &reqBody)
 	defer srv.Close()
 
-	ag := buildRunTestAgent(t, srv.URL)
-	cfg := ag.cfg.LLMInfo().Models[0]
+	ag, cfg, _ := buildRunTestAgentWith(t, srv.URL)
+	modelCfg := cfg.LLMInfo().Models[0]
 	temp, topP, freq, pres := 0.7, 0.9, 0.1, 0.2
 	maxTokens := 2048
 	seed := int64(42)
-	cfg.Temperature, cfg.TopP, cfg.MaxTokens = &temp, &topP, &maxTokens
-	cfg.FrequencyPenalty, cfg.PresencePenalty, cfg.Seed = &freq, &pres, &seed
-	cfg.ReasoningEffort = "high"
-	if err := ag.cfg.SetModels([]config.ModelConfig{cfg}, cfg.Name); err != nil {
+	modelCfg.Temperature, modelCfg.TopP, modelCfg.MaxTokens = &temp, &topP, &maxTokens
+	modelCfg.FrequencyPenalty, modelCfg.PresencePenalty, modelCfg.Seed = &freq, &pres, &seed
+	modelCfg.ReasoningEffort = "high"
+	if err := cfg.SetModels([]config.ModelConfig{modelCfg}, modelCfg.Name); err != nil {
 		t.Fatal(err)
 	}
 	ag.bindSession(session.NewSessionID(), nil, nil)
@@ -201,10 +201,10 @@ func TestModelParamsOmittedByDefaultAndReasoningNone(t *testing.T) {
 
 	srvNone := newServer("none")
 	defer srvNone.Close()
-	agNone := buildRunTestAgent(t, srvNone.URL)
-	cfg := agNone.cfg.LLMInfo().Models[0]
-	cfg.ReasoningEffort = "none"
-	if err := agNone.cfg.SetModels([]config.ModelConfig{cfg}, cfg.Name); err != nil {
+	agNone, cfgNone, _ := buildRunTestAgentWith(t, srvNone.URL)
+	modelCfg := cfgNone.LLMInfo().Models[0]
+	modelCfg.ReasoningEffort = "none"
+	if err := cfgNone.SetModels([]config.ModelConfig{modelCfg}, modelCfg.Name); err != nil {
 		t.Fatal(err)
 	}
 	agNone.bindSession(session.NewSessionID(), nil, nil)

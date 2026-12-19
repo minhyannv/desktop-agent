@@ -25,7 +25,7 @@ func TestSessionStartContextsReplaceBySource(t *testing.T) {
 		}
 	})
 	a := &Agent{hooks: h}
-	a.sessionID = "s-test"
+	a.bindSession("s-test", nil, nil)
 
 	a.triggerSessionStart("startup")
 	for i := 0; i < 3; i++ {
@@ -54,7 +54,7 @@ func TestSessionStartContextsEmptyResultClearsSlot(t *testing.T) {
 		return ""
 	})
 	a := &Agent{hooks: h}
-	a.sessionID = "s-test"
+	a.bindSession("s-test", nil, nil)
 
 	a.triggerSessionStart("compact")
 	if got := a.requestHookContexts(nil); len(got) != 1 || got[0] != "first-compact" {
@@ -79,7 +79,7 @@ func TestSessionStartContextsCompactPreferredUnderBudget(t *testing.T) {
 		return startup
 	})
 	a := &Agent{hooks: h}
-	a.sessionID = "s-test"
+	a.bindSession("s-test", nil, nil)
 
 	a.triggerSessionStart("startup")
 	a.triggerSessionStart("compact")
@@ -102,7 +102,7 @@ func TestSessionStartContextsClearedOnBindSession(t *testing.T) {
 		return "ctx-" + ev.Source
 	})
 	a := &Agent{hooks: h}
-	a.sessionID = "s-old"
+	a.bindSession("s-old", nil, nil)
 	a.triggerSessionStart("startup")
 	a.triggerSessionStart("compact")
 	if got := a.requestHookContexts(nil); len(got) != 2 {

@@ -2,6 +2,8 @@ package hooks
 
 import (
 	"context"
+	logkit "desktop-agent/backend/logger"
+	"log/slog"
 	"strings"
 	"sync"
 )
@@ -173,6 +175,7 @@ type UserAsker func(ctx context.Context, q UserQuestion) UserAnswer
 
 // HookSystem 管理事件钩子的注册和触发，以及权限询问通道。
 type HookSystem struct {
+	log   *slog.Logger // 注入日志器
 	mu    sync.Mutex
 	hooks struct {
 		userPromptSubmit []UserPromptSubmitResultHook // 用户输入提交 hook 列表
@@ -184,68 +187,39 @@ type HookSystem struct {
 		preCompact       []PreCompactHook             // 压缩前 hook 列表
 		subagentStop     []SubagentStopHook           // 子代理结束 hook 列表
 	}
-	asker     PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
-	userAsker UserAsker       // 提问通道（nil = 无人值守，ask_user 明确降级）
-
-	// 会话级审批记忆：会话 ID → 已批准的审批对象集合。按会话隔离，切换会话
-	// 互不影响、切回时仍有效；纯内存态，进程重启后清空。
-	allowedSession map[string]map[string]bool
-	sessionID      string // 当前会话 ID（SetSession 切换；空 = 匿名桶）
+	userAsker UserAsker      // 提问通道（nil = 无人值守，ask_user 明确降级）
+	approvals *ApprovalStore // 会话级审批记忆与权限询问通道（与权限 hook 共享）
 }
 
-// NewHookSystem 创建一个空的 HookSystem。
-func NewHookSystem() *HookSystem {
-	return &HookSystem{allowedSession: make(map[string]map[string]bool)}
+// NewHookSystem 创建一个空的 HookSystem。可选日志器未注入时回退 slog.Default()。
+func NewHookSystem(loggers ...*slog.Logger) *HookSystem {
+	return &HookSystem{log: logkit.Or(loggers...), approvals: NewApprovalStore()}
 }
+
+// logger 返回注入的日志器；未注入时回退默认日志器。
+func (h *HookSystem) logger() *slog.Logger { return logkit.Or(h.log) }
+
+// Approvals 返回共享的审批存储端口（供权限 hook 等组件注入）。
+func (h *HookSystem) Approvals() *ApprovalStore { return h.approvals }
 
 // SetSession 切换当前会话：此后的审批查询与记忆都落在该会话名下。
-// 由引擎在会话建立/切换时调用；会话 ID 为空时记忆落在匿名桶里（仅测试或未绑定会话时出现）。
-func (h *HookSystem) SetSession(id string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.sessionID = id
-}
+func (h *HookSystem) SetSession(id string) { h.approvals.SetSession(id) }
 
 // CurrentSessionID 返回当前会话 ID（空 = 尚未绑定会话），供脚本 hook 载荷使用。
-func (h *HookSystem) CurrentSessionID() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.sessionID
-}
+func (h *HookSystem) CurrentSessionID() string { return h.approvals.SessionID() }
 
 // DropSession 丢弃一个会话的全部审批记忆（会话被删除时调用）。
-func (h *HookSystem) DropSession(id string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.allowedSession, id)
-}
+func (h *HookSystem) DropSession(id string) { h.approvals.DropSession(id) }
 
 // IsSessionAllowed 查询当前会话是否已批准某审批对象。
-func (h *HookSystem) IsSessionAllowed(scope string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.allowedSession[h.sessionID][scope]
-}
+func (h *HookSystem) IsSessionAllowed(scope string) bool { return h.approvals.IsAllowed(scope) }
 
 // AllowSession 在当前会话记下已批准的审批对象。
-func (h *HookSystem) AllowSession(scopes ...string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	allowed := h.allowedSession[h.sessionID]
-	if allowed == nil {
-		allowed = make(map[string]bool, len(scopes))
-		h.allowedSession[h.sessionID] = allowed
-	}
-	for _, s := range scopes {
-		allowed[s] = true
-	}
-}
+func (h *HookSystem) AllowSession(scopes ...string) { h.approvals.Allow(scopes...) }
 
-// canAsk 报告是否接入了权限询问通道（无人值守执行没有通道）。
-func (h *HookSystem) canAsk() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.asker != nil
+// askPermission 转发到共享审批存储（保留包内兼容入口）。
+func (h *HookSystem) askPermission(req PermissionRequest, sessionScopes []string) PermissionDecision {
+	return h.approvals.AskPermission(req, sessionScopes)
 }
 
 // appendHook 在锁内把回调追加到列表（Register* 共用样板）。
@@ -324,11 +298,7 @@ func (h *HookSystem) RegisterSubagentStop(cb SubagentStopHook) {
 }
 
 // SetAsker 注册权限询问通道（UI 启动时注入；传 nil 清除）。
-func (h *HookSystem) SetAsker(fn PermissionAsker) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.asker = fn
-}
+func (h *HookSystem) SetAsker(fn PermissionAsker) { h.approvals.SetAsker(fn) }
 
 // SetUserAsker 注册用户提问通道（UI 启动时注入；传 nil 清除）。
 func (h *HookSystem) SetUserAsker(fn UserAsker) {
@@ -358,35 +328,6 @@ func (h *HookSystem) AskUser(ctx context.Context, q UserQuestion) (UserAnswer, b
 		return UserAnswer{Cancelled: true}, true
 	}
 	return ans, true
-}
-
-// askPermission 发起一次权限确认。未注册通道时安全拒绝（无人值守执行：
-// 需要确认即视为拒绝）。决策为「本会话允许」时，把 sessionScopes 全部记入当前会话。
-func (h *HookSystem) askPermission(req PermissionRequest, sessionScopes []string) PermissionDecision {
-	ctx := req.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
-		return PermissionDeny // Stop/Shutdown 已生效：不再弹窗，直接安全拒绝
-	}
-	h.mu.Lock()
-	fn := h.asker
-	h.mu.Unlock()
-
-	if fn == nil {
-		return PermissionDeny
-	}
-	req.SessionAllowed = len(sessionScopes) > 0
-	dec := fn(ctx, req)
-	// 用户可能已点 Stop 而弹窗仍返回了允许：以取消为准，绝不执行。
-	if ctx.Err() != nil && dec.Allowed() {
-		return PermissionDeny
-	}
-	if dec == PermissionAllowSession {
-		h.AllowSession(sessionScopes...)
-	}
-	return dec
 }
 
 // TriggerUserPromptSubmit 触发用户输入提交事件，返回第一个非空拦截原因。

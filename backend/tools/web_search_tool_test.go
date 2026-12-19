@@ -195,7 +195,7 @@ func TestWebSearchToolDynamicProvider(t *testing.T) {
 	defer srv.Close()
 
 	cur := WebSearchOptions{Provider: "brave", BraveAPIKey: "old-key", MaxResults: 2}
-	tool := NewWebSearchToolWithProvider(func() WebSearchOptions { return cur })
+	tool := NewWebSearchToolWithProvider(WebSearchOptionsFunc(func() WebSearchOptions { return cur }))
 	tool.client = &http.Client{Timeout: 2 * time.Second}
 	tool.braveEndpoint = srv.URL
 	tool.tavilyEndpoint = srv.URL

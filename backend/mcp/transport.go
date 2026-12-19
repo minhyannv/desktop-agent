@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"desktop-agent/backend/config"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safeenv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -52,7 +53,8 @@ func (b *stderrBuf) tail() string {
 // stdio 分支接管子进程 stderr 用于失败诊断，父环境打底后合并用户配置环境变量。
 // sse / http 分支经 RoundTripper 把配置的 Headers 注入每个请求，无 stderr 缓冲。
 // ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
-func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string) (mcp.Transport, *stderrBuf, error) {
+func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string, loggers ...*slog.Logger) (mcp.Transport, *stderrBuf, error) {
+	log := logkit.Or(loggers...)
 	switch cfg.Transport {
 	case config.TransportSSE:
 		if cfg.URL == "" {
@@ -81,7 +83,7 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 		// 用户为服务器显式配置的 cfg.Env 属有意授权（常含该服务器自己的 API key），不做过滤。
 		base, stripped := safeenv.Filter(os.Environ())
 		if len(stripped) > 0 {
-			slog.Debug("mcp: stripped sensitive env vars for stdio server",
+			log.Debug("mcp: stripped sensitive env vars for stdio server",
 				"server", name, "keys", stripped)
 		}
 		cmd.Env = append(base, cfg.Env...)

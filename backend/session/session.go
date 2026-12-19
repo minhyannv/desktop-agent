@@ -2,6 +2,7 @@ package session
 
 import (
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/plan"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openai/openai-go/v3"
@@ -61,6 +63,7 @@ type snapshot struct {
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	log *slog.Logger // 注入日志器
 	// index 是 index.json 的内存快照。UI 每 2 秒轮询会话列表，每次读文件既慢又会与写侧争用，写入成功后同步更新缓存。
 	index       []SessionMeta
 	indexLoaded bool
@@ -71,9 +74,12 @@ type Store struct {
 }
 
 // NewStore 创建会话存储。
-func NewStore(dir string) *Store {
-	return &Store{dir: dir, sessionDegraded: make(map[string]bool)}
+func NewStore(dir string, loggers ...*slog.Logger) *Store {
+	return &Store{dir: dir, log: logkit.Or(loggers...), sessionDegraded: make(map[string]bool)}
 }
+
+// logger 返回注入的日志器；未注入时回退默认日志器。
+func (s *Store) logger() *slog.Logger { return logkit.Or(s.log) }
 
 // degradedSession 查询某会话快照是否处于加载降级状态。
 func (s *Store) degradedSession(id string) bool {
@@ -90,12 +96,25 @@ func (s *Store) markSessionDegraded(id, reason string) {
 	}
 	s.sessionDegraded[id] = true
 	s.mu.Unlock()
-	slog.Error("session: load degraded, refuse to overwrite file", "id", id, "reason", reason)
+	s.logger().Error("session: load degraded, refuse to overwrite file", "id", id, "reason", reason)
 }
 
-// NewSessionID 生成唯一会话 ID（时间戳纳秒）。
+// lastSessionNano 保证同一时钟滴答内连续生成的会话 ID 也不重复。
+// Windows 时钟粒度较粗，纯时间戳在快速连续新建会话时会撞号。
+var lastSessionNano atomic.Int64
+
+// NewSessionID 生成唯一会话 ID（时间戳 + 进程内单调序列）。
 func NewSessionID() string {
-	return fmt.Sprintf("s-%d", time.Now().UnixNano())
+	for {
+		now := time.Now().UnixNano()
+		last := lastSessionNano.Load()
+		if now <= last {
+			now = last + 1
+		}
+		if lastSessionNano.CompareAndSwap(last, now) {
+			return fmt.Sprintf("s-%d", now)
+		}
+	}
 }
 
 // Title 取首回合 prompt 截断 ~40 字符作为会话标题。
@@ -125,7 +144,7 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 		if !errors.Is(err, fs.ErrNotExist) {
 			// 读不到原文，无法备份，保持现场不动，只置降级标志。
 			s.indexDegraded = true
-			slog.Error("session: index load degraded, refuse to overwrite", "error", err)
+			s.logger().Error("session: index load degraded, refuse to overwrite", "error", err)
 		}
 		return nil
 	}
@@ -133,10 +152,10 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 	if uerr := json.Unmarshal(data, &metas); uerr != nil {
 		// 备份失败要留日志：索引原文件是唯一副本，不能静默。
 		if berr := fileutil.WriteFile(filepath.Join(s.dir, "index.json.corrupt"), data); berr != nil {
-			slog.Error("session: backup corrupt index failed", "error", berr)
+			s.logger().Error("session: backup corrupt index failed", "error", berr)
 		}
 		s.indexDegraded = true
-		slog.Error("session: index load degraded, refuse to overwrite", "error", uerr)
+		s.logger().Error("session: index load degraded, refuse to overwrite", "error", uerr)
 		return nil
 	}
 	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
@@ -148,7 +167,7 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 // 写失败时保留旧缓存，下次读取仍反映磁盘上的真实内容。
 func (s *Store) writeIndexLocked(metas []SessionMeta) {
 	if s.indexDegraded {
-		slog.Error("session: index load degraded, refuse to overwrite index.json")
+		s.logger().Error("session: index load degraded, refuse to overwrite index.json")
 		return
 	}
 	data, err := json.MarshalIndent(metas, "", "  ")
@@ -156,7 +175,7 @@ func (s *Store) writeIndexLocked(metas []SessionMeta) {
 		return
 	}
 	if err := fileutil.WriteFile(filepath.Join(s.dir, "index.json"), data); err != nil {
-		slog.Warn("session: index persist failed", "error", err)
+		s.logger().Warn("session: index persist failed", "error", err)
 		return
 	}
 	s.index = append([]SessionMeta(nil), metas...)
@@ -246,7 +265,7 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 	if uerr := json.Unmarshal(data, &snap); uerr != nil {
 		reason := fmt.Sprintf("会话文件解析失败（%v）", uerr)
 		if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
-			slog.Error("session: backup corrupt session failed", "path", path, "error", berr)
+			s.logger().Error("session: backup corrupt session failed", "path", path, "error", berr)
 			reason += fmt.Sprintf("，且原文备份失败（%v）", berr)
 		}
 		s.markSessionDegraded(id, reason)

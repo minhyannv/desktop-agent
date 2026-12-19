@@ -56,8 +56,10 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 独立 Hook 系统：保留审批/日志/大输出防护，但不注册 UI asker ——
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：
 	// 只有审批模式配置为「无需审批」的工具能在这里执行。
-	p.Hooks = newBaseHooks(e.params.Cfg, e.sw, e.params.Workspace)
-	return agent.NewAgent(p)
+	p.Hooks = newBaseHooks(e.params.Cfg, e.sw, e.params.Workspace, e.params.Log)
+	ag := agent.NewAgent(p)
+	ag.Start()
+	return ag
 }
 
 // cronEventSink 实现 cron.EventSink：把执行域生命周期事件翻译成

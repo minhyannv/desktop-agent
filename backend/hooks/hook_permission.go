@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/workspace"
 )
@@ -34,7 +35,12 @@ type PermissionPolicy interface {
 // NewPermissionHook 返回权限 PreToolUse hook：全部工具调用统一过此检查点。
 // 先做硬拒绝，再按策略逐道闸门判定（工具审批 + 必要时的越过工作区审批）；
 // 同一次调用的多道待确认闸门合并为一次弹窗。
-func NewPermissionHook(hookSys *HookSystem, policy PermissionPolicy) PreToolUseHook {
+// 审批记忆与询问通道经 ApprovalStore 注入，不反向依赖 HookSystem。
+func NewPermissionHook(approvals *ApprovalStore, policy PermissionPolicy, loggers ...*slog.Logger) PreToolUseHook {
+	log := logkit.Or(loggers...)
+	if approvals == nil {
+		approvals = NewApprovalStore()
+	}
 	return func(tc *ToolCallCtx) string {
 		base := tc.Cwd
 
@@ -43,7 +49,7 @@ func NewPermissionHook(hookSys *HookSystem, policy PermissionPolicy) PreToolUseH
 		switch tc.Name {
 		case "bash":
 			cmd := textutil.GetString(tc.Input, "command")
-			if blocked := checkBashCommand(cmd); blocked != "" {
+			if blocked := checkBashCommand(cmd, log); blocked != "" {
 				return blocked
 			}
 			outside = bashOutsideTargets(cmd, base)
@@ -63,26 +69,26 @@ func NewPermissionHook(hookSys *HookSystem, policy PermissionPolicy) PreToolUseH
 			})
 		}
 
-		pending := pendingGates(hookSys, gates)
+		pending := pendingGates(approvals, gates)
 		if len(pending) > 0 {
 			// 无人值守（cron 及其子代理）：绝不调用 UI 询问通道。
 			// 全局 asker 是单例，只靠「有没有通道」判断会让定时任务的子代理
 			// 弹主界面审批框，无人处理时整个任务与取消操作一起卡死。
 			if tc.Unattended {
-				slog.Warn("permission denied: unattended call", "tool", tc.Name)
+				log.Warn("permission denied: unattended call", "tool", tc.Name)
 				return unattendedDeniedMessage()
 			}
 			reason := make([]string, 0, len(pending))
 			for _, g := range pending {
 				reason = append(reason, g.reason)
 			}
-			dec := hookSys.askPermission(PermissionRequest{
+			dec := approvals.AskPermission(PermissionRequest{
 				Tool: tc.Name, Reason: strings.Join(reason, "；"), Scope: tc.Name,
 				Input: tc.Input, Ctx: tc.Ctx,
 			}, sessionScopes(pending))
 			if !dec.Allowed() {
-				slog.Warn("permission denied", "tool", tc.Name, "reason", strings.Join(reason, "；"))
-				return deniedMessage(hookSys)
+				log.Warn("permission denied", "tool", tc.Name, "reason", strings.Join(reason, "；"))
+				return deniedMessage(approvals)
 			}
 		}
 		if len(outside) > 0 {
@@ -117,14 +123,14 @@ func outsideMode(policy PermissionPolicy) PermissionMode {
 
 // pendingGates 过滤出仍需用户确认的闸门：无需审批的直接放行，
 // 本会话审批且当前会话已批准过的放行，其余保留。
-func pendingGates(hookSys *HookSystem, gates []approvalGate) []approvalGate {
+func pendingGates(approvals *ApprovalStore, gates []approvalGate) []approvalGate {
 	pending := make([]approvalGate, 0, len(gates))
 	for _, g := range gates {
 		switch g.mode {
 		case ModeAllow:
 			continue
 		case ModeSession:
-			if hookSys.IsSessionAllowed(g.scope) {
+			if approvals.IsAllowed(g.scope) {
 				continue
 			}
 		}
@@ -171,8 +177,8 @@ func toolReason(tool string) string {
 
 // deniedMessage 返回回填给模型的拒绝原因。无人值守执行没有确认通道，
 // 明确提示需在设置里把该工具改为无需审批，而不是让模型反复重试。
-func deniedMessage(hookSys *HookSystem) string {
-	if !hookSys.canAsk() {
+func deniedMessage(approvals *ApprovalStore) string {
+	if !approvals.CanAsk() {
 		return unattendedDeniedMessage()
 	}
 	return "Permission denied by user"

@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -99,12 +100,12 @@ func TestSaveConfigEarlyReturnOnModelError(t *testing.T) {
 	}
 }
 
-func TestExportLogsShowsError(t *testing.T) {
+func TestWriteLogsExportShowsPathOrError(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.exportErr = errors.New("磁盘已满")
 	app.openSettings()
 	app.settings.tab = 4
-	app.exportLogs()
+	app.writeLogsExport("logs.zip")
 	if app.settings.diagErr == "" || !strings.Contains(app.settings.diagErr, "磁盘已满") {
 		t.Fatalf("导出失败原因未记录：%q", app.settings.diagErr)
 	}
@@ -118,13 +119,26 @@ func TestExportLogsShowsError(t *testing.T) {
 	expectLabel(t, tt, "导出失败：磁盘已满", true)
 
 	fake.exportErr = nil
-	app.exportLogs()
-	if app.settings.diagPath != "logs.zip" || app.settings.diagErr != "" {
+	app.writeLogsExport("/tmp/logs.zip")
+	if app.settings.diagPath != "/tmp/logs.zip" || app.settings.diagErr != "" {
 		t.Errorf("重试成功后应展示路径并清除错误：path=%q err=%q", app.settings.diagPath, app.settings.diagErr)
 	}
+	if fake.exportLogPath != "/tmp/logs.zip" {
+		t.Errorf("导出目标路径 = %q, want /tmp/logs.zip", fake.exportLogPath)
+	}
 	tt = ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "已导出：logs.zip", true)
+	expectLabel(t, tt, "已导出：/tmp/logs.zip", true)
 	expectLabel(t, tt, "导出失败：磁盘已满", false)
+}
+
+func TestLogsExportDefaultPathIsZipInHome(t *testing.T) {
+	path := logsExportDefaultPath()
+	if !strings.HasPrefix(path, "logs-") && !strings.Contains(path, string(filepath.Separator)+"logs-") {
+		t.Errorf("默认日志导出路径 = %q，应含 logs- 文件名", path)
+	}
+	if !strings.HasSuffix(path, ".zip") {
+		t.Errorf("默认日志导出路径 = %q，应以 .zip 结尾", path)
+	}
 }
 
 // 模型草稿增删与「当前」标记：删掉当前行后应自动把标记移到第一行。

@@ -112,9 +112,6 @@ func TestRunHappyPathLocksDownTurnContract(t *testing.T) {
 	if ag.turnActive.Load() {
 		t.Error("turnActive 未在回合结束时复位")
 	}
-	if ag.turnModel != "" {
-		t.Error("回合绑定的模型未在回合结束时清空")
-	}
 	if ag.turnCtx != nil {
 		t.Error("回合 ctx 未在回合结束时复位")
 	}
@@ -170,8 +167,8 @@ func TestRunBlockedPromptLeavesNoTrace(t *testing.T) {
 	mainSrv, calls := newCountingFinalServer("不应到达")
 	defer mainSrv.Close()
 
-	ag := buildRunTestAgent(t, mainSrv.URL)
-	ag.hooks.RegisterUserPromptSubmit(func(prompt string) string { return "敏感词拦截" })
+	ag, _, h := buildRunTestAgentWith(t, mainSrv.URL)
+	h.RegisterUserPromptSubmit(func(prompt string) string { return "敏感词拦截" })
 	ag.bindSession(session.NewSessionID(), nil, nil)
 
 	ag.Run(context.Background(), "被拦的输入")

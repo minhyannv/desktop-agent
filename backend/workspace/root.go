@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 )
 
 // recentLimit 是持久化的最近工作区目录上限（含当前目录）。
@@ -33,8 +34,9 @@ type State struct {
 
 // Options 是 Root 的持久化与安全边界配置。
 type Options struct {
-	StatePath string // 状态文件路径（"" = 不持久化）
-	DataDir   string // 禁止切换进或包含的数据根（"" = 不限制）
+	StatePath string       // 状态文件路径（"" = 不持久化）
+	DataDir   string       // 禁止切换进或包含的数据根（"" = 不限制）
+	Logger    *slog.Logger // 可选日志器；nil 回退 slog.Default()
 }
 
 // Root 是可切换工作区根目录的线程安全容器：
@@ -66,6 +68,7 @@ func NewRoot(initialDir string, opts Options) *Root {
 // 已持久化的当前目录仍存在且未与 dataDir 重叠时恢复，否则回退 fallbackDir；
 // 最近目录逐项过滤无效/越界目录后去重截断。
 func LoadRoot(fallbackDir string, opts Options) *Root {
+	log := logkit.Or(opts.Logger)
 	fallback := canonicalOrClean(fallbackDir)
 	r := newRoot(fallback, opts)
 
@@ -74,11 +77,11 @@ func LoadRoot(fallbackDir string, opts Options) *Root {
 		data, err := os.ReadFile(opts.StatePath)
 		if err == nil {
 			if err := json.Unmarshal(data, &st); err != nil {
-				slog.Warn("workspace: state file corrupted, fallback to startup dir",
+				log.Warn("workspace: state file corrupted, fallback to startup dir",
 					"path", opts.StatePath, "err", err)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("workspace: state file unreadable, fallback to startup dir",
+			log.Warn("workspace: state file unreadable, fallback to startup dir",
 				"path", opts.StatePath, "err", err)
 		}
 	}
@@ -87,7 +90,7 @@ func LoadRoot(fallbackDir string, opts Options) *Root {
 		if dir, err := CanonicalDir(st.WorkDir); err == nil && !r.forbidden(dir) {
 			r.workDir = dir
 		} else {
-			slog.Warn("workspace: persisted dir invalid, fallback to startup dir",
+			log.Warn("workspace: persisted dir invalid, fallback to startup dir",
 				"persisted", st.WorkDir, "fallback", fallback)
 		}
 	}

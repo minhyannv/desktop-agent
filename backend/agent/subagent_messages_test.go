@@ -52,8 +52,7 @@ func TestSpawnSubagentToolMessageBackfill(t *testing.T) {
 		option.WithUnsafeAllowHTTP(),
 	)
 	ag := &Agent{
-		client:   client,
-		model:    "m",
+		llm:      ModelSelector{client: client, model: "m"},
 		hooks:    hooks.NewHookSystem(),
 		subTools: tools.NewToolRegistry(),
 	}

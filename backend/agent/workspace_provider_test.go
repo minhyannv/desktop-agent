@@ -44,6 +44,7 @@ func TestAgentSystemPromptRefreshesAfterWorkspaceSwitch(t *testing.T) {
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(base, "sessions")),
 	})
+	ag.Start()
 	if prompt := ag.systemPrompt(); !strings.Contains(prompt, "Working directory: "+root.Current()) {
 		t.Fatalf("初始系统提示未包含工作区目录:\n%s", prompt)
 	}

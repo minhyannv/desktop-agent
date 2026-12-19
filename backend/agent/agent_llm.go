@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
@@ -21,13 +20,13 @@ import (
 // 模型与客户端取 Run 绑定的回合快照，maxTokens 取自 recovery state，toolDefs 为动态工具池。
 // 流式优先：增量经 EventTextDelta 上报，成功后以 EventTextCommit 定稿；每次尝试换新 StreamID，前端据此丢弃失败轮预览。
 // 端点不支持流式时永久降级为非流式 New，当次仍用非流式补齐，不丢这一轮。
-func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
-	cfg := a.turnModelConfig
+func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
+	cfg := st.modelConfig
 	maxTokens := requestMaxTokens(cfg, a.recoveryState.HasEscalated())
 
-	model, client := a.turnModel, a.turnClient
+	model, client := st.model, st.client
 	if model == "" { // 防御：正常调用都在 Run 内，绑定已就绪
-		client, model = a.llmSnapshot()
+		client, model = a.llm.Snapshot()
 	}
 	return recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
 		params := openai.ChatCompletionNewParams{
@@ -42,11 +41,11 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 		applyModelParams(&params, cfg)
 		opts := modelRequestOptions(cfg)
 
-		streamID := fmt.Sprintf("s%d", streamSeq.Add(1))
-		if !a.streamDisabled.Load() {
+		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
+		if !a.llm.StreamDisabled() {
 			resp, reasoning, err := a.streamCompletion(ctx, client, params, opts, streamID)
 			if err == nil {
-				a.commitModelOutput(streamID, resp, reasoning)
+				a.commitModelOutput(st, streamID, resp, reasoning)
 				return resp, nil
 			}
 			// 取消与瞬态错误交给 withRetry；下一次尝试换新 StreamID，
@@ -58,16 +57,16 @@ func (a *Agent) callLLM(ctx context.Context, system string, requestMessages []op
 			// 密钥错误（401）、断网、临时 SSE 解析错误等一次性故障不关闭流式，
 			// 当次仍用非流式补齐这一轮；ApplyConfig 复位后重新尝试。
 			if streamUnsupported(err) {
-				a.streamDisabled.Store(true)
-				slog.Warn("streaming unavailable, falling back to non-streaming", "error", err)
+				a.llm.DisableStreaming()
+				a.logger().Warn("streaming unavailable, falling back to non-streaming", "error", err)
 			} else {
-				slog.Warn("streaming attempt failed, retrying non-streaming for this call", "error", err)
+				a.logger().Warn("streaming attempt failed, retrying non-streaming for this call", "error", err)
 			}
 		}
 
 		resp, err := client.Chat.Completions.New(ctx, params, opts...)
 		if err == nil {
-			a.commitModelOutput(streamID, resp, extractReasoningMessage(resp.RawJSON()))
+			a.commitModelOutput(st, streamID, resp, extractReasoningMessage(resp.RawJSON()))
 		}
 		return resp, err
 	})
@@ -210,11 +209,11 @@ func (a *Agent) streamCompletion(ctx context.Context, client openai.Client,
 
 // commitModelOutput 把一次成功的 LLM 输出的思考内容与正文定稿给 UI，
 // 并把思考内容记入当前回合摘要（截断输出按既有策略丢弃，等待续写）。
-func (a *Agent) commitModelOutput(streamID string, resp *openai.ChatCompletion, reasoning string) {
+func (a *Agent) commitModelOutput(st *turnState, streamID string, resp *openai.ChatCompletion, reasoning string) {
 	if resp != nil && len(resp.Choices) > 0 && resp.Choices[0].FinishReason != "length" {
 		if text := strings.TrimSpace(reasoning); text != "" {
 			a.Emit(AgentEvent{Kind: EventReasoningCommit, StreamID: streamID, Text: text})
-			a.turnThinking = append(a.turnThinking, text)
+			st.thinking = append(st.thinking, text)
 		}
 	}
 	a.commitStreamText(streamID, resp)
@@ -253,7 +252,7 @@ func trimDanglingToolUse(msgs []openai.ChatCompletionMessageParamUnion) []openai
 
 // printToolArgs 将 JSON 参数脱敏、格式化后记入 slog 日志。
 // 原始参数可能含 Authorization/API Key/文件里的密码，绝不原样落盘。
-func printToolArgs(args string) {
+func (a *Agent) printToolArgs(args string) {
 	var v any
 	if err := json.Unmarshal([]byte(args), &v); err != nil {
 		return
@@ -262,5 +261,5 @@ func printToolArgs(args string) {
 	if err != nil {
 		return
 	}
-	slog.Info("tool: args", "args", string(pretty))
+	a.logger().Info("tool: args", "args", string(pretty))
 }

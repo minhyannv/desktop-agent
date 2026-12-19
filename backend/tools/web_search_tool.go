@@ -60,11 +60,21 @@ type webSearchResult struct {
 	Snippet string
 }
 
+// WebSearchOptionsProvider 是联网搜索配置端口：每次取定义/执行读取最新快照。
+type WebSearchOptionsProvider interface {
+	WebSearchOptions() WebSearchOptions
+}
+
+// WebSearchOptionsFunc 把函数适配为 WebSearchOptionsProvider（测试与轻量注入用）。
+type WebSearchOptionsFunc func() WebSearchOptions
+
+func (f WebSearchOptionsFunc) WebSearchOptions() WebSearchOptions { return f() }
+
 // WebSearchTool 执行联网搜索。client 与各后端端点单独持有，便于测试替换。
 // optsProvider 非 nil 时每次取定义或执行都读取最新配置（设置保存后免重启生效）。
 type WebSearchTool struct {
 	opts           WebSearchOptions
-	optsProvider   func() WebSearchOptions
+	optsProvider   WebSearchOptionsProvider
 	client         *http.Client
 	braveEndpoint  string
 	tavilyEndpoint string
@@ -97,11 +107,11 @@ func NewWebSearchTool(opts WebSearchOptions) *WebSearchTool {
 // NewWebSearchToolWithProvider 创建动态读取配置的联网搜索工具：
 // provider 在每次生成定义与执行搜索时调用，必须并发安全（配置中心读锁即可）。
 // 配置变更后无需重启，下一次搜索立即使用新后端/Key/结果数。
-func NewWebSearchToolWithProvider(provider func() WebSearchOptions) *WebSearchTool {
+func NewWebSearchToolWithProvider(provider WebSearchOptionsProvider) *WebSearchTool {
 	return newWebSearchTool(WebSearchOptions{}, provider)
 }
 
-func newWebSearchTool(opts WebSearchOptions, provider func() WebSearchOptions) *WebSearchTool {
+func newWebSearchTool(opts WebSearchOptions, provider WebSearchOptionsProvider) *WebSearchTool {
 	return &WebSearchTool{
 		opts:           opts,
 		optsProvider:   provider,
@@ -116,7 +126,7 @@ func newWebSearchTool(opts WebSearchOptions, provider func() WebSearchOptions) *
 // 静态配置直接返回构造期值。
 func (t *WebSearchTool) options() WebSearchOptions {
 	if t.optsProvider != nil {
-		return normalizeWebSearchOptions(t.optsProvider())
+		return normalizeWebSearchOptions(t.optsProvider.WebSearchOptions())
 	}
 	return t.opts
 }

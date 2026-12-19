@@ -30,7 +30,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	todoStore := plan.NewStore()
-	toolReg := setupTools(ws, todoStore, catalog, cfg)
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg})
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, context.Background())
 	swSvc := setupSensitiveWord(dataDir, cfg)
@@ -61,6 +61,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		return ans.Choice, ans.Cancelled, ok
 	}
 	registerMainOnlyTools(toolReg, mainAgent, memSys, askUser)
+	mainAgent.Start()
 	hookSys.SetSession(mainAgent.SessionID())
 	cronRunner := cron.NewRunner(
 		newAgentCronExecutor(agent.Params{
@@ -74,15 +75,14 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 			return ok
 		}),
 	)
-	cronScheduler.SetOnFire(cronRunner.Fire)
-	cronScheduler.SetOnCancel(cronRunner.RemoveJob)
+	cronScheduler.Start(cronRunner.Fire, cronRunner.RemoveJob)
 	sys := &System{
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
 		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys,
 		cronR: cronRunner, sw: swSvc,
 	}
-	sys.engine = NewTurnEngine(sys)
+	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	t.Cleanup(func() {
 		cronScheduler.Stop()
 		mcpManager.CloseAll()
@@ -108,8 +108,9 @@ func TestFacadeSessionLifecycle(t *testing.T) {
 	if turns := sys.HistoryTurns(); len(turns) != 1 || turns[0].Prompt != "你好" {
 		t.Errorf("历史回合 = %+v", turns)
 	}
-	if path, err := sys.ExportSession(); err != nil || path == "" {
-		t.Errorf("ExportSession = %q, %v", path, err)
+	exportPath := filepath.Join(t.TempDir(), "session.md")
+	if err := sys.ExportSession(seedID, exportPath); err != nil {
+		t.Errorf("ExportSession: %v", err)
 	}
 
 	if !sys.RenameSession(seedID, "  新标题  ") {

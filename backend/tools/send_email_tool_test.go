@@ -11,10 +11,10 @@ import (
 // 成功与底层发信失败分别映射为 success/error，参数不会被实例状态串写。
 func TestSendEmailTool(t *testing.T) {
 	var gotTo, gotSubject, gotBody string
-	tool := NewSendEmailTool(func(to, subject, body string) error {
+	tool := NewSendEmailTool(EmailSenderFunc(func(to, subject, body string) error {
 		gotTo, gotSubject, gotBody = to, subject, body
 		return nil
-	})
+	}))
 	args, _ := json.Marshal(map[string]any{
 		"to":      " me@example.com ",
 		"subject": " 每日摘要 ",
@@ -31,9 +31,9 @@ func TestSendEmailTool(t *testing.T) {
 		t.Errorf("成功结果应说明收件人: %q", out)
 	}
 
-	fail := NewSendEmailTool(func(string, string, string) error {
+	fail := NewSendEmailTool(EmailSenderFunc(func(string, string, string) error {
 		return errors.New("SMTP 认证失败")
-	})
+	}))
 	if out, st := fail.Execute(string(args)); st != ToolStatusError || !strings.Contains(out, "SMTP 认证失败") {
 		t.Errorf("底层失败应返回 error 状态与原因: status=%s out=%q", st, out)
 	}
@@ -44,7 +44,7 @@ func TestSendEmailTool(t *testing.T) {
 }
 
 func TestSendEmailToolEnforcesRequiredFields(t *testing.T) {
-	tool := NewSendEmailTool(func(string, string, string) error { return nil })
+	tool := NewSendEmailTool(EmailSenderFunc(func(string, string, string) error { return nil }))
 	cases := []string{
 		`{}`,
 		`{"subject":"s","body":"b"}`,

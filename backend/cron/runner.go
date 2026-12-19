@@ -3,6 +3,7 @@ package cron
 import (
 	"context"
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 	"encoding/json"
@@ -87,7 +88,8 @@ type Runner struct {
 	sink     EventSink         // 事件端口：生命周期播报（nil 时静默）
 	jobAlive func(string) bool // 任务存在性查询（nil = 不检查，迟到结果照常播报）
 	baseCtx  context.Context
-	runsDir  string // 运行记录目录（dataDir/cron-runs）
+	runsDir  string       // 运行记录目录（dataDir/cron-runs）
+	log      *slog.Logger // 未注入时回退进程默认日志器
 
 	mu      sync.Mutex
 	running map[string]*cronRun // 正在执行的任务 → run 条目：运行态权威来源，
@@ -106,6 +108,12 @@ type RunnerOption func(*Runner)
 
 // WithEventSink 注入生命周期事件播报端口。
 func WithEventSink(s EventSink) RunnerOption { return func(r *Runner) { r.sink = s } }
+
+// WithLogger 注入日志器（未注入时回退进程默认日志器）。
+func WithLogger(l *slog.Logger) RunnerOption { return func(r *Runner) { r.log = l } }
+
+// logger 返回注入的日志器（未注入时回退进程默认日志器）。
+func (r *Runner) logger() *slog.Logger { return logkit.Or(r.log) }
 
 // WithJobAlive 注入任务存在性查询：周期性任务运行中若被用户删除，
 // 其结果不再播报邮件/事件（一次性任务触发后退役调度，仍需播报）。
@@ -239,7 +247,7 @@ func (r *Runner) Wait(timeout time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		slog.Warn("cron: timed out waiting for in-flight runs", "timeout", timeout)
+		r.logger().Warn("cron: timed out waiting for in-flight runs", "timeout", timeout)
 	}
 }
 
@@ -266,7 +274,7 @@ func (r *Runner) finishRun(job CronJob, res RunResult, ctx context.Context, star
 		rec.Output = textutil.TruncateStr(res.FinalText, cronOutputLimit)
 	}
 	r.recordRun(rec)
-	slog.Info("cron run finished", "job", job.ID, "status", rec.Status, "duration", rec.Duration)
+	r.logger().Info("cron run finished", "job", job.ID, "status", rec.Status, "duration", rec.Duration)
 	return rec
 }
 
@@ -418,6 +426,6 @@ func (r *Runner) recordRun(rec CronRunRecord) {
 	// 运行记录含任务最终回复，按 0600 原子写；整体重写（已环形截断）而非追加，
 	// 避免半行 JSON 污染历史文件。
 	if err := fileutil.WriteString(path, strings.Join(lines, "\n")+"\n"); err != nil {
-		slog.Warn("cron: run record persist failed", "job", rec.JobID, "error", err)
+		r.logger().Warn("cron: run record persist failed", "job", rec.JobID, "error", err)
 	}
 }

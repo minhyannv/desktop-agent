@@ -27,6 +27,7 @@ func newFacadeConfigTestSystem(t *testing.T, dataDir, workDir string) *System {
 		DataDir:   dataDir,
 		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
 	})
+	ag.Start()
 	return &System{cfg: cfg, ws: ws, dataDir: dataDir, agent: ag}
 }
 

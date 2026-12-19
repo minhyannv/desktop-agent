@@ -2,11 +2,9 @@ package agent
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/openai/openai-go/v3"
 
-	"desktop-agent/backend/config"
 	"desktop-agent/backend/textutil"
 )
 
@@ -43,11 +41,8 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	a.turnActive.Store(true)
 	defer a.turnActive.Store(false)
 
-	// 工具步骤、系统提示行与引导消息在 saveSession 时落入回合摘要，供重启/切换会话后原样恢复。
-	a.turnSteps = nil
-	a.turnNotices = nil
-	a.turnThinking = nil
-	a.turnSteers = nil
+	// 回合级状态（工具步骤、系统提示行、思考与引导）随 turnState 新建，
+	// 回合结束即整体丢弃；需要跨重启还原的部分在 saveSession 时落入回合摘要。
 	st := &turnState{status: turnDone}
 
 	a.Emit(AgentEvent{Kind: EventTurnStart, Text: userInput})
@@ -56,7 +51,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	// 引导接收窗口在回合起点打开；defer 注册在 finishTurn 之后，
 	// 因此会先于 finishTurn / EventTurnEnd 关闭，绝不接收收尾后的消息。
 	a.OpenSteering()
-	defer a.closeSteeringAndRecord()
+	defer a.closeSteeringAndRecord(st)
 
 	if a.blockedPrompt(st, userInput) {
 		return
@@ -64,7 +59,6 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	if !a.prepareTurn(ctx, st, userInput) {
 		return
 	}
-	defer a.clearTurnLLM()
 	defer a.resetTurnCtx()
 
 	// 回合起点刷新系统提示上下文，再现场组装系统提示：
@@ -88,7 +82,7 @@ func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
 		return false
 	}
 	reason := res.BlockReason
-	slog.Warn("turn: prompt blocked", "reason", reason)
+	a.logger().Warn("turn: prompt blocked", "reason", reason)
 	st.status = turnBlocked
 	st.errText = reason
 	a.Emit(AgentEvent{Kind: EventError, Text: reason})
@@ -105,24 +99,18 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput string
 	llm := a.cfg.LLMInfo()
 	// 空地址会让客户端静默打到 api.openai.com 默认端点，白等连接超时才报英文网络错误。
 	if llm.Model == "" {
-		slog.Warn("turn: no model configured")
+		a.logger().Warn("turn: no model configured")
 		a.failTurn(st, "尚未配置模型，请在设置页添加")
 		return false
 	}
-	a.turnModel = llm.Model
-	a.turnModelConfig = llm.Active
-	a.turnClient = NewLLMClient(llm.BaseURL, llm.APIKey)
+	st.model = llm.Model
+	st.modelConfig = llm.Active
+	st.client = NewLLMClient(llm.BaseURL, llm.APIKey)
 
 	// 升级/续写/应急裁剪均为回合内手段，不跨回合泄漏。
 	a.recoveryState.ResetTurnScopes()
 	a.setTurnCtx(ctx)
 	return true
-}
-
-func (a *Agent) clearTurnLLM() {
-	var empty openai.Client
-	a.turnModel, a.turnClient = "", empty
-	a.turnModelConfig = config.ModelConfig{}
 }
 
 // finishTurn 是回合收尾 defer：配对未结束的工具卡、清理悬挂 tool_use、
@@ -135,7 +123,7 @@ func (a *Agent) finishTurn(ctx context.Context, st *turnState, userInput string)
 	}
 	a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
 	if st.shouldPersist() {
-		a.saveSession(userInput, st.status, st.errText)
+		a.saveSession(st, userInput)
 	}
 	a.recordLastTurn(st) // 结局快照与是否落档无关：blocked 也要能被 cron 读到
 }
@@ -162,7 +150,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 
 	requestMessages := a.compressPipeline(st, a.msgsSnapshot())
 
-	resp, err := a.callLLM(ctx, in.system,
+	resp, err := a.callLLM(ctx, st, in.system,
 		buildRequestMessagesWithContext(requestMessages, in.memories, a.requestHookContexts(st)...), in.toolDefs)
 	if err != nil {
 		if a.handleLLMError(ctx, st, err) {
@@ -175,7 +163,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 	// 部分 OpenAI 兼容端点返回 200 + 空 choices，直接索引 [0] 会在回合 goroutine 里 panic。
 	if len(resp.Choices) == 0 {
 		errText := "LLM 返回空 choices（异常响应）"
-		slog.Warn(errText)
+		a.logger().Warn(errText)
 		a.failTurn(st, errText)
 		return roundFinish
 	}
@@ -203,7 +191,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 	}
 	a.msgsAppend(results...)
 	// 安全注入点：工具结果已全部落史，下一次 LLM 请求前并入运行中引导消息。
-	a.applySteering(a.drainSteering())
+	a.applySteering(st, a.drainSteering())
 	return roundRetry
 }
 
@@ -213,7 +201,7 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	if reminder := unfinishedTodoReminder(a, st); reminder != "" {
 		st.todoFinishNags++
 		a.msgsAppend(openai.UserMessage(reminder))
-		a.turnNotices = append(a.turnNotices, "待办未完成，已提醒继续")
+		st.notices = append(st.notices, "待办未完成，已提醒继续")
 		return roundRetry
 	}
 	// Stop hook（主流产品同名机制）：模型给出最终答案后仍可反馈要求继续；
@@ -221,12 +209,12 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	if a.hooks != nil {
 		if reason := a.hooks.TriggerStopWithState(lastAssistantMessage, st.stopHookNags > 0); reason != "" {
 			if st.stopHookNags >= maxStopHookNags {
-				slog.Warn("turn: stop hook feedback limit reached",
+				a.logger().Warn("turn: stop hook feedback limit reached",
 					"reason", textutil.TruncateStr(reason, 200))
 			} else {
 				st.stopHookNags++
 				a.msgsAppend(openai.UserMessage("Stop hook feedback: " + reason))
-				a.turnNotices = append(a.turnNotices, "Stop hook 要求继续本轮")
+				st.notices = append(st.notices, "Stop hook 要求继续本轮")
 				return roundRetry
 			}
 		}
@@ -234,13 +222,13 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	// 结束前原子检查运行中引导：有则注入并继续同一回合；没有则同时关闭
 	// 接收窗口，避免模型准备收尾时刚接受的消息被吞掉。
 	if pending, done := a.takeSteeringOrFinalize(); !done {
-		a.applySteering(pending)
+		a.applySteering(st, pending)
 		return roundRetry
 	}
 	// 最终答案已入历史：此后到达的取消信号不改判回合状态。
 	st.finalized = true
 	a.setSysCtx()
-	slog.Info("turn: end", "toolCalls", a.countToolMessages())
+	a.logger().Info("turn: end", "toolCalls", a.countToolMessages())
 	return roundFinish
 }
 

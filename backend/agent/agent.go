@@ -2,8 +2,14 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
@@ -12,9 +18,6 @@ import (
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 	"desktop-agent/backend/workspace"
-	"fmt"
-	"sync"
-	"sync/atomic"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -42,55 +45,51 @@ type Params struct {
 	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
 	// 所有工具调用都不经 UI 审批通道，需要确认即安全拒绝，绝不弹窗阻塞。
 	Unattended bool
+
+	// Log 可选日志器；nil 时回退 slog.Default()。
+	Log *slog.Logger
 }
 
-// Agent 封装 LLM 客户端、工具注册表、Hook 系统、对话历史与各协作子系统，
-// 提供工具调用循环的核心逻辑。
+// Agent 封装 LLM 调用、工具注册表、Hook 触发与回合循环，并协调各协作方：
+// 连接/提示词状态由 ModelSelector 持有，会话级数据由 SessionState 持有，
+// 各子系统只按窄接口注入。
 type Agent struct {
-	client          openai.Client                            // LLM 客户端（当前选中模型的生效连接参数）
-	model           string                                   // 当前选中模型名
-	turnModel       string                                   // 本回合绑定的模型名（仅回合 goroutine 读写）
-	turnModelConfig config.ModelConfig                       // 本回合绑定的模型参数（采样/思考选项；仅回合 goroutine 读写）
-	turnClient      openai.Client                            // 本回合绑定的客户端，与 turnModel 成对解析
-	tools           *tools.ToolRegistry                      // 主代理工具注册表
-	subTools        *tools.ToolRegistry                      // 子代理工具注册表
-	hooks           *hooks.HookSystem                        // Hook 系统
-	catalog         *skill.SkillCatalog                      // 技能目录
-	memory          *memory.MemorySystem                     // 记忆系统
-	messages        []openai.ChatCompletionMessageParamUnion // 对话历史（不含 system 消息；mu 保护）
-	sessionTurns    []session.TurnSummary                    // 已持久化的回合摘要（时间正序；mu 保护）
-	sessionContexts map[string][]string                      // SessionStart hook 会话级上下文，按 source 分槽存最近一次（mu 保护）
-	sessions        *session.Store                           // 会话存储（快照/索引 IO + 跨 Agent 互斥）
-	roundsSinceTodo atomic.Int32                             // 距上次 todo 更新的轮数（nag 计数器；并发防御用原子操作）
-	dataDir         string                                   // 用户级数据根（transcripts 等）
-	transcriptDir   string                                   // transcript 保存目录
-	toolResultsDir  string                                   // 大工具结果持久化目录
-	sessionID       string                                   // 当前会话 ID（仅回合/会话切换路径写）
-	turnSteps       []session.TurnStep                       // 当前回合的工具步骤（仅回合 goroutine 读写；saveSession 落档）
-	sysCtx          map[string]any                           // 系统提示上下文（cfgMu 保护）
-	recoveryState   *recovery.State                          // 错误恢复状态（自带互斥锁）
-	mcpManager      *mcp.MCPManager                          // MCP 管理器
-	cfg             *config.Config                           // 配置中心
-	workspace       workspace.Provider                       // 工作区来源（文件工具/系统提示/hooks 的统一来源）
-	unattended      bool                                     // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
-	onEvent         func(AgentEvent)                         // 事件回调（UI 实时展示用；nil 不通知）
-	onEventMu       sync.Mutex                               // onEvent 读写锁（跨 goroutine Emit）
-	cfgMu           sync.Mutex                               // 配置热更新锁（client/model/sysCtx 等）
-	mu              sync.RWMutex                             // messages/sessionTurns 读写锁
-	turnActive      atomic.Bool                              // 回合进行中标记（会话切换守卫）
-	compacting      atomic.Bool                              // 上下文压缩进行中标志（ContextUsage 快照读取）
-	streamDisabled  atomic.Bool                              // 端点不支持流式：首次失败后置位，后续直接走非流式
-	turnCtxMu       sync.RWMutex                             // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
-	turnCtx         context.Context                          // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop（Run 开始时设置、结束时复位 nil）
-	todos           *plan.Store                              // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
-	turnNotices     []string                                 // 当前回合产生的系统提示行（仅回合 goroutine 读写）
-	turnThinking    []string                                 // 当前回合各轮 LLM 的思考内容（仅回合 goroutine 读写；落档回合摘要）
-	turnSteers      []string                                 // 当前回合插入的引导消息（仅回合 goroutine 读写；落档回合摘要）
-	steerMu         sync.Mutex                               // 保护 steerOpen / steerQueue（UI 线程 Steer 与回合循环并发）
-	steerOpen       bool                                     // 当前回合是否接受引导消息（回合内有效）
-	steerQueue      []string                                 // 已接受、待注入当前回合的引导消息
-	lastTurnMu      sync.RWMutex                             // 本回合结局快照：回合 goroutine 写，cron 执行器读
-	lastTurn        lastTurnOutcome                          // 与是否落档无关（blocked 不落档也要能被读到）
+	log             *slog.Logger        // 注入的日志器（nil 回退 slog.Default）
+	llm             ModelSelector       // 当前 LLM 连接/模型、系统提示上下文与流式标记
+	session         SessionState        // 会话级状态：历史、回合摘要、会话 ID 与上下文槽
+	tools           *tools.ToolRegistry // 主代理工具注册表
+	subTools        *tools.ToolRegistry // 子代理工具注册表
+	hooks           HookRunner          // Hook 系统
+	catalog         SkillCatalog        // 技能目录
+	memory          MemoryReader        // 记忆系统（只读面）
+	sessions        SessionStore        // 会话存储（快照/索引 IO + 跨 Agent 互斥）
+	mcp             MCPToolbox          // MCP 管理器工具面
+	cfg             ConfigSource        // 配置中心（模型与工具开关来源）
+	todos           TodoStore           // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
+	workspace       workspace.Provider  // 工作区来源（文件工具/系统提示/hooks 的统一来源）
+	dataDir         string              // 用户级数据根（transcripts 等）
+	transcriptDir   string              // transcript 保存目录
+	toolResultsDir  string              // 大工具结果持久化目录
+	unattended      bool                // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
+	recoveryState   *recovery.State     // 错误恢复状态（自带互斥锁）
+	roundsSinceTodo atomic.Int32        // 距上次 todo 更新的轮数（nag 计数器）
+	onEvent         func(AgentEvent)    // 事件回调（UI 实时展示用；nil 不通知）
+	onEventMu       sync.Mutex          // onEvent 读写锁（跨 goroutine Emit）
+	turnActive      atomic.Bool         // 回合进行中标记（会话切换守卫）
+	compacting      atomic.Bool         // 上下文压缩进行中标志（ContextUsage 快照读取）
+	turnCtxMu       sync.RWMutex        // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
+	turnCtx         context.Context     // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop
+	steerMu         sync.Mutex          // 保护 steerOpen / steerQueue（UI 线程 Steer 与回合循环并发）
+	steerOpen       bool                // 当前回合是否接受引导消息（回合内有效）
+	steerQueue      []string            // 已接受、待注入当前回合的引导消息
+	lastTurnMu      sync.RWMutex        // 本回合结局快照：回合 goroutine 写，cron 执行器读
+	lastTurn        lastTurnOutcome     // 与是否落档无关（blocked 不落档也要能被读到）
+	streamSeq       atomic.Uint64       // 每次 LLM 输出尝试的全局序列（流式事件分组用）
+	subRunSeq       atomic.Uint64       // 每次子代理运行的全局序列（子事件分组用）
+
+	// 固定会话绑定（cron 等场景）：Start 时据此切换/创建会话，而非恢复最近会话。
+	fixedSessionID    string
+	fixedSessionTitle string
 }
 
 // auxCtx 返回辅助 LLM 调用使用的 ctx：回合内用回合 ctx 以响应 Stop，回合外回退 Background。
@@ -144,8 +143,9 @@ func (a *Agent) currentWorkDir() string {
 	return a.workspace.Current()
 }
 
-// NewAgent 根据依赖参数创建 Agent。
-// workspace 是当前工作区来源（子代理文件工具的根）；dataDir 是用户级数据根。
+// NewAgent 按依赖参数装配 Agent：只建立协作方与工具表，不做会话 IO，
+// 也不触发 hook。启动生命周期（绑定会话、初始化系统提示上下文、SessionStart）
+// 由调用方在装配完成后调用 Start 完成。
 func NewAgent(p Params) *Agent {
 	llm := p.Cfg.LLMInfo()
 	if p.Workspace == nil {
@@ -153,25 +153,44 @@ func NewAgent(p Params) *Agent {
 	}
 
 	a := &Agent{
-		client:         NewLLMClient(llm.BaseURL, llm.APIKey),
-		model:          llm.Model,
-		hooks:          p.Hooks,
-		catalog:        p.Catalog,
-		memory:         p.Memory,
-		todos:          p.Todos,
-		sessions:       p.Sessions,
-		dataDir:        p.DataDir,
-		transcriptDir:  fmt.Sprintf("%s/.transcripts", p.DataDir),
-		toolResultsDir: fmt.Sprintf("%s/.tool-results", p.DataDir),
-		recoveryState:  &recovery.State{},
-		mcpManager:     p.MCP,
-		cfg:            p.Cfg,
-		workspace:      p.Workspace,
-		unattended:     p.Unattended,
+		log:               logkit.Or(p.Log),
+		llm:               newModelSelector(llm),
+		subTools:          tools.NewToolRegistry(),
+		dataDir:           p.DataDir,
+		transcriptDir:     fmt.Sprintf("%s/.transcripts", p.DataDir),
+		toolResultsDir:    fmt.Sprintf("%s/.tool-results", p.DataDir),
+		recoveryState:     &recovery.State{},
+		workspace:         p.Workspace,
+		unattended:        p.Unattended,
+		fixedSessionID:    p.SessionID,
+		fixedSessionTitle: p.SessionTitle,
 	}
+	// 可选依赖：具体指针为 nil 时不赋给接口，保持 Agent 侧 nil 语义。
+	if p.Cfg != nil {
+		a.cfg = p.Cfg
+	}
+	if p.Hooks != nil {
+		a.hooks = p.Hooks
+	}
+	if p.Catalog != nil {
+		a.catalog = p.Catalog
+	}
+	if p.Memory != nil {
+		a.memory = p.Memory
+	}
+	if p.Sessions != nil {
+		a.sessions = p.Sessions
+	}
+	if p.MCP != nil {
+		a.mcp = p.MCP
+	}
+	if p.Todos != nil {
+		a.todos = p.Todos
+	}
+
 	// 每个 Agent 克隆共享工具集并覆盖 todo_write 为本 Agent 的存储。
 	// 分发层统一按工具名分派。
-	a.tools = bindAgentTools(p.Tools, a.todos, func() {
+	a.tools = bindAgentTools(p.Tools, p.Todos, func() {
 		a.roundsSinceTodo.Store(0)
 	})
 	// spawn_subagent 在共享表里注册是为了让 cron Agent 也能派发子代理，
@@ -182,11 +201,10 @@ func NewAgent(p Params) *Agent {
 
 	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
 	// 不含 task/todo_write（禁止递归）。
-	a.subTools = tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
 	// 子代理同样需要准确的当前日期/时间：与主 Agent 共用配置中心，
 	// 设置页保存时区后下一次查询立即生效。
-	a.subTools.Register(tools.NewGetCurrentTimeToolWithProvider(p.Cfg.TimezoneInfo))
+	a.subTools.Register(tools.NewGetCurrentTimeToolWithProvider(p.Cfg))
 	// send_email 与主 Agent / cron 共用同一实例（同一发信端口），
 	// 是否可发仍由设置页工具开关与权限审批控制。
 	if p.Tools != nil {
@@ -195,62 +213,28 @@ func NewAgent(p Params) *Agent {
 		}
 	}
 
-	// 固定会话绑定：cron 等场景不恢复最近会话，而是切换/创建指定会话。
-	// 不先 initSessions 可避免无意义地载入另一个会话，也避免 cron 专用
-	// 存储里的会话被主会话过滤规则误伤。
-	if p.SessionID != "" {
-		title := p.SessionTitle
-		if title == "" {
-			title = p.SessionID
-		}
-		a.ensureSession(p.SessionID, title)
-	} else {
-		a.initSessions()
-	}
-
-	a.cfgMu.Lock()
-	a.sysCtx = a.updateContext()
-	a.cfgMu.Unlock()
-
-	// 会话建立后触发 SessionStart（startup），附加上下文在首个请求起注入模型。
-	a.triggerSessionStart("startup")
-
 	return a
 }
 
+// logger 返回注入的日志器；零值 Agent（测试字面量）回退默认日志器。
+func (a *Agent) logger() *slog.Logger { return logkit.Or(a.log) }
+
 func (a *Agent) msgsAppend(msgs ...openai.ChatCompletionMessageParamUnion) {
-	a.mu.Lock()
-	a.messages = append(a.messages, msgs...)
-	a.mu.Unlock()
+	a.session.AppendMessages(msgs...)
 }
 
 func (a *Agent) msgsReplace(msgs []openai.ChatCompletionMessageParamUnion) {
-	a.mu.Lock()
-	a.messages = msgs
-	a.mu.Unlock()
+	a.session.ReplaceMessages(msgs)
 }
 
-// msgsSnapshot 返回对话历史的浅拷贝副本（mu 读锁内）。
-// 元素为含指针的结构体，但所有压缩路径只做元素级替换、不修改指针指向的内容，
-// 浅拷贝即可避免「读方遍历时写方 append 扩容」的数据竞争。
 func (a *Agent) msgsSnapshot() []openai.ChatCompletionMessageParamUnion {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	out := make([]openai.ChatCompletionMessageParamUnion, len(a.messages))
-	copy(out, a.messages)
-	return out
+	return a.session.Messages()
 }
 
 func (a *Agent) turnsAppend(t session.TurnSummary) {
-	a.mu.Lock()
-	a.sessionTurns = append(a.sessionTurns, t)
-	a.mu.Unlock()
+	a.session.AppendTurn(t)
 }
 
 func (a *Agent) turnsSnapshot() []session.TurnSummary {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	out := make([]session.TurnSummary, len(a.sessionTurns))
-	copy(out, a.sessionTurns)
-	return out
+	return a.session.Turns()
 }

@@ -15,11 +15,21 @@ import (
 const getCurrentTimeToolDescription = "Get the current date, time and weekday in the user's timezone. " +
 	"Returns local time, ISO 8601 timestamp, weekday, timezone name, UTC time and Unix timestamp."
 
+// TimezoneProvider 是时区配置端口：返回 IANA 时区名，空串表示跟随系统。
+type TimezoneProvider interface {
+	TimezoneInfo() string
+}
+
+// TimezoneFunc 把函数适配为 TimezoneProvider（测试与轻量注入用）。
+type TimezoneFunc func() string
+
+func (f TimezoneFunc) TimezoneInfo() string { return f() }
+
 // GetCurrentTimeTool 返回当前日期时间与用户配置时区。
 // timezoneProvider 非 nil 时每次执行读取最新配置（设置保存后下一次查询生效）。
 type GetCurrentTimeTool struct {
 	now              func() time.Time
-	timezoneProvider func() string
+	timezoneProvider TimezoneProvider
 }
 
 // NewGetCurrentTimeTool 创建跟随系统本地时区的 get_current_time 工具。
@@ -29,7 +39,7 @@ func NewGetCurrentTimeTool() *GetCurrentTimeTool {
 
 // NewGetCurrentTimeToolWithProvider 创建动态读取时区配置的工具：
 // provider 在每次执行时调用，必须并发安全（配置中心读锁即可）。
-func NewGetCurrentTimeToolWithProvider(provider func() string) *GetCurrentTimeTool {
+func NewGetCurrentTimeToolWithProvider(provider TimezoneProvider) *GetCurrentTimeTool {
 	return &GetCurrentTimeTool{now: time.Now, timezoneProvider: provider}
 }
 
@@ -53,7 +63,7 @@ func (t *GetCurrentTimeTool) Execute(string) (string, ToolStatus) {
 	loc := time.Local
 	tzName := ""
 	if t.timezoneProvider != nil {
-		if name := strings.TrimSpace(t.timezoneProvider()); name != "" {
+		if name := strings.TrimSpace(t.timezoneProvider.TimezoneInfo()); name != "" {
 			if loaded, err := time.LoadLocation(name); err == nil {
 				loc = loaded
 				tzName = name

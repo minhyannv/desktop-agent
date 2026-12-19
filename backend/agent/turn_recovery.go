@@ -6,7 +6,6 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
-	"log/slog"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
@@ -27,7 +26,7 @@ func (a *Agent) handleLLMError(ctx context.Context, st *turnState, err error) bo
 		a.terminateTooLong(st, err)
 		return true
 	}
-	slog.Warn("turn: LLM call failed", "err", err)
+	a.logger().Warn("turn: LLM call failed", "err", err)
 	a.failTurn(st, textutil.TruncateStr(err.Error(), 200))
 	return true
 }
@@ -36,7 +35,7 @@ func (a *Agent) handleLLMError(ctx context.Context, st *turnState, err error) bo
 // （经 emitCompactEvents 维护压缩事件对与回合摘要提示行）。
 // 返回压缩后可直接用于本轮请求的历史快照。
 func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
-	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes)
+	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes, a.logger())
 	msgs = compact.Snip(msgs, compact.MaxMessages)
 	msgs = compact.Micro(msgs)
 	if compact.EstimateSize(msgs) > compact.ContextLimit {
@@ -46,10 +45,10 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 			a.msgsReplace(msgs)
 			return msgs
 		}
-		slog.Info("compact: auto compact triggered")
-		a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-			client, model := a.llmSnapshot()
-			return compact.CompactHistoryWithInstructions(a.auxCtx(), client, model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
+		a.logger().Info("compact: auto compact triggered")
+		a.emitCompactEvents(st, func() []openai.ChatCompletionMessageParamUnion {
+			client, model := a.llm.Snapshot()
+			return compact.CompactHistoryWithInstructions(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
 		})
 		return a.msgsSnapshot()
 	}
@@ -116,16 +115,16 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 			a.onPreCompactBlocked(st, "auto", pre.BlockReason)
 			return outcomeExhausted
 		}
-		slog.Warn("compact: reactive compact triggered")
-		a.emitCompactEvents(func() []openai.ChatCompletionMessageParamUnion {
-			client, model := a.llmSnapshot()
-			return compact.ReactiveCompactWithInstructions(a.auxCtx(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
+		a.logger().Warn("compact: reactive compact triggered")
+		a.emitCompactEvents(st, func() []openai.ChatCompletionMessageParamUnion {
+			client, model := a.llm.Snapshot()
+			return compact.ReactiveCompactWithInstructions(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
 		})
 		st.reactiveRetries++
 		return outcomeRecovered
 	}
 	if !a.recoveryState.HasAttemptedTailTrim() {
-		a.msgsReplace(compact.ReactiveTailTrim(a.msgsSnapshot()))
+		a.msgsReplace(compact.ReactiveTailTrim(a.msgsSnapshot(), a.logger()))
 		a.recoveryState.MarkTailTrimAttempted()
 		return outcomeRecovered
 	}
@@ -141,7 +140,7 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 	// 首次升级：不 append 截断输出，同请求重试
 	if !a.recoveryState.HasEscalated() {
 		a.recoveryState.SetEscalated()
-		slog.Warn("max_tokens: escalating", "from", recovery.DefaultMaxTokens, "to", recovery.EscalatedMaxTokens)
+		a.logger().Warn("max_tokens: escalating", "from", recovery.DefaultMaxTokens, "to", recovery.EscalatedMaxTokens)
 		return false
 	}
 	// 截断输出含 tool_calls 时不能 append 原消息：后面是 user 续写提示，
@@ -153,10 +152,10 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 	if a.recoveryState.RecoveryCount() < recovery.MaxRecoveryRetries {
 		a.msgsAppend(openai.UserMessage(recovery.ContinuationPrompt))
 		a.recoveryState.IncrRecoveryCount()
-		slog.Warn("max_tokens: continuation", "attempt", a.recoveryState.RecoveryCount(), "limit", recovery.MaxRecoveryRetries)
+		a.logger().Warn("max_tokens: continuation", "attempt", a.recoveryState.RecoveryCount(), "limit", recovery.MaxRecoveryRetries)
 		return false
 	}
-	slog.Warn("max_tokens: recovery limit reached")
+	a.logger().Warn("max_tokens: recovery limit reached")
 	// 重试耗尽也要置位结束状态：否则回合摘要以 done 收尾并携带半截文本。
 	st.status = turnMaxTokens
 	st.errText = "max_tokens: recovery limit reached"
@@ -167,7 +166,7 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 // 与 length 撞顶同为截断终止，按 max_tokens 口径落档并写入终止说明
 // （压缩手段已全部尝试，对话无法继续）。
 func (a *Agent) terminateTooLong(st *turnState, err error) {
-	slog.Warn("turn: unrecoverable, still too long after compact")
+	a.logger().Warn("turn: unrecoverable, still too long after compact")
 	errText := err.Error()
 	if st.preCompactBlock != "" {
 		errText = "Context too large; PreCompact hook blocked compaction: " + st.preCompactBlock

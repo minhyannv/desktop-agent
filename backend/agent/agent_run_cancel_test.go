@@ -35,8 +35,22 @@ func buildRunTestAgent(t *testing.T, llmURL string) *Agent {
 	return buildRunTestAgentIn(t, llmURL, dataDir, workspace.NewRoot(dataDir, workspace.Options{}))
 }
 
+// buildRunTestAgentWith 同 buildRunTestAgent，并返回可继续配置的配置中心与 Hook 系统。
+func buildRunTestAgentWith(t *testing.T, llmURL string) (*Agent, *config.Config, *hooks.HookSystem) {
+	t.Helper()
+	dataDir := t.TempDir()
+	return buildRunTestAgentInParts(t, llmURL, dataDir, workspace.NewRoot(dataDir, workspace.Options{}))
+}
+
 // buildRunTestAgentIn 用指定数据根与工作区 Provider 构造最小可跑 Agent。
 func buildRunTestAgentIn(t *testing.T, llmURL, dataDir string, ws workspace.Provider) *Agent {
+	t.Helper()
+	ag, _, _ := buildRunTestAgentInParts(t, llmURL, dataDir, ws)
+	return ag
+}
+
+// buildRunTestAgentInParts 构造最小可跑 Agent，同时返回注入的配置中心与 Hook 系统。
+func buildRunTestAgentInParts(t *testing.T, llmURL, dataDir string, ws workspace.Provider) (*Agent, *config.Config, *hooks.HookSystem) {
 	t.Helper()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
 	if err := cfg.SetModels([]config.ModelConfig{{Name: "test", BaseURL: llmURL, APIKey: "test"}}, "test"); err != nil {
@@ -45,10 +59,11 @@ func buildRunTestAgentIn(t *testing.T, llmURL, dataDir string, ws workspace.Prov
 	// Windows 上 memory.db 句柄不释放会卡住 TempDir 清理，测试结束必须 Close。
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	t.Cleanup(memSys.Close)
+	h := hooks.NewHookSystem()
 	ag := NewAgent(Params{
 		Cfg:       cfg,
 		Tools:     tools.NewToolRegistry(),
-		Hooks:     hooks.NewHookSystem(),
+		Hooks:     h,
 		Catalog:   skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
 		Memory:    memSys,
 		Workspace: ws,
@@ -57,8 +72,9 @@ func buildRunTestAgentIn(t *testing.T, llmURL, dataDir string, ws workspace.Prov
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
 	})
-	ag.streamDisabled.Store(true) // 测试服务器返回 plain JSON：直接走非流式路径
-	return ag
+	ag.llm.DisableStreaming() // 测试服务器返回 plain JSON：直接走非流式路径
+	ag.Start()
+	return ag, cfg, h
 }
 
 // TestRunCompletesWithDone 断言主 LLM 给出最终答案时回合落档为 done，并锁定 Run 全循环端到端可用。

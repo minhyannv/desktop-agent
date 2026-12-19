@@ -125,7 +125,7 @@ func recordingHook(decisions ...PermissionDecision) (h *HookSystem, asked *[]Per
 // 调用上下文（用于断言 OutsideApproved）。
 func runHook(h *HookSystem, policy PermissionPolicy, cwd, name string, input map[string]any) (string, *ToolCallCtx) {
 	tc := &ToolCallCtx{Name: name, Input: input, Cwd: cwd, Ctx: context.Background()}
-	return NewPermissionHook(h, policy)(tc), tc
+	return NewPermissionHook(h.Approvals(), policy)(tc), tc
 }
 
 func TestPermissionHookModes(t *testing.T) {

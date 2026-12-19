@@ -73,9 +73,9 @@ func (a *Agent) closeSteering() []string {
 
 // closeSteeringAndRecord 结束本回合引导接收；错误/取消收尾时把已接受但
 // 未注入的引导消息记入回合摘要，保证 UI 展示与重启恢复一致。
-func (a *Agent) closeSteeringAndRecord() {
+func (a *Agent) closeSteeringAndRecord(st *turnState) {
 	if pending := a.closeSteering(); len(pending) > 0 {
-		a.turnSteers = append(a.turnSteers, pending...)
+		st.steers = append(st.steers, pending...)
 	}
 }
 
@@ -108,10 +108,10 @@ func (a *Agent) takeSteeringOrFinalize() (pending []string, done bool) {
 
 // applySteering 把一批引导消息并入对话历史并记录到回合摘要。
 // 同批多条合并为一条 user message，避免向部分兼容端点发送连续两条 user 消息。
-func (a *Agent) applySteering(texts []string) {
+func (a *Agent) applySteering(st *turnState, texts []string) {
 	if len(texts) == 0 {
 		return
 	}
 	a.msgsAppend(openai.UserMessage(strings.Join(texts, "\n\n")))
-	a.turnSteers = append(a.turnSteers, texts...)
+	st.steers = append(st.steers, texts...)
 }

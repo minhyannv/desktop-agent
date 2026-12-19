@@ -6,14 +6,19 @@ import (
 
 	"desktop-agent/backend/plan"
 
+	logkit "desktop-agent/backend/logger"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
 
 // TodoWriteTool 实现待办事项管理工具。
 type TodoWriteTool struct {
-	store *plan.Store // 外部可读存储（跨回合留存）
+	store *plan.Store  // 外部可读存储（跨回合留存）
+	log   *slog.Logger // 注入日志器
 }
+
+// logger 返回注入的日志器；未注入时回退默认日志器。
+func (t *TodoWriteTool) logger() *slog.Logger { return logkit.Or(t.log) }
 
 // todoWriteParams 定义 todo_write 工具接收的参数。
 // Todos 用指针区分「键缺失」与「显式空数组」：schema 声明 todos 必填，
@@ -24,8 +29,8 @@ type todoWriteParams struct {
 }
 
 // NewTodoWriteToolWithStore 创建使用共享存储的 TodoWriteTool（UI 可读取）。
-func NewTodoWriteToolWithStore(store *plan.Store) *TodoWriteTool {
-	return &TodoWriteTool{store: store}
+func NewTodoWriteToolWithStore(store *plan.Store, loggers ...*slog.Logger) *TodoWriteTool {
+	return &TodoWriteTool{store: store, log: logkit.Or(loggers...)}
 }
 
 // todoWriteToolDescription 是 todo_write 工具的人类可读描述，Definition 与 Description 共用。
@@ -105,9 +110,9 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	t.store.Set(append([]plan.Todo(nil), todos...))
 
 	// 通过 slog 记录待办列表。
-	slog.Info("todo: current tasks")
+	t.logger().Info("todo: current tasks")
 	for _, todo := range todos {
-		slog.Info("todo: item", "content", todo.Content, "status", todo.Status)
+		t.logger().Info("todo: item", "content", todo.Content, "status", todo.Status)
 	}
 
 	return fmt.Sprintf("Updated %d tasks", len(todos)), ToolStatusSuccess

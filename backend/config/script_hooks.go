@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"desktop-agent/backend/hooks"
+	logkit "desktop-agent/backend/logger"
 )
 
 // normalizeScriptHook 校验并规范化单条用户脚本 hook 配置。
@@ -50,12 +51,13 @@ func normalizeScriptHook(cfg hooks.ScriptHookConfig) (hooks.ScriptHookConfig, er
 }
 
 // normalizeScriptHooks 加载配置时的宽松规范化：非法条目跳过并告警，不影响启动。
-func normalizeScriptHooks(list []hooks.ScriptHookConfig) []hooks.ScriptHookConfig {
+func normalizeScriptHooks(list []hooks.ScriptHookConfig, loggers ...*slog.Logger) []hooks.ScriptHookConfig {
+	log := logkit.Or(loggers...)
 	out := make([]hooks.ScriptHookConfig, 0, len(list))
 	for i, cfg := range list {
 		norm, err := normalizeScriptHook(cfg)
 		if err != nil {
-			slog.Warn("config: invalid hook ignored", "index", i, "error", err)
+			log.Warn("config: invalid hook ignored", "index", i, "error", err)
 			continue
 		}
 		out = append(out, norm)

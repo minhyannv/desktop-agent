@@ -12,11 +12,11 @@ import (
 )
 
 // memoryView 渲染记忆面板：全部跨会话记忆的列表，
-// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题/正文过滤。
+// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题过滤。
 func (a *chatApp) memoryView(c *ui.Context) {
 	// 搜索过滤：记忆条目多时快速定位。
 	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemorySummary) string {
-		return m.Title + " " + m.Preview
+		return m.Title
 	})
 	// Key 绑定过滤后的切片，与 skillsView 同理；标题即标识，直接作列表 Key。
 	a.lists.memList.Key = func(i int) any { return memories[i].Title }
@@ -29,7 +29,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 		})
 
 		components.TextBox(c, &a.lists.memSearch, components.TextBoxOptions{}).
-			Placeholder("搜索标题 / 摘要").Width(280)
+			Placeholder("搜索标题").Width(280)
 
 		if len(a.snapshots.memories) == 0 {
 			emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",

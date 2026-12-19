@@ -32,10 +32,10 @@ func TestRejectedFireKeepsJobConsumable(t *testing.T) {
 			t.Fatal(err)
 		}
 		called := false
-		cs.SetOnFire(func(CronJob) FireHandle {
+		cs.onFire = func(CronJob) FireHandle {
 			called = true
 			return FireHandle{Reason: "测试拒绝"}
-		})
+		}
 
 		cs.fire(job.ID)
 		if !called {
@@ -66,12 +66,12 @@ func TestRejectedOneShotCanFireAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject := true
-	cs.SetOnFire(func(CronJob) FireHandle {
+	cs.onFire = func(CronJob) FireHandle {
 		if reject {
 			return FireHandle{Reason: "测试拒绝"}
 		}
 		return FireHandle{Accepted: true}
-	})
+	}
 
 	cs.fire(job.ID)
 	got, _ := cs.GetJob(job.ID)
@@ -97,7 +97,7 @@ func TestConsumedOneShotFireIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs.SetOnFire(func(CronJob) FireHandle { return FireHandle{Accepted: true} })
+	cs.onFire = func(CronJob) FireHandle { return FireHandle{Accepted: true} }
 
 	cs.fire(job.ID)
 	cs.fire(job.ID)
@@ -116,7 +116,7 @@ func TestClosedRunnerKeepsOneShotJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewRunner(&fakeExecutor{}, context.Background(), filepath.Join(dir, "cron-runs"))
-	cs.SetOnFire(r.Fire)
+	cs.onFire = r.Fire
 	r.Wait(time.Second)
 
 	cs.fire(job.ID)
@@ -143,7 +143,7 @@ func TestReentryFireKeepsJobConsumable(t *testing.T) {
 	}
 	ex := &blockingExecutor{started: make(chan struct{}), release: make(chan struct{})}
 	r := NewRunner(ex, context.Background(), filepath.Join(dir, "cron-runs"))
-	cs.SetOnFire(r.Fire)
+	cs.onFire = r.Fire
 
 	done := make(chan bool, 1)
 	go func() { done <- r.Execute(job) }()
@@ -183,7 +183,7 @@ func TestAcceptedFireRunsAndConsumesOneShot(t *testing.T) {
 	}
 	ex := &fakeExecutor{res: RunResult{TurnStatus: turnDone, FinalText: "完成"}}
 	r := NewRunner(ex, context.Background(), filepath.Join(dir, "cron-runs"))
-	cs.SetOnFire(r.Fire)
+	cs.onFire = r.Fire
 
 	cs.fire(job.ID)
 	got, _ := cs.GetJob(job.ID)

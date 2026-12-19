@@ -22,6 +22,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 	if h == nil || provider == nil {
 		return
 	}
+	log := h.logger()
 	var validate PreToolUseHook
 	if len(validators) > 0 {
 		validate = validators[0]
@@ -30,7 +31,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload := scriptHookPayload(h, ScriptEventUserPromptSubmit)
 		payload.Prompt = prompt
 		payload.Cwd = scriptWorkspaceDir(ws)
-		return runUserPromptScripts(context.Background(), provider, payload)
+		return runUserPromptScripts(log, context.Background(), provider, payload)
 	})
 	h.RegisterPreToolUse(func(tc *ToolCallCtx) string {
 		if tc == nil {
@@ -41,7 +42,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		if tc.Ctx != nil {
 			ctx = tc.Ctx
 		}
-		return runPreToolScripts(ctx, provider, payload, tc, validate)
+		return runPreToolScripts(log, ctx, provider, payload, tc, validate)
 	})
 	h.RegisterPostToolUseResult(func(tc *ToolCallCtx, output string) PostToolUseResult {
 		if tc == nil {
@@ -60,14 +61,14 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.Output = clipped
 		payload.ToolResponse = clipped
 		payload.OutputTruncated = truncated
-		return runPostToolScripts(ctx, provider, payload, output)
+		return runPostToolScripts(log, ctx, provider, payload, output)
 	})
 	h.RegisterStopWithState(func(lastAssistantMessage string, stopHookActive bool) string {
 		payload := scriptHookPayload(h, ScriptEventStop)
 		payload.Cwd = scriptWorkspaceDir(ws)
 		payload.LastAssistantMessage = lastAssistantMessage
 		payload.StopHookActive = stopHookActive
-		return runFeedbackScripts(context.Background(), provider, payload)
+		return runFeedbackScripts(log, context.Background(), provider, payload)
 	})
 	h.RegisterSessionStart(func(ev SessionStartEvent) string {
 		payload := scriptHookPayload(h, ScriptEventSessionStart)
@@ -78,14 +79,14 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		}
 		payload.Source = ev.Source
 		payload.Model = ev.Model
-		return strings.Join(runSessionStartScripts(context.Background(), provider, payload), "\n\n")
+		return strings.Join(runSessionStartScripts(log, context.Background(), provider, payload), "\n\n")
 	})
 	h.RegisterSessionEnd(func(ev SessionEndEvent) {
 		payload := scriptHookPayload(h, ScriptEventSessionEnd)
 		payload.SessionID = firstNonEmpty(ev.SessionID, payload.SessionID)
 		payload.Cwd = scriptWorkspaceDir(ws)
 		payload.Reason = ev.Reason
-		runObserverScripts(context.Background(), provider, payload)
+		runObserverScripts(log, context.Background(), provider, payload)
 	})
 	h.RegisterPreCompact(func(ev PreCompactEvent) PreCompactResult {
 		payload := scriptHookPayload(h, ScriptEventPreCompact)
@@ -97,7 +98,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		return runPreCompactScripts(ctx, provider, payload)
+		return runPreCompactScripts(log, ctx, provider, payload)
 	})
 	h.RegisterSubagentStop(func(ev SubagentStopEvent) string {
 		ctx := ev.Ctx
@@ -111,18 +112,18 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.AgentType = ev.AgentType
 		payload.LastAssistantMessage = ev.LastAssistantMessage
 		payload.StopHookActive = ev.StopHookActive
-		return runFeedbackScripts(ctx, provider, payload)
+		return runFeedbackScripts(log, ctx, provider, payload)
 	})
 }
 
 // runUserPromptScripts 执行用户输入事件脚本，返回拦截原因或附加的上下文。
-func runUserPromptScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) UserPromptSubmitResult {
+func runUserPromptScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) UserPromptSubmitResult {
 	var res UserPromptSubmitResult
-	for _, cfg := range matchingScripts(provider(), payload) {
+	for _, cfg := range matchingScripts(log, provider(), payload) {
 		runRes := executeScriptHook(ctx, cfg, payload)
-		reason, out := evaluateScriptResult(cfg, runRes)
+		reason, out := evaluateScriptResult(log, cfg, runRes)
 		if reason != "" {
-			slog.Warn("hook: script blocked",
+			log.Warn("hook: script blocked",
 				"event", payload.Event,
 				"command", cfg.Command,
 				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
@@ -137,12 +138,12 @@ func runUserPromptScripts(ctx context.Context, provider ScriptHookProvider, payl
 
 // runBlockingScripts 按配置顺序执行当前事件的阻塞脚本，返回首个非空拦截原因。
 // 脚本失败默认按拦截处理（fail-closed）；配置 onFailure=allow 时除退出码 2 外放行并告警。
-func runBlockingScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
-	for _, cfg := range matchingScripts(provider(), payload) {
+func runBlockingScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
+	for _, cfg := range matchingScripts(log, provider(), payload) {
 		res := executeScriptHook(ctx, cfg, payload)
-		reason, _ := evaluateScriptResult(cfg, res)
+		reason, _ := evaluateScriptResult(log, cfg, res)
 		if reason != "" {
-			slog.Warn("hook: script blocked",
+			log.Warn("hook: script blocked",
 				"event", payload.Event,
 				"command", cfg.Command,
 				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
@@ -154,12 +155,12 @@ func runBlockingScripts(ctx context.Context, provider ScriptHookProvider, payloa
 
 // runPreToolScripts 执行 PreToolUse 阻塞脚本：拦截即短路，放行时应用 updatedInput 改写工具参数。
 // 改写后的输入必须先经 validate（生产路径为内置权限 hook）复检，通过后才生效。
-func runPreToolScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput, tc *ToolCallCtx, validate PreToolUseHook) string {
-	for _, cfg := range matchingScripts(provider(), payload) {
+func runPreToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput, tc *ToolCallCtx, validate PreToolUseHook) string {
+	for _, cfg := range matchingScripts(log, provider(), payload) {
 		res := executeScriptHook(ctx, cfg, payload)
-		reason, out := evaluateScriptResult(cfg, res)
+		reason, out := evaluateScriptResult(log, cfg, res)
 		if reason != "" {
-			slog.Warn("hook: script blocked",
+			log.Warn("hook: script blocked",
 				"event", payload.Event,
 				"command", cfg.Command,
 				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
@@ -169,7 +170,7 @@ func runPreToolScripts(ctx context.Context, provider ScriptHookProvider, payload
 			if updated := scriptUpdatedInput(out); updated != nil {
 				if validate == nil {
 					reason := "hook updatedInput rejected: no input validator configured"
-					slog.Warn("hook: script updatedInput rejected",
+					log.Warn("hook: script updatedInput rejected",
 						"event", payload.Event, "command", cfg.Command, "reason", reason)
 					return reason
 				}
@@ -178,7 +179,7 @@ func runPreToolScripts(ctx context.Context, provider ScriptHookProvider, payload
 				candidate.InputUpdated = false
 				candidate.OutsideApproved = false
 				if blocked := validate(&candidate); blocked != "" {
-					slog.Warn("hook: script updatedInput rejected by builtin check",
+					log.Warn("hook: script updatedInput rejected by builtin check",
 						"event", payload.Event,
 						"command", cfg.Command,
 						"reason", textutil.TruncateStr(textutil.RedactSecrets(blocked), 200))
@@ -198,8 +199,8 @@ func runPreToolScripts(ctx context.Context, provider ScriptHookProvider, payload
 
 // runPostToolScripts 并发执行 PostToolUse 脚本并按配置顺序合并结果：
 // 输出替换以后配置的脚本为准；附加上下文、反馈按配置顺序累积。
-func runPostToolScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput, original string) PostToolUseResult {
-	configs := matchingScripts(provider(), payload)
+func runPostToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput, original string) PostToolUseResult {
+	configs := matchingScripts(log, provider(), payload)
 	if len(configs) == 0 {
 		return PostToolUseResult{}
 	}
@@ -214,7 +215,7 @@ func runPostToolScripts(ctx context.Context, provider ScriptHookProvider, payloa
 				return
 			}
 			runRes := executeScriptHook(ctx, cfg, payload)
-			results[i] = evaluatePostToolResult(cfg, runRes)
+			results[i] = evaluatePostToolResult(log, cfg, runRes)
 		})
 	}
 	wg.Wait()
@@ -235,16 +236,16 @@ func runPostToolScripts(ctx context.Context, provider ScriptHookProvider, payloa
 // evaluatePostToolResult 解析一次 PostToolUse 脚本结果。
 // 工具已经执行完，因此失败不会阻止工具：退出码 2 与反馈文本作为模型反馈附加在结果旁；
 // 默认 fail-closed 时脚本失败也转成反馈告警，onFailure=allow 时仅告警。
-func evaluatePostToolResult(cfg ScriptHookConfig, res scriptRunResult) PostToolUseResult {
+func evaluatePostToolResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRunResult) PostToolUseResult {
 	if res.err != nil {
 		if res.cancelled {
 			return PostToolUseResult{}
 		}
-		reason, _ := evaluateScriptResult(cfg, res)
+		reason, _ := evaluateScriptResult(log, cfg, res)
 		if reason == "" {
 			return PostToolUseResult{}
 		}
-		slog.Warn("hook: post script failed",
+		log.Warn("hook: post script failed",
 			"command", cfg.Command,
 			"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
 		return PostToolUseResult{Feedback: []string{"hook script failed: " + reason}}
@@ -274,16 +275,16 @@ func evaluatePostToolResult(cfg ScriptHookConfig, res scriptRunResult) PostToolU
 
 // runSessionStartScripts 执行 SessionStart 脚本并收集注入上下文：
 // 退出码 0 的普通文本 stdout 与 JSON additionalContext 都作为上下文，失败只告警不阻塞会话。
-func runSessionStartScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) []string {
+func runSessionStartScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) []string {
 	var contexts []string
-	for _, cfg := range matchingScripts(provider(), payload) {
+	for _, cfg := range matchingScripts(log, provider(), payload) {
 		res := executeScriptHook(ctx, cfg, payload)
 		if res.err != nil {
 			detail := strings.TrimSpace(res.stderr)
 			if detail == "" {
 				detail = strings.TrimSpace(res.stdout)
 			}
-			slog.Warn("hook: session start script failed",
+			log.Warn("hook: session start script failed",
 				"command", cfg.Command,
 				"error", res.err,
 				"detail", textutil.TruncateStr(textutil.RedactSecrets(detail), 200))
@@ -307,16 +308,16 @@ func runSessionStartScripts(ctx context.Context, provider ScriptHookProvider, pa
 
 // runPreCompactScripts 在压缩前执行脚本：退出码 2/decision=block 阻止压缩；
 // 退出码 0 的普通文本 stdout 或 JSON additionalContext 作为摘要附加指示。
-func runPreCompactScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) PreCompactResult {
+func runPreCompactScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) PreCompactResult {
 	var instructions []string
-	for _, cfg := range matchingScripts(provider(), payload) {
+	for _, cfg := range matchingScripts(log, provider(), payload) {
 		res := executeScriptHook(ctx, cfg, payload)
 		if res.err != nil {
-			reason, _ := evaluateScriptResult(cfg, res)
+			reason, _ := evaluateScriptResult(log, cfg, res)
 			if reason == "" {
 				continue
 			}
-			slog.Warn("hook: pre compact script blocked",
+			log.Warn("hook: pre compact script blocked",
 				"command", cfg.Command,
 				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
 			return PreCompactResult{BlockReason: reason}
@@ -329,7 +330,7 @@ func runPreCompactScripts(ctx context.Context, provider ScriptHookProvider, payl
 			var out ScriptHookOutput
 			if err := json.Unmarshal([]byte(trimmed), &out); err == nil {
 				if reason := scriptPreCompactBlockReason(out); reason != "" {
-					slog.Warn("hook: pre compact script blocked",
+					log.Warn("hook: pre compact script blocked",
 						"command", cfg.Command,
 						"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
 					return PreCompactResult{BlockReason: reason}
@@ -345,13 +346,13 @@ func runPreCompactScripts(ctx context.Context, provider ScriptHookProvider, payl
 
 // runFeedbackScripts 执行 Stop / SubagentStop 脚本并汇总要求继续的反馈：
 // 非零/block 的 reason 与 hookSpecificOutput.additionalContext 都送往模型。
-func runFeedbackScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
+func runFeedbackScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
 	var feedback []string
-	for _, cfg := range matchingScripts(provider(), payload) {
+	for _, cfg := range matchingScripts(log, provider(), payload) {
 		res := executeScriptHook(ctx, cfg, payload)
-		reason, out := evaluateScriptResult(cfg, res)
+		reason, out := evaluateScriptResult(log, cfg, res)
 		if reason != "" {
-			slog.Warn("hook: script requested continuation",
+			log.Warn("hook: script requested continuation",
 				"event", payload.Event,
 				"command", cfg.Command,
 				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
@@ -365,8 +366,8 @@ func runFeedbackScripts(ctx context.Context, provider ScriptHookProvider, payloa
 }
 
 // runObserverScripts 并发执行通知型脚本并等待全部完成（失败只记录告警）。
-func runObserverScripts(ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) {
-	configs := matchingScripts(provider(), payload)
+func runObserverScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) {
+	configs := matchingScripts(log, provider(), payload)
 	if len(configs) == 0 {
 		return
 	}
@@ -387,7 +388,7 @@ func runObserverScripts(ctx context.Context, provider ScriptHookProvider, payloa
 			if detail == "" {
 				detail = strings.TrimSpace(res.stdout)
 			}
-			slog.Warn("hook: observer script failed",
+			log.Warn("hook: observer script failed",
 				"event", payload.Event,
 				"command", cfg.Command,
 				"error", res.err,
@@ -399,14 +400,14 @@ func runObserverScripts(ctx context.Context, provider ScriptHookProvider, payloa
 
 // matchingScripts 过滤出适用于当前载荷的脚本配置（保持配置顺序）：
 // 事件一致且 matcher 命中工具名；matcher 仅用于工具事件，用户输入事件忽略。
-func matchingScripts(all []ScriptHookConfig, payload scriptHookInput) []ScriptHookConfig {
+func matchingScripts(log *slog.Logger, all []ScriptHookConfig, payload scriptHookInput) []ScriptHookConfig {
 	var out []ScriptHookConfig
 	for _, cfg := range all {
 		cfg = normalizeScriptHookRuntime(cfg)
 		if cfg.Event != payload.Event {
 			continue
 		}
-		if !scriptMatcherAllows(cfg.Matcher, payload) {
+		if !scriptMatcherAllows(log, cfg.Matcher, payload) {
 			continue
 		}
 		out = append(out, cfg)
@@ -418,7 +419,7 @@ func matchingScripts(all []ScriptHookConfig, payload scriptHookInput) []ScriptHo
 // 工具事件匹配工具名，SessionStart 匹配 source，SessionEnd 匹配 reason，
 // PreCompact 匹配 trigger，SubagentStop 匹配 agent_type；空或 "*" 匹配全部。
 // 运行时遇到非法正则时按匹配处理（宁可多执行校验脚本，也不静默跳过）。
-func scriptMatcherAllows(pattern string, payload scriptHookInput) bool {
+func scriptMatcherAllows(log *slog.Logger, pattern string, payload scriptHookInput) bool {
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" || pattern == "*" {
 		return true
@@ -441,7 +442,7 @@ func scriptMatcherAllows(pattern string, payload scriptHookInput) bool {
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		slog.Warn("hook: invalid matcher treated as match-all", "matcher", pattern, "error", err)
+		log.Warn("hook: invalid matcher treated as match-all", "matcher", pattern, "error", err)
 		return true
 	}
 	return re.MatchString(target)

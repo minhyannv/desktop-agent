@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 
 	"desktop-agent/backend/hooks"
@@ -19,25 +18,14 @@ func (a *Agent) triggerSessionStart(source string) {
 	if a.hooks == nil {
 		return
 	}
-	a.cfgMu.Lock()
-	model := a.model
-	a.cfgMu.Unlock()
+	_, model := a.llm.Snapshot()
 	contexts := a.hooks.TriggerSessionStart(hooks.SessionStartEvent{
 		Source:    source,
 		Cwd:       a.currentWorkDir(),
 		Model:     model,
 		SessionID: a.currentSessionID(),
 	})
-	a.mu.Lock()
-	if len(contexts) == 0 {
-		delete(a.sessionContexts, source)
-	} else {
-		if a.sessionContexts == nil {
-			a.sessionContexts = make(map[string][]string)
-		}
-		a.sessionContexts[source] = appendUniqueStrings(nil, contexts...)
-	}
-	a.mu.Unlock()
+	a.session.SetContext(source, appendUniqueStrings(nil, contexts...))
 }
 
 // triggerSessionEnd 触发 SessionEnd（仅副作用，不影响会话切换/退出）。
@@ -49,9 +37,7 @@ func (a *Agent) triggerSessionEnd(reason string) {
 		Reason:    reason,
 		SessionID: a.currentSessionID(),
 	})
-	a.mu.Lock()
-	a.sessionContexts = nil
-	a.mu.Unlock()
+	a.session.ClearContexts()
 }
 
 // EndSession 触发当前会话的 SessionEnd（System.Shutdown 等进程级收尾调用）。
@@ -67,12 +53,7 @@ var sessionContextOrder = []string{"compact", "startup", "resume", "clear"}
 // requestHookContexts 返回本轮请求需要注入模型的 hook 上下文字符串：
 // 会话级 SessionStart 上下文（按来源分槽，compact 优先）+ 本回合 UserPromptSubmit/PreCompact 反馈。
 func (a *Agent) requestHookContexts(st *turnState) []string {
-	var contexts []string
-	a.mu.RLock()
-	for _, source := range sessionContextOrder {
-		contexts = append(contexts, a.sessionContexts[source]...)
-	}
-	a.mu.RUnlock()
+	contexts := a.session.Contexts(sessionContextOrder)
 	if st != nil {
 		contexts = append(contexts, st.additionalContext...)
 	}
@@ -113,7 +94,7 @@ func (a *Agent) triggerPreCompact(trigger, customInstructions string) hooks.PreC
 
 // onPreCompactBlocked 记录 PreCompact 阻止原因；自动压缩路径还会把原因反馈给模型。
 func (a *Agent) onPreCompactBlocked(st *turnState, trigger, reason string) {
-	slog.Warn("hook: PreCompact blocked compaction",
+	a.logger().Warn("hook: PreCompact blocked compaction",
 		"trigger", trigger,
 		"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
 	if st == nil {
@@ -122,7 +103,7 @@ func (a *Agent) onPreCompactBlocked(st *turnState, trigger, reason string) {
 	sameBlock := st.preCompactBlock == reason
 	st.preCompactBlock = reason
 	if !sameBlock {
-		a.turnNotices = append(a.turnNotices, "PreCompact hook 阻止了上下文压缩")
+		st.notices = append(st.notices, "PreCompact hook 阻止了上下文压缩")
 	}
 	if trigger != "manual" {
 		st.additionalContext = appendUniqueStrings(st.additionalContext,

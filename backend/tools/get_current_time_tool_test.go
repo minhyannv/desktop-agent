@@ -10,7 +10,7 @@ import (
 func TestGetCurrentTimeToolFormatsConfiguredTimezone(t *testing.T) {
 	// 2026-12-18 是星期五；UTC 16:30 = 上海次日 00:30（周六）。
 	fixed := time.Date(2026, 12, 18, 16, 30, 45, 0, time.UTC)
-	tool := NewGetCurrentTimeToolWithProvider(func() string { return "Asia/Shanghai" })
+	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return "Asia/Shanghai" }))
 	tool.now = func() time.Time { return fixed }
 
 	out, status := tool.Execute("{}")
@@ -33,7 +33,7 @@ func TestGetCurrentTimeToolFormatsConfiguredTimezone(t *testing.T) {
 
 func TestGetCurrentTimeToolFollowsSystemWhenProviderEmpty(t *testing.T) {
 	fixed := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	tool := NewGetCurrentTimeToolWithProvider(func() string { return "" })
+	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return "" }))
 	tool.now = func() time.Time { return fixed }
 
 	out, _ := tool.Execute("")
@@ -47,7 +47,7 @@ func TestGetCurrentTimeToolFollowsSystemWhenProviderEmpty(t *testing.T) {
 
 func TestGetCurrentTimeToolInvalidProviderFallsBackToSystem(t *testing.T) {
 	fixed := time.Date(2026, 12, 18, 4, 5, 6, 0, time.UTC)
-	tool := NewGetCurrentTimeToolWithProvider(func() string { return "Not/AZone" })
+	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return "Not/AZone" }))
 	tool.now = func() time.Time { return fixed }
 
 	out, status := tool.Execute("")
@@ -62,7 +62,7 @@ func TestGetCurrentTimeToolInvalidProviderFallsBackToSystem(t *testing.T) {
 func TestGetCurrentTimeToolReadsProviderEachCall(t *testing.T) {
 	fixed := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	tz := "UTC"
-	tool := NewGetCurrentTimeToolWithProvider(func() string { return tz })
+	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return tz }))
 	tool.now = func() time.Time { return fixed }
 
 	out, _ := tool.Execute("")

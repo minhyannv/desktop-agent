@@ -2,6 +2,7 @@ package skill
 
 import (
 	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/workspace"
 	"fmt"
 	"html"
@@ -30,6 +31,7 @@ type Skill struct {
 // 支持外部注入「启用判定」回调（config.Config.IsSkillEnabled），
 // 被禁用的技能不出现在清单中，也无法通过 load_skill 加载。
 type SkillCatalog struct {
+	log         *slog.Logger           // 注入日志器
 	skillsDir   string                 // skills/ 目录路径
 	registry    map[string]Skill       // 技能注册表（按名称索引，名称即目录名）
 	frontmatter map[string]Frontmatter // 各技能已解析的 SKILL.md frontmatter（scan 时缓存，避免 LoadSkill 重复解析）
@@ -40,8 +42,9 @@ type SkillCatalog struct {
 }
 
 // NewSkillCatalog 创建 SkillCatalog 并扫描 skills/ 目录。
-func NewSkillCatalog(skillsDir string) *SkillCatalog {
+func NewSkillCatalog(skillsDir string, loggers ...*slog.Logger) *SkillCatalog {
 	c := &SkillCatalog{
+		log:         logkit.Or(loggers...),
 		skillsDir:   skillsDir,
 		registry:    map[string]Skill{},
 		frontmatter: map[string]Frontmatter{},
@@ -51,6 +54,9 @@ func NewSkillCatalog(skillsDir string) *SkillCatalog {
 	c.mu.Unlock()
 	return c
 }
+
+// logger 返回注入的日志器；未注入时回退默认日志器。
+func (c *SkillCatalog) logger() *slog.Logger { return logkit.Or(c.log) }
 
 // SetEnabledFn 注入启用判定回调（nil 清除）。
 func (c *SkillCatalog) SetEnabledFn(fn func(string) bool) {
@@ -88,11 +94,11 @@ func (c *SkillCatalog) scan() {
 		dirName := e.Name()
 		s, fm, err := readSkillDir(filepath.Join(c.skillsDir, dirName))
 		if err != nil {
-			slog.Warn("skill: skip invalid skill directory", "dir", dirName, "error", err)
+			c.logger().Warn("skill: skip invalid skill directory", "dir", dirName, "error", err)
 			continue
 		}
 		if s.Name != dirName {
-			slog.Warn("skill: name in SKILL.md does not match directory name, skipped",
+			c.logger().Warn("skill: name in SKILL.md does not match directory name, skipped",
 				"name", s.Name, "dir", dirName)
 			continue
 		}
@@ -301,7 +307,7 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 	// 编辑改名：新内容已落盘，再删旧目录（失败只警告，不回滚新技能）。
 	if srcName != "" && srcName != target {
 		if err := os.RemoveAll(filepath.Join(c.skillsDir, srcName)); err != nil {
-			slog.Warn("skill: remove old directory failed after rename", "old", srcName, "error", err)
+			c.logger().Warn("skill: remove old directory failed after rename", "old", srcName, "error", err)
 		}
 	}
 	c.scan()

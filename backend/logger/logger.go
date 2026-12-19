@@ -31,6 +31,17 @@ func logDir(dataDir string) string {
 // defaultWriter 是全局 slog 底层的 lumberjack writer：Init 登记，Close 释放。
 var defaultWriter *lumberjack.Logger
 
+// Or 取第一个非 nil 的日志器；全部为空时回退进程默认日志器（slog.Default）。
+// 各协作方用它在构造器里接收可选日志注入，未注入即沿用全局日志配置。
+func Or(candidates ...*slog.Logger) *slog.Logger {
+	for _, l := range candidates {
+		if l != nil {
+			return l
+		}
+	}
+	return slog.Default()
+}
+
 // Init 初始化全局 slog：经 lumberjack 写入日志文件并设为默认
 // logger，返回当前日志文件路径。失败时返回空串（slog 保持默认 stderr）。
 func Init(dataDir string) string {

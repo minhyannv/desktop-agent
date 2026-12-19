@@ -26,7 +26,7 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, cfg)
+	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg})
 
 	for _, name := range []string{
 		"bash", "read_file", "write_file", "edit_file", "glob",
@@ -53,7 +53,7 @@ func TestSetupToolsWebSearchReadsLiveConfig(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, cfg)
+	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg})
 	tool := reg.Get("web_search")
 	if tool == nil {
 		t.Fatal("共享工具表缺少 web_search")

@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/textutil"
 
 	"github.com/openai/openai-go/v3"
@@ -77,20 +78,25 @@ type MemorySummary struct {
 // st 由 mu 保护：主回合、UI、Shutdown 来自不同 goroutine，裸读写是数据竞争。
 // 各读方法全程持读锁，Close 持写锁，关闭会等在途读写结束后生效。
 type MemorySystem struct {
-	mu sync.RWMutex // 保护 st 及其在途的存储操作
-	st *store       // 记忆库；nil 表示不可用
+	mu  sync.RWMutex // 保护 st 及其在途的存储操作
+	st  *store       // 记忆库；nil 表示不可用
+	log *slog.Logger // 注入日志器
 }
 
+// logger 返回注入的日志器；未注入（或降级实例）回退默认日志器。
+func (ms *MemorySystem) logger() *slog.Logger { return logkit.Or(ms.log) }
+
 // NewMemorySystem 打开记忆库（dataDir/memory.db）。
-func NewMemorySystem(memoryDir string) *MemorySystem {
+func NewMemorySystem(memoryDir string, loggers ...*slog.Logger) *MemorySystem {
+	log := logkit.Or(loggers...)
 	dbPath := filepath.Join(memoryDir, "memory.db")
-	st, err := openStore(dbPath)
+	st, err := openStore(dbPath, log)
 	if err != nil {
-		slog.Error("memory: open store failed, memory disabled", "dir", memoryDir, "error", err)
+		log.Error("memory: open store failed, memory disabled", "dir", memoryDir, "error", err)
 		return &MemorySystem{}
 	}
-	slog.Info("memory: store opened", "dir", memoryDir)
-	return &MemorySystem{st: st}
+	log.Info("memory: store opened", "dir", memoryDir)
+	return &MemorySystem{st: st, log: log}
 }
 
 // Close 关闭记忆库连接并释放数据库句柄（进程退出时由 Shutdown 调用，测试用它释放 Windows 文件句柄）。
@@ -103,7 +109,7 @@ func (ms *MemorySystem) Close() {
 		return
 	}
 	if err := ms.st.Close(); err != nil {
-		slog.Warn("memory: close failed", "error", err)
+		ms.logger().Warn("memory: close failed", "error", err)
 	}
 	ms.st = nil
 }
@@ -167,7 +173,7 @@ func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	}
 	entries, err := ms.st.List()
 	if err != nil {
-		slog.Warn("memory: list failed", "error", err)
+		ms.logger().Warn("memory: list failed", "error", err)
 		return nil
 	}
 	return entries
@@ -183,7 +189,7 @@ func (ms *MemorySystem) ListSummaries() []MemorySummary {
 	}
 	entries, err := ms.st.ListSummaries()
 	if err != nil {
-		slog.Warn("memory: list summaries failed", "error", err)
+		ms.logger().Warn("memory: list summaries failed", "error", err)
 		return nil
 	}
 	return entries
@@ -225,7 +231,7 @@ func (ms *MemorySystem) listTitles(limit int) []string {
 	}
 	titles, err := ms.st.Titles(limit)
 	if err != nil {
-		slog.Warn("memory: list titles failed", "error", err)
+		ms.logger().Warn("memory: list titles failed", "error", err)
 		return nil
 	}
 	return titles
@@ -254,7 +260,7 @@ func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessagePara
 	entries, err := ms.st.Search(terms, maxInjected)
 	if err != nil || len(entries) == 0 {
 		if err != nil {
-			slog.Warn("memory: search failed", "error", err)
+			ms.logger().Warn("memory: search failed", "error", err)
 		}
 		return ""
 	}

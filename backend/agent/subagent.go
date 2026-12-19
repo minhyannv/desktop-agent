@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 
 	"github.com/openai/openai-go/v3"
 
@@ -60,10 +59,10 @@ func (a *Agent) subagentHasTimeTool() bool {
 // 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），最多 30 轮。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
 func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
-	runID := fmt.Sprintf("sub-%d", subRunSeq.Add(1))
+	runID := fmt.Sprintf("sub-%d", a.subRunSeq.Add(1))
 	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "spawn_subagent", RunID: runID,
 		Text: textutil.TruncateStr(description, 160)})
-	slog.Info("subagent: spawned", "run", runID)
+	a.logger().Info("subagent: spawned", "run", runID)
 
 	// 收尾统一发 sub_end：无论正常/出错/撞顶/取消，前端都能收敛子步骤。
 	// SubagentStop 在正常给出最终答案时内联触发（可返回反馈继续）；
@@ -77,7 +76,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		if !stopTriggered && a.hooks != nil {
 			stopTriggered = true
 			if feedback := a.triggerSubagentStop(ctx, runID, "subagent", lastAssistantMessage, false); feedback != "" {
-				slog.Warn("subagent: SubagentStop feedback ignored on terminal path",
+				a.logger().Warn("subagent: SubagentStop feedback ignored on terminal path",
 					"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
 			}
 		}
@@ -86,7 +85,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		}
 		a.Emit(AgentEvent{Kind: EventSubEnd, Tool: "spawn_subagent", RunID: runID,
 			Status: endStatus, Text: endText})
-		slog.Info("subagent: done", "run", runID, "status", endStatus)
+		a.logger().Info("subagent: done", "run", runID, "status", endStatus)
 	}()
 
 	subSystem := a.subagentSystemPrompt()
@@ -112,7 +111,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		if cancelled() {
 			return "Subagent cancelled by user."
 		}
-		client, model := a.llmSnapshot()
+		client, model := a.llm.Snapshot()
 		params := openai.ChatCompletionNewParams{
 			Model:     openai.ChatModel(model),
 			Messages:  subMessages,
@@ -129,7 +128,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 			if cancelled() {
 				return "Subagent cancelled by user."
 			}
-			slog.Warn("subagent: error", "err", err)
+			a.logger().Warn("subagent: error", "err", err)
 			endStatus, endText = toolEndError, fmt.Sprintf("子代理出错: %v", err)
 			return fmt.Sprintf("Subagent error: %v", err)
 		}
@@ -156,14 +155,14 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 			feedback := a.triggerSubagentStop(subCtx, runID, "subagent", msg.Content, stopNags > 0)
 			if feedback != "" && subCtx.Err() == nil {
 				if stopNags >= maxSubagentStopNags {
-					slog.Warn("subagent: SubagentStop feedback limit reached",
+					a.logger().Warn("subagent: SubagentStop feedback limit reached",
 						"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
 				} else {
 					stopNags++
 					stopTriggered = false
 					subMessages = append(subMessages,
 						openai.UserMessage("SubagentStop hook feedback: "+feedback))
-					slog.Info("subagent: continuing after SubagentStop hook", "run", runID, "nag", stopNags)
+					a.logger().Info("subagent: continuing after SubagentStop hook", "run", runID, "nag", stopNags)
 					continue
 				}
 			}
@@ -205,7 +204,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	if !stopTriggered {
 		stopTriggered = true
 		if feedback := a.triggerSubagentStop(ctx, runID, "subagent", result, false); feedback != "" {
-			slog.Warn("subagent: SubagentStop feedback ignored after turn limit/empty result",
+			a.logger().Warn("subagent: SubagentStop feedback ignored after turn limit/empty result",
 				"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
 		}
 	}
@@ -270,7 +269,7 @@ func (a *Agent) runSubagentToolCall(
 
 	// 输出预览：日志与事件共用同一份脱敏+截断，避免 UI 与日志口径不一致。
 	preview := textutil.RedactSecrets(textutil.TruncateStr(output, 160))
-	slog.Info("subagent: tool call", "tool", tcc.Name, "output", preview)
+	a.logger().Info("subagent: tool call", "tool", tcc.Name, "output", preview)
 	// 工具状态直达 sub_tool_end 事件，失败如实标记为 error（与主循环同口径）。
 	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
 		Status: toolEventStatus(status), Text: preview})

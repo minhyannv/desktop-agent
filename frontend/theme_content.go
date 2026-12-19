@@ -1,6 +1,8 @@
 package frontend
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/theme"
@@ -46,5 +48,7 @@ func contentTheme(c *ui.Context) *ui.Theme {
 	}
 	t.FocusRingWidth = 2
 	t.FocusRingOffset = 2
+	// 悬浮提示缩短到 250ms：默认 600ms 太久，图标按钮容易被误认为没有提示。
+	t.TooltipDelay = 250 * time.Millisecond
 	return t
 }
