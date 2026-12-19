@@ -61,6 +61,8 @@ func (a *chatApp) chatView(c *ui.Context) {
 		a.composer(c)
 		a.contextBar(c)
 	})
+	// 历史抽屉是覆盖全窗口的浮层，与页面主体分离渲染，不塞进页头操作行。
+	a.historyDrawer(c)
 }
 
 // welcome 渲染空会话欢迎页：图标 + 标题 + 建议提问按钮（点击即发送）。
@@ -90,7 +92,8 @@ func (a *chatApp) welcome(c *ui.Context) {
 	})
 }
 
-// turnView 用 chat.Turn 渲染一个回合：提示词气泡 + 可折叠工具步骤 + markdown 回复。
+// turnView 渲染一个回合：外层是用户输入气泡（正文 + 运行中补充），
+// 其下是独立的复制输入图标，再往下是 chat.Turn 承载的工具步骤与 markdown 回复。
 // 运行中把已定稿文本与流式增量拼在一起渲染，Commit 后增量清零、final 累积。
 func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	prompt := tr.prompt

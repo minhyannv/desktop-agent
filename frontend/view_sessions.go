@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"desktop-agent/backend"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/components/chat"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // 会话生命周期与会话 UI：新建/切换/删除、历史抽屉与重启恢复。
@@ -58,7 +59,6 @@ func (a *chatApp) sessionBar(c *ui.Context) {
 			a.refreshSessions() // 打开时即时刷新，避免显示旧列表
 			a.session.historyExpanded = !a.session.historyExpanded
 		}
-		a.historyDrawer(c)
 	})
 }
 

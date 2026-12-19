@@ -3,8 +3,6 @@ package frontend
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"desktop-agent/backend"
 )
 
@@ -179,21 +177,17 @@ func TestSnapshotsSyncModels(t *testing.T) {
 	}
 }
 
-// 快照合并分支：未携带的项（nil）沿用缓存，activeModel 空串不覆盖当前选中。
+// 快照合并分支：未携带的项（nil）沿用缓存。
 func TestApplyStateSnapshotsMergeBranches(t *testing.T) {
 	app, _ := newTestApp("cron")
 	app.cron.runs = map[string][]backend.CronRunRecord{"j1": {{Status: "completed"}}}
 	app.cron.running = map[string]bool{"j1": true}
-	app.model.activeModel = "m1"
-	app.applyStateSnapshots(stateSnapshots{seq: 1}) // cronRuns/cronRunning/activeModel 全零值
+	app.applyStateSnapshots(stateSnapshots{seq: 1}) // cronRuns/cronRunning 全零值
 	if len(app.cron.runs["j1"]) != 1 {
 		t.Error("nil cronRuns 应沿用运行历史缓存")
 	}
 	if !app.cron.running["j1"] {
 		t.Error("nil cronRunning 应沿用运行态缓存")
-	}
-	if app.model.activeModel != "m1" {
-		t.Errorf("空 activeModel 不应覆盖当前选中，got %q", app.model.activeModel)
 	}
 }
 
@@ -320,31 +314,6 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				}
 				if !app.cron.running["j2"] {
 					t.Error("后端运行中的 j2 应保留")
-				}
-			},
-		},
-		{
-			name: "空 activeModel：不覆盖前端当前选中模型",
-			setup: func(app *chatApp, _ *fakeBackend) {
-				app.model.activeModel = "m1" // 后端快照已无活跃模型，前端保留上次选中
-			},
-			snap: stateSnapshots{seq: 1}, // activeModel 为空
-			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
-				if app.model.activeModel != "m1" {
-					t.Errorf("空 activeModel 不应覆盖当前选中，got %q", app.model.activeModel)
-				}
-			},
-		},
-		{
-			name: "前后端均无活跃模型：选择器显示「选择模型」",
-			setup: func(app *chatApp, _ *fakeBackend) {
-				app.model.activeModel = "" // 启动时后端就没有活跃模型
-			},
-			snap: stateSnapshots{seq: 1}, // activeModel 仍为空
-			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
-				tt := ui.NewTester(app.view, 900, 640)
-				if !tt.HasText("选择模型") {
-					t.Errorf("无活跃模型时选择器应显示「选择模型」，texts=%v", tt.Texts())
 				}
 			},
 		},

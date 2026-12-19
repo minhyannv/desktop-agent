@@ -33,8 +33,8 @@ func todoBadgeTone(status string) components.BadgeTone {
 }
 
 // todoSection 渲染对话页输入框上方的可折叠待办条：收起显示条数与当前项预览，展开显示紧凑列表。
-// 数据来自 todo_write（工具完成事件即时刷新 + 2 秒轮询兜底），按会话隔离并随回合摘要落盘。
-// 侧栏底部常驻进度入口，离开对话页也能看到；无待办时不占空间。
+// 数据来自 todo_write（工具完成事件即时刷新 + 2 秒轮询兜底），按会话隔离并随回合摘要落盘；
+// 无待办时不占空间。
 func (a *chatApp) todoSection(c *ui.Context) {
 	t := c.Theme()
 	if len(a.snapshots.todos) == 0 {

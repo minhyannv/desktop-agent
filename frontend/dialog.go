@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"context"
-	"desktop-agent/backend"
 	"encoding/json"
 	"strings"
 
@@ -10,6 +9,8 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // askPermission 处理一次权限确认请求（回合 goroutine 调用，阻塞直至用户决策）。

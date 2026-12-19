@@ -62,9 +62,9 @@ func splitArgs(s string) []string {
 	return args
 }
 
-// formatMCPArgs 把参数列表格式化成 splitArgs 可无损解析的输入串。
+// formatArgs 把参数列表格式化成 splitArgs 可无损解析的输入串（MCP 与脚本 hook 共用）。
 // 含空白、引号或空串的参数用双引号包裹，并转义 `"` 与 `\`。
-func formatMCPArgs(args []string) string {
+func formatArgs(args []string) string {
 	parts := make([]string, 0, len(args))
 	for _, arg := range args {
 		if arg == "" || strings.ContainsAny(arg, " \t\n\r\"") {

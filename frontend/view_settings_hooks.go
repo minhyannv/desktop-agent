@@ -110,7 +110,7 @@ func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 		})
 		line := cfg.Command
 		if len(cfg.Args) > 0 {
-			line += " " + formatMCPArgs(cfg.Args)
+			line += " " + formatArgs(cfg.Args)
 		}
 		components.Text(c, line).FontSize(fontSmall).Selectable().Grow(1).MinWidth(0)
 		var meta []string
@@ -216,7 +216,7 @@ func hookDraftFromConfig(cfg backend.ScriptHookConfig) hookDraft {
 	return hookDraft{
 		event:     cfg.Event,
 		command:   cfg.Command,
-		args:      formatMCPArgs(cfg.Args),
+		args:      formatArgs(cfg.Args),
 		matcher:   cfg.Matcher,
 		shell:     cfg.Shell,
 		onFailure: onFailure,

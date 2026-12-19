@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"desktop-agent/backend"
 	"fmt"
 	"strings"
 
@@ -9,6 +8,8 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // mcpServersPanel 渲染 MCP 服务器列表容器：页头（搜索与折叠的新增入口）、
@@ -284,7 +285,7 @@ func newMCPDraftFromConfig(cfg backend.MCPServerConfig) mcpServerDraft {
 	return mcpServerDraft{
 		transport: transport,
 		cmd:       cfg.Command,
-		args:      formatMCPArgs(cfg.Args),
+		args:      formatArgs(cfg.Args),
 		env:       formatMCPEnv(cfg.Env),
 		url:       cfg.URL,
 		headers:   formatMCPHeaders(cfg.Headers),

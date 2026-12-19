@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"desktop-agent/backend"
 	"fmt"
 	"strings"
 
@@ -9,6 +8,8 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // memoryView 渲染记忆面板：全部跨会话记忆的列表，

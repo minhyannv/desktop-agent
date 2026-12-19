@@ -56,7 +56,7 @@ func TestMCPArgFormattingRoundTrip(t *testing.T) {
 		{`say "hi"`, `back\slash`, `"quoted"`},
 	}
 	for _, want := range cases {
-		formatted := formatMCPArgs(want)
+		formatted := formatArgs(want)
 		got := splitArgs(formatted)
 		if len(got) == 0 && len(want) == 0 {
 			continue

@@ -76,24 +76,20 @@ func (a *chatApp) statePoller() {
 // 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
 // 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
 type stateSnapshots struct {
-	seq              uint64 // 发起序号：旧快照后到时不覆盖新快照
-	workDir          string // 当前工作区目录（本地切换时直接更新，轮询不再读 Config）
-	recentWorkspaces []string
-	todos            []backend.Todo
-	jobs             []backend.CronJob
-	cronRuns         map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
-	cronRunning      map[string]bool
-	tools            []backend.ToolInfo
-	mcps             []backend.MCPServerStatus
-	skills           []backend.SkillEntry
-	memories         []backend.MemorySummary
-	ctxUsage         backend.ContextUsage
-	ctxUsageSet      bool
-	sessions         []backend.SessionMeta
-	sessionID        string
-	models           []backend.ModelEntry       // 可切换模型列表（配置变更经 syncConfigNow 直接同步）
-	activeModel      string                     // 当前选中模型名
-	perm             backend.PermissionSettings // 工具审批配置
+	seq         uint64 // 发起序号：旧快照后到时不覆盖新快照
+	todos       []backend.Todo
+	jobs        []backend.CronJob
+	cronRuns    map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
+	cronRunning map[string]bool
+	tools       []backend.ToolInfo
+	mcps        []backend.MCPServerStatus
+	skills      []backend.SkillEntry
+	memories    []backend.MemorySummary
+	ctxUsage    backend.ContextUsage
+	ctxUsageSet bool
+	sessions    []backend.SessionMeta
+	sessionID   string
+	perm        backend.PermissionSettings // 工具审批配置
 }
 
 // nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
@@ -110,7 +106,7 @@ func nonNilSlice[T any](s []T) []T {
 //   - 侧栏计数依赖的 jobs/tools/skills 与便宜的内存态（cronRunning/审批配置）每轮都取；
 //   - 对话页补 todos/上下文占用/会话列表；工具页补 MCP；记忆页补记忆摘要；
 //   - 运行历史是「每个任务读一次文件」的重操作，只在定时任务页或有任务正在运行时拉取；
-//   - Config() 不进入周期轮询：模型/工作区变更由 UI 保存路径即时同步。
+//   - Config() 不进入周期轮询：模型/工作区变更由 UI 保存/切换路径即时同步。
 func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 	jobs := a.backend.ListCronJobs()
 	cronRunning := a.backend.CronRunning()
@@ -152,15 +148,6 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		return
 	}
 	a.appliedSeq = sn.seq
-	// 工作区目录在切换成功后已就地更新并推进 seq：发起于切换前的在途旧快照不得回滚。
-	if sn.seq > a.workspace.seq {
-		if sn.workDir != "" {
-			a.workspace.current = sn.workDir
-		}
-		if sn.recentWorkspaces != nil {
-			a.workspace.recent = append([]string(nil), sn.recentWorkspaces...)
-		}
-	}
 	if sn.todos != nil {
 		a.snapshots.todos = sn.todos
 	}
@@ -200,12 +187,6 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	}
 	if sn.ctxUsageSet {
 		a.ctxUsage = sn.ctxUsage
-	}
-	if sn.models != nil {
-		a.model.models = sn.models
-	}
-	if sn.activeModel != "" {
-		a.model.activeModel = sn.activeModel
 	}
 	if !reflect.DeepEqual(a.settings.perm, sn.perm) {
 		a.settings.perm = sn.perm

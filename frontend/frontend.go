@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	shell "github.com/oneo-me/onevra/source/shells/sidebar"
 
 	"desktop-agent/backend"
+	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
 	"desktop-agent/backend/textutil"
 )
@@ -160,7 +162,6 @@ type turnRecord struct {
 type workspaceState struct {
 	current string   // 当前工作目录
 	recent  []string // 最近使用目录（最近在前，不含当前目录）
-	seq     uint64   // 最近一次本地读取/切换的快照序号；更早的在途快照不覆盖当前/最近目录
 	open    bool     // 切换弹窗是否打开（DialogBase 用）
 	err     string   // 切换失败原因（就地在弹窗展示）
 	busy    bool     // 后台切换进行中（防重复提交）
@@ -463,6 +464,7 @@ type chatApp struct {
 	backend Backend
 	win     *mygo.Window
 	sh      *shell.Shell
+	log     *slog.Logger // 未注入时回退进程默认日志器
 
 	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "memory" | "settings"
 	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
@@ -505,6 +507,9 @@ type chatApp struct {
 	desktop   desktopState    // 托盘、全局快捷键、快速提问窗口与通知
 	quick     quickInputState // 快速提问草稿与焦点状态
 }
+
+// logger 返回注入的日志器（未注入时回退进程默认日志器）。
+func (a *chatApp) logger() *slog.Logger { return logkit.Or(a.log) }
 
 // 全局提示的显示时长：成功短一些，失败更长（错误需要读完）。
 const (
@@ -577,8 +582,8 @@ func fmtRelative(t time.Time) string {
 
 // newChatApp 构造带完整初始状态的 chatApp：全部 map 在此统一初始化，
 // 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
-func newChatApp(bk Backend) *chatApp {
-	return &chatApp{
+func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
+	app := &chatApp{
 		backend: bk,
 		nav:     "chat",
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
@@ -603,6 +608,13 @@ func newChatApp(bk Backend) *chatApp {
 			mcpToolOn: newToggleSet(map[string]*bool{}),
 		},
 	}
+	for _, l := range loggers {
+		if l != nil {
+			app.log = l
+			break
+		}
+	}
+	return app
 }
 
 // Run 启动原生 UI 主循环，阻塞直到窗口关闭。

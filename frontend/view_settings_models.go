@@ -358,13 +358,6 @@ func (a *chatApp) buildModelEntries() ([]backend.ModelEntry, string) {
 	return models, ""
 }
 
-// validateModelDraft 在提交前做本地校验，避免非法列表导致半截写入：
-// 名称非空唯一、APIKey 必填、可选参数范围合法（后端同样校验，前端先拦）。
-func (a *chatApp) validateModelDraft() string {
-	_, reason := a.buildModelEntries()
-	return reason
-}
-
 func optFloatEqual(a, b *float64) bool {
 	if a == nil || b == nil {
 		return a == b

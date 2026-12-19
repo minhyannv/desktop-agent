@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"log/slog"
 	"math"
 	"runtime"
 	"strings"
@@ -65,14 +64,14 @@ func (a *chatApp) setupDesktopIntegration() {
 		}
 		safego.Go("ui.notify", func() {
 			if err := n.Show(); err != nil {
-				slog.Warn("desktop notification failed", "id", id, "error", err)
+				a.logger().Warn("desktop notification failed", "id", id, "error", err)
 			}
 		})
 	}
 
 	for _, acc := range trayShortcutCandidates {
 		if err := mygo.GlobalShortcut.Register(acc, a.toggleQuickPanel); err != nil {
-			slog.Warn("global shortcut unavailable", "accelerator", acc, "error", err)
+			a.logger().Warn("global shortcut unavailable", "accelerator", acc, "error", err)
 			continue
 		}
 		a.desktop.shortcut = acc
@@ -85,7 +84,7 @@ func (a *chatApp) setupDesktopIntegration() {
 		IconIsTemplate: runtime.GOOS == "darwin",
 		ToolTip:        "Desktop Agent",
 	}); err != nil {
-		slog.Warn("tray unavailable", "error", err)
+		a.logger().Warn("tray unavailable", "error", err)
 	} else {
 		a.desktop.tray = tray
 		mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
@@ -147,7 +146,7 @@ func (a *chatApp) buildTrayMenu() *mygo.Menu {
 		mygo.Separator(),
 		{Label: "开机自启", Type: mygo.MenuItemCheckbox, Checked: mygo.App.OpenAtLogin(), Click: func(item *mygo.MenuItem, _ *mygo.Window) {
 			if err := mygo.App.SetOpenAtLogin(item.Checked); err != nil {
-				slog.Warn("set open at login failed", "open", item.Checked, "error", err)
+				a.logger().Warn("set open at login failed", "open", item.Checked, "error", err)
 			}
 		}},
 		mygo.Separator(),
@@ -323,40 +322,66 @@ func (a *chatApp) notifyUserQuestion(q backend.UserQuestion) {
 	a.desktopNotify("需要你的回答", body, "desktop-agent-question", a.showMainWindow)
 }
 
-// trayIconPNG 生成 32x32 托盘图标：对话气泡造型，中间三个透明圆点。
-// macOS 用模板图标（黑色 + alpha）跟随菜单栏明暗；其它平台用强调蓝。
+// trayIconPNG 生成 32x32 托盘图标，与 resources/icon.png 同一品牌语言：
+// 暖陶土渐变圆角方块 + 白色提示符「>」与光标短条（终端/对话意象）。
+// macOS 用模板图标（纯黑 + alpha，仅绘制符号本身），由菜单栏按明暗渲染。
 func trayIconPNG() []byte {
 	const size = 32
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	ink := color.NRGBA{R: 79, G: 124, B: 255, A: 255}
-	if runtime.GOOS == "darwin" {
+	template := runtime.GOOS == "darwin"
+	// 品牌暖陶土：自上而下由浅橙过渡到深陶土。
+	top := color.NRGBA{R: 237, G: 152, B: 110, A: 255}
+	bottom := color.NRGBA{R: 189, G: 72, B: 27, A: 255}
+	ink := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	if template {
 		ink = color.NRGBA{A: 255}
 	}
-	dots := [][2]float64{{11.5, 11.5}, {16, 11.5}, {20.5, 11.5}}
+	glyph := func(cx, cy float64) bool {
+		// 「>」两段折线 + 右下光标短条（圆头由线段距离自然形成）。
+		return distToSegment(cx, cy, 10, 9, 21, 16) <= 1.7 ||
+			distToSegment(cx, cy, 10, 23, 21, 16) <= 1.7 ||
+			distToSegment(cx, cy, 19, 22.5, 25, 22.5) <= 1.7
+	}
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			cx, cy := float64(x)+0.5, float64(y)+0.5
-			inBubble := inRoundedRect(cx, cy, 3, 4, 29, 23, 6.5)
-			inTail := cy >= 20 && cy <= 27 && cx >= 7 && cx <= 15-(cy-20)
-			if !inBubble && !inTail {
+			if template {
+				if glyph(cx, cy) {
+					img.SetNRGBA(x, y, ink)
+				}
 				continue
 			}
-			dot := false
-			for _, d := range dots {
-				dx, dy := cx-d[0], cy-d[1]
-				if dx*dx+dy*dy <= 2.3*2.3 {
-					dot = true
-					break
-				}
+			if !inRoundedRect(cx, cy, 2, 2, 30, 30, 7) {
+				continue
 			}
-			if !dot {
+			if glyph(cx, cy) {
 				img.SetNRGBA(x, y, ink)
+				continue
 			}
+			t := float64(y) / float64(size-1)
+			img.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(float64(top.R)*(1-t) + float64(bottom.R)*t),
+				G: uint8(float64(top.G)*(1-t) + float64(bottom.G)*t),
+				B: uint8(float64(top.B)*(1-t) + float64(bottom.B)*t),
+				A: 255,
+			})
 		}
 	}
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
+}
+
+// distToSegment 返回点 (px,py) 到线段 (ax,ay)-(bx,by) 的最短距离。
+func distToSegment(px, py, ax, ay, bx, by float64) float64 {
+	dx, dy := bx-ax, by-ay
+	lenSq := dx*dx + dy*dy
+	if lenSq == 0 {
+		return math.Hypot(px-ax, py-ay)
+	}
+	t := ((px-ax)*dx + (py-ay)*dy) / lenSq
+	t = math.Max(0, math.Min(1, t))
+	return math.Hypot(px-(ax+t*dx), py-(ay+t*dy))
 }
 
 // inRoundedRect 判断点是否落在圆角矩形内（用于程序化绘制托盘 PNG）。

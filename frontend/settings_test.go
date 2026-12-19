@@ -403,3 +403,16 @@ func TestAssistantSettings(t *testing.T) {
 		t.Errorf("写盘失败应有失败回执: status=%q set=%+v", app.settings.tzStatus, fake.timezoneSet)
 	}
 }
+
+// 快捷键说明面板应列出全局快速提问热键（已注册时），并把加速键转成平台文案。
+func TestShortcutsPanelListsQuickAskShortcut(t *testing.T) {
+	if got := acceleratorLabel("CmdOrCtrl+Shift+Space"); !strings.HasPrefix(got, "Ctrl+") && !strings.HasPrefix(got, "Cmd+") {
+		t.Errorf("acceleratorLabel 结果异常: %q", got)
+	}
+	app, _ := newTestApp("settings")
+	app.desktop.shortcut = "CmdOrCtrl+Shift+Space"
+	tt := ui.NewTester(app.shortcutsPanel, 600, 300)
+	expectLabel(t, tt, "新建会话", true)
+	expectLabel(t, tt, "快速提问（全局）", true)
+	expectLabel(t, tt, acceleratorLabel("CmdOrCtrl+Shift+Space"), true)
+}

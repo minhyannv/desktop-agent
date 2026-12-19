@@ -1,12 +1,12 @@
 package frontend
 
 import (
-	"desktop-agent/backend"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/oneo-me/onevra/source/components/chat"
+
+	"desktop-agent/backend"
 )
 
 // liveTurn 返回事件应归属的当前回合。
@@ -68,7 +68,7 @@ func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	case backend.EventCompactStart, backend.EventCompactEnd:
 		a.handleNoticeEvent(ev)
 	default:
-		slog.Warn("frontend: unhandled agent event", "kind", ev.Kind, "tool", ev.Tool)
+		a.logger().Warn("frontend: unhandled agent event", "kind", ev.Kind, "tool", ev.Tool)
 	}
 }
 

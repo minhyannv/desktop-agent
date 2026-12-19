@@ -64,7 +64,6 @@ func (a *chatApp) openWorkspaceDialog() {
 		a.workspace.current = cfg.WorkDir
 	}
 	a.workspace.recent = append([]string(nil), a.backend.RecentWorkspaces()...)
-	a.workspace.seq = a.snapshotSeq.Load()
 	a.workspace.err = ""
 	a.workspace.open = true
 }
@@ -92,7 +91,6 @@ func (a *chatApp) switchWorkspace(dir string) {
 		cfg := a.backend.Config()
 		a.workspace.current = cfg.WorkDir
 		a.workspace.recent = append([]string(nil), a.backend.RecentWorkspaces()...)
-		a.workspace.seq = a.snapshotSeq.Load()
 		a.settings.cfg = nil // 设置页环境信息缓存失效（工作目录行需刷新）
 		a.showNotice("已切换工作区："+cfg.WorkDir, true)
 		a.pollSnapshotsAsync()

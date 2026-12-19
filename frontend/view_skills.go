@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"desktop-agent/backend"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -9,6 +8,8 @@ import (
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // skillsView 渲染技能面板：skills/ 目录下全部技能的名称、描述与启用开关，

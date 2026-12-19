@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -81,13 +83,27 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	})
 }
 
-// shortcutsPanel 渲染全局快捷键说明面板（与 view 中注册的 OnShortcut 一致）。
+// shortcutsPanel 渲染全局快捷键说明面板（与 view 中注册的 OnShortcut 及
+// 桌面集成注册的快速提问全局热键一致）。
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	settingsCard(c, func() {
 		components.Text(c, "快捷键").FontSize(fontBody).Bold()
-		settingsRow(c, "新建会话", "Ctrl+N")
-		settingsRow(c, "打开设置", "Ctrl+,")
+		settingsRow(c, "新建会话", acceleratorLabel("CmdOrCtrl+N"))
+		settingsRow(c, "打开设置", acceleratorLabel("CmdOrCtrl+,"))
+		if a.desktop.shortcut != "" {
+			settingsRow(c, "快速提问（全局）", acceleratorLabel(a.desktop.shortcut))
+		}
 	})
+}
+
+// acceleratorLabel 把 Electron 风格加速键转为当前平台可读文案
+// （macOS 显示 Cmd，其余平台显示 Ctrl）。
+func acceleratorLabel(acc string) string {
+	repl := "Ctrl"
+	if runtime.GOOS == "darwin" {
+		repl = "Cmd"
+	}
+	return strings.ReplaceAll(acc, "CmdOrCtrl", repl)
 }
 
 // exportLogs 调起系统保存对话框选择日志导出位置，确认后压缩落盘。

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image/png"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -51,6 +52,21 @@ func TestTrayIconPNGIsValid(t *testing.T) {
 	}
 	if opaque == 0 || clear == 0 {
 		t.Errorf("图标像素异常：opaque=%d clear=%d", opaque, clear)
+	}
+	// 非 macOS 模板图标应使用品牌暖陶土底色（红色分量高于蓝色），而不是旧版强调蓝。
+	if runtime.GOOS != "darwin" {
+		warm := 0
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 32; x++ {
+				r, g, b, a := img.At(x, y).RGBA()
+				if a > 0 && r > g && g > b && r > 0x6000 {
+					warm++
+				}
+			}
+		}
+		if warm < 300 {
+			t.Errorf("托盘图标应为暖陶土底色，warm 像素仅 %d", warm)
+		}
 	}
 }
 

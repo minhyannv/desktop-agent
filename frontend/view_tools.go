@@ -1,13 +1,14 @@
 package frontend
 
 import (
-	"desktop-agent/backend"
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // toolTabs 渲染工具页子标签（内置工具 / MCP 服务器），点击切换 a.toolPanel.tab。

@@ -162,6 +162,8 @@ func (a *chatApp) cronHeader(c *ui.Context, count int) {
 	})
 }
 
+// cronJobScheduleText 返回任务卡片的调度描述：
+// 周期性任务翻译 cron 表达式；一次性任务展示绝对执行时刻。
 func cronJobScheduleText(j backend.CronJob) string {
 	if j.Kind == backend.CronKindOnce {
 		if j.OnceAt.IsZero() {
@@ -329,9 +331,8 @@ func (a *chatApp) cronRunningBanner(c *ui.Context) {
 	})
 }
 
-// cronEditForm 渲染行内编辑表单：类型、表达式/时刻与内容可改，
-// 保存走 Reschedule（保任务 ID 与运行状态）。
-// 草稿先本地校验：非法值就地报错并阻止提交，不落盘。
+// cronRunHistory 渲染运行历史：默认显示最近 1 条预览，展开后最多 10 条
+// 并放宽文本截断，让「详情可查看」真正有入口。
 func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 	t := c.Theme()
 	runs := a.cron.runs[jobID]
@@ -368,6 +369,9 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 	})
 }
 
+// clearCronRunState 删除任务时清掉全部运行态（含 pending）。
+// 已删除的周期性任务不会收到 EventCronEnd（后端 shouldReport 会吞掉迟到结果），
+// 残留的 pending 会在每次快照合并时把页头复活成「运行中」。
 func (a *chatApp) clearCronRunState(id string) {
 	delete(a.cron.running, id)
 	delete(a.cron.pending, id)
