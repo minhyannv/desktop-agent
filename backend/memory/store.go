@@ -123,7 +123,7 @@ func (s *store) Delete(title string) (bool, error) {
 
 // List 返回全部记忆（最近更新在前）。
 func (s *store) List() ([]MemoryEntry, error) {
-	rows, err := s.db.Query(`SELECT title, body FROM memories
+	rows, err := s.db.Query(`SELECT title, body, updated_at FROM memories
 		ORDER BY updated_at DESC, title`)
 	if err != nil {
 		return nil, err
@@ -132,7 +132,7 @@ func (s *store) List() ([]MemoryEntry, error) {
 	var out []MemoryEntry
 	for rows.Next() {
 		var e MemoryEntry
-		if err := rows.Scan(&e.Title, &e.Body); err != nil {
+		if err := rows.Scan(&e.Title, &e.Body, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -190,8 +190,8 @@ func (s *store) Titles(limit int) ([]string, error) {
 // Get 按标题读取单条记忆。
 func (s *store) Get(title string) (MemoryEntry, bool) {
 	var e MemoryEntry
-	err := s.db.QueryRow(`SELECT title, body FROM memories WHERE title = ?`, title).
-		Scan(&e.Title, &e.Body)
+	err := s.db.QueryRow(`SELECT title, body, updated_at FROM memories WHERE title = ?`, title).
+		Scan(&e.Title, &e.Body, &e.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MemoryEntry{}, false
 	}

@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,12 +40,29 @@ const (
 	// injectedBodyBudget 是注入对话时单条正文的上限（字节）。自动注入每回合
 	// 最多 maxInjected 条，不截断的话最坏会把 5 × 32KB 塞进每一轮请求。
 	injectedBodyBudget = 2048
+	// injectedTotalBudget 是整个 <relevant_memories> 块的字节上限（含标题、
+	// 更新时间元信息、截断标记与包裹标签），防止多条记忆累计膨胀提示词。
+	injectedTotalBudget = 8 * 1024
+	// injectedTruncatedSuffix 标出被截断的正文，提示模型按标题读取完整内容。
+	injectedTruncatedSuffix = "\n\n[truncated; call memory_read with this title for full content]"
 )
+
+// memoryBoundaryTagRe 匹配记忆正文/标题里试图伪造边界或注入提示的标签前缀。
+// 只转义标签起始的 '<'，保留原可读文本，同时避免提前闭合 <relevant_memories>
+// 或伪造 <system-reminder> 注入块。匹配大小写与标签内空白变体。
+var memoryBoundaryTagRe = regexp.MustCompile(`(?i)<(\s*/?\s*(?:relevant_memories|system-reminder)\b)`)
+
+// escapeMemoryBoundaryTags 把文本中的边界标签起始 '<' 转义为实体，
+// 防止记忆内容破坏外层注入块结构。
+func escapeMemoryBoundaryTags(text string) string {
+	return memoryBoundaryTagRe.ReplaceAllString(text, "&lt;$1")
+}
 
 // MemoryEntry 是单条记忆（UI 展示与注入共用）。
 type MemoryEntry struct {
-	Title string // 标题，兼作记忆标识
-	Body  string // 正文（markdown）
+	Title     string // 标题，兼作记忆标识
+	Body      string // 正文（markdown）
+	UpdatedAt int64  // 最近更新时间（Unix 秒），注入时展示给模型判断新鲜度
 }
 
 // MemorySummary 是记忆列表的轻量条目：只含标题与正文开头摘要，
@@ -192,7 +211,7 @@ func (ms *MemorySystem) ReadIndex() string {
 	titles := ms.listTitles(maxIndex)
 	lines := make([]string, 0, len(titles))
 	for _, title := range titles {
-		lines = append(lines, "- "+title)
+		lines = append(lines, "- "+escapeMemoryBoundaryTags(title))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -221,6 +240,7 @@ func normTitle(title string) string {
 
 // LoadMemories 每回合自动检索并组装 <relevant_memories> 注入块。
 // 检索词只取最新一条用户消息（BM25 排序），无命中返回空串，不注入噪音。
+// 块内带更新时间；标题与正文中的边界标签会被转义，总长度不超过 injectedTotalBudget。
 func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessageParamUnion) string {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
@@ -238,17 +258,62 @@ func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessagePara
 		}
 		return ""
 	}
-	parts := []string{"<relevant_memories>"}
+	const openTag, closeTag = "<relevant_memories>", "</relevant_memories>"
+	// 预算按最终返回字符串计，先扣除首尾标签及其换行。
+	used := len(openTag) + len(closeTag) + 2
+	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
-		// 超出注入预算的正文截断并标注，完整内容由模型按标题读取。
-		body := e.Body
-		if len(body) > injectedBodyBudget {
-			body = string(textutil.TruncateBytesUTF8([]byte(body), injectedBodyBudget)) + "\n\n[truncated]"
+		sepLen := 0
+		if len(parts) > 0 {
+			sepLen = 2 // 条目间 "\n\n"
 		}
-		parts = append(parts, fmt.Sprintf("## %s\n%s", e.Title, body))
+		remaining := injectedTotalBudget - used - sepLen
+		if remaining <= 0 {
+			break
+		}
+		title := escapeMemoryBoundaryTags(e.Title)
+		header := "## " + title + "\n"
+		if e.UpdatedAt > 0 {
+			header += "updated: " + time.Unix(e.UpdatedAt, 0).UTC().Format(time.RFC3339) + "\n"
+		}
+		if remaining <= len(header) {
+			break
+		}
+		body := escapeMemoryBoundaryTags(e.Body)
+		bodyLimit := injectedBodyBudget
+		if room := remaining - len(header); bodyLimit > room {
+			bodyLimit = room
+		}
+		truncated := false
+		if len(body) > bodyLimit {
+			// 需要留出截断标记的空间，再按剩余预算截断正文。
+			roomWithMarker := remaining - len(header) - len(injectedTruncatedSuffix)
+			if roomWithMarker <= 0 {
+				break
+			}
+			if roomWithMarker < injectedBodyBudget {
+				bodyLimit = roomWithMarker
+			} else {
+				bodyLimit = injectedBodyBudget
+			}
+			body = string(textutil.TruncateBytesUTF8([]byte(body), bodyLimit))
+			truncated = true
+		}
+		entry := header + body
+		if truncated {
+			entry += injectedTruncatedSuffix
+		}
+		// 兜底校验，确保任何编码/长度边界都不会突破总预算。
+		if len(entry) > remaining {
+			break
+		}
+		parts = append(parts, entry)
+		used += sepLen + len(entry)
 	}
-	parts = append(parts, "</relevant_memories>")
-	return strings.Join(parts, "\n\n")
+	if len(parts) == 0 {
+		return ""
+	}
+	return openTag + "\n" + strings.Join(parts, "\n\n") + "\n" + closeTag
 }
 
 // searchTermsFromMessages 只取最新一条用户消息，切成 BM25 检索词。
