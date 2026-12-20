@@ -14,7 +14,7 @@ import (
 // view 是 Shell 的内容区视图：MyGo 每帧在主线程调用。
 // 顶部留出 Shell 浮动标题栏的高度；全局快捷键在此注册。
 func (a *chatApp) view(c *ui.Context) {
-	// 全局快捷键：Ctrl/Cmd+N 新建会话（自动切回对话页）、Ctrl/Cmd+, 打开设置。
+	// 全局快捷键：Ctrl/Cmd+N 新建对话（自动切回对话页）、Ctrl/Cmd+, 打开设置。
 	c.OnShortcut(ui.Cmd, ui.KeyN, func() {
 		a.newSessionAction(true)
 	})
@@ -34,17 +34,29 @@ func (a *chatApp) view(c *ui.Context) {
 			a.chatView(c)
 		}
 	})
-	// 全局悬浮提示：绝对定位在内容区底部，不参与页面布局，出现/消失不会让内容跳动。
-	a.noticeToast(c)
-	// 全局浮层在所有导航页之上渲染：权限确认、模型提问、危险操作确认、技能/记忆编辑与设置弹窗。
+	// 普通弹窗在有阻断式弹窗时暂停渲染：它们会与权限/提问/确认形成双重模态，
+	// 互相抢焦点并遮挡。保留 open 状态，阻断弹窗关闭后原样恢复。
+	if !a.blockingModalOpen() {
+		a.renameSessionDialog(c)
+		a.skillDialog(c)
+		a.memDialog(c)
+		a.workspaceDialog(c)
+		a.settingsDialog(c)
+	}
+	// 阻断式弹窗最后渲染，保证永远在最上层：它们会阻塞回合 goroutine，
+	// 被设置等弹窗盖住会让用户看不到请求、回合卡死。
 	a.permissionDialog(c)
 	a.userQuestionDialog(c)
 	a.confirmDialog(c)
-	a.renameSessionDialog(c)
-	a.skillDialog(c)
-	a.memDialog(c)
-	a.workspaceDialog(c)
-	a.settingsDialog(c)
+	// 全局提示放进 overlay 层并在所有弹窗之后构建：弹窗本身也走 overlay，
+	// 普通内容层的提示会被弹窗遮罩压暗，即使调用顺序在后也无效。
+	ui.Overlay(c, func() { a.noticeToast(c) })
+}
+
+// blockingModalOpen 报告是否存在必须立即处理的阻断式弹窗（权限确认、
+// 模型提问、危险操作确认）。这类弹窗独占最上层，普通弹窗在它们存在期间暂停。
+func (a *chatApp) blockingModalOpen() bool {
+	return a.perm.pending != nil || a.askUser.pending != nil || a.confirm.pending != nil
 }
 
 // noticeToast 以悬浮 Toast 展示限时提示（成功/失败反馈）。外层容器穿透点击，
@@ -63,14 +75,15 @@ func (a *chatApp) noticeToast(c *ui.Context) {
 		icon, color = lucide.CircleCheck(), t.Success
 	}
 	ui.Box(c).Key("notice-toast-layer").Absolute().Left(0).Right(0).Bottom(24).
-		AlignItems(ui.Center).Padding(0, 16).PassThrough().Children(func() {
+		AlignItems(ui.Center).Padding(0, space16).PassThrough().Children(func() {
 		ui.Row(c).Key("notice-toast").MaxWidth(560).Gap(controlGap).AlignItems(ui.Center).
-			Padding(10, 14).Radius(10).Background(t.Surface).Border(1, t.Border).
+			Padding(space10, space14).Radius(radiusMD).Background(t.Surface).Border(1, t.Border).
 			Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16)).
 			OnClick(func() { a.notice.notice = "" }).Children(func() {
 			components.Icon(c, icon).Size(16, 16).Shrink(0).TextColor(color)
+			// 提示是临时反馈，不提供选中：Selectable 文本会吃掉点击，导致整行关闭失效。
 			components.Text(c, a.notice.notice).FontSize(fontSmall).TextColor(color).
-				Grow(1).MinWidth(0).Selectable()
+				Grow(1).MinWidth(0).OnClick(func() { a.notice.notice = "" })
 		})
 	})
 }
@@ -134,7 +147,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				a.workspaceSwitcher(c)
 				components.Sidebar(c).Children(func() {
 					a.navSection(c, "协作", func() {
-						item("chat", "对话", "Ctrl+N 新建会话", lucide.MessageCircle(), 0)
+						item("chat", "对话", "Ctrl+N 新建对话", lucide.MessageCircle(), 0)
 						item("cron", "定时任务", "", lucide.AlarmClock(), len(a.cron.jobs))
 					})
 					a.navSection(c, "能力", func() {

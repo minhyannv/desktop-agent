@@ -171,12 +171,12 @@ func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
 	// 窄窗口下服务器卡片头部应换行而不是溢出窗口。
 	app.lists.mcpSearch = ""
 	narrow := ui.NewTester(app.view, 520, 740)
-	delRect, ok := narrow.Find("删除")
+	delRect, ok := narrow.Find("⋯")
 	if !ok {
-		t.Fatalf("窄窗口卡片应渲染删除按钮，texts=%v", narrow.Texts())
+		t.Fatalf("窄窗口卡片应渲染操作菜单，texts=%v", narrow.Texts())
 	}
 	if delRect.X+delRect.W > 520 {
-		t.Errorf("窄窗口下卡片操作溢出窗口：delete right=%.1f", delRect.X+delRect.W)
+		t.Errorf("窄窗口下卡片操作溢出窗口：menu right=%.1f", delRect.X+delRect.W)
 	}
 }
 
@@ -198,7 +198,10 @@ func TestMCPEditPrefillsAndSaves(t *testing.T) {
 		{Name: "filesystem", Transport: "stdio", Endpoint: "npx", Enabled: true, Connected: true, ToolCount: 1, ToolNames: []string{"read_file"}},
 	}
 	tt := ui.NewTester(app.view, 1000, 740)
-	if err := tt.Click("编辑"); err != nil {
+	if err := tt.Click("⋯"); err != nil {
+		t.Fatalf("打开操作菜单: %v", err)
+	}
+	if err := tt.ChooseMenuItem("编辑"); err != nil {
 		t.Fatalf("点击编辑: %v", err)
 	}
 	if app.toolPanel.editing != "filesystem" {
@@ -337,8 +340,8 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	expectLabel(t, tt, "权限审批", true)
 	expectLabel(t, tt, "敏感词检测", true)
 
-	if err := tt.Click("关于"); err != nil {
-		t.Fatalf("点击关于分组: %v", err)
+	if err := tt.Click("关于与诊断"); err != nil {
+		t.Fatalf("点击关于与诊断分组: %v", err)
 	}
 	expectLabel(t, tt, "环境信息", true)
 	expectLabel(t, tt, "快捷键", true)

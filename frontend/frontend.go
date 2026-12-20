@@ -255,6 +255,8 @@ type settingsState struct {
 	permSel               selectSet                  // 审批模式下拉绑定（key：default / outside_workspace / 工具名）
 	permStatus            string                     // 审批模式保存回执
 	permStatusOK          bool
+	permCustomOpen        bool                // 按工具定制折叠区是否展开（默认只展示全局审批）
+	modelAdvanced         map[int]bool        // 模型高级参数折叠状态（行索引 → 是否展开）
 	cfg                   *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
 	open                  bool                // 设置弹窗是否打开（全局浮层）
 }

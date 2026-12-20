@@ -412,7 +412,7 @@ func TestShortcutsPanelListsQuickAskShortcut(t *testing.T) {
 	app, _ := newTestApp("settings")
 	app.desktop.shortcut = "CmdOrCtrl+Shift+Space"
 	tt := ui.NewTester(app.shortcutsPanel, 600, 300)
-	expectLabel(t, tt, "新建会话", true)
+	expectLabel(t, tt, "新建对话", true)
 	expectLabel(t, tt, "快速提问（全局）", true)
 	expectLabel(t, tt, acceleratorLabel("CmdOrCtrl+Shift+Space"), true)
 }

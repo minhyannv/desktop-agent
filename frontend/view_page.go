@@ -13,15 +13,15 @@ const pageWidth = 720
 // 由页面自己提供页头与区块。内容超出高度时由页面内部列表滚动。
 func pageLayout(c *ui.Context, body func()) {
 	ui.Column(c).Fill().AlignItems(ui.Center).Children(func() {
-		ui.Column(c).MaxWidth(pageWidth).Fill().Padding(28, 0, 24, 0).Gap(24).Children(body)
+		ui.Column(c).MaxWidth(pageWidth).Fill().Padding(space28, 0, space24, 0).Gap(space24).Children(body)
 	})
 }
 
 // pageHeader 渲染页头：标题 + 可选副标题，右侧放页面级操作。
 func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(spaceLG).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(180).Gap(4).Children(func() {
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space16).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(180).Gap(space4).Children(func() {
 			components.Text(c, title).FontSize(fontPage).Bold()
 			if subtitle != "" {
 				components.Text(c, subtitle).FontSize(fontCaption).TextColor(t.TextMuted)
@@ -31,4 +31,13 @@ func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 			ui.Row(c).Shrink(0).Wrap().AlignItems(ui.Center).Gap(controlGap).Children(actions)
 		}
 	})
+}
+
+// searchBoxWidth 是列表页搜索框的统一宽度。
+const searchBoxWidth = 280
+
+// listSearch 渲染列表页统一的搜索框：位于页头下方，宽度一致。
+func listSearch(c *ui.Context, value *string, placeholder string) {
+	components.TextBox(c, value, components.TextBoxOptions{}).
+		Placeholder(placeholder).Width(searchBoxWidth)
 }

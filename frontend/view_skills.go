@@ -32,8 +32,7 @@ func (a *chatApp) skillsView(c *ui.Context) {
 			}
 		})
 
-		components.TextBox(c, &a.lists.skillSearch, components.TextBoxOptions{}).
-			Placeholder("搜索名称 / 描述").Width(280)
+		listSearch(c, &a.lists.skillSearch, "搜索名称 / 描述")
 
 		if len(a.snapshots.skills) == 0 {
 			emptyState(c, lucide.BookOpen(), "暂无技能", "在 skills 目录放置，或导入 / 新建技能。",
@@ -49,27 +48,29 @@ func (a *chatApp) skillsView(c *ui.Context) {
 		components.List(c, &a.lists.skillList, len(skills), func(i int) {
 			s := skills[i]
 			capabilityCard(c, s.Name, s.Description, !s.Enabled, func(c *ui.Context) {
-				if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
-					a.openSkillEdit(false, s.Name)
-				}
-				if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
-					a.askConfirm("删除技能", "将永久删除「"+s.Name+"」及其 SKILL.md，此操作不可撤销。", "删除", func() {
-						if err := a.backend.DeleteSkill(s.Name); err != nil {
-							a.showNotice("删除失败："+err.Error(), false)
-							return
-						}
-						a.pollSnapshotsAsync()
-					})
-				}
 				components.Switch(c, a.toggles.skillOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
 					components.SwitchOptions{HideLabel: true, Compact: true})
+				cardMenuButton(c, func(m *ui.Menu) {
+					if m.Item("编辑").Chosen() {
+						a.openSkillEdit(false, s.Name)
+					}
+					if it := m.Item("删除").Danger(); it.Chosen() {
+						a.askConfirm("删除技能", "将永久删除「"+s.Name+"」及其 SKILL.md，此操作不可撤销。", "删除", func() {
+							if err := a.backend.DeleteSkill(s.Name); err != nil {
+								a.showNotice("删除失败："+err.Error(), false)
+								return
+							}
+							a.pollSnapshotsAsync()
+						})
+					}
+				})
 			})
 			a.toggles.skillOn.commit(s.Name, func(on bool) {
 				if err := a.backend.SetSkillEnabled(s.Name, on); err != nil {
 					a.showNotice("技能开关保存失败："+err.Error(), false)
 				}
 			})
-		}).Grow(1).Gap(8)
+		}).Grow(1).Gap(space8)
 	})
 }
 
@@ -145,35 +146,32 @@ func (a *chatApp) importSkill() {
 		return
 	}
 	a.importing = true
-	var notice string
-	var ok bool
-	runAsync(a, "ui.skillImport", func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:   "导入技能压缩包",
-			Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
-		})
-		switch {
-		case err != nil:
-			notice = "打开文件选择框失败：" + err.Error()
-		case len(paths) == 0:
-			// 用户取消：不打扰。
-		default:
-			name, err := a.backend.ImportSkillZip(paths[0])
-			if err != nil {
-				notice = "导入失败：" + err.Error()
-			} else {
-				notice = "已导入技能：" + name
-				ok = true
+	chooseOpenPathAsync(a, "ui.skillImport", mygo.OpenDialogOptions{
+		Title:   "导入技能压缩包",
+		Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
+	}, func(path string, err error) {
+		if err != nil {
+			a.importing = false
+			a.showNotice("打开文件选择框失败："+err.Error(), false)
+			return
+		}
+		if path == "" {
+			a.importing = false
+			return // 用户取消：不打扰
+		}
+		var name string
+		var importErr error
+		runAsync(a, "ui.skillImport", func() {
+			name, importErr = a.backend.ImportSkillZip(path)
+		}, func() {
+			a.importing = false
+			if importErr != nil {
+				a.showNotice("导入失败："+importErr.Error(), false)
+				return
 			}
-		}
-	}, func() {
-		a.importing = false
-		if notice != "" {
-			a.showNotice(notice, ok)
-		}
-		if ok {
+			a.showNotice("已导入技能："+name, true)
 			a.pollSnapshotsAsync()
-		}
+		})
 	})
 }
 

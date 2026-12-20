@@ -93,7 +93,7 @@ func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 	}
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).
-		Background(t.Background.Mix(t.Text, .04)).Gap(6).Children(func() {
+		Background(t.Background.Mix(t.Text, .04)).Gap(space6).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Wrench()).Size(14, 14).TextColor(t.TextMuted)
 			components.Badge(c, cfg.Event, components.BadgeOptions{Tone: components.BadgeAccent})
@@ -101,12 +101,16 @@ func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 				components.Badge(c, "shell", components.BadgeOptions{Tone: components.BadgeWarning})
 			}
 			ui.Box(c).Grow(1)
-			if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
-				a.startHookEdit(i)
-			}
-			if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
-				a.deleteHook(i)
-			}
+			cardMenuButton(c, func(m *ui.Menu) {
+				if m.Item("编辑").Chosen() {
+					a.startHookEdit(i)
+				}
+				if it := m.Item("删除").Danger(); it.Chosen() {
+					a.askConfirm("删除 Hook",
+						"将删除「"+cfg.Event+" · "+cfg.Command+"」这条 hook，此操作不可撤销。",
+						"删除", func() { a.deleteHook(i) })
+				}
+			})
 		})
 		line := cfg.Command
 		if len(cfg.Args) > 0 {
@@ -168,7 +172,8 @@ func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, action
 			components.NativeSelect(c, &draft.onFailure, hookFailureOptions).Trigger.Label("Hook 失败策略")
 			components.Text(c, "退出码 2 始终拦截").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
-		settingsField(c, "超时(秒)", &draft.timeout, "默认 10，最大 300", false,
+		settingsField(c, "超时(秒)", &draft.timeout,
+			fmt.Sprintf("默认 %d，最大 %d", backend.ScriptHookDefaultTimeoutSeconds, backend.ScriptHookMaxTimeoutSeconds), false,
 			"超过该秒数终止脚本，并按失败策略处理")
 		if errText != "" {
 			components.Text(c, "无法保存："+errText).FontSize(fontCaption).TextColor(t.Danger).Selectable()
@@ -227,6 +232,8 @@ func hookDraftFromConfig(cfg backend.ScriptHookConfig) hookDraft {
 // parseHookDraft 校验表单草稿并转为后端配置：空事件/空命令/非法 matcher 正则/
 // 未知失败策略/非 1-300 的超时秒数均就地报错；平台相关限制（如 Windows shell
 // 参数含 %）交给后端返回错误。
+// 校验规则需与 backend/config/script_hooks.go normalizeScriptHook 保持一致：
+// 前端负责即时提示且更严格（拒绝越界超时），后端负责最终兜底（越界收敛/默认）。
 func parseHookDraft(d hookDraft) (backend.ScriptHookConfig, error) {
 	event := strings.TrimSpace(d.event)
 	if event == "" {

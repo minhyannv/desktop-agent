@@ -51,7 +51,7 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 // 类型决定输入形态：周期性填 cron 表达式，一次性填执行时刻。
 func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 		components.Text(c, "类型").FontSize(fontCaption).TextColor(t.TextMuted)
 		sel := components.NativeSelect(c, &d.kind, []components.NativeSelectOption[string]{
 			{Value: backend.CronKindRecurring, Label: "周期性"},
@@ -90,7 +90,7 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 // 内容 → 可选行为。
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
+	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(func() {
 		components.Text(c, "新建任务").FontSize(fontBody).Bold()
 
 		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
@@ -142,8 +142,8 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 		a.cron.editDraft[j.ID] = d
 	}
 	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
-		Background(t.Background.Mix(t.Text, .04)).Gap(8).Children(func() {
+	ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
+		Background(t.Background.Mix(t.Text, .04)).Gap(space8).Children(func() {
 		components.Text(c, "编辑任务").FontSize(fontCaption).Bold()
 
 		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, "cron 表达式", "触发时执行的内容")

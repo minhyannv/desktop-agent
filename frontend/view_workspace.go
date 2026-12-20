@@ -41,13 +41,13 @@ func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 	if cur != "" {
 		tip += "：" + cur
 	}
-	ui.Column(c).FillWidth().Padding(8, 10, 4, 10).Children(func() {
-		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).Background(t.Surface).
+	ui.Column(c).FillWidth().Padding(space8, space10, space4, space10).Children(func() {
+		ui.Box(c).FillWidth().Padding(space10, space12).Radius(radiusMD).Background(t.Surface).
 			Border(1, t.Border).Tooltip(tip).
 			OnClick(func() { a.openWorkspaceDialog() }).Children(func() {
 			ui.Row(c).Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.FolderOpen()).Size(14, 14).TextColor(t.TextMuted)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(space2).Children(func() {
 					components.Text(c, "工作区").FontSize(fontCaption).TextColor(t.TextMuted)
 					components.Text(c, label).FontSize(fontSmall).SingleLine().
 						Ellipsis("…").TextColor(t.Text)
@@ -103,33 +103,21 @@ func (a *chatApp) pickWorkspace() {
 	if a.workspace.busy {
 		return
 	}
-	defaultPath := a.workspace.current
-	var chosen string
-	var err error
-	runAsync(a, "ui.pickWorkspace", func() {
-		paths, derr := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:       "选择工作区",
-			DefaultPath: defaultPath,
-			ButtonLabel: "选择",
-			Directory:   true,
-		})
-		if derr != nil {
-			err = derr
-			return
-		}
-		if len(paths) > 0 {
-			chosen = paths[0]
-		}
-	}, func() {
+	chooseOpenPathAsync(a, "ui.pickWorkspace", mygo.OpenDialogOptions{
+		Title:       "选择工作区",
+		DefaultPath: a.workspace.current,
+		ButtonLabel: "选择",
+		Directory:   true,
+	}, func(path string, err error) {
 		if err != nil {
 			a.workspace.err = "打开文件夹选择框失败：" + err.Error()
 			a.showNotice("打开文件夹选择框失败："+err.Error(), false)
 			return
 		}
-		if chosen == "" {
+		if path == "" {
 			return
 		}
-		a.switchWorkspace(chosen)
+		a.switchWorkspace(path)
 	})
 }
 
@@ -144,15 +132,15 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 	if cur == "" {
 		cur = "未选择"
 	}
-	frameDialog(c, &a.workspace.open, 540, func() {
+	frameDialog(c, &a.workspace.open, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, "切换工作区", func() { a.workspace.open = false })
 			components.Text(c, "只影响文件与命令的作用目录及越界审批；会话、记忆、技能、定时任务仍全局共享。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Column(c).FillWidth().Gap(space6).Children(func() {
 				components.Text(c, "当前目录").FontSize(fontCaption).TextColor(t.TextMuted)
-				ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(t.Surface).
+				ui.Box(c).FillWidth().Padding(space10, space12).Radius(radiusSM).Background(t.Surface).
 					Border(1, t.Border).Children(func() {
 					components.Text(c, cur).FontSize(fontSmall).Selectable().TextColor(t.Text)
 				})
@@ -172,21 +160,21 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 			})
 
 			if len(a.workspace.recent) > 0 {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Column(c).FillWidth().Gap(space6).Children(func() {
 					components.Text(c, "最近使用").FontSize(fontCaption).TextColor(t.TextMuted)
 					// 最近目录改两行展示（末级目录名 + 完整路径），并限制高度可滚动，
 					// 避免历史很多时把弹窗底部按钮挤出屏幕。
 					components.ScrollView(c, components.ScrollViewOptions{}).
-						FillWidth().MaxHeight(220).Gap(6).Children(func() {
+						FillWidth().MaxHeight(220).Gap(space6).Children(func() {
 						for _, dir := range a.workspace.recent {
 							dir := dir
-							ui.Box(c).FillWidth().Padding(8, 10).Radius(8).
+							ui.Box(c).FillWidth().Padding(space8, space10).Radius(radiusSM).
 								Background(t.Background.Mix(t.Text, .04)).Border(1, t.Border).
 								Disabled(a.workspace.busy).
 								OnClick(func() { a.switchWorkspace(dir) }).Children(func() {
 								ui.Row(c).Gap(controlGap).AlignItems(ui.Center).Children(func() {
 									components.Icon(c, lucide.Folder()).Size(14, 14).TextColor(t.TextMuted)
-									ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+									ui.Column(c).Grow(1).MinWidth(0).Gap(space1).Children(func() {
 										components.Text(c, workspaceBase(dir)).FontSize(fontSmall).
 											SingleLine().Ellipsis("…").TextColor(t.Text)
 										components.Text(c, dir).FontSize(fontCaption).

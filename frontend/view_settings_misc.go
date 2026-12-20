@@ -88,7 +88,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	settingsCard(c, func() {
 		components.Text(c, "快捷键").FontSize(fontBody).Bold()
-		settingsRow(c, "新建会话", acceleratorLabel("CmdOrCtrl+N"))
+		settingsRow(c, "新建对话", acceleratorLabel("CmdOrCtrl+N"))
 		settingsRow(c, "打开设置", acceleratorLabel("CmdOrCtrl+,"))
 		if a.desktop.shortcut != "" {
 			settingsRow(c, "快速提问（全局）", acceleratorLabel(a.desktop.shortcut))
@@ -113,28 +113,23 @@ func (a *chatApp) exportLogs() {
 		return
 	}
 	a.settings.exporting = true
-	defaultPath := logsExportDefaultPath()
-	var chosen string
-	var derr error
-	runAsync(a, "ui.exportLogs", func() {
-		chosen, derr = mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Title:       "导出日志",
-			DefaultPath: defaultPath,
-			ButtonLabel: "导出",
-			Filters:     []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
-		})
-	}, func() {
+	chooseSavePathAsync(a, "ui.exportLogs", mygo.SaveDialogOptions{
+		Title:       "导出日志",
+		DefaultPath: logsExportDefaultPath(),
+		ButtonLabel: "导出",
+		Filters:     []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
+	}, func(path string, err error) {
 		a.settings.exporting = false
-		if derr != nil {
+		if err != nil {
 			a.settings.diagPath = ""
-			a.settings.diagErr = "打开保存对话框失败：" + derr.Error()
-			a.showNotice("打开保存对话框失败："+derr.Error(), false)
+			a.settings.diagErr = "打开保存对话框失败：" + err.Error()
+			a.showNotice("打开保存对话框失败："+err.Error(), false)
 			return
 		}
-		if chosen == "" {
+		if path == "" {
 			return // 用户取消
 		}
-		a.writeLogsExport(chosen)
+		a.writeLogsExport(path)
 	})
 }
 

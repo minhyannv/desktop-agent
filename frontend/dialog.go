@@ -167,6 +167,14 @@ func (a *chatApp) resolveConfirm(approve bool) {
 // frameDialog 渲染标准模态浮层：半透明遮罩 + 居中面板（宽度参数化），
 // 正文经 body 回调注入；Esc / 遮罩点击由 DialogBase 置 open=false。
 // confirmDialog / permissionDialog / formDialog 共用，样式收敛到一处。
+// 弹窗宽度令牌：确认与重命名 SM，权限与提问 MD，表单 LG，设置 XL。
+const (
+	dialogSM float32 = 420
+	dialogMD float32 = 440
+	dialogLG float32 = 560
+	dialogXL float32 = 820
+)
+
 func frameDialog(c *ui.Context, open *bool, width float32, body func()) {
 	t := c.Theme()
 	// 窄窗口下收窄弹窗，避免面板超出窗口左右边缘。
@@ -176,7 +184,7 @@ func frameDialog(c *ui.Context, open *bool, width float32, body func()) {
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
 		panel.Background(t.Background).Radius(cardRadius).Border(1, t.Border).
-			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(18, 22).Width(width).
+			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(space18, space22).Width(width).
 			MaxHeightPercent(92)
 		panel.Children(body)
 	})
@@ -209,26 +217,53 @@ func dangerButton(c *ui.Context, label string) ui.Element {
 		Background(c.Theme().Danger)
 }
 
+// dialogAction 描述弹窗页脚的一个按钮。
+type dialogAction struct {
+	label    string
+	variant  components.ButtonVariant
+	danger   bool
+	disabled bool
+	onClick  func()
+}
+
+// dialogActions 渲染统一弹窗页脚：按钮靠右同行排列，危险主操作用 Danger 底色。
+func dialogActions(c *ui.Context, actions ...dialogAction) {
+	ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
+		for _, act := range actions {
+			var btn ui.Element
+			if act.danger {
+				btn = dangerButton(c, act.label)
+			} else {
+				btn = components.Button(c, act.label, act.variant)
+			}
+			btn.Disabled(act.disabled)
+			if btn.Clicked() && act.onClick != nil {
+				act.onClick()
+			}
+		}
+	})
+}
+
 // confirmDialog 渲染危险操作确认对话框（全局浮层，位于所有导航页之上）。
 func (a *chatApp) confirmDialog(c *ui.Context) {
 	req := a.confirm.pending
 	if req == nil {
 		return
 	}
-	frameDialog(c, &a.confirm.open, 420, func() {
+	frameDialog(c, &a.confirm.open, dialogSM, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeaderIcon(c, req.title, lucide.CircleAlert(), c.Theme().Warning, func() {
 				a.resolveConfirm(false)
 			})
 			components.Text(c, req.body).FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
-			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
-				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
+			dialogActions(c,
+				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() {
 					a.resolveConfirm(false)
-				}
-				if dangerButton(c, req.action).Clicked() {
+				}},
+				dialogAction{label: req.action, danger: true, onClick: func() {
 					a.resolveConfirm(true)
-				}
-			})
+				}},
+			)
 		})
 	})
 	// Esc / 背景点击：DialogBase 置 open=false，按取消处理。
@@ -247,7 +282,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	frameDialog(c, &a.perm.open, 440, func() {
+	frameDialog(c, &a.perm.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeaderIcon(c, "权限确认", lucide.CircleAlert(), t.Warning, func() {
 				a.resolvePermission(backend.PermissionDeny)
@@ -255,25 +290,26 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 			components.Text(c, "工具 "+req.Tool+"："+req.Reason).
 				FontSize(fontSmall).TextColor(t.Text).Selectable()
 			if detail := permInputDetail(req); detail != "" {
-				ui.Box(c).FillWidth().Padding(12, 14).Radius(10).
+				ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
 					Background(t.Background.Mix(t.Text, .06)).Children(func() {
 					components.Text(c, detail).FontSize(fontCaption).Selectable()
 				})
 			}
 			// 与确认/表单弹窗统一：按钮一律靠右排在同一行。
-			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(spaceSM).Children(func() {
-				if components.Button(c, "拒绝", components.ButtonOutline).Clicked() {
+			actions := []dialogAction{
+				{label: "拒绝", variant: components.ButtonOutline, onClick: func() {
 					a.resolvePermission(backend.PermissionDeny)
-				}
-				if components.Button(c, "允许一次", components.ButtonSecondary).Clicked() {
+				}},
+				{label: "允许一次", variant: components.ButtonSecondary, onClick: func() {
 					a.resolvePermission(backend.PermissionAllowOnce)
-				}
-				if req.SessionAllowed {
-					if components.Button(c, "本会话允许", components.ButtonPrimary).Clicked() {
-						a.resolvePermission(backend.PermissionAllowSession)
-					}
-				}
-			})
+				}},
+			}
+			if req.SessionAllowed {
+				actions = append(actions, dialogAction{label: "本会话允许", variant: components.ButtonPrimary, onClick: func() {
+					a.resolvePermission(backend.PermissionAllowSession)
+				}})
+			}
+			dialogActions(c, actions...)
 			hint := "该操作每次调用都需确认（可在设置中调整）。"
 			if req.SessionAllowed {
 				hint = "本会话内同一审批对象不再询问，切换会话后重新确认。"
@@ -296,7 +332,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	frameDialog(c, &a.askUser.open, 440, func() {
+	frameDialog(c, &a.askUser.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, "请回答", func() {
 				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
@@ -306,7 +342,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 			// 有选项时先渲染快捷按钮；点击后立即结算并 return，避免同帧
 			// 多个按钮回调都触发。
 			if len(q.Options) > 0 {
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
+				ui.Column(c).FillWidth().Gap(space8).Children(func() {
 					for _, opt := range q.Options {
 						label := opt
 						if components.Button(c, label, components.ButtonSecondary).Clicked() {
@@ -327,11 +363,11 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				Placeholder(placeholder).
 				FocusBind(&a.askUser.focus, a.askUser.focus)
 			submitted := input.Submitted()
-			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
-				if components.Button(c, "发送", components.ButtonPrimary).
-					Disabled(strings.TrimSpace(a.askUser.draft) == "").Clicked() {
-					submitted = true
-				}
+			dialogActions(c, dialogAction{
+				label:    "发送",
+				variant:  components.ButtonPrimary,
+				disabled: strings.TrimSpace(a.askUser.draft) == "",
+				onClick:  func() { submitted = true },
 			})
 			if submitted {
 				a.submitAskUserText()
@@ -381,7 +417,7 @@ type formDialogOptions struct {
 // Esc / 取消只收起并保留草稿，重开同一目标时恢复未保存内容。
 // 面板样式统一经 frameDialog 渲染。
 func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
-	frameDialog(c, opts.open, 560, func() {
+	frameDialog(c, opts.open, dialogLG, func() {
 		t := c.Theme()
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, opts.title, func() { *opts.open = false })
@@ -394,14 +430,12 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 			if opts.errMsg != "" {
 				components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
-			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
-				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
+			dialogActions(c,
+				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() {
 					*opts.open = false
-				}
-				if components.Button(c, "保存", components.ButtonPrimary).Clicked() {
-					opts.onSave()
-				}
-			})
+				}},
+				dialogAction{label: "保存", variant: components.ButtonPrimary, onClick: opts.onSave},
+			)
 		})
 	})
 }

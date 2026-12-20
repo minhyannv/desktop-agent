@@ -28,8 +28,11 @@ func TestHistoryDrawerShowsSessionCardsAndActions(t *testing.T) {
 		c.SetTheme(contentTheme(c))
 		app.view(c)
 	}, 900, 700)
-	for _, want := range []string{"历史对话", "当前会话标题", "另一个会话", "未命名会话", "当前", "导出会话", "重命名", "删除该会话", "搜索会话标题", "关闭"} {
+	for _, want := range []string{"历史对话", "当前会话标题", "另一个会话", "未命名会话", "当前", "⋯", "搜索会话标题", "关闭"} {
 		expectLabel(t, tt, want, true)
+	}
+	for _, gone := range []string{"导出会话", "重命名", "删除该会话"} {
+		expectLabel(t, tt, gone, false) // 低频操作收进「⋯」菜单，卡片行不再常驻
 	}
 	// 搜索过滤：命中项保留，未命中项消失。
 	app.session.search = "另一个"
@@ -70,7 +73,21 @@ func TestHistoryDrawerActionsWire(t *testing.T) {
 	}
 
 	tt := ui.NewTester(view, 900, 700)
-	if err := tt.Click("重命名"); err != nil {
+	if err := tt.Click("⋯"); err != nil {
+		t.Fatalf("打开会话操作菜单: %v", err)
+	}
+	for _, item := range []string{"导出会话", "重命名", "删除会话"} {
+		found := false
+		for _, got := range tt.Menu() {
+			if got == item {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("会话菜单缺少 %q，实际菜单=%v", item, tt.Menu())
+		}
+	}
+	if err := tt.ChooseMenuItem("重命名"); err != nil {
 		t.Fatalf("点击重命名: %v", err)
 	}
 	if !app.session.renameOpen || app.session.renameID != "s1" {
@@ -79,7 +96,10 @@ func TestHistoryDrawerActionsWire(t *testing.T) {
 	app.session.renameOpen = false
 
 	tt = ui.NewTester(view, 900, 700)
-	if err := tt.Click("删除该会话"); err != nil {
+	if err := tt.Click("⋯"); err != nil {
+		t.Fatalf("打开会话操作菜单: %v", err)
+	}
+	if err := tt.ChooseMenuItem("删除会话"); err != nil {
 		t.Fatalf("点击删除: %v", err)
 	}
 	if !app.confirm.open {

@@ -1,6 +1,9 @@
 package frontend
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
@@ -30,15 +33,40 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 				Trigger.Label("默认审批")
 			components.Text(c, "其余工具").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
-		for _, name := range a.settings.perm.ToolNames {
-			ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-				components.Text(c, name).FontSize(fontSmall).Grow(1).MinWidth(120)
-				permissionSelect(c, sel.ptr(name, a.settings.perm.Tools[name]), true).
-					Trigger.Label(name + " 审批")
-			})
-			a.commitPermission(name)
-		}
 		a.commitPermission(backend.PermissionTargetDefault)
+
+		// 按工具定制默认折叠，避免二十多个工具下拉把面板撑长；折叠时标出已单独配置数量。
+		customCount := 0
+		for _, name := range a.settings.perm.ToolNames {
+			if strings.TrimSpace(a.settings.perm.Tools[name]) != "" {
+				customCount++
+			}
+		}
+		label := "按工具定制"
+		if a.settings.permCustomOpen {
+			label = "收起按工具定制"
+		} else if customCount > 0 {
+			label = fmt.Sprintf("按工具定制（已配置 %d）", customCount)
+		}
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
+				a.settings.permCustomOpen = !a.settings.permCustomOpen
+			}
+			components.Text(c, fmt.Sprintf("共 %d 个可配置工具", len(a.settings.perm.ToolNames))).
+				FontSize(fontCaption).TextColor(t.TextMuted)
+		})
+		if a.settings.permCustomOpen {
+			components.Text(c, "未单独配置的工具跟随「默认审批」；可逐个覆盖为「本会话审批」或「无需审批」。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
+			for _, name := range a.settings.perm.ToolNames {
+				ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
+					components.Text(c, name).FontSize(fontSmall).Grow(1).MinWidth(120)
+					permissionSelect(c, sel.ptr(name, a.settings.perm.Tools[name]), true).
+						Trigger.Label(name + " 审批")
+				})
+				a.commitPermission(name)
+			}
+		}
 
 		components.Text(c, "越界审批").FontSize(fontCaption).Bold()
 		components.Text(c, "访问工作区外路径时额外适用；工具为「无需审批」时，越界仍需确认。").

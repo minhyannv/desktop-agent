@@ -29,8 +29,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 			}
 		})
 
-		components.TextBox(c, &a.lists.memSearch, components.TextBoxOptions{}).
-			Placeholder("搜索标题").Width(280)
+		listSearch(c, &a.lists.memSearch, "搜索标题")
 
 		if len(a.snapshots.memories) == 0 {
 			emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
@@ -51,20 +50,22 @@ func (a *chatApp) memoryView(c *ui.Context) {
 				summary = "（暂无正文）"
 			}
 			capabilityCardLines(c, m.Title, summary, false, 3, func(c *ui.Context) {
-				if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
-					a.openMemEdit(false, m.Title)
-				}
-				if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
-					a.askConfirm("删除记忆", "将永久删除「"+m.Title+"」这条记忆，此操作不可撤销。", "删除", func() {
-						if err := a.backend.DeleteMemory(m.Title); err != nil {
-							a.showNotice("删除失败："+err.Error(), false)
-							return
-						}
-						a.pollSnapshotsAsync()
-					})
-				}
+				cardMenuButton(c, func(mn *ui.Menu) {
+					if mn.Item("编辑").Chosen() {
+						a.openMemEdit(false, m.Title)
+					}
+					if it := mn.Item("删除").Danger(); it.Chosen() {
+						a.askConfirm("删除记忆", "将永久删除「"+m.Title+"」这条记忆，此操作不可撤销。", "删除", func() {
+							if err := a.backend.DeleteMemory(m.Title); err != nil {
+								a.showNotice("删除失败："+err.Error(), false)
+								return
+							}
+							a.pollSnapshotsAsync()
+						})
+					}
+				})
 			})
-		}).Grow(1).Gap(8)
+		}).Grow(1).Gap(space8)
 	})
 }
 

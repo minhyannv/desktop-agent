@@ -18,7 +18,7 @@ func capabilityCard(c *ui.Context, name, desc string, disabled bool, trailing fu
 // 用于记忆正文等长文本的摘要展示，避免单条撑高整个列表。
 func capabilityCardLines(c *ui.Context, name, desc string, disabled bool, maxLines int, trailing func(*ui.Context)) {
 	t := c.Theme()
-	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(4).Children(func() {
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, name).FontSize(fontSmall).Bold().Grow(1).MinWidth(0)
 			if disabled {
@@ -37,6 +37,12 @@ func capabilityCardLines(c *ui.Context, name, desc string, disabled bool, maxLin
 			}
 		}
 	})
+}
+
+// cardMenuButton 渲染卡片右端统一的「⋯」溢出菜单：编辑、删除等低频操作收进菜单，
+// 删除项由调用方标 Danger；高频开关与主操作直接展示在卡片上。
+func cardMenuButton(c *ui.Context, items func(m *ui.Menu)) {
+	ui.PopoverMenuButton(c, "⋯", items, ui.PopoverMenuButtonOptions{})
 }
 
 // filterByKey 按搜索词过滤列表（技能/记忆搜索共用）：

@@ -124,6 +124,9 @@ func (a *chatApp) cronView(c *ui.Context) {
 		a.cronHeader(c, len(a.cron.jobs))
 		components.Text(c, "结果保存在任务卡历史中；需要邮件时，在任务内容里让 Agent 调用 send_email。").
 			FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+		if len(a.cron.jobs) > 0 {
+			listSearch(c, &a.lists.cronSearch, "搜索内容 / 调度 / 状态")
+		}
 		if a.cron.createOpen {
 			a.cronCreatePanel(c)
 		}
@@ -139,11 +142,11 @@ func (a *chatApp) cronView(c *ui.Context) {
 		}
 		components.List(c, &a.lists.cronList, len(jobs), func(i int) {
 			a.cronJobCard(c, jobs[i])
-		}).Grow(1).Gap(10)
+		}).Grow(1).Gap(space10)
 	})
 }
 
-// cronHeader 渲染页头：标题 + 任务计数，右侧是搜索框与唯一的主按钮「新建任务」。
+// cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建任务」。
 // 按钮文案固定不随面板展开改名（语义稳定）；面板展开时按钮禁用，由面板内「取消」收起。
 func (a *chatApp) cronHeader(c *ui.Context, count int) {
 	subtitle := fmt.Sprintf("%d 个任务", count)
@@ -151,10 +154,6 @@ func (a *chatApp) cronHeader(c *ui.Context, count int) {
 		subtitle += fmt.Sprintf(" · %d 个运行中", len(a.cron.running))
 	}
 	pageHeader(c, "定时任务", subtitle, func() {
-		if len(a.cron.jobs) > 0 {
-			components.TextBox(c, &a.lists.cronSearch, components.TextBoxOptions{}).
-				Placeholder("搜索内容 / 调度 / 状态").Width(220)
-		}
 		if btn := components.Button(c, "新建任务", components.ButtonPrimary).
 			Disabled(a.cron.createOpen); btn.Clicked() {
 			a.cron.createOpen = true
@@ -181,9 +180,9 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	kind := cronJobStatus(j, running)
 	acts := cronJobActions(j, running)
 
-	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(func() {
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(func() {
 		// ① 调度头：状态图标 + 人类可读描述 + 一次性徽标；右侧单一状态徽标。
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Center).Children(func() {
 			statusIcon, statusColor := lucide.AlarmClock(), t.Accent
 			switch kind {
 			case cronStatusRunning:
@@ -220,9 +219,9 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		components.Text(c, j.Prompt).FontSize(fontSmall).Selectable().Grow(1)
 
 		// ④ 操作条：主操作在左（互斥），历史与「⋯」菜单靠右。
-		ui.Box(c).FillWidth().Padding(10, 12).Radius(10).
+		ui.Box(c).FillWidth().Padding(space10, space12).Radius(radiusMD).
 			Background(t.Background.Mix(t.Text, .03)).Children(func() {
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Center).Children(func() {
 				if acts.cancelRun {
 					if btn := components.Button(c, "停止", components.ButtonSecondary); btn.Clicked() {
 						if a.backend.CancelCronRun(j.ID) {
@@ -298,7 +297,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 // cronOverflowMenu 渲染卡片操作条右端的「⋯」菜单：
 // 编辑任务（全字段表单）与删除任务（红色项，仍走二次确认）。
 func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
-	ui.PopoverMenuButton(c, "⋯", func(m *ui.Menu) {
+	cardMenuButton(c, func(m *ui.Menu) {
 		if m.Item("编辑任务").Chosen() && a.cron.editDraft[j.ID] == nil {
 			a.cron.editDraft[j.ID] = newCronEditDraft(j)
 		}
@@ -317,13 +316,13 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 					}
 				})
 		}
-	}, ui.PopoverMenuButtonOptions{})
+	})
 }
 
 // cronRunningBanner 渲染卡片下方的就地运行状态提示，任务执行时明确展示。
 func (a *chatApp) cronRunningBanner(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(12, 14).Radius(10).
+	ui.Row(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
 		Background(t.Accent.Mix(t.Background, .9)).
 		Gap(8).AlignItems(ui.Center).Children(func() {
 		components.Icon(c, lucide.LoaderCircle()).Size(16, 16).TextColor(t.Accent)
@@ -347,9 +346,9 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 	if len(runs) < n {
 		n = len(runs)
 	}
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
+	ui.Column(c).FillWidth().Gap(space4).Children(func() {
 		for _, r := range runs[:n] {
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Baseline).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Baseline).Children(func() {
 				components.Badge(c, cronRunStatusText(r.Status),
 					components.BadgeOptions{Tone: cronRunTone(r.Status)})
 				components.Text(c, r.StartedAt.Format("01-02 15:04:05")).

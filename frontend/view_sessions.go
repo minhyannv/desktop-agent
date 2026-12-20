@@ -20,7 +20,7 @@ import (
 // 会话生命周期与会话 UI：新建/切换/删除、历史抽屉与重启恢复。
 // 与对话流渲染分离，避免 view_chat.go 同时承担两套状态机。
 
-// newSessionAction 新建会话的统一动作（「新建对话」按钮与 Ctrl/Cmd+N
+// newSessionAction 新建对话的统一动作（「新建对话」按钮与 Ctrl/Cmd+N
 // 全局快捷键共用）：失败就地提示；成功收起历史抽屉、同步新会话 ID
 // 并重建对话流，再经快照通道补拉。
 // switchToChat 为 true 时先切回对话页（快捷键路径）。
@@ -29,7 +29,7 @@ func (a *chatApp) newSessionAction(switchToChat bool) {
 		a.setNav("chat")
 	}
 	if a.backend.NewSession() == "" {
-		a.showNotice("新建会话失败：回合仍在进行", false)
+		a.showNotice("新建对话失败：回合仍在进行", false)
 		return
 	}
 	a.session.historyExpanded = false
@@ -99,7 +99,7 @@ func (a *chatApp) historyDrawer(c *ui.Context) {
 func (a *chatApp) historyList(c *ui.Context) {
 	t := c.Theme()
 	// 头部：图标 + 标题 + 会话数，右上角关闭；沿用全局弹窗的视觉语言。
-	ui.Box(c).FillWidth().Padding(18, 20, 14, 20).Children(func() {
+	ui.Box(c).FillWidth().Padding(space18, space20, space14, space20).Children(func() {
 		ui.Row(c).FillWidth().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.MessagesSquare()).Size(20, 20).Shrink(0).TextColor(t.Accent)
 			components.Text(c, "历史对话").FontSize(fontDialog).Bold().Grow(1).MinWidth(0)
@@ -108,14 +108,14 @@ func (a *chatApp) historyList(c *ui.Context) {
 			}
 		})
 		// 副标题缩进与标题文字对齐（图标 20 + 间距 8）。
-		ui.Box(c).FillWidth().Margin(4, 0, 0, 28).Children(func() {
+		ui.Box(c).FillWidth().Margin(space4, 0, 0, space28).Children(func() {
 			components.Text(c, fmt.Sprintf("%d 个会话", len(a.session.sessions))).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
 	// 搜索框：带放大镜图标，会话多了以后按标题快速定位（忽略大小写）。
 	if len(a.session.sessions) > 0 {
-		ui.Box(c).FillWidth().Padding(0, 20, 14, 20).Children(func() {
+		ui.Box(c).FillWidth().Padding(0, space20, space14, space20).Children(func() {
 			components.TextBox(c, &a.session.search, components.TextBoxOptions{LeadingIcon: lucide.Search()}).
 				Placeholder("搜索会话标题").Label("搜索会话标题").FillWidth()
 		})
@@ -125,7 +125,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 	filtered := filterSessionMetas(a.session.sessions, a.session.search)
 	// 会话列表：可滚动，占满抽屉剩余高度。
 	components.ScrollView(c, components.ScrollViewOptions{}).
-		FillWidth().Grow(1).Padding(12, 14, 20, 14).Gap(8).Children(func() {
+		FillWidth().Grow(1).Padding(space12, space14, space20, space14).Gap(space8).Children(func() {
 		if len(a.session.sessions) == 0 {
 			emptyState(c, lucide.BotMessageSquare(), "暂无会话", "发送第一条消息后会自动创建会话。", "", nil)
 			return
@@ -152,9 +152,9 @@ func (a *chatApp) sessionRow(c *ui.Context, s backend.SessionMeta, current bool)
 		bg = t.Accent.Mix(t.Surface, .92)
 		border = t.Accent.Alpha(.55)
 	}
-	ui.Box(c).Key("session-row-"+s.ID).FillWidth().Padding(10, 12).Radius(cardRadius).
+	ui.Box(c).Key("session-row-"+s.ID).FillWidth().Padding(space10, space12).Radius(cardRadius).
 		Background(bg).Border(1, border).Children(func() {
-		ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+		ui.Column(c).FillWidth().MinWidth(0).Gap(space6).Children(func() {
 			// ① 标题：点击切换会话，当前会话带徽标；悬浮有轻微底色反馈。
 			ui.Row(c).FillWidth().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				titleBtn := ui.ButtonBase(c).Key("session-title-" + s.ID).Label(title).
@@ -183,23 +183,24 @@ func (a *chatApp) sessionRow(c *ui.Context, s backend.SessionMeta, current bool)
 					components.Badge(c, "当前", components.BadgeOptions{Tone: components.BadgeAccent})
 				}
 			})
-			// ② 时间与操作：图标按钮替代三个文字按钮，行内不再拥挤。
-			ui.Row(c).FillWidth().Gap(spaceXS).AlignItems(ui.Center).Children(func() {
+			// ② 时间与操作：低频操作收进「⋯」菜单，行内只剩时间与菜单入口。
+			ui.Row(c).FillWidth().Gap(space4).AlignItems(ui.Center).Children(func() {
 				components.Text(c, fmtRelative(time.Unix(s.UpdatedAt, 0))).
 					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0).
 					SingleLine().Ellipsis("…")
-				if components.IconButton(c, lucide.Download(), "导出会话", components.IconButtonPlain).Clicked() {
-					a.exportSession(s.ID, s.Title)
-				}
-				if components.IconButton(c, lucide.Pencil(), "重命名", components.IconButtonPlain).Clicked() {
-					a.session.renameID = s.ID
-					a.session.renameTitle = s.Title
-					a.session.renameOpen = true
-				}
-				if components.IconButton(c, lucide.Trash(), "删除该会话", components.IconButtonPlain).
-					TextColor(t.Danger).Clicked() {
-					a.deleteSessionAction(s.ID, title)
-				}
+				cardMenuButton(c, func(m *ui.Menu) {
+					if m.Item("导出会话").Chosen() {
+						a.exportSession(s.ID, s.Title)
+					}
+					if m.Item("重命名").Chosen() {
+						a.session.renameID = s.ID
+						a.session.renameTitle = s.Title
+						a.session.renameOpen = true
+					}
+					if it := m.Item("删除会话").Danger(); it.Chosen() {
+						a.deleteSessionAction(s.ID, title)
+					}
+				})
 			})
 		})
 	})
@@ -260,7 +261,7 @@ func (a *chatApp) renameSessionDialog(c *ui.Context) {
 	if !a.session.renameOpen {
 		return
 	}
-	frameDialog(c, &a.session.renameOpen, 420, func() {
+	frameDialog(c, &a.session.renameOpen, dialogSM, func() {
 		t := c.Theme()
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, "重命名会话", func() { a.session.renameOpen = false })
@@ -268,14 +269,12 @@ func (a *chatApp) renameSessionDialog(c *ui.Context) {
 				FontSize(fontCaption).TextColor(t.TextMuted)
 			components.TextBox(c, &a.session.renameTitle, components.TextBoxOptions{}).
 				Placeholder("会话标题").FillWidth()
-			ui.Row(c).FillWidth().Wrap().Justify(ui.End).Gap(controlGap).Children(func() {
-				if components.Button(c, "取消", components.ButtonOutline).Clicked() {
+			dialogActions(c,
+				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() {
 					a.session.renameOpen = false
-				}
-				if components.Button(c, "保存", components.ButtonPrimary).Clicked() {
-					a.saveSessionRename()
-				}
-			})
+				}},
+				dialogAction{label: "保存", variant: components.ButtonPrimary, onClick: a.saveSessionRename},
+			)
 		})
 	})
 }
@@ -342,25 +341,20 @@ func (a *chatApp) exportSession(id, title string) {
 	if id == "" {
 		return
 	}
-	defaultPath := sessionExportDefaultPath(title)
-	var chosen string
-	var derr error
-	runAsync(a, "ui.exportSession", func() {
-		chosen, derr = mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Title:       "导出会话",
-			DefaultPath: defaultPath,
-			ButtonLabel: "导出",
-			Filters:     []mygo.FileFilter{{Name: "Markdown", Extensions: []string{"md"}}},
-		})
-	}, func() {
-		if derr != nil {
-			a.showNotice("打开保存对话框失败："+derr.Error(), false)
+	chooseSavePathAsync(a, "ui.exportSession", mygo.SaveDialogOptions{
+		Title:       "导出会话",
+		DefaultPath: sessionExportDefaultPath(title),
+		ButtonLabel: "导出",
+		Filters:     []mygo.FileFilter{{Name: "Markdown", Extensions: []string{"md"}}},
+	}, func(path string, err error) {
+		if err != nil {
+			a.showNotice("打开保存对话框失败："+err.Error(), false)
 			return
 		}
-		if chosen == "" {
+		if path == "" {
 			return // 用户取消
 		}
-		a.writeSessionExport(id, chosen)
+		a.writeSessionExport(id, path)
 	})
 }
 

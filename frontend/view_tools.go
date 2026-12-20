@@ -122,8 +122,7 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		emptyState(c, lucide.Wrench(), "没有可用的内置工具", "请检查后端工具注册或重启应用。", "", nil)
 		return
 	}
-	components.TextBox(c, &a.lists.toolSearch, components.TextBoxOptions{}).
-		Placeholder("搜索名称 / 描述").Width(280)
+	listSearch(c, &a.lists.toolSearch, "搜索名称 / 描述")
 	filtered := filterByKey(a.snapshots.tools, a.lists.toolSearch, func(tool backend.ToolInfo) string {
 		return tool.Name + " " + tool.Description
 	})
@@ -138,7 +137,7 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		row := rows[i]
 		if row.group != "" {
 			components.Text(c, row.group).FontSize(fontCaption).Bold().TextColor(t.TextMuted).
-				Padding(spaceSM, 2, 0, 2)
+				Padding(space8, space2, 0, space2)
 			return
 		}
 		tool := row.tool
@@ -151,5 +150,5 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 				a.showNotice("工具开关保存失败："+err.Error(), false)
 			}
 		})
-	}).Grow(1).Gap(spaceSM)
+	}).Grow(1).Gap(space8)
 }

@@ -104,6 +104,7 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 		rows[0].current = true
 	}
 	a.settings.draft = cfgDraft{models: rows}
+	a.settings.modelAdvanced = nil // 重建草稿时高级参数默认折叠
 }
 
 func hasCurrentRow(rows []modelDraftRow) bool {
@@ -143,6 +144,49 @@ func (a *chatApp) removeModelRow(i int) {
 	if wasCurrent && len(a.settings.draft.models) > 0 {
 		a.settings.draft.models[0].current = true
 	}
+	// 高级参数折叠状态按行索引记录：删除后把后续行的展开态前移。
+	if len(a.settings.modelAdvanced) > 0 {
+		next := make(map[int]bool, len(a.settings.modelAdvanced))
+		for idx, open := range a.settings.modelAdvanced {
+			if !open || idx == i {
+				continue
+			}
+			if idx > i {
+				idx--
+			}
+			next[idx] = true
+		}
+		a.settings.modelAdvanced = next
+	}
+}
+
+// modelAdvancedSummary 汇总折叠状态下的高级参数：只列已填写的项，
+// 全部留空时显示「全部默认」。
+func modelAdvancedSummary(r modelDraftRow) string {
+	var parts []string
+	add := func(label, raw string) {
+		if s := strings.TrimSpace(raw); s != "" {
+			parts = append(parts, label+" "+s)
+		}
+	}
+	add("温度", r.temperature)
+	add("Top P", r.topP)
+	add("最大 tokens", r.maxTokens)
+	add("种子", r.seed)
+	add("频率惩罚", r.frequencyPenalty)
+	add("存在惩罚", r.presencePenalty)
+	if effort := strings.ToLower(strings.TrimSpace(r.reasoningEffort)); effort != "" {
+		for _, o := range reasoningEffortOptions {
+			if o.Value == effort {
+				parts = append(parts, "思考 "+o.Label)
+				break
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "全部默认"
+	}
+	return strings.Join(parts, " · ")
 }
 
 // setCurrentRow 把「当前」标记移到指定行。
@@ -175,43 +219,22 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 		for i := range a.settings.draft.models {
 			i := i
 			r := &a.settings.draft.models[i]
-			ui.Box(c).FillWidth().Padding(12, 14).Radius(10).Border(1, t.Border).Gap(6).Children(func() {
+			advancedOpen := a.settings.modelAdvanced[i]
+			ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).Border(1, t.Border).Gap(space6).Children(func() {
+				// 常显连接信息：名称 / 地址 / 密钥。
 				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 					components.Text(c, "名称").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.name, components.TextBoxOptions{}).
 						Placeholder("模型 ID").Width(190)
-					components.Text(c, "地址").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
+					components.Text(c, "地址").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.baseURL, components.TextBoxOptions{}).
 						Placeholder("不填默认 OpenAI 官方地址").Grow(1).MinWidth(180)
-					components.Text(c, "密钥").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
+					components.Text(c, "密钥").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
 					components.TextBox(c, &r.apiKey, components.TextBoxOptions{}).
 						Placeholder("该模型的 API Key").Password().Grow(1).MinWidth(180)
 				})
+				// 操作行：当前状态 + 高级参数摘要与折叠开关 + 删除。
 				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-					components.Text(c, "温度").FontSize(fontCaption).TextColor(t.TextMuted).Width(32)
-					components.TextBox(c, &r.temperature, components.TextBoxOptions{}).
-						Placeholder("默认").Width(72)
-					components.Text(c, "Top P").FontSize(fontCaption).TextColor(t.TextMuted).Width(38)
-					components.TextBox(c, &r.topP, components.TextBoxOptions{}).
-						Placeholder("默认").Width(72)
-					components.Text(c, "最大 tokens").FontSize(fontCaption).TextColor(t.TextMuted).Width(66)
-					components.TextBox(c, &r.maxTokens, components.TextBoxOptions{}).
-						Placeholder("默认 8192").Width(96)
-					components.Text(c, "种子").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
-					components.TextBox(c, &r.seed, components.TextBoxOptions{}).
-						Placeholder("默认").Width(76)
-				})
-				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-					components.Text(c, "频率惩罚").FontSize(fontCaption).TextColor(t.TextMuted).Width(56)
-					components.TextBox(c, &r.frequencyPenalty, components.TextBoxOptions{}).
-						Placeholder("默认").Width(72)
-					components.Text(c, "存在惩罚").FontSize(fontCaption).TextColor(t.TextMuted).Width(56)
-					components.TextBox(c, &r.presencePenalty, components.TextBoxOptions{}).
-						Placeholder("默认").Width(72)
-					components.Text(c, "思考").FontSize(fontCaption).TextColor(t.TextMuted).Width(30)
-					sel := components.NativeSelect(c, &r.reasoningEffort, reasoningEffortOptions)
-					sel.Trigger.Label("思考强度 " + r.name).Width(156)
-					ui.Box(c).Grow(1)
 					if r.current {
 						components.Text(c, "● 当前模型").FontSize(fontCaption).TextColor(t.Accent)
 					} else if btn := components.Button(c, "设为当前", components.ButtonGhost).
@@ -220,10 +243,50 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 						// 实际保存时才被「模型名称不能为空」拦下。
 						pendingCurrent = i
 					}
+					components.Text(c, "高级参数："+modelAdvancedSummary(*r)).
+						FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0)
+					toggleLabel := "高级参数"
+					if advancedOpen {
+						toggleLabel = "收起高级参数"
+					}
+					if btn := components.Button(c, toggleLabel, components.ButtonGhost); btn.Clicked() {
+						if a.settings.modelAdvanced == nil {
+							a.settings.modelAdvanced = make(map[int]bool)
+						}
+						a.settings.modelAdvanced[i] = !advancedOpen
+					}
 					if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
 						pendingRemove = i
 					}
 				})
+				if advancedOpen {
+					// 高级采样参数：默认折叠，避免每个模型三行常驻撑爆列表。
+					ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+						components.Text(c, "温度").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.temperature, components.TextBoxOptions{}).
+							Placeholder("默认").Width(72)
+						components.Text(c, "Top P").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.topP, components.TextBoxOptions{}).
+							Placeholder("默认").Width(72)
+						components.Text(c, "最大 tokens").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.maxTokens, components.TextBoxOptions{}).
+							Placeholder("默认 8192").Width(96)
+						components.Text(c, "种子").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.seed, components.TextBoxOptions{}).
+							Placeholder("默认").Width(76)
+					})
+					ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+						components.Text(c, "频率惩罚").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.frequencyPenalty, components.TextBoxOptions{}).
+							Placeholder("默认").Width(72)
+						components.Text(c, "存在惩罚").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.presencePenalty, components.TextBoxOptions{}).
+							Placeholder("默认").Width(72)
+						components.Text(c, "思考").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						sel := components.NativeSelect(c, &r.reasoningEffort, reasoningEffortOptions)
+						sel.Trigger.Label("思考强度 " + r.name).Width(156)
+					})
+				}
 			})
 		}
 		if btn := components.Button(c, "+ 添加模型", components.ButtonOutline); btn.Clicked() {
@@ -251,6 +314,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 	}
 }
 
+// parseOptionalFloat 等参数校验的区间与后端 backend/config/models.go
+// normalizeModels 保持一致：前端即时给出行内错误，后端保存时再次兜底。
 func parseOptionalFloat(raw, label string, minV, maxV float64) (*float64, string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

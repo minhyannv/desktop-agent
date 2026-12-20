@@ -26,7 +26,7 @@ func maskKey(key string) string {
 // 内边距 / 圆角 / 背景与行距，保证弹窗内所有卡片视觉一致。
 func settingsCard(c *ui.Context, children func()) {
 	t := c.Theme()
-	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(10).Children(children)
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(children)
 }
 
 // settingsField 渲染设置面板一行「标签 + 输入框」：
@@ -91,7 +91,12 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 }
 
 // openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥等），并置 open。
+// 阻断式弹窗（权限/提问/确认）存在时拒绝打开，避免双重模态遮挡必须处理的请求。
 func (a *chatApp) openSettings() {
+	if a.blockingModalOpen() {
+		a.showNotice("请先处理当前确认，再打开设置", false)
+		return
+	}
 	a.settings.cfg = nil
 	a.settings.loaded = false
 	a.settings.open = true
@@ -133,14 +138,14 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 		a.initCfgDraft(cfg)
 	}
 
-	frameDialog(c, &a.settings.open, 820, func() {
+	frameDialog(c, &a.settings.open, dialogXL, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, "设置", func() { a.settings.open = false })
 			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
 			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
 			// 实际原文件（含密钥）仍完好但本次进程不可写。
 			if cfg.LoadDegraded {
-				ui.Box(c).FillWidth().Padding(10, 12).Radius(cardRadius).
+				ui.Box(c).FillWidth().Padding(space10, space12).Radius(cardRadius).
 					Background(t.Surface).Border(1, t.Warning).Children(func() {
 					components.Text(c, "配置加载失败，已保护原文件不被覆盖：").
 						FontSize(fontSmall).Bold().TextColor(t.Warning)
@@ -156,10 +161,10 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			// 分组标签：点击切换只展示当前分组，避免所有配置一次平铺。
 			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				"模型", "助手", "服务", "审批与安全", "关于")
+				"模型", "助手", "服务", "审批与安全", "关于与诊断")
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
-				Height(settingsScrollHeight(c)).Gap(16).Children(func() {
+				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
 				switch a.settings.tab {
 				case 1:
 					a.assistantPanel(c, cfg)

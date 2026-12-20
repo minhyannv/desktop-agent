@@ -33,8 +33,7 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 		}
 	})
 	if len(a.snapshots.mcps) > 0 {
-		components.TextBox(c, &a.lists.mcpSearch, components.TextBoxOptions{}).
-			Placeholder("搜索名称 / 地址 / 工具").Width(280)
+		listSearch(c, &a.lists.mcpSearch, "搜索名称 / 地址 / 工具")
 	}
 	if a.toolPanel.addOpen {
 		a.mcpAddForm(c)
@@ -55,7 +54,7 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	a.lists.mcpList.Key = func(i int) any { return mcps[i].Name }
 	components.List(c, &a.lists.mcpList, len(mcps), func(i int) {
 		a.mcpServerCard(c, mcps[i])
-	}).Grow(1).Gap(8)
+	}).Grow(1).Gap(space8)
 }
 
 // mcpConnBadge 渲染服务器连接状态徽标（四分支）：
@@ -78,7 +77,7 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
 	connecting := a.toolPanel.connecting[s.Name]
-	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(4).Children(func() {
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
 		// 第一行：名称、传输徽标与状态徽标；尾部是启用开关和删除。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Plug()).Size(14, 14).TextColor(t.TextMuted)
@@ -90,31 +89,33 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			a.mcpConnBadge(c, s)
 			components.Switch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
 				components.SwitchOptions{HideLabel: true, Compact: true})
-			if btn := components.Button(c, "编辑", components.ButtonGhost); btn.Clicked() {
-				cfg, ok := a.backend.GetMCPServerConfig(s.Name)
-				if !ok {
-					a.showNotice("读取 MCP 配置失败：服务器不存在", false)
-				} else {
+			cardMenuButton(c, func(m *ui.Menu) {
+				if m.Item("编辑").Chosen() {
+					cfg, ok := a.backend.GetMCPServerConfig(s.Name)
+					if !ok {
+						a.showNotice("读取 MCP 配置失败：服务器不存在", false)
+						return
+					}
 					a.toolPanel.addOpen = false // 新增与编辑互斥展开
 					a.toolPanel.editing = s.Name
 					a.toolPanel.editDraft = newMCPDraftFromConfig(cfg)
 					a.toolPanel.editErr = ""
 				}
-			}
-			if btn := components.Button(c, "删除", components.ButtonGhost); btn.Clicked() {
-				name := s.Name
-				a.askConfirm("删除 MCP 服务器",
-					"移除「"+name+"」及其连接配置？相关 MCP 工具将失效，且不可撤销。",
-					"删除", func() {
-						if err := a.backend.RemoveMCPServer(name); err != nil {
-							a.showNotice("删除失败："+err.Error(), false)
-						}
-						if a.toolPanel.editing == name {
-							a.cancelMCPEdit()
-						}
-						a.pollSnapshotsAsync()
-					})
-			}
+				if it := m.Item("删除").Danger(); it.Chosen() {
+					name := s.Name
+					a.askConfirm("删除 MCP 服务器",
+						"移除「"+name+"」及其连接配置？相关 MCP 工具将失效，且不可撤销。",
+						"删除", func() {
+							if err := a.backend.RemoveMCPServer(name); err != nil {
+								a.showNotice("删除失败："+err.Error(), false)
+							}
+							if a.toolPanel.editing == name {
+								a.cancelMCPEdit()
+							}
+							a.pollSnapshotsAsync()
+						})
+				}
+			})
 		})
 		// 第二行：端点与连接/断开操作；窄窗口自动换行。
 		canConnect := s.Connected || (s.Enabled && !connecting)
@@ -160,7 +161,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 		// 逐工具开关：仅已连接且发现过工具的服务器展示。
 		for _, tool := range s.ToolNames {
 			key := s.Name + "|" + tool
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 				components.Text(c, tool).FontSize(fontCaption).Grow(1)
 				components.Switch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool,
 					components.SwitchOptions{HideLabel: true, Compact: true})
@@ -293,6 +294,8 @@ func newMCPDraftFromConfig(cfg backend.MCPServerConfig) mcpServerDraft {
 }
 
 // saveMCPServer 校验表单草稿并写入后端（按名称 upsert）。
+// 名称/传输/命令与 URL 的必填规则需与 backend/config/mcp_servers.go
+// SetMCPServer 保持一致；env/headers 的文本解析只在前端完成，交给后端的是已解析值。
 func (a *chatApp) saveMCPServer(name string, draft mcpServerDraft) error {
 	name = strings.TrimSpace(name)
 	if name == "" {

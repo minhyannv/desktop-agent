@@ -121,6 +121,14 @@ func TestSettingsRendersModelParamsFields(t *testing.T) {
 	fake.cfg.ActiveModel = "m1"
 	app.openSettings()
 	tt := ui.NewTester(app.view, 900, 700)
+	// 高级参数默认折叠，只展示摘要。
+	for _, label := range []string{"温度", "Top P", "最大 tokens", "种子", "频率惩罚", "存在惩罚", "思考"} {
+		expectLabel(t, tt, label, false)
+	}
+	expectLabel(t, tt, "高级参数：全部默认", true)
+	if err := tt.Click("高级参数"); err != nil {
+		t.Fatalf("展开高级参数: %v", err)
+	}
 	for _, label := range []string{"温度", "Top P", "最大 tokens", "种子", "频率惩罚", "存在惩罚", "思考"} {
 		expectLabel(t, tt, label, true)
 	}

@@ -69,7 +69,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 // 尚未配置模型时优先引导去设置页。
 func (a *chatApp) welcome(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(space10).Children(func() {
 		components.Icon(c, lucide.Sparkles).Size(28, 28).TextColor(t.Accent)
 		components.Text(c, "有什么可以帮你？").FontSize(fontPage).Bold()
 		if len(a.model.models) == 0 {
@@ -80,7 +80,7 @@ func (a *chatApp) welcome(c *ui.Context) {
 			}
 			return
 		}
-		ui.Row(c).MaxWidth(560).Wrap().Justify(ui.Center).Gap(8).Margin(20, 0, 0, 0).Children(func() {
+		ui.Row(c).MaxWidth(560).Wrap().Justify(ui.Center).Gap(space8).Margin(space20, 0, 0, 0).Children(func() {
 			for _, s := range suggestions {
 				s := s
 				if components.Button(c, s, components.ButtonOutline).Clicked() {
@@ -169,7 +169,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		rendered := body
 		shownReasoning := reasoning
 		opts.Final = func(c *ui.Context) {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(10).Children(func() {
+			ui.Column(c).FillWidth().MinWidth(0).Gap(space10).Children(func() {
 				if shownReasoning != "" {
 					renderTurnThinking(c, tr, shownReasoning)
 				}
@@ -191,7 +191,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		// 主动停止是中性状态：不用红色错误样式。
 		note := tr.stopNote
 		opts.Footer = func(c *ui.Context) {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 				components.Text(c, note).FontSize(fontCaption).TextColor(c.Theme().TextMuted).Selectable()
 				a.retryButton(c, tr)
 			})
@@ -199,7 +199,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	case tr.errText != "":
 		errText := tr.errText
 		opts.Footer = func(c *ui.Context) {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.CircleAlert).Size(13, 13).TextColor(c.Theme().Danger)
 				components.Text(c, errText).FontSize(fontCaption).TextColor(c.Theme().Danger).Selectable()
 				a.retryButton(c, tr)
@@ -218,7 +218,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 					renderTurnPrompt(c, prompt, tr.steers)
 				})
 			})
-			ui.Row(c).FillWidth().Justify(ui.End).Margin(2, 0, t.Space(2), 0).Children(func() {
+			ui.Row(c).FillWidth().Justify(ui.End).Margin(space2, 0, t.Space(2), 0).Children(func() {
 				if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
 					a.copyText(prompt, "已复制输入")
 				}
@@ -232,8 +232,8 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 // 展开时在弱化背景块中展示思考全文。默认展开，折叠状态按回合独立保存。
 func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
-		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(space6).Children(func() {
+		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space6).Children(func() {
 			components.Icon(c, lucide.Lightbulb()).Size(13, 13).Shrink(0).TextColor(t.TextMuted)
 			components.Text(c, "思考过程").FontSize(fontCaption).Bold().TextColor(t.TextMuted)
 			if tr.reasoningStream != "" {
@@ -249,7 +249,7 @@ func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 			}
 		})
 		if !tr.thinkingCollapsed {
-			ui.Box(c).FillWidth().MinWidth(0).Padding(8, 12).Radius(8).
+			ui.Box(c).FillWidth().MinWidth(0).Padding(space8, space12).Radius(radiusSM).
 				Background(t.Background.Mix(t.Text, .03)).
 				BorderWidth(0, 0, 0, 2).BorderColor(t.Border).Children(func() {
 				components.Text(c, text).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
@@ -267,10 +267,10 @@ func renderTurnPrompt(c *ui.Context, prompt string, steers []string) {
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).MinWidth(0).Gap(6).Children(func() {
+	ui.Column(c).MinWidth(0).Gap(space6).Children(func() {
 		ui.Text(c, prompt).Selectable()
 		for _, steer := range steers {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(2).
+			ui.Column(c).FillWidth().MinWidth(0).Gap(space2).
 				Padding(6, 0, 0, 8).BorderWidth(0, 0, 0, 2).BorderColor(t.Accent.Alpha(.55)).
 				Children(func() {
 					components.Text(c, "运行中补充").FontSize(fontCaption).TextColor(t.TextMuted)
@@ -284,8 +284,8 @@ func renderTurnPrompt(c *ui.Context, prompt string, steers []string) {
 // 逐行显示轮次/工具与结果摘要，最后附子代理的汇总输出。
 func subagentDetail(c *ui.Context, subs []subStep, output string) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().MinWidth(0).Gap(8).Children(func() {
-		ui.Column(c).FillWidth().MinWidth(0).Gap(6).
+	ui.Column(c).FillWidth().MinWidth(0).Gap(space8).Children(func() {
+		ui.Column(c).FillWidth().MinWidth(0).Gap(space6).
 			Padding(0, 0, 2, 10).BorderWidth(0, 0, 0, 1).BorderColor(t.Border).
 			Children(func() {
 				for i := range subs {
@@ -310,9 +310,9 @@ func subStepRow(c *ui.Context, ss *subStep) {
 	case chat.Failed:
 		color = t.Danger
 	}
-	ui.Column(c).FillWidth().MinWidth(0).Gap(2).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(color)
+	ui.Column(c).FillWidth().MinWidth(0).Gap(space2).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).Gap(space8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(6, 6).Shrink(0).Radius(radiusDot).Background(color)
 			components.Text(c, ss.action).Shrink(0).FontSize(fontCaption).FontWeight(500).TextColor(t.Text)
 			if ss.detail != "" {
 				components.Text(c, ss.detail).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
@@ -355,7 +355,7 @@ func (a *chatApp) contextBar(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).AlignItems(ui.Center).Padding(0, 4).Children(func() {
+	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
 		tokens := fmt.Sprintf("%d", u.Tokens)
 		if u.Tokens >= 1000 {
 			tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)

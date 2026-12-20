@@ -10,24 +10,39 @@ import (
 
 // 设计令牌集中字号、间距与圆角，页面统一从这里取值。
 const (
-	spaceXS float32 = 4
-	spaceSM float32 = 8
-	spaceMD float32 = 12
-	spaceLG float32 = 16
-	spaceXL float32 = 24
+	// 间距刻度：按 2px 步进覆盖实际使用中的全部档位（1/2/4/6/8/10/…/28）。
+	space1  float32 = 1
+	space2  float32 = 2
+	space4  float32 = 4
+	space6  float32 = 6
+	space8  float32 = 8
+	space10 float32 = 10
+	space12 float32 = 12
+	space14 float32 = 14
+	space16 float32 = 16
+	space18 float32 = 18
+	space20 float32 = 20
+	space22 float32 = 22
+	space24 float32 = 24
+	space28 float32 = 28
 
 	fontCaption float32 = 12 // 次要说明、状态行
 	fontSmall   float32 = 13 // 密集正文、卡片内标题
 	fontBody    float32 = 14 // 正文字号（主题基准）
-	fontTitle   float32 = 15 // 分组标题
 	fontDialog  float32 = 18 // 模态弹窗标题
 	fontPage    float32 = 20 // 页面标题
 
-	cardRadius float32 = 12 // 卡片圆角；控件圆角走 t.Radius(=10)
-	cardPadY   float32 = 14 // 卡片纵向内边距（能力卡 / 任务卡 / 设置卡统一）
-	cardPadX   float32 = 18 // 卡片横向内边距
-	controlGap float32 = 8  // 控件与操作行统一间距
-	sectionGap float32 = 12 // 弹窗内分组间距
+	// 圆角刻度：圆点 / 嵌套小容器 / 内层卡片（与 t.Radius 一致）/ 卡片 / 浮层大面板。
+	radiusDot  float32 = 3
+	radiusSM   float32 = 8
+	radiusMD   float32 = 10
+	cardRadius float32 = 12
+	radiusLG   float32 = 14
+
+	cardPadY   = space14 // 卡片纵向内边距（能力卡 / 任务卡 / 设置卡统一）
+	cardPadX   = space18 // 卡片横向内边距
+	controlGap = space8  // 控件与操作行统一间距
+	sectionGap = space12 // 弹窗内分组间距
 )
 
 // contentTheme 返回内容优先版主题。配色、语义色完全沿用 Onevra；

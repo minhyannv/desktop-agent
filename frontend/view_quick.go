@@ -17,10 +17,10 @@ func (a *chatApp) quickView(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
 		a.hideQuickPanel()
 	}
-	ui.Column(c).Fill().Padding(8).Children(func() {
-		ui.Column(c).Fill().Padding(16, 18).Radius(14).
+	ui.Column(c).Fill().Padding(space8).Children(func() {
+		ui.Column(c).Fill().Padding(space16, space18).Radius(radiusLG).
 			Background(t.Background).Border(1, t.Border).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.18)).Gap(10).Children(func() {
+			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.18)).Gap(space10).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(controlGap).Children(func() {
 				components.Icon(c, lucide.Sparkles()).Size(16, 16).TextColor(t.Accent)
 				components.Text(c, "快速提问").FontSize(fontBody).Bold().Grow(1)

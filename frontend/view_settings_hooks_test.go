@@ -180,8 +180,9 @@ func TestHooksPanelRendersInAssistantSettings(t *testing.T) {
 	expectLabel(t, tt, "新增 Hook", true)
 	expectLabel(t, tt, "PreToolUse", true)
 	expectLabel(t, tt, "echo hello", true)
-	expectLabel(t, tt, "编辑", true)
-	expectLabel(t, tt, "删除", true)
+	expectLabel(t, tt, "⋯", true)
+	expectLabel(t, tt, "编辑", false) // 低频操作收进「⋯」菜单
+	expectLabel(t, tt, "删除", false)
 	expectLabel(t, tt, "新增 Hook", true)
 
 	if err := tt.Click("新增 Hook"); err != nil {
