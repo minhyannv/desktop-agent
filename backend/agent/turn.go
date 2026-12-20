@@ -29,7 +29,8 @@ const (
 )
 
 // Run 执行一个回合：准备 → 循环（LLM / 工具）→ 收尾落盘。
-// defer 按注册逆序执行：resetTurnCtx → clearTurnLLM → finishTurn → EventTurnEnd → turnActive=false。
+// defer 按注册逆序执行：resetTurnCtx → closeSteeringAndRecord → finishTurn → EventTurnEnd → turnActive=false
+// → 释放工作区持有（若已进入 prepareTurn，resetTurnCtx 最先注册最晚执行，保证清理时 ctx 仍可用）。
 // 关键契约：finishTurn 必须先于 EventTurnEnd，前端收到「回合结束」即可发起下一回合，此时会话须已落盘、悬挂 tool_use 已清理。
 // 模型与客户端在回合起点绑定为快照，中途切换模型只影响下一回合，不产生错配请求。
 func (a *Agent) Run(ctx context.Context, userInput string) {
@@ -160,11 +161,11 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 	}
 	st.reactiveRetries = 0
 
-	// 部分 OpenAI 兼容端点返回 200 + 空 choices，直接索引 [0] 会在回合 goroutine 里 panic。
+	// 200 + 空 choices / 空内容且无 tool_calls 都是异常响应：直接按失败收尾，
+	// 否则 empty assistant 不入史，收尾的 LastAssistantText 会倒扫到上一轮
+	// 助手消息误当成本回合最终答复。
 	if len(resp.Choices) == 0 {
-		errText := "LLM 返回空 choices（异常响应）"
-		a.logger().Warn(errText)
-		a.failTurn(st, errText)
+		a.failTurn(st, "LLM 返回空 choices（异常响应）")
 		return roundFinish
 	}
 	msg := resp.Choices[0].Message
@@ -175,9 +176,11 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 		return roundRetry
 	}
 
-	if msg.Content != "" || len(msg.ToolCalls) > 0 {
-		a.msgsAppend(msg.ToParam())
+	if msg.Content == "" && len(msg.ToolCalls) == 0 {
+		a.failTurn(st, "LLM 返回空响应")
+		return roundFinish
 	}
+	a.msgsAppend(msg.ToParam())
 
 	if len(msg.ToolCalls) == 0 {
 		return a.finishWithoutToolCalls(ctx, st, msg.Content)
@@ -196,7 +199,8 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 }
 
 // finishWithoutToolCalls 处理模型给出最终文本的路径：todo 未收尾时先提醒继续，
-// 否则标记回合实质完成，再刷新 sysCtx（工具开关、记忆索引等变化反映到下一回合）。
+// 否则标记回合实质完成。系统提示上下文在回合起点已刷新（下一回合开始时还会再刷），
+// 此处不再重复派生。
 func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastAssistantMessage string) roundOutcome {
 	if reminder := unfinishedTodoReminder(a, st); reminder != "" {
 		st.todoFinishNags++
@@ -227,7 +231,6 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	}
 	// 最终答案已入历史：此后到达的取消信号不改判回合状态。
 	st.finalized = true
-	a.setSysCtx()
 	a.logger().Info("turn: end", "toolCalls", a.countToolMessages())
 	return roundFinish
 }

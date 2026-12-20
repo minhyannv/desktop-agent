@@ -81,7 +81,7 @@ type Agent struct {
 	turnCtx         context.Context     // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop
 	steerMu         sync.Mutex          // 保护 steerOpen / steerQueue（UI 线程 Steer 与回合循环并发）
 	steerOpen       bool                // 当前回合是否接受引导消息（回合内有效）
-	steerQueue      []string            // 已接受、待注入当前回合的引导消息
+	steerQueue      []steerMessage      // 已接受、待注入当前回合的引导消息
 	lastTurnMu      sync.RWMutex        // 本回合结局快照：回合 goroutine 写，cron 执行器读
 	lastTurn        lastTurnOutcome     // 与是否落档无关（blocked 不落档也要能被读到）
 	streamSeq       atomic.Uint64       // 每次 LLM 输出尝试的全局序列（流式事件分组用）
@@ -165,10 +165,9 @@ func NewAgent(p Params) *Agent {
 		fixedSessionID:    p.SessionID,
 		fixedSessionTitle: p.SessionTitle,
 	}
+	// 必选依赖：Cfg 由组装根注入（NewAgent 入口即读取 LLMInfo）。
+	a.cfg = p.Cfg
 	// 可选依赖：具体指针为 nil 时不赋给接口，保持 Agent 侧 nil 语义。
-	if p.Cfg != nil {
-		a.cfg = p.Cfg
-	}
 	if p.Hooks != nil {
 		a.hooks = p.Hooks
 	}
@@ -184,11 +183,18 @@ func NewAgent(p Params) *Agent {
 	if p.MCP != nil {
 		a.mcp = p.MCP
 	}
-	if p.Todos != nil {
-		a.todos = p.Todos
+	// Tools / Todos 是装配必需的能力：未注入时用空表与空存储兜底，
+	// 保证工具表、落盘快照（todos.Snapshot）与 todo 提醒等路径口径一致，
+	// 不出现「注册了 todo_write 却无存储」「落盘时对 nil 调用」的半接状态。
+	if p.Tools == nil {
+		p.Tools = tools.NewToolRegistry()
 	}
+	if p.Todos == nil {
+		p.Todos = plan.NewStore()
+	}
+	a.todos = p.Todos
 
-	// 每个 Agent 克隆共享工具集并覆盖 todo_write 为本 Agent 的存储。
+	// 每个 Agent 克隆共享工具集并注册绑定本 Agent 存储的 todo_write。
 	// 分发层统一按工具名分派。
 	a.tools = bindAgentTools(p.Tools, p.Todos, func() {
 		a.roundsSinceTodo.Store(0)
@@ -207,10 +213,8 @@ func NewAgent(p Params) *Agent {
 	a.subTools.Register(tools.NewGetCurrentTimeToolWithProvider(p.Cfg))
 	// send_email 与主 Agent / cron 共用同一实例（同一发信端口），
 	// 是否可发仍由设置页工具开关与权限审批控制。
-	if p.Tools != nil {
-		if mailTool := p.Tools.Get("send_email"); mailTool != nil {
-			a.subTools.Register(mailTool)
-		}
+	if mailTool := p.Tools.Get("send_email"); mailTool != nil {
+		a.subTools.Register(mailTool)
 	}
 
 	return a

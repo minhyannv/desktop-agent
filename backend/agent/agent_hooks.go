@@ -70,10 +70,8 @@ func (a *Agent) applyPostToolUseHooks(tcc *hooks.ToolCallCtx, output string) str
 	if res.OutputUpdated {
 		output = res.Output
 	}
-	var contexts []string
-	if tcc != nil {
-		contexts = append(contexts, tcc.AdditionalContext...)
-	}
+	// tcc 必非 nil：调用方在执行工具前构造并传入 TriggerPostToolUseResult。
+	contexts := append([]string(nil), tcc.AdditionalContext...)
 	contexts = append(contexts, res.Feedback...)
 	contexts = append(contexts, res.AdditionalContext...)
 	return hooks.AppendSystemReminders(output, contexts...)

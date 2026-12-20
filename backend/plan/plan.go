@@ -18,10 +18,10 @@ type Store struct {
 // NewStore 创建空计划存储。
 func NewStore() *Store { return &Store{} }
 
-// Set 覆盖整个 todo 列表。
+// Set 覆盖整个 todo 列表（保存副本，避免调用方后续改写底层数组）。
 func (s *Store) Set(todos []Todo) {
 	s.mu.Lock()
-	s.todos = todos
+	s.todos = append([]Todo(nil), todos...)
 	s.mu.Unlock()
 }
 

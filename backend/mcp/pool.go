@@ -36,8 +36,8 @@ func normalizeMCPName(name string) string {
 // poolTool 是工具池里的一个 MCP 工具：前缀名及其所属客户端与原始工具定义。
 type poolTool struct {
 	name   string     // 前缀名 mcp__{server}__{tool}（撞名时带确定性后缀）
-	client *MCPClient // 所属服务器的客户端
-	def    MCPToolDef // 服务器声明的原始工具定义
+	client *mcpClient // 所属服务器的客户端
+	def    mcpToolDef // 服务器声明的原始工具定义
 }
 
 // poolTools 列出参与工具池的 MCP 工具并分配前缀名（调用方必须已持有 m.mu）。

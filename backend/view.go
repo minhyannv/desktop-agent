@@ -201,8 +201,7 @@ func ParseSkillMD(content []byte) (Skill, error) {
 		return Skill{}, err
 	}
 	return Skill{
-		Name:         fm.Name,
-		Description:  fm.Description,
+		Frontmatter:  *fm,
 		Content:      string(content),
 		Instructions: body,
 	}, nil

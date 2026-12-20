@@ -107,18 +107,20 @@ type approvalGate struct {
 
 // toolMode 返回工具的审批模式；策略未注入时按最严格的每次审批处理。
 func toolMode(policy PermissionPolicy, tool string) PermissionMode {
-	if policy == nil {
-		return ModeAsk
-	}
-	return policy.ToolMode(tool)
+	return modeOrAsk(policy, func(p PermissionPolicy) PermissionMode { return p.ToolMode(tool) })
 }
 
-// outsideMode 返回越过工作区的审批模式；策略未注入时按每次审批处理。
+// outsideMode 返回越过工作区的审批模式；策略未注入时按最严格的每次审批处理。
 func outsideMode(policy PermissionPolicy) PermissionMode {
+	return modeOrAsk(policy, PermissionPolicy.OutsideWorkspaceMode)
+}
+
+// modeOrAsk 在策略缺省时回退到 ModeAsk（最严格），具体取值由 get 从策略读取。
+func modeOrAsk(policy PermissionPolicy, get func(PermissionPolicy) PermissionMode) PermissionMode {
 	if policy == nil {
 		return ModeAsk
 	}
-	return policy.OutsideWorkspaceMode()
+	return get(policy)
 }
 
 // pendingGates 过滤出仍需用户确认的闸门：无需审批的直接放行，

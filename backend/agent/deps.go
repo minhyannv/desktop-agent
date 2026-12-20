@@ -25,7 +25,6 @@ type HookRunner interface {
 	SetSession(id string)
 	TriggerSessionStart(ev hooks.SessionStartEvent) []string
 	TriggerSessionEnd(ev hooks.SessionEndEvent)
-	TriggerUserPromptSubmit(prompt string) string
 	TriggerUserPromptSubmitResult(prompt string) hooks.UserPromptSubmitResult
 	TriggerPreToolUse(tc *hooks.ToolCallCtx) string
 	TriggerPostToolUseResult(tc *hooks.ToolCallCtx, output string) hooks.PostToolUseResult

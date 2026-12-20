@@ -87,9 +87,10 @@ type SessionStartHook func(ev SessionStartEvent) string
 type SessionEndEvent struct {
 	Reason    string // clear / resume / logout / prompt_input_exit / other
 	SessionID string
+	Ctx       context.Context // 脚本执行上下文（可选；退出收尾注入超时 ctx，脚本不会拖住关闭）
 }
 
-// SessionEndHook 会话结束回调（仅副作用，不能阻塞）。
+// SessionEndHook 会话结束回调（仅副作用，不阻塞调用方）。
 type SessionEndHook func(ev SessionEndEvent)
 
 // PreCompactEvent 是上下文压缩前事件。

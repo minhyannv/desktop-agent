@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -79,9 +80,24 @@ func TestWorkspaceToolsFollowSwitchedRoot(t *testing.T) {
 	}
 
 	if _, err := exec.LookPath("bash"); err == nil {
-		out, st := bashTool.Execute(`{"command":"pwd -P"}`)
-		if st != ToolStatusSuccess || strings.TrimSpace(out) != root.Current() {
+		// Git Bash 的 /tmp 是 MSYS 挂载点（映射到 %TEMP%），pwd -P 输出
+		// /tmp/... 无法与盘符路径比较；Windows 下用 pwd -W 取原生盘符路径。
+		cmd := `{"command":"pwd -P"}`
+		if runtime.GOOS == "windows" {
+			cmd = `{"command":"pwd -W"}`
+		}
+		out, st := bashTool.Execute(cmd)
+		if st != ToolStatusSuccess || !sameShellDir(strings.TrimSpace(out), root.Current()) {
 			t.Errorf("切换后 bash pwd = (%s, %q), want %q", st, out, root.Current())
 		}
 	}
+}
+
+// sameShellDir 比较 shell 打印的目录与 Go 侧工作区路径：Git Bash（MSYS）
+// 会把 Windows 盘符路径显示成 /c/... 形式，统一转回盘符再按不区分大小写比较。
+func sameShellDir(shellDir, want string) bool {
+	if runtime.GOOS == "windows" && len(shellDir) >= 3 && shellDir[0] == '/' && shellDir[2] == '/' {
+		shellDir = strings.ToUpper(shellDir[1:2]) + ":\\" + strings.ReplaceAll(shellDir[3:], "/", "\\")
+	}
+	return strings.EqualFold(filepath.Clean(shellDir), filepath.Clean(want))
 }

@@ -154,7 +154,7 @@ func TestStreamingDeltaAndCommit(t *testing.T) {
 // 用户主动停止是中性状态：不是红色失败，且 TurnEnd 仍能正常收尾。
 // 同时验证取消回合不会借用上一回合的助手文本。
 func TestCancelIsNotFailure(t *testing.T) {
-	app, fake := newTestApp("chat")
+	app, _ := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart, Text: "问题"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnCancel, Text: "回合已被用户中断"})
@@ -162,7 +162,6 @@ func TestCancelIsNotFailure(t *testing.T) {
 	if tr.status != chat.Cancelled || tr.errText != "" || tr.stopNote == "" {
 		t.Fatalf("取消状态 = %v err=%q note=%q", tr.status, tr.errText, tr.stopNote)
 	}
-	fake.lastAssistant = "上一回合的回复"
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	if app.runningNow() || tr.status != chat.Cancelled || tr.final != "" {
 		t.Errorf("收尾后 running=%v status=%v final=%q", app.runningNow(), tr.status, tr.final)
@@ -175,7 +174,7 @@ func TestCancelIsNotFailure(t *testing.T) {
 // LLM 客户端把用户停止包装成 "context canceled" 错误上报时，
 // 前端应渲染为中性取消（带中断提示），而不是红色失败。
 func TestCancelErrorRendersAsCancelled(t *testing.T) {
-	app, fake := newTestApp("chat")
+	app, _ := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventError, Text: "abort: context canceled"})
 	tr := app.entries[0].turn
@@ -185,7 +184,6 @@ func TestCancelErrorRendersAsCancelled(t *testing.T) {
 	if tr.errText != "" || tr.stopNote == "" {
 		t.Errorf("取消不应带错误文本：err=%q note=%q", tr.errText, tr.stopNote)
 	}
-	fake.lastAssistant = "上一回合的回复"
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	if tr.final != "" || app.runningNow() {
 		t.Errorf("收尾异常：final=%q running=%v", tr.final, app.runningNow())
@@ -194,9 +192,8 @@ func TestCancelErrorRendersAsCancelled(t *testing.T) {
 
 // 中途报错后仍持有回合引用，TurnEnd 可以正常收尾。
 func TestTurnEndAfterErrorFinalizes(t *testing.T) {
-	app, fake := newTestApp("chat")
+	app, _ := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
-	fake.lastAssistant = "上一回合的回复"
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventError, Text: "LLM 错误"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	tr := app.entries[0].turn

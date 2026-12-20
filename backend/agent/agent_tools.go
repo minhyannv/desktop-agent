@@ -62,10 +62,17 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 				finish(msg, toolEndDenied, msg)
 				continue
 			}
-			a.emitCompactEvents(st, func() []openai.ChatCompletionMessageParamUnion {
+			in := a.msgsSnapshot()
+			ok := a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
 				client, model := a.llm.Snapshot()
-				return compact.CompactPrefixWithInstructions(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
+				return compact.CompactPrefix(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
 			})
+			if !ok {
+				// 摘要失败或没有可压缩前缀：如实告知模型历史未变，不谎报成功
+				msg := "Compaction had no effect: history is unchanged (nothing to compact or summarization failed)."
+				finish(msg, toolEndError, "上下文压缩未生效")
+				continue
+			}
 			finish("[Compacted. Conversation history has been summarized.]",
 				toolEndCompleted, "上下文已压缩")
 			continue
@@ -135,30 +142,14 @@ func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, a
 	return fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 }
 
-// agentTodoTool 把 todo 写入后的回调接到 Agent 的 nag 计数器上。
-type agentTodoTool struct {
-	inner *tools.TodoWriteTool
-	reset func()
-}
-
-func (t agentTodoTool) Name() string        { return t.inner.Name() }
-func (t agentTodoTool) Description() string { return t.inner.Description() }
-func (t agentTodoTool) Definition() openai.ChatCompletionToolUnionParam {
-	return t.inner.Definition()
-}
-func (t agentTodoTool) Execute(args string) (string, tools.ToolStatus) {
-	t.reset()
-	return t.inner.Execute(args)
-}
-
-// bindAgentTools 克隆共享工具集并覆盖 todo_write，使每个 Agent
-// （主对话 / cron 子代理）写入自己的计划存储。
+// bindAgentTools 克隆共享工具集并注册绑定本 Agent 计划存储的 todo_write，
+// 写入成功后经回调重置本 Agent 的 todo 提醒计数
+// （主对话 / cron 子代理各持一份存储，避免串会话）。
 func bindAgentTools(base *tools.ToolRegistry, todos *plan.Store, reset func()) *tools.ToolRegistry {
 	out := base.Clone()
-	out.Register(agentTodoTool{
-		inner: tools.NewTodoWriteToolWithStore(todos),
-		reset: reset,
-	})
+	todoTool := tools.NewTodoWriteToolWithStore(todos)
+	todoTool.SetOnWrite(reset)
+	out.Register(todoTool)
 	return out
 }
 
@@ -172,7 +163,7 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 		if tool == nil {
 			continue
 		}
-		if a.cfg != nil && !a.cfg.IsToolEnabled(name) {
+		if !a.toolEnabled(name) {
 			continue
 		}
 		builtinDefs = append(builtinDefs, tool.Definition())

@@ -70,9 +70,9 @@ func parseAtTime(s string) (time.Time, error) {
 
 // Execute 执行 create_schedule_task 工具。
 func (t *CreateScheduleTaskTool) Execute(args string) (string, ToolStatus) {
-	a, errMsg, errSt := parseToolArgs[createScheduleTaskParams](args)
-	if errSt != ToolStatusSuccess {
-		return errMsg, errSt
+	a, err := parseToolArgs[createScheduleTaskParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// 空 prompt 直接拒绝：空提示注册出的任务到点只会让模型空转。
 	if strings.TrimSpace(a.Prompt) == "" {

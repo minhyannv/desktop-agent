@@ -15,7 +15,7 @@ import (
 // 不常驻 Agent —— 配置变更与任务删除都无需额外的同步/回收。
 type agentCronExecutor struct {
 	params agent.Params           // 组装模板（SessionID/SessionTitle/Hooks/Todos 按任务覆盖后构造子 Agent）
-	sw     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，不注册）
+	sw     *sensitiveword.Service // 敏感词检测服务（主代理与 cron 子代理共用同一实例）
 }
 
 // newAgentCronExecutor 创建执行器适配器。

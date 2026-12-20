@@ -16,6 +16,7 @@ type scriptRunResult struct {
 	err       error
 	timedOut  bool
 	cancelled bool
+	truncated bool // stdout 超过捕获上限被截断（头部丢失）
 }
 
 // evaluateScriptResult 把脚本执行结果映射为拦截原因（"" = 放行）与可选的 JSON 决策：
@@ -65,18 +66,39 @@ func evaluateScriptResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRunR
 		return fmt.Sprintf("hook script failed to start: %v", res.err), nil
 	}
 	trimmed := strings.TrimSpace(res.stdout)
+	if res.truncated {
+		// 输出超过捕获上限，头部已丢失，JSON 决策不再可信：
+		// 明确按失败策略处理，而不是把残尾文本当成拦截原因或决策。
+		if cfg.OnFailure == ScriptFailureAllow {
+			log.Warn("hook: script output truncated (allowed by onFailure=allow)",
+				"event", cfg.Event, "command", cfg.Command)
+			return "", nil
+		}
+		return fmt.Sprintf("hook script output exceeded %d bytes and was truncated (%s)", maxScriptCaptureBytes, cfg.Event), nil
+	}
 	if trimmed == "" {
 		return "", nil
 	}
-	if !strings.HasPrefix(trimmed, "{") {
+	out, ok := parseScriptOutput(trimmed)
+	if !ok {
+		// 普通文本，或看起来像 JSON 但解析失败：按拦截原因透传，保持 fail-closed。
 		return trimmed, nil
+	}
+	return scriptOutputBlockReason(*out), out
+}
+
+// parseScriptOutput 把脚本 stdout 解析为 JSON 决策对象。
+// ok=false 表示不是合法 JSON 决策（普通文本、非对象或解析失败）。
+func parseScriptOutput(stdout string) (*ScriptHookOutput, bool) {
+	trimmed := strings.TrimSpace(stdout)
+	if !strings.HasPrefix(trimmed, "{") {
+		return nil, false
 	}
 	var out ScriptHookOutput
 	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
-		// 看起来像 JSON 但解析失败：沿用普通文本语义拦截，保持 fail-closed。
-		return trimmed, nil
+		return nil, false
 	}
-	return scriptOutputBlockReason(out), &out
+	return &out, true
 }
 
 // scriptUpdatedInput 提取 JSON 决策里的 updatedInput（hookSpecificOutput 优先）。
@@ -84,36 +106,28 @@ func scriptUpdatedInput(out *ScriptHookOutput) map[string]any {
 	if out == nil {
 		return nil
 	}
-	if out.HookSpecificOutput != nil && out.HookSpecificOutput.UpdatedInput != nil {
-		return out.HookSpecificOutput.UpdatedInput
+	if h := out.HookSpecificOutput; h != nil && h.UpdatedInput != nil {
+		return h.UpdatedInput
 	}
 	return out.UpdatedInput
 }
 
 // scriptUpdatedToolOutput 提取 PostToolUse JSON 决策里的替换输出，兼容主流字段别名。
+// 顺序：hookSpecificOutput 内 updatedToolOutput → updatedOutput → updatedMCPToolOutput，
+// 然后是顶层同名字段。
 func scriptUpdatedToolOutput(out *ScriptHookOutput) (string, bool) {
 	if out == nil {
 		return "", false
 	}
-	if out.HookSpecificOutput != nil {
-		if s, ok := scriptValueString(out.HookSpecificOutput.UpdatedToolOutput); ok {
+	var candidates []any
+	if h := out.HookSpecificOutput; h != nil {
+		candidates = append(candidates, h.UpdatedToolOutput, h.UpdatedOutput, h.UpdatedMCPToolOutput)
+	}
+	candidates = append(candidates, out.UpdatedToolOutput, out.UpdatedOutput, out.UpdatedMCPToolOutput)
+	for _, c := range candidates {
+		if s, ok := scriptValueString(c); ok {
 			return s, true
 		}
-		if s, ok := scriptValueString(out.HookSpecificOutput.UpdatedOutput); ok {
-			return s, true
-		}
-		if s, ok := scriptValueString(out.HookSpecificOutput.UpdatedMCPToolOutput); ok {
-			return s, true
-		}
-	}
-	if s, ok := scriptValueString(out.UpdatedToolOutput); ok {
-		return s, true
-	}
-	if s, ok := scriptValueString(out.UpdatedOutput); ok {
-		return s, true
-	}
-	if s, ok := scriptValueString(out.UpdatedMCPToolOutput); ok {
-		return s, true
 	}
 	return "", false
 }
@@ -139,8 +153,8 @@ func scriptAdditionalContexts(out *ScriptHookOutput) []string {
 		return nil
 	}
 	var contexts []string
-	if out.HookSpecificOutput != nil {
-		contexts = appendNonEmptyStrings(contexts, strings.TrimSpace(out.HookSpecificOutput.AdditionalContext))
+	if h := out.HookSpecificOutput; h != nil {
+		contexts = appendNonEmptyStrings(contexts, strings.TrimSpace(h.AdditionalContext))
 	}
 	if top := strings.TrimSpace(out.AdditionalContext); top != "" {
 		if len(contexts) == 0 || contexts[0] != top {
@@ -150,15 +164,28 @@ func scriptAdditionalContexts(out *ScriptHookOutput) []string {
 	return contexts
 }
 
-// scriptPreCompactBlockReason 解析 PreCompact 的阻止决策（忽略 continue 字段，
-// 对齐主流：PreCompact 会丢弃 continue/systemMessage）。
-func scriptPreCompactBlockReason(out ScriptHookOutput) string {
-	if out.HookSpecificOutput != nil {
-		switch strings.ToLower(strings.TrimSpace(out.HookSpecificOutput.PermissionDecision)) {
+// scriptJSONBlockReason 从 stdout 的 JSON 决策中提取拦截原因；ok=false 表示不是结构化 JSON 拦截。
+func scriptJSONBlockReason(stdout string) (string, bool) {
+	out, ok := parseScriptOutput(stdout)
+	if !ok {
+		return "", false
+	}
+	if reason := scriptOutputBlockReason(*out); reason != "" {
+		return reason, true
+	}
+	return "", false
+}
+
+// permissionBlockReason 从 permissionDecision 与 decision 字段提取阻塞原因（"" = 未阻塞）。
+// PreCompact 与通用决策共用这一段；PreCompact 不处理 continue 字段。
+func permissionBlockReason(out ScriptHookOutput) string {
+	if h := out.HookSpecificOutput; h != nil {
+		switch strings.ToLower(strings.TrimSpace(h.PermissionDecision)) {
 		case "deny":
-			return firstNonEmpty(out.HookSpecificOutput.PermissionDecisionReason, out.Reason, "hook denied by script")
+			return firstNonEmpty(h.PermissionDecisionReason, out.Reason, "hook denied by script")
 		case "ask":
-			return firstNonEmpty(out.HookSpecificOutput.PermissionDecisionReason, out.Reason, "hook requested user approval (not supported; treated as deny)")
+			// 当前 HookSystem 没有脚本级「询问用户」通道，按安全默认拒绝并说明。
+			return firstNonEmpty(h.PermissionDecisionReason, out.Reason, "hook requested user approval (not supported; treated as deny)")
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(out.Decision)) {
@@ -168,38 +195,12 @@ func scriptPreCompactBlockReason(out ScriptHookOutput) string {
 	return ""
 }
 
-// scriptJSONBlockReason 从 stdout 的 JSON 决策中提取拦截原因；ok=false 表示不是结构化 JSON 拦截。
-func scriptJSONBlockReason(stdout string) (string, bool) {
-	trimmed := strings.TrimSpace(stdout)
-	if !strings.HasPrefix(trimmed, "{") {
-		return "", false
-	}
-	var out ScriptHookOutput
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
-		return "", false
-	}
-	reason := scriptOutputBlockReason(out)
-	if reason == "" {
-		return "", false
-	}
-	return reason, true
-}
-
 // scriptOutputBlockReason 解析结构化 JSON 决策为拦截原因（"" = 放行）。
 func scriptOutputBlockReason(out ScriptHookOutput) string {
-	if out.HookSpecificOutput != nil {
-		hso := out.HookSpecificOutput
-		switch strings.ToLower(strings.TrimSpace(hso.PermissionDecision)) {
-		case "deny":
-			return firstNonEmpty(hso.PermissionDecisionReason, out.Reason, "hook denied by script")
-		case "ask":
-			// 当前 HookSystem 没有脚本级「询问用户」通道，按安全默认拒绝并说明。
-			return firstNonEmpty(hso.PermissionDecisionReason, out.Reason, "hook requested user approval (not supported; treated as deny)")
-		}
+	if reason := permissionBlockReason(out); reason != "" {
+		return reason
 	}
 	switch strings.ToLower(strings.TrimSpace(out.Decision)) {
-	case "block", "deny":
-		return firstNonEmpty(out.Reason, "hook blocked by script")
 	case "approve", "allow":
 		return ""
 	}

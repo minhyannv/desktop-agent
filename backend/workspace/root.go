@@ -58,7 +58,7 @@ type Root struct {
 
 // NewRoot 用初始目录创建不读取持久化状态的 Root。
 func NewRoot(initialDir string, opts Options) *Root {
-	dir := canonicalOrClean(initialDir)
+	dir := CanonicalOrClean(initialDir)
 	r := newRoot(dir, opts)
 	r.recent = []string{dir}
 	return r
@@ -66,10 +66,27 @@ func NewRoot(initialDir string, opts Options) *Root {
 
 // LoadRoot 读取状态文件并构造 Root：
 // 已持久化的当前目录仍存在且未与 dataDir 重叠时恢复，否则回退 fallbackDir；
+// 回退目录本身若与数据根重叠则改用与数据根隔离的临时工作区；
 // 最近目录逐项过滤无效/越界目录后去重截断。
 func LoadRoot(fallbackDir string, opts Options) *Root {
 	log := logkit.Or(opts.Logger)
-	fallback := canonicalOrClean(fallbackDir)
+	dataRoot := ""
+	if opts.DataDir != "" {
+		dataRoot = CanonicalOrClean(opts.DataDir)
+	}
+	fallback := CanonicalOrClean(fallbackDir)
+	if overlap(dataRoot, fallback) {
+		alt := CanonicalOrClean(filepath.Join(os.TempDir(), "desktop-agent-workspace"))
+		if !overlap(dataRoot, alt) {
+			log.Warn("workspace: fallback dir overlaps data root, using isolated dir",
+				"fallback", fallback, "using", alt)
+			fallback = alt
+			_ = os.MkdirAll(alt, 0o700)
+		} else {
+			log.Warn("workspace: fallback dir overlaps data root and no isolated dir available",
+				"fallback", fallback, "dataDir", dataRoot)
+		}
+	}
 	r := newRoot(fallback, opts)
 
 	var st State
@@ -114,7 +131,7 @@ func LoadRoot(fallbackDir string, opts Options) *Root {
 func newRoot(dir string, opts Options) *Root {
 	dataDir := ""
 	if opts.DataDir != "" {
-		dataDir = canonicalOrClean(opts.DataDir)
+		dataDir = CanonicalOrClean(opts.DataDir)
 	}
 	return &Root{
 		workDir:   dir,
@@ -209,17 +226,18 @@ func (r *Root) Switch(dir string) error {
 }
 
 // forbidden 判断目录是否与数据根重叠（位于数据根内或包含数据根）。
-func (r *Root) forbidden(dir string) bool {
-	if r.dataDir == "" {
+func (r *Root) forbidden(dir string) bool { return overlap(r.dataDir, dir) }
+
+// overlap 判断两个目录是否互相包含（任一方位于另一方内即视为重叠）。
+func overlap(dataDir, dir string) bool {
+	if dataDir == "" || dir == "" {
 		return false
 	}
-	if _, inside := WorkspaceRel(r.dataDir, dir); inside {
+	if _, inside := WorkspaceRel(dataDir, dir); inside {
 		return true
 	}
-	if _, contains := WorkspaceRel(dir, r.dataDir); contains {
-		return true
-	}
-	return false
+	_, contains := WorkspaceRel(dir, dataDir)
+	return contains
 }
 
 // CanonicalDir 校验目录存在且为目录，返回解析符号链接后的真实绝对路径。
@@ -245,10 +263,10 @@ func CanonicalDir(dir string) (string, error) {
 	return filepath.Clean(real), nil
 }
 
-// canonicalOrClean 尽可能解析真实路径，失败时回退为词法绝对路径（用于初始目录与
+// CanonicalOrClean 尽可能解析真实路径，失败时回退为词法绝对路径（用于初始目录与
 // 尚未创建的数据根）：即使目标尚不存在，也解析其已存在祖先的符号链接，
 // 避免 dataDir 因父目录链接与 canonical 目标不一致而漏判重叠。
-func canonicalOrClean(dir string) string {
+func CanonicalOrClean(dir string) string {
 	if dir == "" {
 		return ""
 	}

@@ -33,11 +33,13 @@ func formatAskUserAnswer(ans hooks.UserAnswer) string {
 	if ans.Cancelled {
 		return ""
 	}
-	prefix, value := "用户选择：", ans.Choice
-	if ans.Text != "" {
-		prefix, value = "用户答复：", ans.Text
+	// 先 trim 再决定用文本还是选项：仅含空白的自由文本不算答复，
+	// 有选项时回退到选项，避免拼出「用户答复：」后跟空内容。
+	prefix, value := "用户选择：", strings.TrimSpace(ans.Choice)
+	if text := strings.TrimSpace(ans.Text); text != "" {
+		prefix, value = "用户答复：", text
 	}
-	value = textutil.TruncateStr(strings.TrimSpace(value), askUserMaxAnswerLen)
+	value = textutil.TruncateStr(value, askUserMaxAnswerLen)
 	if value == "" {
 		return ""
 	}

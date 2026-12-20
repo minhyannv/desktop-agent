@@ -38,33 +38,33 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes, a.logger())
 	msgs = compact.Snip(msgs, compact.MaxMessages)
 	msgs = compact.Micro(msgs)
-	if compact.EstimateSize(msgs) > compact.ContextLimit {
+	if compact.EstimateSize(msgs) > compact.ContextLimit && !st.autoCompactPaused {
 		pre := a.triggerPreCompact("auto", "")
 		if pre.BlockReason != "" {
 			a.onPreCompactBlocked(st, "auto", pre.BlockReason)
+			st.autoCompactPaused = true
 			a.msgsReplace(msgs)
 			return msgs
 		}
 		a.logger().Info("compact: auto compact triggered")
-		a.emitCompactEvents(st, func() []openai.ChatCompletionMessageParamUnion {
+		changed := a.emitCompactEvents(st, msgs, func() []openai.ChatCompletionMessageParamUnion {
 			client, model := a.llm.Snapshot()
-			return compact.CompactHistoryWithInstructions(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
+			return compact.CompactHistory(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
 		})
+		if !changed {
+			// 摘要失败或无可压缩前缀：本回合不再每轮重复调用摘要模型，
+			// 仍把 L1-L3 的裁剪结果保留在历史里。
+			st.autoCompactPaused = true
+		}
 		return a.msgsSnapshot()
 	}
 	a.msgsReplace(msgs)
 	return msgs
 }
 
-// buildRequestMessages 构造本轮请求消息：把记忆内容注入到最后一条
-// user 消息。注入位置每轮动态定位（压缩流水线可能移动历史，
-// 固定索引会错位）；无记忆时原样返回。
-func buildRequestMessages(msgs []openai.ChatCompletionMessageParamUnion, memoriesContent string) []openai.ChatCompletionMessageParamUnion {
-	return buildRequestMessagesWithContext(msgs, memoriesContent)
-}
-
-// buildRequestMessagesWithContext 在 buildRequestMessages 基础上把 hook 附加上下文
-// 以 system-reminder 形式拼到最后一条 user 消息前；不写入持久化历史，不作为聊天消息展示。
+// buildRequestMessagesWithContext 构造本轮请求消息：把记忆内容与 hook 附加上下文
+// 注入到最后一条 user 消息。注入位置每轮动态定位（压缩流水线可能移动历史，
+// 固定索引会错位）；不写入持久化历史，不作为聊天消息展示。
 func buildRequestMessagesWithContext(msgs []openai.ChatCompletionMessageParamUnion,
 	memoriesContent string, hookContexts ...string) []openai.ChatCompletionMessageParamUnion {
 	var parts []string
@@ -116,10 +116,18 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 			return outcomeExhausted
 		}
 		a.logger().Warn("compact: reactive compact triggered")
-		a.emitCompactEvents(st, func() []openai.ChatCompletionMessageParamUnion {
+		fallbackTrimmed := false
+		in := a.msgsSnapshot()
+		a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
 			client, model := a.llm.Snapshot()
-			return compact.ReactiveCompactWithInstructions(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, a.msgsSnapshot(), reasoningSuppressOpts()...)
+			out, trimmed := compact.ReactiveCompact(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
+			fallbackTrimmed = trimmed
+			return out
 		})
+		if fallbackTrimmed {
+			// 摘要在 compact 内部已退化为尾部裁剪：同步置位，避免下一次 too-long 再裁一遍。
+			a.recoveryState.MarkTailTrimAttempted()
+		}
 		st.reactiveRetries++
 		return outcomeRecovered
 	}
@@ -137,11 +145,16 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 // 限次）；续写额度耗尽按 max_tokens 口径终止。
 // 返回 true 表示回合已终止（调用方立即返回），false 表示已安排重试。
 func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMessage) bool {
-	// 首次升级：不 append 截断输出，同请求重试
+	// 首次升级：不 append 截断输出，同请求重试。
+	// 显式配置的最大输出已不低于升级值时，升级前后请求完全相同，
+	// 跳过这次空转，直接进入续写路径。
 	if !a.recoveryState.HasEscalated() {
+		before := requestMaxTokens(st.modelConfig, false)
 		a.recoveryState.SetEscalated()
-		a.logger().Warn("max_tokens: escalating", "from", recovery.DefaultMaxTokens, "to", recovery.EscalatedMaxTokens)
-		return false
+		if after := requestMaxTokens(st.modelConfig, true); after > before {
+			a.logger().Warn("max_tokens: escalating", "from", before, "to", after)
+			return false
+		}
 	}
 	// 截断输出含 tool_calls 时不能 append 原消息：后面是 user 续写提示，
 	// 协议要求 assistant(tool_calls) 后紧跟全部 tool result，否则坏历史被持久化。

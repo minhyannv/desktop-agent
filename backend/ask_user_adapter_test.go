@@ -19,6 +19,7 @@ func TestFormatAskUserAnswerChoiceVsText(t *testing.T) {
 		{"choice", hooks.UserAnswer{Choice: "粤菜"}, "用户选择：粤菜"},
 		{"text", hooks.UserAnswer{Text: "清淡点，别太辣"}, "用户答复：清淡点，别太辣"},
 		{"text wins when both set", hooks.UserAnswer{Choice: "粤菜", Text: "其实想吃火锅"}, "用户答复：其实想吃火锅"},
+		{"blank text falls back to choice", hooks.UserAnswer{Choice: "粤菜", Text: "  \t "}, "用户选择：粤菜"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

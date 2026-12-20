@@ -27,15 +27,15 @@ func TestStoreSnapshotIsIndependentCopy(t *testing.T) {
 	}
 }
 
-// TestStoreSetSharesCallerSlice 断言 Set 持有调用方切片的引用，修改调用方切片会反映到存储。
-func TestStoreSetSharesCallerSlice(t *testing.T) {
+// TestStoreSetCopiesCallerSlice 断言 Set 保存副本：调用方后续修改切片不影响存储。
+func TestStoreSetCopiesCallerSlice(t *testing.T) {
 	s := NewStore()
 	todos := []Todo{{Content: "原值", Status: "in_progress"}}
 	s.Set(todos)
 
 	todos[0].Status = "completed"
-	if got := s.Snapshot()[0].Status; got != "completed" {
-		t.Errorf("Set 后修改调用方切片，存储读到 %q；当前实现共享底层数组，want completed", got)
+	if got := s.Snapshot()[0].Status; got != "in_progress" {
+		t.Errorf("Set 后修改调用方切片不应影响存储，got %q, want in_progress", got)
 	}
 }
 

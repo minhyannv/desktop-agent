@@ -71,9 +71,9 @@ func (t *SendEmailTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 解析参数并发送邮件；发送失败作为可重试错误文本回给模型。
 func (t *SendEmailTool) Execute(args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[sendEmailParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[sendEmailParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	to := strings.TrimSpace(params.To)
 	subject := strings.TrimSpace(params.Subject)

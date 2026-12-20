@@ -55,9 +55,34 @@ func TestCheckBashCommandDenyListCoversCommandPositions(t *testing.T) {
 // 普通命令不应被误伤。
 func TestCheckBashCommandAllowsNormalCommands(t *testing.T) {
 	for _, cmd := range []string{"git status", `echo "hello world"`, "ls -la", "rm -rf build", "rm -f a.txt",
-		`echo sudo`, `env | grep -i path`, `X=1 echo ok`, `rm -r -f build`} {
+		`echo sudo`, `env | grep -i path`, `X=1 echo ok`, `rm -r -f build`,
+		"timeout 5 go test ./...", `env -S "go version"`, `echo "x > y"`, "cp a.txt b.txt"} {
 		if got := checkBashCommand(cmd); got != "" {
 			t.Errorf("%q 不应被硬拒绝: %s", cmd, got)
 		}
+	}
+}
+
+// 包装命令、反斜杠转义、env -S 与解释器代码数组都不应绕过硬拒绝。
+func TestCheckBashCommandBlocksWrappersAndEscapes(t *testing.T) {
+	cases := []struct{ name, cmd string }{
+		{"timeout 包装 deny", "timeout 1 sudo shutdown"},
+		{"timeout 包装 rm 根", "timeout 1 rm -rf /"},
+		{"setsid 包装", "setsid sudo reboot"},
+		{"stdbuf 包装", "stdbuf -oL rm -rf /"},
+		{"exec -a", "exec -a x sudo shutdown"},
+		{"env -S 拆串", `env -S "sudo shutdown"`},
+		{"env -i -S 拆串", `env -i -S "rm -rf /"`},
+		{"反斜杠转义 rm", `\rm -rf /`},
+		{"反斜杠转义 sudo", `\sudo ls`},
+		{"python 数组参数 rm 根", `python3 -c 'import subprocess; subprocess.run(["rm","-rf","/"])'`},
+		{"sh -c 内 timeout 包装", `sh -c 'timeout 1 sudo shutdown'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkBashCommand(tc.cmd); got == "" {
+				t.Errorf("%q 应被硬拒绝，实际放行", tc.cmd)
+			}
+		})
 	}
 }

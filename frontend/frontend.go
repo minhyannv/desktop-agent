@@ -27,7 +27,6 @@ type ChatAPI interface {
 	Submit(input string) bool                      // 提交用户输入开始回合；忙时返回 false
 	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
 	Cancel()                                       // 请求中断当前进行中的回合（幂等）
-	LastAssistantText() string                     // 最近一条助手文本回复
 	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
 	HistoryTurns() []backend.TurnSummary           // 跨重启持久化的回合摘要（恢复对话展示）
 	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）

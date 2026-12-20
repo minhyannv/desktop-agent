@@ -50,9 +50,9 @@ func (t *DeleteScheduleTaskTool) Definition() openai.ChatCompletionToolUnionPara
 
 // Execute 执行 delete_schedule_task 工具。
 func (t *DeleteScheduleTaskTool) Execute(args string) (string, ToolStatus) {
-	a, errMsg, errSt := parseToolArgs[deleteScheduleTaskParams](args)
-	if errSt != ToolStatusSuccess {
-		return errMsg, errSt
+	a, err := parseToolArgs[deleteScheduleTaskParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// schema 声明 job_id 必填：漏传时空 ID 会走到「task not found」，
 	// 误导模型以为 ID 失效而非参数缺失，必须在解析层显式拒绝。

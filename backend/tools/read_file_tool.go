@@ -112,9 +112,9 @@ func (r *ReadFileTool) Execute(args string) (string, ToolStatus) {
 // ExecuteWithOutside 在给定工作区外访问许可下执行（见 WorkspacePathTool）。
 func (r *ReadFileTool) ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[readFileParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[readFileParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// schema 声明 path 必填：空串会被解析成工作区目录本身，
 	// 读取目录只报晦涩的 OS 错误，必须在解析层显式拒绝。

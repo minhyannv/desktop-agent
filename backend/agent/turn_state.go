@@ -32,6 +32,7 @@ type turnState struct {
 	finalized         bool               // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
 	additionalContext []string           // 本回合 UserPromptSubmit / PreCompact 等 hook 附加上下文
 	preCompactBlock   string             // 最近一次 PreCompact 阻止压缩的原因
+	autoCompactPaused bool               // 本回合自动压缩已失败/被阻止：不再每轮重复调用摘要模型
 }
 
 // cancellationReclassifies 判断收尾窗口内到达的取消信号是否改判回合状态。

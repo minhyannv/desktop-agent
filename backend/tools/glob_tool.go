@@ -65,9 +65,9 @@ func (g *GlobTool) Definition() openai.ChatCompletionToolUnionParam {
 // Execute 解析参数并执行 glob 匹配，返回结果字符串与执行状态。
 func (g *GlobTool) Execute(args string) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[globParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[globParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// schema 声明 pattern 必填：空模式会匹配到工作区根自身，
 	// 成功返回一行无意义的 "."，必须显式报错。

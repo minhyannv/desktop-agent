@@ -11,12 +11,9 @@ func toolError(err error) (string, ToolStatus) {
 }
 
 // parseToolArgs 把 JSON 参数解析到类型 T（各工具的 params 结构体）。
-// 解析失败时返回零值、可直接回传给模型的错误文本与 ToolStatusError。
-func parseToolArgs[T any](args string) (T, string, ToolStatus) {
+// 解析失败时返回零值，调用方统一用 toolError 转成可回传模型的错误文本。
+func parseToolArgs[T any](args string) (T, error) {
 	var params T
-	if err := json.Unmarshal([]byte(args), &params); err != nil {
-		msg, st := toolError(err)
-		return params, msg, st
-	}
-	return params, "", ToolStatusSuccess
+	err := json.Unmarshal([]byte(args), &params)
+	return params, err
 }

@@ -149,34 +149,40 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
 
 		if len(msg.ToolCalls) == 0 {
-			reachedLimit = false // 模型给出了最终答复，不是撞轮数上限
 			// SubagentStop：可返回反馈要求子代理继续（带次数上限避免死循环）。
 			stopTriggered = true
 			feedback := a.triggerSubagentStop(subCtx, runID, "subagent", msg.Content, stopNags > 0)
-			if feedback != "" && subCtx.Err() == nil {
-				if stopNags >= maxSubagentStopNags {
-					a.logger().Warn("subagent: SubagentStop feedback limit reached",
-						"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
-				} else {
-					stopNags++
-					stopTriggered = false
-					subMessages = append(subMessages,
-						openai.UserMessage("SubagentStop hook feedback: "+feedback))
-					a.logger().Info("subagent: continuing after SubagentStop hook", "run", runID, "nag", stopNags)
-					continue
-				}
+			if subCtx.Err() != nil {
+				// 取消落在 hook 期间：按中断终结，不能当作正常完成。
+				endStatus, endText = toolEndCancelled, "子代理已被用户中断"
+				return "Subagent cancelled by user."
 			}
-			break
+			if feedback == "" {
+				reachedLimit = false // 模型给出了最终答复，不是撞轮数上限
+				break
+			}
+			if stopNags >= maxSubagentStopNags {
+				a.logger().Warn("subagent: SubagentStop feedback limit reached",
+					"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
+				reachedLimit = false
+				break
+			}
+			stopNags++
+			stopTriggered = false
+			subMessages = append(subMessages, openai.UserMessage("SubagentStop hook feedback: "+feedback))
+			a.logger().Info("subagent: continuing after SubagentStop hook", "run", runID, "nag", stopNags)
+			// 本回合的反馈推进耗尽最后一轮时保持 reachedLimit=true，
+			// 循环退出后按 max_turns 上报，而不是把反馈前的说明当最终结论。
+			continue
 		}
 
 		for _, tc := range msg.ToolCalls {
 			if cancelled() {
 				return "Subagent cancelled by user."
 			}
-			// handled=false 表示非 function 调用：没有 tool 结果可回填。
-			if output, handled := a.runSubagentToolCall(subCtx, runID, tc); handled {
-				subMessages = append(subMessages, openai.ToolMessage(output, tc.ID))
-			}
+			// 每个 tool_call 都必须回填配对 result（含非 function 类型的错误结果），
+			// 否则孤儿 tool_use 会让下一轮请求被 API 拒绝。
+			subMessages = append(subMessages, openai.ToolMessage(a.runSubagentToolCall(subCtx, runID, tc), tc.ID))
 		}
 	}
 
@@ -214,36 +220,37 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 }
 
 // runSubagentToolCall 执行子代理的一次工具调用，返回要回填给模型的 tool 结果。
-// handled=false 表示非 function 调用：按协议不回填 ToolMessage。
+// 任何 tool_call 都必须产生结果文本以保证协议配对（非 function 调用回填错误结果）。
 // subCtx 由调用方每轮取一次并传入，保证同一轮的 hook 与工具共用同一个 ctx。
 func (a *Agent) runSubagentToolCall(
 	subCtx context.Context,
 	runID string,
 	tc openai.ChatCompletionMessageToolCallUnion,
-) (output string, handled bool) {
+) string {
 	if tc.Type != "function" {
-		return "", false
+		return fmt.Sprintf("Error: unsupported tool_call type %q", tc.Type)
 	}
 	// 子代理工具集固定，但执行层同样必须尊重设置页开关。
 	if !a.toolEnabled(tc.Function.Name) {
-		return disabledToolMessage(tc.Function.Name), true
+		return disabledToolMessage(tc.Function.Name)
 	}
 
 	var args map[string]any
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-		return fmt.Sprintf("Error parsing arguments: %v", err), true
+		return fmt.Sprintf("Error parsing arguments: %v", err)
 	}
 
 	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.currentWorkDir(),
 		Ctx: subCtx, Unattended: a.unattended}
 	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
-		Detail: fmt.Sprintf("%s %s", tcc.Name, textutil.TruncateStr(tc.Function.Arguments, 160))})
+		Detail: fmt.Sprintf("%s %s", tcc.Name,
+			textutil.TruncateStr(textutil.RedactSecrets(tc.Function.Arguments), 160))})
 
 	if a.hooks != nil {
 		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
 			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
 				Status: toolEndDenied, Text: blocked})
-			return blocked, true
+			return blocked
 		}
 	}
 
@@ -251,13 +258,17 @@ func (a *Agent) runSubagentToolCall(
 	if tcc.InputUpdated {
 		encoded, err := json.Marshal(tcc.Input)
 		if err != nil {
-			return fmt.Sprintf("Error encoding updated arguments: %v", err), true
+			msg := fmt.Sprintf("Error encoding updated arguments: %v", err)
+			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+				Status: toolEndError, Text: msg})
+			return msg
 		}
 		argsJSON = string(encoded)
 		args = tcc.Input
 	}
 	tool := a.subTools.Get(tcc.Name)
 	var status tools.ToolStatus
+	var output string
 	if tool != nil {
 		// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
 		output, status = tools.ExecuteTool(subCtx, tool, argsJSON, tcc.OutsideApproved)
@@ -273,5 +284,5 @@ func (a *Agent) runSubagentToolCall(
 	// 工具状态直达 sub_tool_end 事件，失败如实标记为 error（与主循环同口径）。
 	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
 		Status: toolEventStatus(status), Text: preview})
-	return output, true
+	return output
 }

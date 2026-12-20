@@ -9,12 +9,21 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"unicode"
 
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/workspace"
 )
+
+// wrapperSpec 描述一个「包装命令」：自身不产生副作用，真正的程序在它后面。
+// optsWithArg 是必须连同下一个 token 一起跳过的选项；positional 是命令位之前
+// 还要跳过的位置参数个数（如 timeout 的时长）。
+type wrapperSpec struct {
+	optsWithArg map[string]bool
+	positional  int
+}
 
 var (
 	// 硬拒绝命令：出现即拒绝，不进入用户确认流程。
@@ -29,14 +38,31 @@ var (
 		"python": true, "python3": true, "node": true, "perl": true,
 		"ruby": true, "php": true, "powershell": true, "pwsh": true, "cmd": true,
 	}
-	// 包装命令不改变「实际被启动的程序」：跳过它们才能拿到真正的命令名。
-	// env/command/builtin/nice/nohup/time/exec/xargs 后的第一个非选项 token
-	// 才是命令位，否则「env sudo shutdown」「command sudo shutdown」可以绕过 deny list。
-	wrapperCommands = map[string]bool{
-		"env": true, "command": true, "builtin": true, "nice": true,
-		"nohup": true, "time": true, "exec": true, "xargs": true,
+	// 包装命令不改变「实际被启动的程序」：剥掉它们才能拿到真正的命令名，
+	// 否则「timeout 1 sudo shutdown」之类可以绕过 deny list 与 rm 根目录保护。
+	wrapperCommands = map[string]wrapperSpec{
+		"env":     {optsWithArg: optionSet("-u", "--unset", "-C", "--chdir")},
+		"command": {},
+		"builtin": {},
+		"nice":    {optsWithArg: optionSet("-n", "--adjustment")},
+		"nohup":   {},
+		"time":    {optsWithArg: optionSet("-f", "--format", "-o", "--output")},
+		"exec":    {optsWithArg: optionSet("-a")},
+		"xargs":   {optsWithArg: optionSet("-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a")},
+		"timeout": {optsWithArg: optionSet("-s", "--signal", "-k", "--kill-after"), positional: 1},
+		"setsid":  {},
+		"stdbuf":  {optsWithArg: optionSet("-i", "-o", "-e")},
 	}
 )
+
+// optionSet 把选项名列表转成集合，用于 wrapperSpec.optsWithArg。
+func optionSet(names ...string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	return set
+}
 
 // isEnvAssignment 判断 token 是否为前导环境变量赋值（X=1 / X+=1）。
 func isEnvAssignment(tok string) bool {
@@ -62,78 +88,82 @@ func isEnvAssignment(tok string) bool {
 	return true
 }
 
-// commandName 返回一段命令实际启动的程序名：依次剥掉前导环境变量赋值、
-// 包装命令及其选项/赋值。返回值已取 path.Base，供 deny list 与解释器判定共用。
-// 只认命令位、不扫描全部参数，避免 `echo sudo` 之类普通文本被误伤。
-func commandName(tokens []string) string {
+// unwrapCommand 剥掉命令列前导的环境变量赋值与包装命令，返回：
+// 依次遇到的包装命令名、实际启动的程序名、该命令的参数。
+// 返回空程序名表示整段只有包装命令/赋值（没有可执行目标）。
+func unwrapCommand(tokens []string) (wrappers []string, cmd string, args []string) {
 	for i := 0; i < len(tokens); {
 		tok := tokens[i]
 		if isEnvAssignment(tok) {
 			i++
 			continue
 		}
-		name := path.Base(tok)
-		if wrapperCommands[name] {
-			i++
-			// 跳过包装命令的选项（含 -u NAME / -n 10 等带参形式）与赋值
-			for i < len(tokens) {
-				t := tokens[i]
-				if isEnvAssignment(t) {
-					i++
-					continue
-				}
-				if strings.HasPrefix(t, "-") && t != "-" {
-					i++
-					if (t == "-u" || t == "-n" || t == "--unset" || t == "--nice" ||
-						t == "-C" || t == "--chdir" || t == "-S") && i < len(tokens) {
-						i++ // 该选项的参数不是命令名
-					}
-					continue
-				}
-				break
-			}
-			continue // 回到循环首，把第一个非选项 token 当命令位
+		// 命令名剥掉反斜杠：`\rm`、`\sudo`、`/bin/\rm` 在 shell 里就是 rm/sudo。
+		name := path.Base(strings.ReplaceAll(tok, `\`, ""))
+		spec, ok := wrapperCommands[name]
+		if !ok {
+			return wrappers, name, tokens[i+1:]
 		}
-		return name
+		wrappers = append(wrappers, name)
+		// GNU env 的 -S/--split-string 会把参数再拆成一条命令行执行，
+		// 必须先展开成独立 token 才能看到真正被启动的程序。
+		if name == "env" {
+			if expanded, ok := expandEnvSplit(tokens[i+1:]); ok {
+				tokens, i = expanded, 0
+				continue
+			}
+		}
+		i = skipWrapperArgs(tokens, i+1, spec)
 	}
-	return ""
+	return wrappers, "", nil
 }
 
-// commandPositions 返回一段命令中所有可作为命令位的程序名：
-// 包装命令本身与其后实际启动的程序都要过 deny list。
-func commandPositions(tokens []string) []string {
-	var out []string
-	for i := 0; i < len(tokens); {
-		tok := tokens[i]
-		if isEnvAssignment(tok) {
-			i++
-			continue
-		}
-		name := path.Base(tok)
-		if !wrapperCommands[name] {
-			out = append(out, name)
-			break
-		}
-		out = append(out, name)
-		i++
-		for i < len(tokens) {
-			t := tokens[i]
-			if isEnvAssignment(t) {
-				i++
-				continue
+// skipWrapperArgs 跳过包装命令的选项（含带参选项）与保留位置参数，
+// 返回其后第一个命令位 token 的下标。
+func skipWrapperArgs(tokens []string, i int, spec wrapperSpec) int {
+	positional := spec.positional
+	for ; i < len(tokens); i++ {
+		t := tokens[i]
+		switch {
+		case isEnvAssignment(t):
+		case strings.HasPrefix(t, "-") && t != "-":
+			if !strings.Contains(t, "=") && spec.optsWithArg[t] {
+				i++ // 该选项的参数不是命令名
 			}
-			if strings.HasPrefix(t, "-") && t != "-" {
-				i++
-				if (t == "-u" || t == "-n" || t == "--unset" || t == "--nice" ||
-					t == "-C" || t == "--chdir" || t == "-S") && i < len(tokens) {
-					i++
-				}
-				continue
-			}
-			break
+		case positional > 0:
+			positional--
+		default:
+			return i
 		}
 	}
-	return out
+	return i
+}
+
+// expandEnvSplit 在 env 参数中寻找 -S/--split-string 并展开为 token 序列。
+// 返回的切片是「拆分出的命令 token + 原 -S 之后的其余参数」。
+func expandEnvSplit(tokens []string) ([]string, bool) {
+	envArgOpts := optionSet("-u", "--unset", "-C", "--chdir")
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		switch {
+		case isEnvAssignment(t):
+		case t == "-S" || t == "--split-string":
+			if i+1 >= len(tokens) {
+				return nil, false
+			}
+			return append(shellTokens(tokens[i+1]), tokens[i+2:]...), true
+		case strings.HasPrefix(t, "--split-string="):
+			return append(shellTokens(strings.TrimPrefix(t, "--split-string=")), tokens[i+1:]...), true
+		case envArgOpts[t]:
+			if i+1 < len(tokens) {
+				i++ // 选项参数（变量名/目录）不是命令
+			}
+		case strings.HasPrefix(t, "-") && t != "-":
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 // deniedCommand 判断已规整的命令名是否在 deny list（兼容 mkfs.ext4 变体）。
@@ -162,7 +192,7 @@ func bashSegments(cmd string) []string {
 		if len(tokens) == 0 {
 			continue
 		}
-		name := commandName(tokens)
+		_, name, _ := unwrapCommand(tokens)
 		for i, tok := range tokens {
 			if tok != "-c" || i+1 >= len(tokens) {
 				continue
@@ -171,7 +201,14 @@ func bashSegments(cmd string) []string {
 			case shellInterpreters[name]:
 				segs = append(segs, bashSegments(tokens[i+1])...)
 			case codeInterpreters[name]:
-				segs = append(segs, codeQuotedStrings(tokens[i+1])...)
+				// 代码里的引号串既逐个检查（单条 os.system('sudo ...')），
+				// 也拼成一行检查（subprocess.run(["rm", "-rf", "/"]) 的数组参数
+				// 拆开后每段都不完整，拼回去才命中 rm 根目录硬拒绝）。
+				quoted := codeQuotedStrings(tokens[i+1])
+				segs = append(segs, quoted...)
+				if len(quoted) > 1 {
+					segs = append(segs, strings.Join(quoted, " "))
+				}
 			}
 		}
 	}
@@ -264,7 +301,9 @@ func commandSubstitutions(cmd string) []string {
 }
 
 // shellTokens 是引号感知的简易分词器：'a b' / "a b" 作为单个 token，
-// 引号本身剥掉，便于准确拿到 -c 后面的整段参数。
+// 引号本身剥掉，便于准确拿到 -c 后面的整段参数。反斜杠不做转义处理：
+// Windows 原生路径（C:\Users\...）里的反斜杠必须原样保留，命令名里的
+// 反斜杠逃逸（\rm / \sudo）在 commandName 判定处单独剥掉。
 func shellTokens(s string) []string {
 	var tokens []string
 	var cur strings.Builder
@@ -333,15 +372,35 @@ func expandHome(p string) string {
 // driveRootRe 匹配 Windows 盘符根及其通配：C:、C:\、C:/、C:\\、C:\*、C:/*。
 var driveRootRe = regexp.MustCompile(`^[a-zA-Z]:[/\\]{0,2}\*?$`)
 
+// msysToWindows 把 Git Bash/MSYS 风格的 /c/... 盘符路径规范为 C:/...（仅 Windows 生效）。
+// Windows 上 filepath.IsAbs("/c/x") 为 false、filepath.Clean("/c/*") 也不是盘符根，
+// 不转换会让 /c/* 与 /tmp 这类路径同时绕过根目录保护与越界判定。
+func msysToWindows(p string) string {
+	if runtime.GOOS != "windows" || len(p) < 2 || p[0] != '/' || p[1] == '/' {
+		return p
+	}
+	drive := p[1]
+	isLetter := drive >= 'a' && drive <= 'z' || drive >= 'A' && drive <= 'Z'
+	if !isLetter || len(p) > 2 && p[2] != '/' {
+		return p
+	}
+	rest := ""
+	if len(p) > 3 {
+		rest = p[3:]
+	}
+	return strings.ToUpper(string(drive)) + ":/" + rest
+}
+
 // isRootOrHomeTarget 判断 rm 的目标 token 是否指向根目录或家目录。
-// 判定前统一 Clean 并去尾部通配符/分隔符，覆盖 ~ 原始形态与展开形态、Unix 根与盘符根。
+// 判定前统一 Clean 并去尾部通配符/分隔符，覆盖 ~ 原始形态与展开形态、Unix 根、
+// 盘符根与 Windows 下 Git Bash 的 /c/... 写法。
 // 命中即置 rootTarget，配合递归与强制标志直接硬拒绝。
 func isRootOrHomeTarget(f string) bool {
 	switch f {
 	case "~", "~/", `~\`, "~/*", `~\*`:
 		return true
 	}
-	p := expandHome(f)
+	p := msysToWindows(expandHome(f))
 	if driveRootRe.MatchString(p) {
 		return true
 	}
@@ -364,7 +423,7 @@ func isRootOrHomeTarget(f string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.TrimRight(clean, `/\`) == strings.TrimRight(home, `/\`)
+	return strings.EqualFold(strings.TrimRight(clean, `/\`), strings.TrimRight(home, `/\`))
 }
 
 // outOfWorkspace 判断路径是否为指向工作区外的绝对路径（~ 展开后判定）。
@@ -373,7 +432,7 @@ func outOfWorkspace(base, p string) bool {
 	if p == "" {
 		return false
 	}
-	p = expandHome(p)
+	p = msysToWindows(expandHome(p))
 	if !filepath.IsAbs(p) {
 		return false
 	}
@@ -389,16 +448,16 @@ func checkBashCommand(cmd string, loggers ...*slog.Logger) string {
 		if len(fields) == 0 {
 			continue
 		}
-
 		// 命令位判定：已展开 $()/反引号/-c 内联，再剥掉前导赋值与包装命令。
-		// 只看首词会让 `env sudo shutdown` / `X=1 sudo shutdown` 绕过硬拒绝。
-		for _, name := range commandPositions(fields) {
-			if denied := deniedCommand(name); denied != "" {
-				log.Warn("blocked: command on deny list", "command", name)
+		// 包装命令自身与真正的程序都要过 deny list。
+		wrappers, name, args := unwrapCommand(fields)
+		for _, candidate := range append(wrappers, name) {
+			if denied := deniedCommand(candidate); denied != "" {
+				log.Warn("blocked: command on deny list", "command", denied)
 				return "Permission denied: command '" + denied + "' is on the deny list"
 			}
 		}
-		if commandName(fields) == "rm" && rmForcesRootHome(fields[1:]) {
+		if name == "rm" && rmForcesRootHome(args) {
 			log.Warn("blocked: rm -rf on root/home")
 			return "Permission denied: rm -rf on root or home directory is forbidden"
 		}
@@ -445,35 +504,80 @@ func rmForcesRootHome(args []string) bool {
 // 静态检查而非沙箱 —— cd 后的相对路径、解释器内联代码等无法覆盖。
 func bashOutsideTargets(cmd, base string) []string {
 	var out []string
+	add := func(p string) {
+		if outOfWorkspace(base, p) {
+			out = append(out, p)
+		}
+	}
 	for _, seg := range bashSegments(cmd) {
 		fields := shellTokens(seg)
 		if len(fields) == 0 {
 			continue
 		}
-		switch commandName(fields) {
-		case "cp", "mv":
-			for _, f := range fields[1:] {
-				if outOfWorkspace(base, f) {
-					out = append(out, f)
+		_, name, args := unwrapCommand(fields)
+		if name == "cp" || name == "mv" {
+			for i := 0; i < len(args); i++ {
+				f := args[i]
+				switch {
+				case f == "-t" || f == "--target-directory":
+					if i+1 < len(args) {
+						i++
+						add(args[i])
+					}
+				case strings.HasPrefix(f, "--target-directory="):
+					add(strings.TrimPrefix(f, "--target-directory="))
+				case strings.HasPrefix(f, "-t") && len(f) > 2:
+					add(f[2:])
+				default:
+					add(f)
 				}
 			}
 		}
 		for i, f := range fields {
-			if !strings.HasPrefix(f, ">") && !strings.HasPrefix(f, "2>") {
+			target, ok := redirectTarget(f)
+			if !ok {
 				continue
 			}
-			target := strings.TrimLeft(strings.TrimPrefix(f, "2"), ">")
 			if target == "" && i+1 < len(fields) {
 				target = fields[i+1]
 			}
-			// 常用无害目标不算越界
-			if target == "/dev/null" || target == "NUL" || target == "&1" || target == "" {
-				continue
+			if target == "" || target == "/dev/null" || target == "NUL" ||
+				target == "&1" || target == "&2" {
+				continue // 常用无害目标
 			}
-			if outOfWorkspace(base, target) {
-				out = append(out, target)
-			}
+			add(target)
 		}
 	}
 	return out
+}
+
+// redirectTarget 解析输出重定向 token（>、>>、2>、1>、&>、>&、>|），返回目标路径。
+// 目标为空（如 `echo x > out` 的 `>`）时由调用方取下一个 token。
+// 含 > 但不是重定向的普通词（如 `a>b`、引号内文本）返回 ok=false。
+func redirectTarget(f string) (string, bool) {
+	idx := strings.IndexByte(f, '>')
+	if idx < 0 {
+		return "", false
+	}
+	prefix := f[:idx]
+	if prefix != "" && prefix != "&" && !allDigits(prefix) {
+		return "", false
+	}
+	target := f[idx+1:]
+	target = strings.TrimLeft(target, ">")   // >> 追加
+	target = strings.TrimPrefix(target, "|") // >| 覆盖
+	return target, true
+}
+
+// allDigits 报告 s 非空且全为 ASCII 数字（重定向前的 fd 编号，如 2>、1>）。
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

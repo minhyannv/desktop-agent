@@ -69,9 +69,9 @@ func (w *WriteFileTool) Execute(args string) (string, ToolStatus) {
 // ExecuteWithOutside 在给定工作区外访问许可下执行（见 WorkspacePathTool）。
 func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[writeFileParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[writeFileParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// schema 声明 path/content 必填：漏传 content 时零值空串会把既有文件
 	// 静默覆盖成空文件；漏传 path 会把工作区目录当目标报晦涩的 OS 错误。

@@ -2,7 +2,10 @@ package recovery
 
 import (
 	"context"
+	"errors"
 	"math"
+	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -113,7 +116,8 @@ func WithRetry(ctx context.Context, fn func() (*openai.ChatCompletion, error)) (
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !IsTransient(err) {
+		// 最后一次失败直接返回：不再多等一个退避间隔。
+		if !IsTransient(err) || try == MaxRetries-1 {
 			return nil, err
 		}
 		select {
@@ -126,16 +130,31 @@ func WithRetry(ctx context.Context, fn func() (*openai.ChatCompletion, error)) (
 	return nil, err
 }
 
-// IsTransient 判断错误是否是瞬态错误（429/5xx/529/超时）。
+// transientStatusRe 匹配错误文本中的瞬态 HTTP 状态码（独立数字，避免命中 5000 等）。
+var transientStatusRe = regexp.MustCompile(`\b(?:408|429|5\d\d)\b`)
+
+// IsTransient 判断错误是否是瞬态错误（429/5xx/超时）。
+// API 错误优先按 HTTP 状态码判定，避免 400 响应正文里出现 "timeout"/"500" 等字样被误判重试；
+// 非 API 错误（网络/上下文）再按超时语义与状态码词元兜底。
 func IsTransient(err error) bool {
 	if err == nil {
 		return false
 	}
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == 408 || apiErr.StatusCode == 429 ||
+			(apiErr.StatusCode >= 500 && apiErr.StatusCode <= 599)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
-	contains := func(kw string) bool { return strings.Contains(msg, kw) }
-	return contains("429") || contains("529") ||
-		contains("500") || contains("502") || contains("503") ||
-		contains("timeout") || contains("deadline exceeded")
+	return transientStatusRe.MatchString(msg) || strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "deadline exceeded")
 }
 
 // IsPromptTooLongErr 判断错误是否是 prompt 超长错误。

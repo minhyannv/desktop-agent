@@ -351,36 +351,6 @@ func TestLoadResourceSizeLimit(t *testing.T) {
 	}
 }
 
-// ListResources 列出三个白名单目录下的全部文件（相对技能目录）。
-func TestListResources(t *testing.T) {
-	dir := t.TempDir()
-	c := NewSkillCatalog(dir)
-	_ = c.WriteSkill("", validSkillMD("demo", "d", "b"))
-	skillDir := filepath.Join(dir, "demo")
-	for _, p := range []string{"references/a.md", "assets/tpl.txt", "scripts/run.sh"} {
-		full := filepath.Join(skillDir, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	res, err := c.ListResources("demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"assets/tpl.txt", "references/a.md", "scripts/run.sh"}
-	if len(res) != len(want) {
-		t.Fatalf("资源数=%d, want %d: %v", len(res), len(want), res)
-	}
-	for i := range want {
-		if res[i] != want[i] {
-			t.Errorf("res[%d]=%q, want %q", i, res[i], want[i])
-		}
-	}
-}
-
 // ListXML 输出 available_skills XML，禁用技能不出现，无技能返回空。
 func TestListXML(t *testing.T) {
 	c := NewSkillCatalog(t.TempDir())
@@ -419,7 +389,6 @@ func TestSkillCatalogConcurrentAccess(t *testing.T) {
 			_, _ = c.Get("s0")
 			_, _, _ = c.LoadSkill("s0")
 			_ = c.Entries()
-			_, _ = c.ListResources("s0")
 		}()
 	}
 	wg.Wait()

@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,6 +16,12 @@ import (
 
 	_ "modernc.org/sqlite"
 )
+
+// queryer 是 *sql.DB 与 *sql.Tx 共有的只读查询面，供单事务内复用查询逻辑。
+type queryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
 
 // store 是记忆的 SQLite 存储：memories 表存记忆本体，postings 表是自建倒排索引。
 // database/sql 连接池本身线程安全，WAL + busy_timeout 让并发读写不互相阻塞。
@@ -92,9 +99,13 @@ func (s *store) Save(title, body string) error {
 	if _, err := tx.Exec(`DELETE FROM postings WHERE title = ?`, title); err != nil {
 		return err
 	}
+	stmt, err := tx.Prepare(`INSERT INTO postings(term, title, tf) VALUES (?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for term, tf := range tokens {
-		if _, err := tx.Exec(`INSERT INTO postings(term, title, tf) VALUES (?, ?, ?)`,
-			term, title, tf); err != nil {
+		if _, err := stmt.Exec(term, title, tf); err != nil {
 			return err
 		}
 	}
@@ -192,9 +203,12 @@ func (s *store) Titles(limit int) ([]string, error) {
 }
 
 // Get 按标题读取单条记忆。
-func (s *store) Get(title string) (MemoryEntry, bool) {
+func (s *store) Get(title string) (MemoryEntry, bool) { return s.get(s.db, title) }
+
+// get 在给定查询面（DB 或事务）上按标题读取单条记忆。
+func (s *store) get(q queryer, title string) (MemoryEntry, bool) {
 	var e MemoryEntry
-	err := s.db.QueryRow(`SELECT title, body, updated_at FROM memories WHERE title = ?`, title).
+	err := q.QueryRow(`SELECT title, body, updated_at FROM memories WHERE title = ?`, title).
 		Scan(&e.Title, &e.Body, &e.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MemoryEntry{}, false
@@ -227,7 +241,14 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 	if len(terms) == 0 || limit <= 0 {
 		return nil, nil
 	}
-	docs, err := s.docLengths()
+	// 整个检索包在同一只读事务内：doc_len、postings 与最终正文读取共享同一快照，
+	// 并发 Save/Delete 不会让 BM25 打分与返回内容来自不同版本。
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() // 只读事务：回滚即释放快照。
+	docs, err := s.docLengths(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +265,11 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 		avgdl = 1 // 全是空文档时防除零
 	}
 
+	postingsStmt, err := tx.Prepare(`SELECT title, tf FROM postings WHERE term = ?`)
+	if err != nil {
+		return nil, err
+	}
+	defer postingsStmt.Close()
 	scores := make(map[string]float64)
 	matched := make(map[string]int)       // 每条记忆命中的不同检索词数
 	singleTerm := make(map[string]string) // 每条记忆最近命中的检索词
@@ -252,7 +278,7 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 			title string
 			tf    int
 		}
-		rows, err := s.db.Query(`SELECT title, tf FROM postings WHERE term = ?`, term)
+		rows, err := postingsStmt.Query(term)
 		if err != nil {
 			return nil, err
 		}
@@ -291,7 +317,7 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 		}
 	}
 	for title, sc := range scores {
-		if sc < minRelScore*maxScore || !singleMatchRelevant(s, title, matched[title], singleTerm[title]) {
+		if sc < minRelScore*maxScore || !singleMatchRelevant(s, tx, title, matched[title], singleTerm[title]) {
 			delete(scores, title)
 		}
 	}
@@ -313,7 +339,7 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 	}
 	out := make([]MemoryEntry, 0, len(titles))
 	for _, title := range titles {
-		if e, ok := s.Get(title); ok {
+		if e, ok := s.get(tx, title); ok {
 			out = append(out, e)
 		}
 	}
@@ -321,14 +347,14 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 }
 
 // singleMatchRelevant 判定只命中一个检索词的记忆是否相关（规则见 minRelScore 注释）。
-func singleMatchRelevant(s *store, title string, matched int, term string) bool {
+func singleMatchRelevant(s *store, q queryer, title string, matched int, term string) bool {
 	if matched != 1 {
 		return matched > 1
 	}
 	if isWordToken(term) {
 		return true
 	}
-	e, ok := s.Get(title)
+	e, ok := s.get(q, title)
 	return ok && Tokenize(e.Title)[term] > 0
 }
 
@@ -343,8 +369,8 @@ func isWordToken(term string) bool {
 }
 
 // docLengths 返回全部记忆的 标题 → doc_len，供 BM25 计算 N、avgdl 与文档长度。
-func (s *store) docLengths() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT title, doc_len FROM memories`)
+func (s *store) docLengths(q queryer) (map[string]int, error) {
+	rows, err := q.Query(`SELECT title, doc_len FROM memories`)
 	if err != nil {
 		return nil, err
 	}

@@ -5,7 +5,6 @@ import (
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/safego"
-	"path/filepath"
 	"runtime"
 	"sort"
 )
@@ -25,9 +24,6 @@ func (s *System) SetPermissionAsker(fn PermissionAsker) { s.hooks.SetAsker(fn) }
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 点选或关闭弹窗；
 // 未注册时 ask_user 明确降级为「无法询问」，绝不阻塞无人值守回合。
 func (s *System) SetUserAsker(fn UserAsker) { s.hooks.SetUserAsker(fn) }
-
-// LastAssistantText 返回对话历史中最近一条助手文本回复（无则空串）。
-func (s *System) LastAssistantText() string { return s.agent.LastAssistantText() }
 
 // ContextUsage 返回当前上下文占用快照（token 估算 + 压缩状态）。
 func (s *System) ContextUsage() ContextUsage { return s.agent.ContextUsage() }
@@ -216,7 +212,7 @@ func (s *System) Config() ConfigInfo {
 		GoVersion:            runtime.Version(),
 		WorkDir:              s.currentWorkspace(),
 		ConfigPath:           s.cfg.Path(),
-		SensitiveWordPath:    filepath.Join(s.dataDir, "sensitive-words.txt"),
+		SensitiveWordPath:    sensitiveWordsPath(s.dataDir),
 		SMTP:                 s.cfg.SMTPInfo(),
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
 		WebSearch:            s.cfg.WebSearchInfo(),
@@ -229,47 +225,62 @@ func (s *System) Config() ConfigInfo {
 
 // 运行时配置修改全部持久化到 config.json，下一回合生效。
 
+// logConfigUpdated 在配置写入成功后再记录变更日志：校验或落盘失败时
+// 不留下「config updated」的误导记录。fields 为附加的结构化字段。
+func (s *System) logConfigUpdated(op string, fields ...any) {
+	s.logger().Info("config updated", append([]any{"op", op}, fields...)...)
+}
+
 // SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
 func (s *System) SetActiveModel(name string) error {
-	s.logger().Info("config updated", "op", "setActiveModel", "model", name)
 	if err := s.cfg.SetActiveModel(name); err != nil {
 		return err
 	}
 	// 配置变更下一回合生效：进行中的回合在开头已绑定模型与客户端，不受影响。
 	s.agent.ApplyConfig()
+	s.logConfigUpdated("setActiveModel", "model", name)
 	return nil
 }
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
-	s.logger().Info("config updated", "op", "saveModels", "count", len(models), "active", active)
 	if err := s.cfg.SetModels(models, active); err != nil {
 		return err
 	}
 	s.agent.ApplyConfig()
+	s.logConfigUpdated("saveModels", "count", len(models), "active", active)
 	return nil
 }
 
 // SetSMTP 更新 SMTP 邮件发送配置并落盘。send_email 工具每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg SMTPConfig) error {
-	s.logger().Info("config updated", "op", "setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
-	return s.cfg.SetSMTP(cfg)
+	if err := s.cfg.SetSMTP(cfg); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
+	return nil
 }
 
 // SetWebSearch 更新联网搜索配置并落盘。web_search 工具每次执行时实时读取配置，
 // 保存后无需重启，下一次搜索立即使用新后端/Key/结果数。
 // 规范化（provider 回退、Key 去空白、结果数收敛）由 config.SetWebSearch 负责。
 func (s *System) SetWebSearch(cfg WebSearchConfig) error {
-	s.logger().Info("config updated", "op", "setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
-	return s.cfg.SetWebSearch(cfg)
+	if err := s.cfg.SetWebSearch(cfg); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setWebSearch", "provider", cfg.Provider, "maxResults", cfg.MaxResults)
+	return nil
 }
 
 // SetTimezone 更新时区配置并落盘（空串 = 跟随系统本地时区）。
 // get_current_time 每次执行时实时读取配置，保存后下一次查询立即生效；
 // 非法 IANA 名称返回错误且不改动配置。
 func (s *System) SetTimezone(name string) error {
-	s.logger().Info("config updated", "op", "setTimezone", "timezone", name)
-	return s.cfg.SetTimezone(name)
+	if err := s.cfg.SetTimezone(name); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setTimezone", "timezone", name)
+	return nil
 }
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页验证 send_email 连通性。
@@ -283,11 +294,11 @@ func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 // SetToolEnabled 设置内置工具开关（下一回合的工具池与系统提示生效）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetToolEnabled(name string, enabled bool) error {
-	s.logger().Info("config updated", "op", "setToolEnabled", "tool", name, "enabled", enabled)
 	if err := s.cfg.SetToolEnabled(name, enabled); err != nil {
 		return err
 	}
 	s.agent.RefreshContext()
+	s.logConfigUpdated("setToolEnabled", "tool", name, "enabled", enabled)
 	return nil
 }
 
@@ -295,7 +306,15 @@ func (s *System) SetToolEnabled(name string, enabled bool) error {
 // 以及当前可单独配置审批的工具名（内置工具 + 工具池内的 MCP 工具，排序）。
 func (s *System) Permissions() PermissionSettings {
 	p := s.cfg.Permissions()
-	names := append([]string(nil), s.tools.Names()...)
+	toolNames := s.tools.Names()
+	names := make([]string, 0, len(toolNames))
+	for _, name := range toolNames {
+		// ask_user 的弹窗本身就是用户决策，策略层恒放行；不列为可配置项，
+		// 避免 UI 给出改了也不生效的审批选项（禁用请走工具开关）。
+		if name != "ask_user" {
+			names = append(names, name)
+		}
+	}
 	names = append(names, s.mcp.ToolPoolNames()...)
 	sort.Strings(names)
 	return PermissionSettings{
@@ -310,8 +329,11 @@ func (s *System) Permissions() PermissionSettings {
 // target 为 PermissionTargetDefault / PermissionTargetOutsideWorkspace 或工具名；
 // 工具名 target 传空 mode 表示删除该工具的覆盖（改回跟随默认）。
 func (s *System) SetPermissionMode(target, mode string) error {
-	s.logger().Info("config updated", "op", "setPermissionMode", "target", target, "mode", mode)
-	return s.cfg.SetPermission(target, mode)
+	if err := s.cfg.SetPermission(target, mode); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setPermissionMode", "target", target, "mode", mode)
+	return nil
 }
 
 // ScriptHooks 返回用户脚本 hook 配置快照（内置安全 hook 不在其中）。
@@ -319,18 +341,21 @@ func (s *System) ScriptHooks() []ScriptHookConfig { return s.cfg.ScriptHooksInfo
 
 // SetScriptHooks 校验并整体替换用户脚本 hook 列表，落盘后下一次事件触发即生效。
 func (s *System) SetScriptHooks(list []ScriptHookConfig) error {
-	s.logger().Info("config updated", "op", "setScriptHooks", "count", len(list))
-	return s.cfg.SetScriptHooks(list)
+	if err := s.cfg.SetScriptHooks(list); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setScriptHooks", "count", len(list))
+	return nil
 }
 
 // SetSkillEnabled 设置技能开关（下一回合的系统提示生效，load_skill 同步拦截）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetSkillEnabled(name string, enabled bool) error {
-	s.logger().Info("config updated", "op", "setSkillEnabled", "skill", name, "enabled", enabled)
 	if err := s.cfg.SetSkillEnabled(name, enabled); err != nil {
 		return err
 	}
 	s.agent.RefreshContext()
+	s.logConfigUpdated("setSkillEnabled", "skill", name, "enabled", enabled)
 	return nil
 }
 
@@ -338,11 +363,12 @@ func (s *System) SetSkillEnabled(name string, enabled bool) error {
 // 先切内存（主代理与 cron 子代理共用同一 Service，即时生效）再落盘：
 // 写盘失败时本进程内已生效，与 SetToolEnabled 同口径。
 func (s *System) SetSensitiveWordEnabled(enabled bool) error {
-	s.logger().Info("config updated", "op", "setSensitiveWordEnabled", "enabled", enabled)
-	if s.sw != nil {
-		s.sw.SetEnabled(enabled)
+	s.sw.SetEnabled(enabled)
+	if err := s.cfg.SetSensitiveWordEnabled(enabled); err != nil {
+		return err
 	}
-	return s.cfg.SetSensitiveWordEnabled(enabled)
+	s.logConfigUpdated("setSensitiveWordEnabled", "enabled", enabled)
+	return nil
 }
 
 // GetSkill 返回单个技能的完整内容（编辑用）。
@@ -352,11 +378,11 @@ func (s *System) GetSkill(name string) (Skill, bool) { return s.skills.Get(name)
 // srcName 非空表示编辑该既有技能（支持改名）；校验错误原样返回给 UI。
 // 成功后刷新系统提示上下文：新技能从下一回合即可被模型发现，无需重启。
 func (s *System) WriteSkill(srcName, content string) error {
-	s.logger().Info("skill written", "src", srcName)
 	if err := s.skills.WriteSkill(srcName, content); err != nil {
 		return err
 	}
 	s.agent.RefreshContext()
+	s.logger().Info("skill written", "src", srcName)
 	return nil
 }
 
@@ -375,11 +401,11 @@ func (s *System) ImportSkillZip(zipPath string) (string, error) {
 // DeleteSkill 删除一个技能并刷新注册表（UI 编辑入口）。
 // 成功后刷新系统提示上下文，被删技能不再出现在下一回合的系统提示里。
 func (s *System) DeleteSkill(name string) error {
-	s.logger().Info("skill deleted", "name", name)
 	if err := s.skills.DeleteSkill(name); err != nil {
 		return err
 	}
 	s.agent.RefreshContext()
+	s.logger().Info("skill deleted", "name", name)
 	return nil
 }
 
@@ -441,8 +467,12 @@ func (s *System) AddMCPServer(name, transport, url, command string, args, env []
 	})
 }
 
-// RemoveMCPServer 删除一个 MCP 服务器配置（先断开连接）；服务器不存在返回错误。
+// RemoveMCPServer 删除一个 MCP 服务器配置；落盘成功后再断开连接，
+// 配置删除失败（不存在/写盘失败）时保持连接不受影响。
 func (s *System) RemoveMCPServer(name string) error {
+	if err := s.cfg.RemoveMCPServer(name); err != nil {
+		return err
+	}
 	s.mcp.Disconnect(name)
-	return s.cfg.RemoveMCPServer(name)
+	return nil
 }

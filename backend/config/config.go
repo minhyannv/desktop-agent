@@ -45,7 +45,8 @@ type Config struct {
 	path string // 配置文件路径
 
 	// 启动时配置读取/解析失败：内存里是默认配置，任何写盘都会覆盖
-	// 用户原有的密钥 / SMTP 密码 / 权限配置，因此一律禁止 save 直到 Reload 成功。
+	// 用户原有的密钥 / SMTP 密码 / 权限配置，因此本进程一律禁止 save，
+	// 修复配置文件后需重启应用重新加载。
 	loadDegraded   bool
 	degradedReason string
 
@@ -202,9 +203,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		cfg.disabledSkills[n] = true
 	}
 	cfg.smtp = f.SMTP
-	if cfg.smtp.Port == 0 {
-		cfg.smtp.Port = 465 // 默认隐式 TLS 端口
-	}
+	cfg.smtp.Port = normalizeSMTPPort(cfg.smtp.Port) // 默认隐式 TLS 端口 465
 	cfg.sensitiveWord = f.SensitiveWord
 	cfg.webSearch = normalizeWebSearch(f.WebSearch)
 	cfg.timezone = normalizeTimezone(f.Timezone)
@@ -231,30 +230,6 @@ func (c *Config) LoadDegraded() (bool, string) {
 	return c.loadDegraded, c.degradedReason
 }
 
-// Reload 在用户修复配置文件后重新加载并解除降级；文件仍不可读时返回错误，
-// 绝不清除降级标志。复用 LoadConfigFrom 的完整校验逻辑，避免两套解析漂移。
-func (c *Config) Reload() error {
-	fresh := LoadConfigFrom(c.path)
-	if bad, reason := fresh.LoadDegraded(); bad {
-		return errors.New(reason)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.models = append([]ModelConfig(nil), fresh.models...)
-	c.active = fresh.active
-	c.mcpServers = fresh.mcpServers
-	c.disabledTools = fresh.disabledTools
-	c.disabledSkills = fresh.disabledSkills
-	c.permissions = copyPermissions(fresh.permissions)
-	c.smtp = fresh.smtp
-	c.sensitiveWord = fresh.sensitiveWord
-	c.webSearch = fresh.webSearch
-	c.timezone = fresh.timezone
-	c.scriptHooks = copyScriptHooks(fresh.scriptHooks)
-	c.loadDegraded, c.degradedReason = false, ""
-	return nil
-}
-
 // save 把当前状态落盘（调用方必须已持有写锁）。
 // 走 fileutil 的 0600 + 原子写：含明文 API Key，不能让同机其他用户读到，
 // 进程中途崩溃也不会留下截断的半份配置。
@@ -264,7 +239,7 @@ func (c *Config) save() error {
 	// 加载失败时内存里是默认配置：写盘等于静默清空用户原有密钥、
 	// SMTP 密码与权限配置。此时宁可让保存失败，也不能覆盖现场。
 	if c.loadDegraded {
-		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重试或重启", c.degradedReason)
+		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重启应用", c.degradedReason)
 	}
 	var f fileConfig
 	f.Model.Active = c.active

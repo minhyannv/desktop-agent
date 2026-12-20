@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	logkit "desktop-agent/backend/logger"
 	swd "github.com/kirklin/go-swd"
@@ -26,12 +27,10 @@ type Service struct {
 	mu          sync.Mutex // 串行化懒加载与热加载，避免并发构建互相覆盖
 	customMtime time.Time  // 上次加载的 mtime（零值 = 尚未加载过）
 	customSize  int64
-
-	// 下面两个探针只供并发契约测试注入交错点，生产恒为 nil。
-	// 赋值必须发生在相关 goroutine 启动之前。
-	checkProbe func() // Check 越过 reloadCustom、读引擎之前
-	swapProbe  func() // 新引擎构造完成、原子替换之前
 }
+
+// maxCustomWordRunes 是 go-swd 单条词的最大长度（超出会拒绝整份词库）。
+const maxCustomWordRunes = 255
 
 // New 创建检测服务。customPath 为用户自定义词库路径，传空表示只用内置词库。
 // 内置与自定义词库都不在构造时加载：首次启用或检测时才构建自动机，
@@ -67,8 +66,8 @@ func (s *Service) Check(text string) swd.Result {
 		}
 	}
 	s.reloadCustom()
-	if s.checkProbe != nil {
-		s.checkProbe()
+	if fn := checkProbe.Load(); fn != nil {
+		(*fn)()
 	}
 	engine := s.engine.Load()
 	if engine == nil {
@@ -92,9 +91,19 @@ func (s *Service) ensureEngine() error {
 		if fi, err := os.Stat(s.customPath); err == nil {
 			words, rerr := readWords(s.customPath)
 			if rerr == nil {
-				next, nerr := swd.New(swd.WithLabeledWords(labelWords(words)))
+				words, dropped := validCustomWords(words)
+				if dropped > 0 {
+					s.logger().Warn("sensitiveword: skipped overlong custom words",
+						"count", dropped, "maxRunes", maxCustomWordRunes, "path", s.customPath)
+				}
+				next, nerr := buildEngine(words)
 				if nerr != nil {
-					s.logger().Warn("sensitiveword: builtin+custom dict load failed", "err", nerr)
+					// 自定义词库导致自动机构建失败时回退纯内置词库：
+					// 检测降级为内置词库，而不是完全失效（fail-closed）。
+					s.logger().Warn("sensitiveword: builtin+custom dict load failed, falling back to builtin", "err", nerr)
+					next, nerr = buildEngine(nil)
+				}
+				if nerr != nil {
 					return nerr
 				}
 				s.engine.Store(next)
@@ -105,7 +114,7 @@ func (s *Service) ensureEngine() error {
 			s.logger().Warn("sensitiveword: custom dict load failed", "err", rerr)
 		}
 	}
-	next, err := swd.New()
+	next, err := buildEngine(nil)
 	if err != nil {
 		return err
 	}
@@ -135,18 +144,45 @@ func (s *Service) reloadCustom() {
 		s.logger().Warn("sensitiveword: custom dict reload failed", "err", err)
 		return
 	}
+	words, dropped := validCustomWords(words)
+	if dropped > 0 {
+		s.logger().Warn("sensitiveword: skipped overlong custom words",
+			"count", dropped, "maxRunes", maxCustomWordRunes, "path", s.customPath)
+	}
 	// swd.New 内部把内置词库与 labeled 一起构建，只 rebuild 一次，新引擎构造期间对外完全不可见，失败则保留旧引擎。
-	next, err := swd.New(swd.WithLabeledWords(labelWords(words)))
+	next, err := buildEngine(words)
 	if err != nil {
 		s.logger().Warn("sensitiveword: custom dict rebuild failed", "err", err)
 		return
 	}
-	if s.swapProbe != nil {
-		s.swapProbe()
+	if fn := swapProbe.Load(); fn != nil {
+		(*fn)()
 	}
 	s.engine.Store(next)
 	s.customMtime, s.customSize = fi.ModTime(), fi.Size()
 	s.logger().Info("sensitiveword: custom dict loaded", "words", len(words), "path", s.customPath)
+}
+
+// buildEngine 构建自动机：words 为空时只加载内置词库。
+func buildEngine(words []string) (*swd.Engine, error) {
+	if len(words) == 0 {
+		return swd.New()
+	}
+	return swd.New(swd.WithLabeledWords(labelWords(words)))
+}
+
+// validCustomWords 过滤超长词（go-swd 单条上限 255 rune，单条超长会拒绝整份词库），
+// 返回有效词与丢弃数量。
+func validCustomWords(words []string) (valid []string, dropped int) {
+	valid = make([]string, 0, len(words))
+	for _, w := range words {
+		if utf8.RuneCountInString(w) > maxCustomWordRunes {
+			dropped++
+			continue
+		}
+		valid = append(valid, w)
+	}
+	return valid, dropped
 }
 
 // labelWords 把自定义词映射为 go-swd 自定义标签（Custom 分类、高风险、置信 100）。

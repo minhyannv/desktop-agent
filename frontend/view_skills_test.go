@@ -11,7 +11,7 @@ import (
 // 失败/撞名就地报错、不关弹窗；校验错误（frontmatter 不合规）同样就地展示。
 func TestSaveSkillRenameNonDestructive(t *testing.T) {
 	app, fake := newTestApp("skills")
-	fake.existingSkills = map[string]backend.Skill{"old": {Name: "old", Content: "---\nname: old\ndescription: d\n---\n\nb"}}
+	fake.existingSkills = map[string]backend.Skill{"old": {Content: "---\nname: old\ndescription: d\n---\n\nb"}}
 	app.openSkillEdit(false, "old")
 	app.skillEdit.body = "---\nname: new\ndescription: d\n---\n\nb"
 	app.saveSkill()

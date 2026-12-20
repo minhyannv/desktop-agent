@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -77,13 +78,13 @@ func TestSpawnSubagentToolMessageBackfill(t *testing.T) {
 			toolContents = append(toolContents, m.Content)
 		}
 	}
-	if len(toolIDs) != 1 {
-		t.Fatalf("tool 消息数 = %d, want 1（非 function 不回填）: %s", len(toolIDs), bodies[1])
+	if len(toolIDs) != 2 {
+		t.Fatalf("tool 消息数 = %d, want 2（每个 tool_call 都有配对 result）: %s", len(toolIDs), bodies[1])
 	}
-	if toolIDs[0] != "tc1" {
-		t.Errorf("tool_call_id = %q, want tc1", toolIDs[0])
+	if toolIDs[0] != "tc1" || toolContents[0] != "Unknown: noop" {
+		t.Errorf("tc1 回填 = (%q, %q), want (tc1, Unknown: noop)", toolIDs[0], toolContents[0])
 	}
-	if toolContents[0] != "Unknown: noop" {
-		t.Errorf("tool 内容 = %q, want %q", toolContents[0], "Unknown: noop")
+	if toolIDs[1] != "tc2" || !strings.Contains(toolContents[1], "unsupported tool_call type") {
+		t.Errorf("非 function 调用应回填错误 result 保证配对，got (%q, %q)", toolIDs[1], toolContents[1])
 	}
 }

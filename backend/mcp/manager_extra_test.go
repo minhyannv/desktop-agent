@@ -31,7 +31,7 @@ func TestServerStatusesMapping(t *testing.T) {
 	}
 	m := NewMCPManager(cfg, context.Background())
 	defer m.CloseAll()
-	m.clients["local"] = &MCPClient{Name: "local", Tools: []MCPToolDef{{Name: "read"}, {Name: "write"}}}
+	m.clients["local"] = &mcpClient{Name: "local", Tools: []mcpToolDef{{Name: "read"}, {Name: "write"}}}
 
 	statuses := m.ServerStatuses()
 	if len(statuses) != 2 || statuses[0].Name != "local" || statuses[1].Name != "remote" {
@@ -110,7 +110,7 @@ func TestBuildTransportValidation(t *testing.T) {
 }
 
 func TestMCPClientClosedCallAndIdempotentClose(t *testing.T) {
-	c := &MCPClient{Name: "srv"}
+	c := &mcpClient{Name: "srv"}
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestAvailableServersSorted(t *testing.T) {
 	}
 	m := NewMCPManager(cfg, context.Background())
 	defer m.CloseAll()
-	if got, want := m.AvailableServers(), []string{"alpha", "mid", "zeta"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("AvailableServers = %v, want %v", got, want)
+	if got, want := m.availableServers(), []string{"alpha", "mid", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("availableServers = %v, want %v", got, want)
 	}
 }

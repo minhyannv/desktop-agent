@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"desktop-agent/backend/procutil"
 	"desktop-agent/backend/safeenv"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/workspace"
@@ -44,14 +45,22 @@ func executeScriptHook(parent context.Context, cfg ScriptHookConfig, payload scr
 	stderr := newScriptBuffer(maxScriptCaptureBytes)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	// 超时/取消后若孙进程仍持有管道，WaitDelay 兜底释放，避免 Wait 永久阻塞。
+	// 超时/取消后若孙进程仍持有管道，WaitDelay 兜底释放，避免 Wait 永久阻塞；
+	// 进程树经 StartTree 整体回收（Unix 进程组 / Windows Job Object），脚本的
+	// Shell=true 孙进程不会变成孤儿继续运行。
 	cmd.WaitDelay = time.Second
 
-	runErr := cmd.Run()
+	cleanup, startErr := procutil.StartTree(cmd)
+	if startErr != nil {
+		return scriptRunResult{err: startErr}
+	}
+	defer cleanup()
+	runErr := cmd.Wait()
 	res := scriptRunResult{
-		stdout: strings.ToValidUTF8(stdout.String(), "\uFFFD"),
-		stderr: strings.ToValidUTF8(stderr.String(), "\uFFFD"),
-		err:    runErr,
+		stdout:    strings.ToValidUTF8(stdout.String(), "\uFFFD"),
+		stderr:    strings.ToValidUTF8(stderr.String(), "\uFFFD"),
+		err:       runErr,
+		truncated: stdout.Truncated(),
 	}
 	if runErr != nil {
 		switch {
@@ -115,10 +124,12 @@ func setEnv(env []string, key, value string) []string {
 	return append(out, prefix+value)
 }
 
-// scriptBuffer 是保留末尾 max 字节的有界输出缓冲。
+// scriptBuffer 是保留末尾 max 字节的有界输出缓冲，记录是否发生过截断
+// （截断后开头丢失，JSON 决策无法解析，调用方须按显式失败处理而非静默降级）。
 type scriptBuffer struct {
-	buf []byte
-	max int
+	buf       []byte
+	max       int
+	truncated bool
 }
 
 func newScriptBuffer(max int) *scriptBuffer {
@@ -128,6 +139,7 @@ func newScriptBuffer(max int) *scriptBuffer {
 func (b *scriptBuffer) Write(p []byte) (int, error) {
 	b.buf = append(b.buf, p...)
 	if len(b.buf) > b.max {
+		b.truncated = true
 		tail := b.buf[len(b.buf)-b.max:]
 		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
 			tail = tail[1:]
@@ -138,3 +150,6 @@ func (b *scriptBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *scriptBuffer) String() string { return string(b.buf) }
+
+// Truncated 报告输出是否超过上限被截掉过头部。
+func (b *scriptBuffer) Truncated() bool { return b.truncated }

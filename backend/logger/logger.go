@@ -2,11 +2,13 @@ package logger
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/textutil"
@@ -28,8 +30,36 @@ func logDir(dataDir string) string {
 	return filepath.Join(dataDir, "logs")
 }
 
+// gatedWriter 包装 lumberjack：Close 后丢弃后续写入。
+// lumberjack 在 Closed 后再次 Write 会重新打开文件，必须由这层闸门保证
+// 「日志关闭后不再产出文件」的退出语义。
+type gatedWriter struct {
+	mu     sync.Mutex
+	inner  *lumberjack.Logger
+	closed bool
+}
+
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return len(p), nil
+	}
+	return w.inner.Write(p)
+}
+
+func (w *gatedWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	return w.inner.Close()
+}
+
 // defaultWriter 是全局 slog 底层的 lumberjack writer：Init 登记，Close 释放。
-var defaultWriter *lumberjack.Logger
+var defaultWriter *gatedWriter
 
 // Or 取第一个非 nil 的日志器；全部为空时回退进程默认日志器（slog.Default）。
 // 各协作方用它在构造器里接收可选日志注入，未注入即沿用全局日志配置。
@@ -54,13 +84,13 @@ func Init(dataDir string) string {
 	if defaultWriter != nil {
 		_ = defaultWriter.Close()
 	}
-	defaultWriter = &lumberjack.Logger{
+	defaultWriter = &gatedWriter{inner: &lumberjack.Logger{
 		Filename:   filepath.Join(dir, logFileName),
 		MaxSize:    10, // 单文件超 10MB 滚动
 		MaxBackups: 7,  // 保留最多 7 个滚动文件
 		MaxAge:     7,  // 保留 7 天内日志（两条件任一满足即清理）
 		Compress:   true,
-	}
+	}}
 	// 全局兜底脱敏：任何 slog 记录（含工具输出预览、第三方包日志）在落盘前
 	// 都过一遍凭据遮蔽。调用点各自脱敏容易漏，且「导出日志」会把整个
 	// logs/ 打包外发，边界必须收在唯一写入口。
@@ -100,8 +130,10 @@ func (h redactingHandler) WithGroup(name string) slog.Handler {
 }
 
 // redactAttr 递归遮蔽 slog 属性中的字符串值（含 group 内的嵌套属性）。
+// Any/LogValuer（如 slog.Any("err", err)）先 Resolve 再按渲染文本脱敏，
+// 避免错误文本里携带的凭据绕过全局脱敏。
 func redactAttr(a slog.Attr) slog.Attr {
-	v := a.Value
+	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindString:
 		a.Value = slog.StringValue(textutil.RedactSecretPatterns(v.String()))
@@ -112,6 +144,8 @@ func redactAttr(a slog.Attr) slog.Attr {
 			out[i] = redactAttr(g)
 		}
 		a.Value = slog.GroupValue(out...)
+	case slog.KindAny:
+		a.Value = slog.StringValue(textutil.RedactSecretPatterns(fmt.Sprint(v.Any())))
 	}
 	return a
 }

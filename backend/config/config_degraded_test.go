@@ -7,8 +7,8 @@ import (
 )
 
 // 启动时配置读取失败（被占用/权限）后内存是默认配置，
-// 之后保存任意设置都不能用默认值覆盖原文件，直到 Reload 成功。
-func TestLoadFailureBlocksSaveUntilReload(t *testing.T) {
+// 之后保存任意设置都不能用默认值覆盖原文件；修复文件后重启重新加载才恢复。
+func TestLoadFailureBlocksSaveUntilRestart(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	// 目录冒充文件：os.ReadFile 返回非 ErrNotExist 的读取失败。
@@ -25,14 +25,12 @@ func TestLoadFailureBlocksSaveUntilReload(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.Reload(); err != nil {
-		t.Fatalf("修复文件后应可恢复: %v", err)
+	fresh := LoadConfigFrom(path)
+	if ok, _ := fresh.LoadDegraded(); ok {
+		t.Error("修复文件后重新加载不应再降级")
 	}
-	if ok, _ := cfg.LoadDegraded(); ok {
-		t.Error("Reload 后应解除降级")
-	}
-	if err := cfg.SetSensitiveWordEnabled(true); err != nil {
-		t.Errorf("恢复后应可正常保存: %v", err)
+	if err := fresh.SetSensitiveWordEnabled(true); err != nil {
+		t.Errorf("重新加载后应可正常保存: %v", err)
 	}
 }
 

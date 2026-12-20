@@ -34,6 +34,15 @@ func (c *Config) SMTPInfo() SMTPConfig {
 	return c.smtp
 }
 
+// normalizeSMTPPort 把非法端口（<=0 或 >65535）统一回退为默认隐式 TLS 端口 465。
+// 加载与保存共用同一口径，避免磁盘非法值在重启后绕过归一化。
+func normalizeSMTPPort(port int) int {
+	if port <= 0 || port > 65535 {
+		return 465
+	}
+	return port
+}
+
 // SetSMTP 更新 SMTP 配置并落盘。对地址/账号/密码等做 strip，端口非法时回退 465。
 func (c *Config) SetSMTP(cfg SMTPConfig) error {
 	c.mu.Lock()
@@ -42,9 +51,7 @@ func (c *Config) SetSMTP(cfg SMTPConfig) error {
 	cfg.User = strings.TrimSpace(cfg.User)
 	cfg.Password = strings.TrimSpace(cfg.Password)
 	cfg.From = strings.TrimSpace(cfg.From)
-	if cfg.Port <= 0 || cfg.Port > 65535 {
-		cfg.Port = 465
-	}
+	cfg.Port = normalizeSMTPPort(cfg.Port)
 	c.smtp = cfg
 	return c.save()
 }

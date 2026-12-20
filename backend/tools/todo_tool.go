@@ -13,8 +13,9 @@ import (
 
 // TodoWriteTool 实现待办事项管理工具。
 type TodoWriteTool struct {
-	store *plan.Store  // 外部可读存储（跨回合留存）
-	log   *slog.Logger // 注入日志器
+	store   *plan.Store  // 外部可读存储（跨回合留存）
+	log     *slog.Logger // 注入日志器
+	onWrite func()       // 写入成功后的回调（如重置调用方的 todo 提醒计数）
 }
 
 // logger 返回注入的日志器；未注入时回退默认日志器。
@@ -32,6 +33,9 @@ type todoWriteParams struct {
 func NewTodoWriteToolWithStore(store *plan.Store, loggers ...*slog.Logger) *TodoWriteTool {
 	return &TodoWriteTool{store: store, log: logkit.Or(loggers...)}
 }
+
+// SetOnWrite 注册写入成功后的回调（在存储更新后触发）。
+func (t *TodoWriteTool) SetOnWrite(fn func()) { t.onWrite = fn }
 
 // todoWriteToolDescription 是 todo_write 工具的人类可读描述，Definition 与 Description 共用。
 // 必须讲清整表替换语义：模型常在下一轮只传未完成的项，导致已完成项被静默删除。
@@ -85,9 +89,9 @@ func (t *TodoWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 // Execute 解析参数并更新待办列表，返回结果字符串与执行状态。
 func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[todoWriteParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[todoWriteParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// schema 声明 todos 必填：漏传若被当作空表，整表替换语义会把
 	// 已完成项全部静默删除，必须与「显式传空数组清空」区分开。
@@ -108,6 +112,9 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 
 	// 写入外部可读存储（跨回合留存，UI 计划面板轮询读取）
 	t.store.Set(append([]plan.Todo(nil), todos...))
+	if t.onWrite != nil {
+		t.onWrite()
+	}
 
 	// 通过 slog 记录待办列表。
 	t.logger().Info("todo: current tasks")

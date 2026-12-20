@@ -8,6 +8,21 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
+// steerMessage 是一条已接受的引导消息及其 UserPromptSubmit hook 附加上下文。
+type steerMessage struct {
+	text     string
+	contexts []string
+}
+
+// steerTexts 提取一批引导消息的正文（按队列顺序）。
+func steerTexts(items []steerMessage) []string {
+	texts := make([]string, len(items))
+	for i, it := range items {
+		texts[i] = it.text
+	}
+	return texts
+}
+
 // Steer 向正在执行的回合插入一条用户引导消息（steering）。
 // 成功后消息先入队，回合在下一个安全检查点（当前工具结果落史之后、
 // 下一次 LLM 请求之前，或模型准备收尾时）把它作为新的 user message
@@ -30,17 +45,20 @@ func (a *Agent) Steer(input string) error {
 	if ctx := a.turnCtxSnapshot(); ctx != nil && ctx.Err() != nil {
 		return errors.New("当前回合正在停止")
 	}
+	var contexts []string
 	if a.hooks != nil {
-		if reason := a.hooks.TriggerUserPromptSubmit(text); reason != "" {
-			return errors.New(reason)
+		res := a.hooks.TriggerUserPromptSubmitResult(text)
+		if res.BlockReason != "" {
+			return errors.New(res.BlockReason)
 		}
+		contexts = res.AdditionalContext
 	}
 	a.steerMu.Lock()
 	defer a.steerMu.Unlock()
 	if !a.steerOpen {
 		return errors.New("当前回合正在收尾，请稍后再发送")
 	}
-	a.steerQueue = append(a.steerQueue, text)
+	a.steerQueue = append(a.steerQueue, steerMessage{text: text, contexts: contexts})
 	return nil
 }
 
@@ -62,31 +80,34 @@ func (a *Agent) OpenSteering() {
 
 // closeSteering 关闭引导接收窗口并返回尚未消费的引导消息。
 // 幂等：正常收尾已在 finalize 时关闭，此时返回 nil。
-func (a *Agent) closeSteering() []string {
+func (a *Agent) closeSteering() []steerMessage {
 	a.steerMu.Lock()
 	defer a.steerMu.Unlock()
 	a.steerOpen = false
-	pending := append([]string(nil), a.steerQueue...)
-	a.steerQueue = nil
-	return pending
+	return a.takeSteeringLocked()
 }
 
 // closeSteeringAndRecord 结束本回合引导接收；错误/取消收尾时把已接受但
 // 未注入的引导消息记入回合摘要，保证 UI 展示与重启恢复一致。
 func (a *Agent) closeSteeringAndRecord(st *turnState) {
 	if pending := a.closeSteering(); len(pending) > 0 {
-		st.steers = append(st.steers, pending...)
+		st.steers = append(st.steers, steerTexts(pending)...)
 	}
 }
 
 // drainSteering 取走已排队的引导消息（不关闭接收窗口）。
-func (a *Agent) drainSteering() []string {
+func (a *Agent) drainSteering() []steerMessage {
 	a.steerMu.Lock()
 	defer a.steerMu.Unlock()
+	return a.takeSteeringLocked()
+}
+
+// takeSteeringLocked 取走并清空队列（调用方须持 steerMu）。
+func (a *Agent) takeSteeringLocked() []steerMessage {
 	if len(a.steerQueue) == 0 {
 		return nil
 	}
-	pending := append([]string(nil), a.steerQueue...)
+	pending := append([]steerMessage(nil), a.steerQueue...)
 	a.steerQueue = nil
 	return pending
 }
@@ -94,24 +115,27 @@ func (a *Agent) drainSteering() []string {
 // takeSteeringOrFinalize 单次加锁完成「取走引导」或「关闭接收」：
 // 有排队消息时返回 pending 且保持接收；无消息时原子关闭接收并返回 done=true，
 // 避免最终回复收尾瞬间刚被接受的引导消息落入空档。
-func (a *Agent) takeSteeringOrFinalize() (pending []string, done bool) {
+func (a *Agent) takeSteeringOrFinalize() (pending []steerMessage, done bool) {
 	a.steerMu.Lock()
 	defer a.steerMu.Unlock()
 	if len(a.steerQueue) > 0 {
-		pending = append([]string(nil), a.steerQueue...)
-		a.steerQueue = nil
-		return pending, false
+		return a.takeSteeringLocked(), false
 	}
 	a.steerOpen = false
 	return nil, true
 }
 
-// applySteering 把一批引导消息并入对话历史并记录到回合摘要。
-// 同批多条合并为一条 user message，避免向部分兼容端点发送连续两条 user 消息。
-func (a *Agent) applySteering(st *turnState, texts []string) {
-	if len(texts) == 0 {
+// applySteering 把一批引导消息并入对话历史并记录到回合摘要：
+// 同批多条合并为一条 user message（避免向部分兼容端点发送连续两条 user 消息），
+// 各自的 hook 附加上下文并入本回合的附加上下文槽。
+func (a *Agent) applySteering(st *turnState, items []steerMessage) {
+	if len(items) == 0 {
 		return
 	}
+	for _, it := range items {
+		st.additionalContext = append(st.additionalContext, it.contexts...)
+	}
+	texts := steerTexts(items)
 	a.msgsAppend(openai.UserMessage(strings.Join(texts, "\n\n")))
 	st.steers = append(st.steers, texts...)
 }

@@ -69,9 +69,9 @@ func TestMicroOnlyCompactsOldLargeToolResults(t *testing.T) {
 			t.Errorf("最近 %d 条结果 @%d 被改写", KeepRecent, i)
 		}
 	}
-	// 表征：Micro 原地改写传入切片并返回同一份，调用方不能假设入参不变。
-	if !strings.Contains(toolContent(msgs[1]), "compacted") {
-		t.Error("Micro 当前原地改写切片，入参未变说明实现已改，需检查调用方")
+	// 契约：Micro 不修改入参，返回新切片承载压缩结果。
+	if got := toolContent(msgs[1]); got != long {
+		t.Errorf("Micro 不应原地改写入参: %q", got)
 	}
 }
 
@@ -198,14 +198,14 @@ func TestSummarizeRejectsBadResponses(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := Summarize(context.Background(), stubClientWith(t, c.status, c.body), "m", msgs)
+			_, err := Summarize(context.Background(), stubClientWith(t, c.status, c.body), "m", "", msgs)
 			if err == nil {
 				t.Error("异常响应必须返回错误，不能把空内容当摘要")
 			}
 		})
 	}
 	t.Run("正常摘要", func(t *testing.T) {
-		text, err := Summarize(context.Background(), summaryStubClient(t), "m", msgs)
+		text, err := Summarize(context.Background(), summaryStubClient(t), "m", "", msgs)
 		if err != nil || text != "earlier conversation summary" {
 			t.Errorf("正常摘要=%q err=%v", text, err)
 		}
@@ -215,36 +215,52 @@ func TestSummarizeRejectsBadResponses(t *testing.T) {
 // 失败安全：摘要失败时 CompactHistory 必须原样返回历史。
 // 用错误占位文本替换整段对话会静默丢掉用户上下文，是最危险的回归。
 func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
-	msgs := []openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("目标"), openai.UserMessage("关键决定"),
+	// 需要超过 compactTailKeep 条消息才存在可压缩前缀。
+	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, compactTailKeep+2)
+	for i := 0; i < compactTailKeep+2; i++ {
+		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
 	failed := CompactHistory(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
-		"m", t.TempDir(), msgs)
-	if len(failed) != len(msgs) || userText(failed[0]) != "目标" {
+		"m", t.TempDir(), "", msgs)
+	if len(failed) != len(msgs) || userText(failed[0]) != "m0" {
 		t.Errorf("摘要失败未保留原历史: %+v", failed)
 	}
 	if &failed[0] != &msgs[0] {
 		t.Error("摘要失败应返回同一个切片（当前实现），而不是重建")
 	}
 
-	ok := CompactHistory(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), msgs)
-	if len(ok) != 3 || !strings.Contains(userText(ok[0]), "[Compacted]") {
-		t.Errorf("摘要成功应为「[Compacted] + 最近原文」, got %d 条", len(ok))
+	ok := CompactHistory(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), "", msgs)
+	if len(ok) != compactTailKeep+1 || !strings.Contains(userText(ok[0]), "[Compacted]") {
+		t.Fatalf("摘要成功应为「[Compacted] + 最近 %d 条原文」, got %d 条", compactTailKeep, len(ok))
 	}
-	if userText(ok[len(ok)-1]) != "关键决定" {
+	if userText(ok[len(ok)-1]) != fmt.Sprintf("m%d", len(msgs)-1) {
 		t.Error("最近一轮消息必须原样保留，不能被摘要吞掉")
+	}
+
+	// 消息数不超过保留窗口：没有可压缩前缀，不调用摘要模型，原样返回。
+	short := msgs[:compactTailKeep]
+	kept := CompactHistory(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"should not call"}}`),
+		"m", t.TempDir(), "", short)
+	if len(kept) != len(short) {
+		t.Errorf("无可压缩前缀时应原样返回, got %d 条", len(kept))
 	}
 }
 
 // CompactPrefix 必须把末尾在飞的 assistant(tool_calls) 接回摘要之后，
 // 否则随后 append 的 tool result 变成孤儿，下一轮请求被 API 400 拒绝。
 func TestCompactPrefixReattachesInflightToolCalls(t *testing.T) {
-	msgs := []openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("a"), openai.UserMessage("b"), batchAssistant(2),
+	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, compactTailKeep+3)
+	for i := 0; i < compactTailKeep+2; i++ {
+		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
-	out := CompactPrefix(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), msgs)
-	if len(out) != 4 {
-		t.Fatalf("压缩后长度=%d, want 4（摘要 + 最近原文 2 条 + 在飞 assistant）", len(out))
+	msgs = append(msgs, batchAssistant(2))
+	out := CompactPrefix(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), "", msgs)
+	// 摘要 1 条 + 最近 compactTailKeep 条原文 + 在飞 assistant。
+	if len(out) != compactTailKeep+2 {
+		t.Fatalf("压缩后长度=%d, want %d（摘要 + 最近原文 + 在飞 assistant）", len(out), compactTailKeep+2)
+	}
+	if !strings.Contains(userText(out[0]), "[Compacted]") {
+		t.Fatalf("首条应为压缩摘要, got %q", userText(out[0]))
 	}
 	if !messageHasToolCalls(out[len(out)-1]) {
 		t.Fatal("在飞 assistant(tool_calls) 未接回")
@@ -259,8 +275,11 @@ func TestReactiveCompactFallsBackToTailTrim(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
-	out := ReactiveCompact(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
-		"m", t.TempDir(), msgs)
+	out, trimmed := ReactiveCompact(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
+		"m", t.TempDir(), "", msgs)
+	if !trimmed {
+		t.Error("摘要失败退化尾部裁剪时应报告 trimmed")
+	}
 	if len(out) != reactiveTailKeep+1 {
 		t.Errorf("退化后长度=%d, want %d（说明行 + 尾部）", len(out), reactiveTailKeep+1)
 	}
@@ -300,8 +319,8 @@ func TestSummarizeWithInstructionsIncludesInstructions(t *testing.T) {
 	defer srv.Close()
 	client := openai.NewClient(option.WithBaseURL(srv.URL))
 	msgs := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")}
-	if _, err := SummarizeWithInstructions(context.Background(), client, "m", "keep API details", msgs); err != nil {
-		t.Fatalf("SummarizeWithInstructions 失败: %v", err)
+	if _, err := Summarize(context.Background(), client, "m", "keep API details", msgs); err != nil {
+		t.Fatalf("Summarize 失败: %v", err)
 	}
 	if !strings.Contains(body, "Additional summary instructions") || !strings.Contains(body, "keep API details") {
 		t.Fatalf("摘要请求未携带 PreCompact 附加指示: %s", body)

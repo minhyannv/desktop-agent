@@ -48,9 +48,9 @@ func (t *WebFetchTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 抓取网页；任何失败都作为可重试的错误文本回给模型，回合不中断。
 func (t *WebFetchTool) Execute(args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[webFetchParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[webFetchParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	if params.URL == "" {
 		return toolError(errors.New("web_fetch: url 不能为空"))

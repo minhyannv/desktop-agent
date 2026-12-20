@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"desktop-agent/backend/procutil"
 	"desktop-agent/backend/safeenv"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/workspace"
@@ -73,26 +74,34 @@ func (b *BashTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 解析参数并执行 bash 命令，返回结果字符串与执行状态。
 func (b *BashTool) Execute(args string) (string, ToolStatus) {
+	return b.ExecuteWithContext(context.Background(), args)
+}
+
+// ExecuteWithContext 实现 ContextTool：Stop / Shutdown 取消 ctx 时立即终止整棵命令树，
+// 不必等满 120 秒超时。
+func (b *BashTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
 	// 参数解析为局部变量：工具是注册表中的单例，实例字段会被
 	// 主回合/cron 子代理并发读写造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[bashParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[bashParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	// schema 声明 command 必填：漏传不能静默执行 bash -c ""（空命令
 	// 会以 "(no output)" 成功返回），必须显式报错让模型补参数。
 	if strings.TrimSpace(params.Command) == "" {
 		return "Error: 'command' is required", ToolStatusError
 	}
-	return b.run(params.Command)
+	return b.run(ctx, params.Command)
 }
 
-// run 执行实际的 bash 命令，包含超时、进程树终止和输出截断。
-func (b *BashTool) run(command string) (string, ToolStatus) {
-	ctx, cancel := context.WithTimeout(context.Background(), b.timeout)
+// run 执行实际的 bash 命令，包含超时/取消、进程树终止和输出截断。
+func (b *BashTool) run(parent context.Context, command string) (string, ToolStatus) {
+	ctx, cancel := context.WithTimeout(parent, b.timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	// WaitDelay 兜底：孙进程持有管道时，取消后最多等 2s 即释放管道返回。
+	cmd.WaitDelay = 2 * time.Second
 	if b.workDir != nil {
 		if dir := b.workDir.Current(); dir != "" {
 			cmd.Dir = dir
@@ -107,14 +116,17 @@ func (b *BashTool) run(command string) (string, ToolStatus) {
 	out := newBoundedOutput(maxCombinedOutput)
 	cmd.Stdout = out
 	cmd.Stderr = out
-	cleanup, startErr := startTree(cmd) // 超时终止整棵子进程树，杜绝孤儿孙进程
+	cleanup, startErr := procutil.StartTree(cmd) // 超时/取消终止整棵子进程树，杜绝孤儿孙进程
 	if startErr != nil {
 		return toolError(startErr)
 	}
 	defer cleanup()
 	runErr := cmd.Wait()
-	if ctx.Err() == context.DeadlineExceeded {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Sprintf("Error: Timeout (%vs)", int(b.timeout.Seconds())), ToolStatusError
+	}
+	if ctx.Err() != nil {
+		return "Error: Command cancelled", ToolStatusError
 	}
 	// 命令有输出不代表成功（编译失败会打印错误后返回非 0）。
 	// 退出码必须回传给模型与工具状态，否则界面显示「已完成」、

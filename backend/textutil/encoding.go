@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -60,7 +61,7 @@ func encodingFor(cs string) encoding.Encoding {
 	case "euc-kr", "cp949":
 		return korean.EUCKR
 	case "iso-8859-1", "latin1", "latin-1":
-		return nil // 单字节编码，内容通常已合法，交给替换字符兜底。
+		return charmap.ISO8859_1
 	}
 	return nil
 }

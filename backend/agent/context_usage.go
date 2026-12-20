@@ -28,21 +28,41 @@ func (a *Agent) ContextUsage() ContextUsage {
 	return usage
 }
 
-// emitCompactEvents 包装一次上下文压缩执行：
-// 发射 CompactStart/CompactEnd 事件对、维护 compacting 标志、
-// 并把压缩结果写回对话历史。
-func (a *Agent) emitCompactEvents(st *turnState, fn func() []openai.ChatCompletionMessageParamUnion) {
+// messagesReplaced 判断一次压缩是否真的替换了历史：compact 在摘要失败或
+// 没有可压缩前缀时原样返回入参（内容完全一致），此时不能谎报「已压缩」。
+// 按消息指针逐项比较：message 不可变，指针不同即为新生成或改写过的消息。
+func messagesReplaced(in, out []openai.ChatCompletionMessageParamUnion) bool {
+	if len(in) != len(out) {
+		return true
+	}
+	for i := range in {
+		if in[i] != out[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// emitCompactEvents 包装一次上下文压缩执行：发射 CompactStart/CompactEnd 事件对、
+// 维护 compacting 标志、仅在压缩真正生效时写回历史并记录回合提示行。
+// 返回 true 表示历史已被压缩替换；false 表示失败或无可压缩内容，历史保持原样。
+// 复位用 defer 保护：fn 内部 panic 或早期返回时标志同样正确复位，
+// 否则 UI 的压缩态永久卡死。
+func (a *Agent) emitCompactEvents(st *turnState, in []openai.ChatCompletionMessageParamUnion,
+	fn func() []openai.ChatCompletionMessageParamUnion) bool {
 	a.Emit(AgentEvent{Kind: EventCompactStart, Text: "正在压缩上下文…"})
-	// 复位用 defer 保护：fn 内部 panic 或早期返回时标志同样正确复位，
-	// 否则 UI 的压缩态永久卡死
 	a.compacting.Store(true)
 	defer a.compacting.Store(false)
-	result := fn()
-	a.msgsReplace(result)
+	out := fn()
+	if !messagesReplaced(in, out) {
+		a.Emit(AgentEvent{Kind: EventCompactEnd, Text: "上下文压缩未生效"})
+		return false
+	}
+	a.msgsReplace(out)
 	a.Emit(AgentEvent{Kind: EventCompactEnd, Text: "上下文已压缩"})
 	// 写入回合摘要，重启后仍能还原这条系统提示行（实时展示由事件驱动）
 	st.notices = append(st.notices, "上下文已压缩")
-	a.compacting.Store(false)
 	// 压缩后触发 SessionStart(source=compact)，其附加上下文注入后续请求。
 	a.triggerSessionStart("compact")
+	return true
 }

@@ -54,9 +54,9 @@ func TestDisabledToolBlockedAtExecution(t *testing.T) {
 	if status != tools.ToolStatusError || !strings.Contains(out, "disabled") {
 		t.Fatalf("禁用工具应被拒绝，status=%q out=%q", status, out)
 	}
-	if _, handled := a.runSubagentToolCall(context.Background(), "sub-1",
-		fakeToolCall("bash", `{"command":"echo hi"}`)); !handled {
-		t.Fatal("子代理禁用工具应回填拒绝结果，保证协议配对")
+	if out := a.runSubagentToolCall(context.Background(), "sub-1",
+		fakeToolCall("bash", `{"command":"echo hi"}`)); !strings.Contains(out, "disabled") {
+		t.Fatalf("子代理禁用工具应回填拒绝结果，保证协议配对，got %q", out)
 	}
 }
 

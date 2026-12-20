@@ -45,7 +45,7 @@ type System struct {
 	memory *memory.MemorySystem
 	engine *TurnEngine
 	cronR  *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
-	sw     *sensitiveword.Service // 敏感词检测服务（nil = 初始化失败，检测禁用）
+	sw     *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
 
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
 	// 调用 Shutdown，后到者在首个清理完成后立即返回。
@@ -306,39 +306,36 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry, loggers ...*slog.Log
 	return cronScheduler
 }
 
-// setupHooks 创建 Hook 系统并注册全部 hook
-// （类型化事件 + UI 权限询问通道 + 用户脚本 hook）。
+// setupHooks 创建主 Hook 系统并注册全部 hook：
+// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
 func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	log := logkit.Or(loggers...)
-	hookSys := hooks.NewHookSystem(log)
-	registerBaseHooks(hookSys, cfg, sw, log)
-	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, log))
-	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws,
-		hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log))
+	hookSys := buildHooks(cfg, sw, ws, loggers...)
+	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, logkit.Or(loggers...)))
 	return hookSys
 }
 
-// newBaseHooks 创建 cron 子代理使用的基础 hook 链：
+// newBaseHooks 创建 cron 子代理使用的基础 hook 链（不含主代理专属的上下文注入）：
 // 内置安全 hook 固定在先，用户脚本 hook 追加在后且不可绕过内置检查。
 func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	log := logkit.Or(loggers...)
-	hookSys := hooks.NewHookSystem(log)
-	registerBaseHooks(hookSys, cfg, sw, log)
-	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws,
-		hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log))
-	return hookSys
+	return buildHooks(cfg, sw, ws, loggers...)
 }
 
-// registerBaseHooks 注册内置安全/观察 hook：工具审批、调用日志、大输出观察、敏感词拦截。
-func registerBaseHooks(hookSys *hooks.HookSystem, cfg *config.Config, sw *sensitiveword.Service, loggers ...*slog.Logger) {
+// buildHooks 装配主代理与 cron 子代理共用的 hook 链：
+// 工具审批（同一实例兼作脚本 hook 的 validator）、调用日志、大输出观察、
+// 敏感词拦截与用户脚本 hook。
+func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
 	log := logkit.Or(loggers...)
-	hookSys.RegisterPreToolUse(hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log))
+	hookSys := hooks.NewHookSystem(log)
+	permissionHook := hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log)
+	hookSys.RegisterPreToolUse(permissionHook)
 	hookSys.RegisterPreToolUse(hooks.NewLogHook(log))
 	hookSys.RegisterPostToolUse(hooks.NewLargeOutputHook(log))
 	if sw != nil {
 		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw, log))
 	}
+	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws, permissionHook)
+	return hookSys
 }
 
 // scriptHookProvider 返回实时读取配置的脚本 hook 提供者；cfg 为 nil 时保持空列表。
@@ -351,10 +348,15 @@ func scriptHookProvider(cfg *config.Config) hooks.ScriptHookProvider {
 	}
 }
 
+// sensitiveWordsPath 返回自定义敏感词库在数据根下的路径（装配与配置快照共用）。
+func sensitiveWordsPath(dataDir string) string {
+	return filepath.Join(dataDir, "sensitive-words.txt")
+}
+
 // setupSensitiveWord 初始化敏感词检测服务：内置词库 + 自定义词库热加载。
-// 初始化失败返回 nil：hook 注册处跳过，敏感词功能整体禁用但不影响启动。
+// 自定义词库损坏时回退内置词库（fail-closed），不会返回 nil。
 func setupSensitiveWord(dataDir string, cfg *config.Config, loggers ...*slog.Logger) *sensitiveword.Service {
-	svc := sensitiveword.New(filepath.Join(dataDir, "sensitive-words.txt"), loggers...)
+	svc := sensitiveword.New(sensitiveWordsPath(dataDir), loggers...)
 	svc.SetEnabled(cfg.SensitiveWordEnabled())
 	return svc
 }
@@ -369,14 +371,25 @@ func userDataDir(workDir string) string {
 // 文件工具对工作区内相对路径默认放行，若 ~/.desktop-agent 是工作区子目录，
 // read_file(".desktop-agent/config.json") 可读取密钥、write_file 可改写配置。
 // 移到工作区外后，访问这些路径会被 PermissionHook 判为越界并触发确认。
-// 工作区是 home 的子目录时数据根本就在外面，原样返回，不搬迁用户数据。
+// 两侧先解析符号链接/junction 再比较，且双向检查（数据根落在工作区内，
+// 或工作区落在数据根内都视为重叠）；工作区是 home 的子目录时数据根
+// 本就在外面，原样返回，不搬迁用户数据。
 func dataDirOutsideWorkspace(dataDir, workDir string) string {
-	if _, inside := workspace.WorkspaceRel(workDir, dataDir); !inside {
+	dataDir = workspace.CanonicalOrClean(dataDir)
+	workDir = workspace.CanonicalOrClean(workDir)
+	overlap := func(dir string) bool {
+		if _, inside := workspace.WorkspaceRel(workDir, dir); inside {
+			return true
+		}
+		_, contained := workspace.WorkspaceRel(dir, workDir)
+		return contained
+	}
+	if !overlap(dataDir) {
 		return dataDir
 	}
-	fallback := filepath.Join(os.TempDir(), "desktop-agent")
-	if _, stillInside := workspace.WorkspaceRel(workDir, fallback); stillInside {
-		// workDir 是磁盘根时整盘都是白名单，没有可隔离的位置；保持回退目录
+	fallback := workspace.CanonicalOrClean(filepath.Join(os.TempDir(), "desktop-agent"))
+	if overlap(fallback) {
+		// workDir 是磁盘根或包含回退目录时没有可隔离的位置；保持回退目录
 		// 并告警，让运维至少知道数据根已偏离 home。
 		slog.Warn("startup: data dir cannot be isolated from workspace",
 			"workDir", workDir, "dataDir", fallback)

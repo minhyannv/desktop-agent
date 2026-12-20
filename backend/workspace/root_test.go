@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -128,7 +129,8 @@ func TestRootSwitchPersistsAndLoadsState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("状态文件未写入: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	// Windows 的 os.Chmod 只能控制只读位，无法表达 0600。
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("状态文件权限 = %o, want 600", st.Mode().Perm())
 	}
 	loaded := LoadRoot(a, Options{StatePath: statePath, DataDir: filepath.Join(base, "data")})

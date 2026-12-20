@@ -3,6 +3,7 @@ package sensitiveword
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestConcurrentCheckNeverSeesPartialDict(t *testing.T) {
 	// B：越过 reloadCustom，停在读引擎之前。
 	bAtCheck := make(chan struct{})
 	bRelease := make(chan struct{})
-	svc.checkProbe = func() { close(bAtCheck); <-bRelease }
+	setProbe(t, &checkProbe, func() { close(bAtCheck); <-bRelease })
 	bResult := make(chan swd.Result, 1)
 	go func() { bResult <- svc.Check("旧词alpha 新词beta") }()
 	<-bAtCheck
@@ -40,7 +41,7 @@ func TestConcurrentCheckNeverSeesPartialDict(t *testing.T) {
 	// A：直接触发 reload，停在「新引擎已构造、尚未原子替换」。
 	aAtSwap := make(chan struct{})
 	aRelease := make(chan struct{})
-	svc.swapProbe = func() { close(aAtSwap); <-aRelease }
+	setProbe(t, &swapProbe, func() { close(aAtSwap); <-aRelease })
 	aDone := make(chan struct{})
 	go func() { svc.reloadCustom(); close(aDone) }()
 	<-aAtSwap
@@ -53,4 +54,11 @@ func TestConcurrentCheckNeverSeesPartialDict(t *testing.T) {
 
 	close(aRelease)
 	<-aDone
+}
+
+// setProbe 注入测试探针并在用例结束时复位，避免影响其他用例。
+func setProbe(t *testing.T, slot *atomic.Pointer[func()], fn func()) {
+	t.Helper()
+	slot.Store(&fn)
+	t.Cleanup(func() { slot.Store(nil) })
 }

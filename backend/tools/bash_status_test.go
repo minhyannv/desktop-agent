@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"os/exec"
 	"strings"
 	"testing"
@@ -15,14 +16,14 @@ func TestBashToolReportsExitCodeWithOutput(t *testing.T) {
 		t.Skip("环境无 bash")
 	}
 	b := NewBashTool(workspace.NewRoot("", workspace.Options{}))
-	out, status := b.run(`echo "compile failed"; exit 3`)
+	out, status := b.run(context.Background(), `echo "compile failed"; exit 3`)
 	if status != ToolStatusError {
 		t.Fatalf("非零退出码应报 error，got %q (out=%q)", status, out)
 	}
 	if !strings.Contains(out, "compile failed") || !strings.Contains(out, "exit code 3") {
 		t.Errorf("输出应保留错误内容并带退出码: %q", out)
 	}
-	out, status = b.run(`echo ok`)
+	out, status = b.run(context.Background(), `echo ok`)
 	if status != ToolStatusSuccess || !strings.Contains(out, "ok") {
 		t.Errorf("成功命令不应被误判: status=%q out=%q", status, out)
 	}

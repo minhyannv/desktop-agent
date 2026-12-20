@@ -317,15 +317,20 @@ func TestBashOutsideTargets(t *testing.T) {
 		cmd  string
 		want int
 	}{
-		{"cp a.txt " + outside, 1},                     // cp 到工作区外
-		{"mv " + outside + " b.txt", 1},                // 从工作区外移动
-		{"echo hi > " + outside, 1},                    // 重定向到工作区外
-		{"echo hi 2> " + outside, 1},                   // 标准错误重定向到工作区外
-		{"cp a.txt " + filepath.Join(dir, "b.txt"), 0}, // 工作区内
-		{"cp a.txt b.txt", 0},                          // 相对路径
-		{"echo hi > /dev/null", 0},                     // 无害目标
-		{"cat " + outside, 0},                          // 读取类命令：不在绊线范围
-		{"cat a.txt | grep x", 0},                      // 无越界参数
+		{"cp a.txt " + outside, 1},                                  // cp 到工作区外
+		{"mv " + outside + " b.txt", 1},                             // 从工作区外移动
+		{"echo hi > " + outside, 1},                                 // 重定向到工作区外
+		{"echo hi 2> " + outside, 1},                                // 标准错误重定向到工作区外
+		{"echo hi 1> " + outside, 1},                                // 带 fd 编号的重定向
+		{"echo hi &> " + outside, 1},                                // &> 合并重定向
+		{"echo hi >> " + outside, 1},                                // 追加重定向
+		{"cp a.txt --target-directory=" + filepath.Dir(outside), 1}, // 长选项目标目录
+		{"cp -t " + filepath.Dir(outside) + " a.txt", 1},            // -t 目标目录
+		{"cp a.txt " + filepath.Join(dir, "b.txt"), 0},              // 工作区内
+		{"cp a.txt b.txt", 0},                                       // 相对路径
+		{"echo hi > /dev/null", 0},                                  // 无害目标
+		{"cat " + outside, 0},                                       // 读取类命令：不在绊线范围
+		{"cat a.txt | grep x", 0},                                   // 无越界参数
 	}
 	for _, c := range cases {
 		if got := bashOutsideTargets(c.cmd, dir); len(got) != c.want {

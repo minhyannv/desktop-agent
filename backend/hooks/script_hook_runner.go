@@ -2,7 +2,6 @@ package hooks
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -38,20 +37,13 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 			return ""
 		}
 		payload := scriptToolPayload(scriptHookPayload(h, ScriptEventPreToolUse), tc, scriptCallDir(ws, tc))
-		ctx := context.Background()
-		if tc.Ctx != nil {
-			ctx = tc.Ctx
-		}
-		return runPreToolScripts(log, ctx, provider, payload, tc, validate)
+		return runPreToolScripts(log, contextOrBackground(tc.Ctx), provider, payload, tc, validate)
 	})
 	h.RegisterPostToolUseResult(func(tc *ToolCallCtx, output string) PostToolUseResult {
 		if tc == nil {
 			return PostToolUseResult{}
 		}
-		ctx := context.Background()
-		if tc.Ctx != nil {
-			ctx = tc.Ctx
-		}
+		ctx := contextOrBackground(tc.Ctx)
 		// 工具已经执行完，回合取消时不再启动观察脚本。
 		if ctx.Err() != nil {
 			return PostToolUseResult{}
@@ -73,10 +65,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 	h.RegisterSessionStart(func(ev SessionStartEvent) string {
 		payload := scriptHookPayload(h, ScriptEventSessionStart)
 		payload.SessionID = firstNonEmpty(ev.SessionID, payload.SessionID)
-		payload.Cwd = ev.Cwd
-		if payload.Cwd == "" {
-			payload.Cwd = scriptWorkspaceDir(ws)
-		}
+		payload.Cwd = firstNonEmpty(ev.Cwd, scriptWorkspaceDir(ws))
 		payload.Source = ev.Source
 		payload.Model = ev.Model
 		return strings.Join(runSessionStartScripts(log, context.Background(), provider, payload), "\n\n")
@@ -86,7 +75,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.SessionID = firstNonEmpty(ev.SessionID, payload.SessionID)
 		payload.Cwd = scriptWorkspaceDir(ws)
 		payload.Reason = ev.Reason
-		runObserverScripts(log, context.Background(), provider, payload)
+		runObserverScripts(log, contextOrBackground(ev.Ctx), provider, payload)
 	})
 	h.RegisterPreCompact(func(ev PreCompactEvent) PreCompactResult {
 		payload := scriptHookPayload(h, ScriptEventPreCompact)
@@ -94,17 +83,9 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.Cwd = scriptWorkspaceDir(ws)
 		payload.Trigger = ev.Trigger
 		payload.CustomInstructions = ev.CustomInstructions
-		ctx := ev.Ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		return runPreCompactScripts(log, ctx, provider, payload)
+		return runPreCompactScripts(log, contextOrBackground(ev.Ctx), provider, payload)
 	})
 	h.RegisterSubagentStop(func(ev SubagentStopEvent) string {
-		ctx := ev.Ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
 		payload := scriptHookPayload(h, ScriptEventSubagentStop)
 		payload.SessionID = firstNonEmpty(ev.SessionID, payload.SessionID)
 		payload.Cwd = scriptWorkspaceDir(ws)
@@ -112,59 +93,62 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.AgentType = ev.AgentType
 		payload.LastAssistantMessage = ev.LastAssistantMessage
 		payload.StopHookActive = ev.StopHookActive
-		return runFeedbackScripts(log, ctx, provider, payload)
+		return runFeedbackScripts(log, contextOrBackground(ev.Ctx), provider, payload)
 	})
 }
 
-// runUserPromptScripts 执行用户输入事件脚本，返回拦截原因或附加的上下文。
-func runUserPromptScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) UserPromptSubmitResult {
-	var res UserPromptSubmitResult
+// contextOrBackground 把可为 nil 的事件 ctx 归一化为 Background。
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// eachScript 按配置顺序执行匹配当前载荷的脚本；回调返回 true 时提前停止。
+// 所有阻塞事件共用这一个迭代骨架，避免每个事件重复「匹配→执行→校验」样板。
+func eachScript(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput,
+	fn func(cfg ScriptHookConfig, res scriptRunResult) bool) {
 	for _, cfg := range matchingScripts(log, provider(), payload) {
-		runRes := executeScriptHook(ctx, cfg, payload)
+		if fn(cfg, executeScriptHook(ctx, cfg, payload)) {
+			return
+		}
+	}
+}
+
+// warnScript 统一脚本告警日志：原因先截断再脱敏，各事件字段口径一致。
+func warnScript(log *slog.Logger, msg, event string, cfg ScriptHookConfig, reason string) {
+	log.Warn(msg, "event", event, "command", cfg.Command,
+		"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
+}
+
+// runUserPromptScripts 执行用户输入事件脚本，返回拦截原因或附加的上下文。
+func runUserPromptScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) (res UserPromptSubmitResult) {
+	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, runRes scriptRunResult) bool {
 		reason, out := evaluateScriptResult(log, cfg, runRes)
 		if reason != "" {
-			log.Warn("hook: script blocked",
-				"event", payload.Event,
-				"command", cfg.Command,
-				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
-			return UserPromptSubmitResult{BlockReason: reason}
+			warnScript(log, "hook: script blocked", payload.Event, cfg, reason)
+			res.BlockReason = reason
+			return true
 		}
 		if out != nil {
 			res.AdditionalContext = appendNonEmptyStrings(res.AdditionalContext, scriptAdditionalContexts(out)...)
 		}
-	}
+		return false
+	})
 	return res
-}
-
-// runBlockingScripts 按配置顺序执行当前事件的阻塞脚本，返回首个非空拦截原因。
-// 脚本失败默认按拦截处理（fail-closed）；配置 onFailure=allow 时除退出码 2 外放行并告警。
-func runBlockingScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
-	for _, cfg := range matchingScripts(log, provider(), payload) {
-		res := executeScriptHook(ctx, cfg, payload)
-		reason, _ := evaluateScriptResult(log, cfg, res)
-		if reason != "" {
-			log.Warn("hook: script blocked",
-				"event", payload.Event,
-				"command", cfg.Command,
-				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
-			return reason
-		}
-	}
-	return ""
 }
 
 // runPreToolScripts 执行 PreToolUse 阻塞脚本：拦截即短路，放行时应用 updatedInput 改写工具参数。
 // 改写后的输入必须先经 validate（生产路径为内置权限 hook）复检，通过后才生效。
 func runPreToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput, tc *ToolCallCtx, validate PreToolUseHook) string {
-	for _, cfg := range matchingScripts(log, provider(), payload) {
-		res := executeScriptHook(ctx, cfg, payload)
-		reason, out := evaluateScriptResult(log, cfg, res)
+	var blocked string
+	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, runRes scriptRunResult) bool {
+		reason, out := evaluateScriptResult(log, cfg, runRes)
 		if reason != "" {
-			log.Warn("hook: script blocked",
-				"event", payload.Event,
-				"command", cfg.Command,
-				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
-			return reason
+			warnScript(log, "hook: script blocked", payload.Event, cfg, reason)
+			blocked = reason
+			return true
 		}
 		if out != nil && tc != nil {
 			if updated := scriptUpdatedInput(out); updated != nil {
@@ -172,18 +156,20 @@ func runPreToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHoo
 					reason := "hook updatedInput rejected: no input validator configured"
 					log.Warn("hook: script updatedInput rejected",
 						"event", payload.Event, "command", cfg.Command, "reason", reason)
-					return reason
+					blocked = reason
+					return true
 				}
 				candidate := *tc
 				candidate.Input = updated
 				candidate.InputUpdated = false
 				candidate.OutsideApproved = false
-				if blocked := validate(&candidate); blocked != "" {
+				if reason := validate(&candidate); reason != "" {
 					log.Warn("hook: script updatedInput rejected by builtin check",
 						"event", payload.Event,
 						"command", cfg.Command,
-						"reason", textutil.TruncateStr(textutil.RedactSecrets(blocked), 200))
-					return blocked
+						"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
+					blocked = reason
+					return true
 				}
 				tc.Input = updated
 				tc.OutsideApproved = candidate.OutsideApproved
@@ -193,8 +179,9 @@ func runPreToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHoo
 			}
 			tc.AdditionalContext = appendNonEmptyStrings(tc.AdditionalContext, scriptAdditionalContexts(out)...)
 		}
-	}
-	return ""
+		return false
+	})
+	return blocked
 }
 
 // runPostToolScripts 并发执行 PostToolUse 脚本并按配置顺序合并结果：
@@ -207,15 +194,13 @@ func runPostToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHo
 	results := make([]PostToolUseResult, len(configs))
 	var wg sync.WaitGroup
 	for i, cfg := range configs {
-		i, cfg := i, cfg
 		wg.Add(1)
 		safego.Go("hooks.post-script", func() {
 			defer wg.Done()
 			if ctx.Err() != nil {
 				return
 			}
-			runRes := executeScriptHook(ctx, cfg, payload)
-			results[i] = evaluatePostToolResult(log, cfg, runRes)
+			results[i] = evaluatePostToolResult(log, cfg, executeScriptHook(ctx, cfg, payload))
 		})
 	}
 	wg.Wait()
@@ -245,31 +230,29 @@ func evaluatePostToolResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRu
 		if reason == "" {
 			return PostToolUseResult{}
 		}
-		log.Warn("hook: post script failed",
-			"command", cfg.Command,
-			"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
+		warnScript(log, "hook: post script failed", ScriptEventPostToolUse, cfg, reason)
 		return PostToolUseResult{Feedback: []string{"hook script failed: " + reason}}
+	}
+	if res.truncated {
+		return PostToolUseResult{Feedback: []string{"hook script output truncated"}}
 	}
 	trimmed := strings.TrimSpace(res.stdout)
 	if trimmed == "" {
 		return PostToolUseResult{}
 	}
-	if !strings.HasPrefix(trimmed, "{") {
-		return PostToolUseResult{Feedback: []string{trimmed}}
-	}
-	var out ScriptHookOutput
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+	out, ok := parseScriptOutput(trimmed)
+	if !ok {
 		return PostToolUseResult{Feedback: []string{trimmed}}
 	}
 	var r PostToolUseResult
-	if updated, ok := scriptUpdatedToolOutput(&out); ok {
+	if updated, ok := scriptUpdatedToolOutput(out); ok {
 		r.Output = updated
 		r.OutputUpdated = true
 	}
-	if reason := scriptOutputBlockReason(out); reason != "" {
+	if reason := scriptOutputBlockReason(*out); reason != "" {
 		r.Feedback = appendNonEmptyStrings(r.Feedback, reason)
 	}
-	r.AdditionalContext = appendNonEmptyStrings(r.AdditionalContext, scriptAdditionalContexts(&out)...)
+	r.AdditionalContext = appendNonEmptyStrings(r.AdditionalContext, scriptAdditionalContexts(out)...)
 	return r
 }
 
@@ -277,32 +260,23 @@ func evaluatePostToolResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRu
 // 退出码 0 的普通文本 stdout 与 JSON additionalContext 都作为上下文，失败只告警不阻塞会话。
 func runSessionStartScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) []string {
 	var contexts []string
-	for _, cfg := range matchingScripts(log, provider(), payload) {
-		res := executeScriptHook(ctx, cfg, payload)
+	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, res scriptRunResult) bool {
 		if res.err != nil {
-			detail := strings.TrimSpace(res.stderr)
-			if detail == "" {
-				detail = strings.TrimSpace(res.stdout)
-			}
-			log.Warn("hook: session start script failed",
-				"command", cfg.Command,
-				"error", res.err,
-				"detail", textutil.TruncateStr(textutil.RedactSecrets(detail), 200))
-			continue
+			warnScript(log, "hook: session start script failed", payload.Event, cfg,
+				firstNonEmpty(strings.TrimSpace(res.stderr), strings.TrimSpace(res.stdout), res.err.Error()))
+			return false
 		}
 		trimmed := strings.TrimSpace(res.stdout)
 		if trimmed == "" {
-			continue
+			return false
 		}
-		if strings.HasPrefix(trimmed, "{") {
-			var out ScriptHookOutput
-			if err := json.Unmarshal([]byte(trimmed), &out); err == nil {
-				contexts = appendNonEmptyStrings(contexts, scriptAdditionalContexts(&out)...)
-				continue
-			}
+		if out, ok := parseScriptOutput(trimmed); ok {
+			contexts = appendNonEmptyStrings(contexts, scriptAdditionalContexts(out)...)
+			return false
 		}
 		contexts = appendNonEmptyStrings(contexts, trimmed)
-	}
+		return false
+	})
 	return contexts
 }
 
@@ -310,36 +284,36 @@ func runSessionStartScripts(log *slog.Logger, ctx context.Context, provider Scri
 // 退出码 0 的普通文本 stdout 或 JSON additionalContext 作为摘要附加指示。
 func runPreCompactScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) PreCompactResult {
 	var instructions []string
-	for _, cfg := range matchingScripts(log, provider(), payload) {
-		res := executeScriptHook(ctx, cfg, payload)
+	var blocked string
+	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, res scriptRunResult) bool {
 		if res.err != nil {
 			reason, _ := evaluateScriptResult(log, cfg, res)
 			if reason == "" {
-				continue
+				return false
 			}
-			log.Warn("hook: pre compact script blocked",
-				"command", cfg.Command,
-				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
-			return PreCompactResult{BlockReason: reason}
+			warnScript(log, "hook: pre compact script blocked", payload.Event, cfg, reason)
+			blocked = reason
+			return true
 		}
 		trimmed := strings.TrimSpace(res.stdout)
 		if trimmed == "" {
-			continue
+			return false
 		}
-		if strings.HasPrefix(trimmed, "{") {
-			var out ScriptHookOutput
-			if err := json.Unmarshal([]byte(trimmed), &out); err == nil {
-				if reason := scriptPreCompactBlockReason(out); reason != "" {
-					log.Warn("hook: pre compact script blocked",
-						"command", cfg.Command,
-						"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
-					return PreCompactResult{BlockReason: reason}
-				}
-				instructions = appendNonEmptyStrings(instructions, scriptAdditionalContexts(&out)...)
-				continue
+		if out, ok := parseScriptOutput(trimmed); ok {
+			// PreCompact 忽略 continue 字段（对齐主流：丢弃 continue/systemMessage）。
+			if reason := permissionBlockReason(*out); reason != "" {
+				warnScript(log, "hook: pre compact script blocked", payload.Event, cfg, reason)
+				blocked = reason
+				return true
 			}
+			instructions = appendNonEmptyStrings(instructions, scriptAdditionalContexts(out)...)
+			return false
 		}
 		instructions = appendNonEmptyStrings(instructions, trimmed)
+		return false
+	})
+	if blocked != "" {
+		return PreCompactResult{BlockReason: blocked}
 	}
 	return PreCompactResult{Instructions: strings.Join(instructions, "\n\n")}
 }
@@ -348,20 +322,17 @@ func runPreCompactScripts(log *slog.Logger, ctx context.Context, provider Script
 // 非零/block 的 reason 与 hookSpecificOutput.additionalContext 都送往模型。
 func runFeedbackScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
 	var feedback []string
-	for _, cfg := range matchingScripts(log, provider(), payload) {
-		res := executeScriptHook(ctx, cfg, payload)
+	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, res scriptRunResult) bool {
 		reason, out := evaluateScriptResult(log, cfg, res)
 		if reason != "" {
-			log.Warn("hook: script requested continuation",
-				"event", payload.Event,
-				"command", cfg.Command,
-				"reason", textutil.TruncateStr(textutil.RedactSecrets(reason), 200))
+			warnScript(log, "hook: script requested continuation", payload.Event, cfg, reason)
 			feedback = appendNonEmptyStrings(feedback, reason)
 		}
 		if out != nil {
 			feedback = appendNonEmptyStrings(feedback, scriptAdditionalContexts(out)...)
 		}
-	}
+		return false
+	})
 	return strings.Join(feedback, "\n\n")
 }
 
@@ -373,26 +344,16 @@ func runObserverScripts(log *slog.Logger, ctx context.Context, provider ScriptHo
 	}
 	var wg sync.WaitGroup
 	for _, cfg := range configs {
-		cfg := cfg
 		wg.Add(1)
 		safego.Go("hooks.observer-script", func() {
 			defer wg.Done()
 			if ctx.Err() != nil {
 				return
 			}
-			res := executeScriptHook(ctx, cfg, payload)
-			if res.err == nil {
-				return
+			if res := executeScriptHook(ctx, cfg, payload); res.err != nil {
+				warnScript(log, "hook: observer script failed", payload.Event, cfg,
+					firstNonEmpty(strings.TrimSpace(res.stderr), strings.TrimSpace(res.stdout), res.err.Error()))
 			}
-			detail := strings.TrimSpace(res.stderr)
-			if detail == "" {
-				detail = strings.TrimSpace(res.stdout)
-			}
-			log.Warn("hook: observer script failed",
-				"event", payload.Event,
-				"command", cfg.Command,
-				"error", res.err,
-				"detail", textutil.TruncateStr(textutil.RedactSecrets(detail), 200))
 		})
 	}
 	wg.Wait()

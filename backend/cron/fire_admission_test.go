@@ -37,7 +37,7 @@ func TestRejectedFireKeepsJobConsumable(t *testing.T) {
 			return FireHandle{Reason: "测试拒绝"}
 		}
 
-		cs.fire(job.ID)
+		cs.fire(job.ID, cs.gens[job.ID])
 		if !called {
 			t.Fatal("onFire 未派发")
 		}
@@ -73,14 +73,14 @@ func TestRejectedOneShotCanFireAgain(t *testing.T) {
 		return FireHandle{Accepted: true}
 	}
 
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
 	got, _ := cs.GetJob(job.ID)
 	if got.RunCount != 0 || !got.LastRun.IsZero() {
 		t.Fatalf("第一次拒绝后不应记账: %+v", got)
 	}
 
 	reject = false
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
 	got, _ = cs.GetJob(job.ID)
 	if got.RunCount != 1 || got.LastRun.IsZero() {
 		t.Fatalf("第二次接纳后应记账: %+v", got)
@@ -99,8 +99,8 @@ func TestConsumedOneShotFireIgnored(t *testing.T) {
 	}
 	cs.onFire = func(CronJob) FireHandle { return FireHandle{Accepted: true} }
 
-	cs.fire(job.ID)
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
+	cs.fire(job.ID, cs.gens[job.ID])
 	got, _ := cs.GetJob(job.ID)
 	if got.RunCount != 1 {
 		t.Errorf("重复触发后 RunCount = %d, want 1", got.RunCount)
@@ -119,7 +119,7 @@ func TestClosedRunnerKeepsOneShotJob(t *testing.T) {
 	cs.onFire = r.Fire
 	r.Wait(time.Second)
 
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
 	got, _ := cs.GetJob(job.ID)
 	if got.RunCount != 0 || !got.LastRun.IsZero() {
 		t.Fatalf("关门拒绝后不应记账: %+v", got)
@@ -153,7 +153,7 @@ func TestReentryFireKeepsJobConsumable(t *testing.T) {
 		t.Fatal("第一次执行未开始")
 	}
 
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
 	got, _ := cs.GetJob(job.ID)
 	if got.RunCount != 0 || !got.LastRun.IsZero() {
 		t.Errorf("重入拒绝后不应记账: %+v", got)
@@ -185,7 +185,7 @@ func TestAcceptedFireRunsAndConsumesOneShot(t *testing.T) {
 	r := NewRunner(ex, context.Background(), filepath.Join(dir, "cron-runs"))
 	cs.onFire = r.Fire
 
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
 	got, _ := cs.GetJob(job.ID)
 	if got.RunCount != 1 || got.LastRun.IsZero() {
 		t.Fatalf("接纳后应记账: %+v", got)

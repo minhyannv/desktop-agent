@@ -71,9 +71,9 @@ func (e *EditFileTool) Execute(args string) (string, ToolStatus) {
 // ExecuteWithOutside 在给定工作区外访问许可下执行（见 WorkspacePathTool）。
 func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (string, ToolStatus) {
 	// 参数解析为局部变量：工具单例被并发调用，实例字段会造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[editFileParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[editFileParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 
 	abs, err := workspace.ResolvePath(providerDir(e.workDir), params.Path, allowOutside)

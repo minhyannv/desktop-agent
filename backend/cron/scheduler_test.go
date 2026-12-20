@@ -25,7 +25,7 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 		return FireHandle{Accepted: true}
 	}
 	// 直接调 fire 模拟到点：绕过 gocron 计时，只验证一次性任务的调度语义
-	cs.fire(job.ID)
+	cs.fire(job.ID, cs.gens[job.ID])
 
 	if fired != job.ID {
 		t.Fatalf("onFire 未派发: %q", fired)

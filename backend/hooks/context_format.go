@@ -1,10 +1,17 @@
 package hooks
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // MaxHookContextChars 是所有 hook 附加上下文注入模型时的总长度上限（字符数）。
 // 脚本输出不可信任，超长上下文会挤占模型窗口，统一截断并显式标注。
 const MaxHookContextChars = 10000
+
+// reminderTagRe 匹配任意大小写、带可选空白/附加属性的 system-reminder 开闭标签，
+// 防止脚本输出用大小写或空格变体（</SYSTEM-REMINDER>、<system-reminder x>）提前闭合上下文块。
+var reminderTagRe = regexp.MustCompile(`(?i)<\s*/?\s*system-reminder\b[^>]*>`)
 
 // SystemReminder 把一段文本包装为 system-reminder 块；文本内嵌套的
 // system-reminder 标签会转义，避免提前闭合模型看到的上下文块。
@@ -13,8 +20,9 @@ func SystemReminder(text string) string {
 	if text == "" {
 		return ""
 	}
-	text = strings.ReplaceAll(text, "<system-reminder>", "&lt;system-reminder>")
-	text = strings.ReplaceAll(text, "</system-reminder>", "&lt;/system-reminder>")
+	text = reminderTagRe.ReplaceAllStringFunc(text, func(tag string) string {
+		return "&lt;" + tag[1:]
+	})
 	return "<system-reminder>\n" + text + "\n</system-reminder>"
 }
 

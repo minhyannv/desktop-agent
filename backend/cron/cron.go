@@ -85,6 +85,7 @@ func (h FireHandle) Start() {
 type CronScheduler struct {
 	jobs     map[string]CronJob       // 任务定义（持久化）：停用/已触发的一次性任务也保留
 	gjobs    map[string]gocron.Job    // 活跃调度：job_id -> gocron.Job；停用/已触发时注销
+	gens     map[string]uint64        // 调度代号：每次注册自增，旧回调据此识别自己已过期
 	sched    gocron.Scheduler         // gocron 调度器（活跃集的执行层）
 	idSeq    uint64                   // 任务 ID 递增序号（lock 内读写，消除随机碰撞）
 	jobsPath string                   // 任务定义持久化文件路径（全部任务一律持久化）
@@ -92,7 +93,7 @@ type CronScheduler struct {
 	onCancel func(jobID string)       // 任务删除回调（Cancel 删除后在锁外调用；执行器用它终止该任务的运行）
 
 	// loadDegraded 表示启动时任务文件读取/解析失败：内存里是「0 个任务」，
-	// 此时任何保存都会用空列表覆盖原文件。置位后禁止写盘直到 RecoverJobs 成功。
+	// 此时任何保存都会用空列表覆盖原文件。置位后禁止一切写操作直到 RecoverJobs 成功。
 	loadDegraded   bool
 	degradedReason string
 
@@ -118,6 +119,7 @@ func NewCronScheduler(workDir string, loggers ...*slog.Logger) *CronScheduler {
 		log:      log,
 		jobs:     make(map[string]CronJob),
 		gjobs:    make(map[string]gocron.Job),
+		gens:     make(map[string]uint64),
 		sched:    s,
 		jobsPath: filepath.Join(workDir, ".scheduled_tasks.json"),
 	}
@@ -168,7 +170,10 @@ func (cs *CronScheduler) registerLocked(job CronJob) error {
 	}
 	// 一次性语义由 fire 在「执行器接纳」后 unregisterLocked 实现，不能交给
 	// gocron.WithLimitedRuns(1)：被拒绝的那次也会耗掉唯一额度，任务再也跑不了。
-	gj, err := cs.sched.NewJob(def, gocron.NewTask(cs.fire, job.ID), opts...)
+	// 闭包捕获本次注册代号：任务被更新/恢复后重新注册，旧回调到达时因代号不匹配被丢弃。
+	cs.gens[job.ID]++
+	gen := cs.gens[job.ID]
+	gj, err := cs.sched.NewJob(def, gocron.NewTask(func() { cs.fire(job.ID, gen) }), opts...)
 	if err != nil {
 		return err
 	}
@@ -185,13 +190,6 @@ func (cs *CronScheduler) unregisterLocked(jobID string) {
 		}
 		delete(cs.gjobs, jobID)
 	}
-}
-
-// saveJobs 持久化全部任务到磁盘（加锁版本，供外部调用方使用）。
-func (cs *CronScheduler) saveJobs() {
-	cs.lock.Lock()
-	defer cs.lock.Unlock()
-	cs.saveJobsLocked()
 }
 
 // saveJobsLocked 持久化全部任务到磁盘。
@@ -236,6 +234,7 @@ func (cs *CronScheduler) LoadDegraded() (bool, string) {
 
 // RecoverJobs 在用户修复任务文件后重新加载定义并解除降级；
 // 文件仍不可读时返回错误且保持降级，绝不清除保护。
+// 与启动加载共用 installJobsLocked：旧调度全部注销后重建，过期一次性任务置 missed。
 func (cs *CronScheduler) RecoverJobs() error {
 	data, err := os.ReadFile(cs.jobsPath)
 	if err != nil {
@@ -247,13 +246,9 @@ func (cs *CronScheduler) RecoverJobs() error {
 	}
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
-	for _, job := range jobs {
-		cs.jobs[job.ID] = job
-		if err := cs.registerLocked(job); err != nil {
-			cs.logger().Warn("cron: register on recover failed", "job", job.ID, "error", err)
-		}
-	}
+	cs.installJobsLocked(jobs)
 	cs.loadDegraded, cs.degradedReason = false, ""
+	cs.saveJobsLocked()
 	return nil
 }
 
@@ -283,10 +278,24 @@ func (cs *CronScheduler) loadJobs() {
 
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
+	if missed := cs.installJobsLocked(jobs); missed > 0 {
+		cs.saveJobsLocked()
+		cs.logger().Info("cron: one-shot jobs marked missed", "count", missed)
+	}
+	if len(jobs) > 0 {
+		cs.logger().Info("cron: jobs loaded", "total", len(jobs), "active", len(cs.gjobs))
+	}
+}
 
+// installJobsLocked 用给定定义全量重建内存任务表与活跃调度（调用方须持 cs.lock）。
+// 先注销全部现有调度再重建，保证 RecoverJobs 重复调用幂等、不叠加 gocron 任务。
+// 一次性任务已过执行时刻置为 missed 并计入返回值。
+func (cs *CronScheduler) installJobsLocked(jobs []CronJob) (missed int) {
+	for id := range cs.gjobs {
+		cs.unregisterLocked(id)
+	}
+	cs.jobs = make(map[string]CronJob, len(jobs))
 	now := time.Now()
-	missed := 0
-	loaded := 0
 	for _, job := range jobs {
 		if job.Kind == KindOnce && job.State == StateActive &&
 			job.OnceAt != nil && !job.OnceAt.After(now) {
@@ -297,15 +306,8 @@ func (cs *CronScheduler) loadJobs() {
 		if err := cs.registerLocked(job); err != nil {
 			cs.logger().Warn("cron: register on load failed", "job", job.ID, "error", err)
 		}
-		loaded++
 	}
-	if missed > 0 {
-		cs.saveJobsLocked()
-		cs.logger().Info("cron: one-shot jobs marked missed", "count", missed)
-	}
-	if loaded > 0 {
-		cs.logger().Info("cron: jobs loaded", "total", loaded, "active", len(cs.gjobs))
-	}
+	return missed
 }
 
 // validateSpec 校验调度定义：一次性要求未来时刻，周期性要求合法表达式。
@@ -416,18 +418,20 @@ func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error)
 // 防止已删任务继续执行并发送结果邮件。
 func (cs *CronScheduler) Delete(jobID string) bool {
 	cs.lock.Lock()
-	_, found := cs.jobs[jobID]
-	if found {
-		delete(cs.jobs, jobID)
-		cs.unregisterLocked(jobID)
+	if cs.loadDegraded {
+		cs.lock.Unlock()
+		return false
 	}
+	if _, ok := cs.jobs[jobID]; !ok {
+		cs.lock.Unlock()
+		return false
+	}
+	delete(cs.jobs, jobID)
+	cs.unregisterLocked(jobID)
+	cs.saveJobsLocked()
 	onCancel := cs.onCancel
 	cs.lock.Unlock()
 
-	if !found {
-		return false
-	}
-	cs.saveJobs()
 	// 锁外回调：执行器内部有自身互斥，持锁同步调用有死锁风险
 	if onCancel != nil {
 		onCancel(jobID)
@@ -525,12 +529,14 @@ func (cs *CronScheduler) Stop() {
 //
 // 准入与记账同处 cs.lock 临界区：删除/停用无法插到两者之间；onFire 只占名额、
 // 不跑任务，所以持锁时间很短。真正的执行在解锁后由 handle.Start() 启动。
-// 拒绝时任务保持原样，下次到点重试——一次性任务因此不会因关门或重入而静默丢失。
-func (cs *CronScheduler) fire(jobID string) {
+// gen 是注册时的调度代号：任务被更新/恢复后重新注册，旧调度的迟到回调因代号
+// 不匹配直接丢弃，不会误触发新定义。周期性任务被拒绝时保留原调度待下次重试；
+// 一次性任务被拒绝时重新挂一个延迟补跑（gocron 的一次性触发不会再来第二次）。
+func (cs *CronScheduler) fire(jobID string, gen uint64) {
 	cs.lock.Lock()
 	j, ok := cs.jobs[jobID]
-	if !ok || j.State != StateActive {
-		// 已删除、已停用，或一次性任务已完成（注销 gocron job 前的迟到触发）
+	if !ok || j.State != StateActive || cs.gens[jobID] != gen {
+		// 已删除、已停用、已更新/恢复（旧调度回调），或一次性任务已完成
 		cs.lock.Unlock()
 		return
 	}
@@ -539,6 +545,9 @@ func (cs *CronScheduler) fire(jobID string) {
 		handle = cs.onFire(j)
 	}
 	if !handle.Accepted {
+		if j.Kind == KindOnce {
+			cs.rearmOnceLocked(jobID)
+		}
 		cs.lock.Unlock()
 		cs.logger().Warn("cron: fire rejected, job kept for retry",
 			"job", jobID, "reason", handle.Reason)
@@ -560,6 +569,26 @@ func (cs *CronScheduler) fire(jobID string) {
 	handle.Start()
 }
 
+// onceRetryDelay 是一次性任务被拒后补跑的间隔：拒绝通常来自同一任务正在手动运行
+// 或执行器尚未就绪，间隔过短会空转，过长则失效太多。
+var onceRetryDelay = 10 * time.Second
+
+// rearmOnceLocked 为被拒绝的一次性任务重新挂一个稍后触发的调度（调用方须持 cs.lock）。
+// 定义里的 OnceAt 保持不变（它是用户设定的时刻），只在 gocron 侧用延迟时刻补跑。
+func (cs *CronScheduler) rearmOnceLocked(jobID string) {
+	j, ok := cs.jobs[jobID]
+	if !ok || j.Kind != KindOnce || j.State != StateActive {
+		return
+	}
+	retry := j
+	at := time.Now().Add(onceRetryDelay)
+	retry.OnceAt = &at
+	cs.unregisterLocked(jobID)
+	if err := cs.registerLocked(retry); err != nil {
+		cs.logger().Warn("cron: rearm once job failed", "job", jobID, "error", err)
+	}
+}
+
 // SetPaused 设置任务的手动启停状态（面板「停用/启用」按钮）。
 // 停用：active → paused，从活跃调度注销；启用：paused → active，按定义重新注册。
 // completed / missed 是终态，不参与启停（启用操作对其无效果）。
@@ -568,24 +597,29 @@ func (cs *CronScheduler) fire(jobID string) {
 func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
+	if cs.loadDegraded {
+		return false
+	}
 	job, ok := cs.jobs[jobID]
 	if !ok {
 		return false
 	}
-	if paused {
+	switch {
+	case paused:
 		if job.State != StateActive {
 			return true
 		}
 		job.State = StatePaused
 		cs.unregisterLocked(jobID)
-	} else {
-		if job.State != StatePaused {
-			return true
-		}
+	case job.State != StatePaused:
+		return true
+	default:
 		job.State = StateActive
 		if job.Kind == KindOnce && job.OnceAt != nil && !job.OnceAt.After(time.Now()) {
 			job.State = StateMissed
 		} else if err := cs.registerLocked(job); err != nil {
+			// 注册失败回滚为停用：保留 active 会让任务显示已启用却永不触发。
+			job.State = StatePaused
 			cs.logger().Warn("cron: re-register failed on resume", "job", jobID, "error", err)
 		}
 	}

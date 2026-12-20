@@ -1,6 +1,8 @@
 //go:build windows
 
-package tools
+// Package procutil 封装跨平台的子进程树终止：命令行工具与脚本 hook
+// 共用同一套实现，保证超时/取消后连同孙进程一起回收，不留孤儿。
+package procutil
 
 import (
 	"os/exec"
@@ -9,26 +11,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// startTree 启动命令并把子进程挂进 KILL_ON_JOB_CLOSE 的 Job Object。
+// StartTree 启动命令并把子进程挂进 KILL_ON_JOB_CLOSE 的 Job Object。
 // 返回的 cleanup 在 Wait 结束后调用：关闭 Job 终止残留孙进程并释放句柄。
 // Job 创建/绑定失败时退化为默认单进程 Kill，不阻塞命令执行本身。
-func startTree(cmd *exec.Cmd) (func(), error) {
+func StartTree(cmd *exec.Cmd) (func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		if serr := cmd.Start(); serr != nil {
-			return nil, serr
-		}
-		return func() {}, nil
+		return startDegraded(cmd)
 	}
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		_ = windows.CloseHandle(job)
-		if serr := cmd.Start(); serr != nil {
-			return nil, serr
-		}
-		return func() {}, nil
+		return startDegraded(cmd)
 	}
 	if err := cmd.Start(); err != nil {
 		_ = windows.CloseHandle(job)
@@ -62,4 +58,12 @@ func startTree(cmd *exec.Cmd) (func(), error) {
 		return cmd.Process.Kill()
 	}
 	return closeJob, nil
+}
+
+// startDegraded 在 Job 初始化失败时按普通方式启动，退化为单进程 Kill。
+func startDegraded(cmd *exec.Cmd) (func(), error) {
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return func() {}, nil
 }

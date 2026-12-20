@@ -79,9 +79,9 @@ func (t *AskUserTool) Execute(args string) (string, ToolStatus) {
 // ExecuteWithContext 校验参数后等待用户点选。所有降级路径都返回可继续的
 // tool result（ToolStatusSuccess）：工具没坏，只是这次问不到人，模型应继续。
 func (t *AskUserTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[askUserParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[askUserParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	if err := validateAskUserParams(&params); err != nil {
 		return toolError(err)

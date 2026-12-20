@@ -24,24 +24,15 @@ type Frontmatter struct {
 	License       string            `yaml:"license,omitempty"`
 	Compatibility string            `yaml:"compatibility,omitempty"`
 	Metadata      map[string]string `yaml:"metadata,omitempty"`
-	AllowedTools  []string          `yaml:"allowed-tools,omitempty"`
+	AllowedTools  AllowedTools      `yaml:"allowed-tools,omitempty"`
 }
 
-// frontmatterYAML 是 frontmatter 的原始 YAML 解码结构；
-// allowed-tools 按 spec 为标量字符串，解码时拆分为工具列表。
-type frontmatterYAML struct {
-	Name          string            `yaml:"name"`
-	Description   string            `yaml:"description"`
-	License       string            `yaml:"license,omitempty"`
-	Compatibility string            `yaml:"compatibility,omitempty"`
-	Metadata      map[string]string `yaml:"metadata,omitempty"`
-	AllowedTools  allowedToolsYAML  `yaml:"allowed-tools,omitempty"`
-}
+// AllowedTools 是 allowed-tools 字段：spec 为空白或逗号分隔的标量字符串，
+// 解码时拆分为工具列表（括号表达式内的分隔符保留）。
+type AllowedTools []string
 
-type allowedToolsYAML []string
-
-// UnmarshalYAML 解析 spec 的标量 allowed-tools（空白或逗号分隔），括号表达式内的分隔符保留。
-func (a *allowedToolsYAML) UnmarshalYAML(node *yaml.Node) error {
+// UnmarshalYAML 解析 spec 的标量 allowed-tools。
+func (a *AllowedTools) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode {
 		return fmt.Errorf("allowed-tools must be a string")
 	}
@@ -120,24 +111,16 @@ func ParseFrontmatterStrict(r *bufio.Reader) (*Frontmatter, error) {
 		yamlBytes.Write(line)
 	}
 
-	var fmYAML frontmatterYAML
+	var fm Frontmatter
 	decoder := yaml.NewDecoder(bytes.NewReader(yamlBytes.Bytes()))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&fmYAML); err != nil {
+	if err := decoder.Decode(&fm); err != nil {
 		return nil, fmt.Errorf("解析 frontmatter: %w", err)
 	}
-	fm := &Frontmatter{
-		Name:          fmYAML.Name,
-		Description:   fmYAML.Description,
-		License:       fmYAML.License,
-		Compatibility: fmYAML.Compatibility,
-		Metadata:      fmYAML.Metadata,
-		AllowedTools:  []string(fmYAML.AllowedTools),
-	}
-	if err := ValidateFrontmatter(fm); err != nil {
+	if err := ValidateFrontmatter(&fm); err != nil {
 		return nil, err
 	}
-	return fm, nil
+	return &fm, nil
 }
 
 // ParseSKILLMD 解析完整 SKILL.md 内容，返回 frontmatter 与指令正文。

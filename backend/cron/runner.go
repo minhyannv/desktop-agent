@@ -149,14 +149,28 @@ func (r *Runner) Fire(job CronJob) FireHandle {
 	}
 }
 
-// Execute 手动触发一次定时任务；返回是否获准执行（关门或同任务重入时为 false）。
+// Execute 手动触发一次定时任务；返回是否获准执行（任务已删除、关门或同任务重入时为 false）。
 func (r *Runner) Execute(job CronJob) bool {
+	if !r.jobExists(job.ID) {
+		return false
+	}
 	run, _ := r.admit(job)
 	if run == nil {
 		return false
 	}
+	// 准入后再复查一次：检查与登记之间任务可能被删除，
+	// 此时 RemoveJob 已错过这次 run，必须在这里放弃，避免已删任务继续执行。
+	if !r.jobExists(job.ID) {
+		r.releaseRun(run)
+		return false
+	}
 	r.executeAdmitted(job, run)
 	return true
+}
+
+// jobExists 查询任务是否仍存在；未注入查询时视为存在（测试/最小组装）。
+func (r *Runner) jobExists(jobID string) bool {
+	return r.jobAlive == nil || r.jobAlive(jobID)
 }
 
 // admit 原子完成「关门检查 → inflight 登记 → 同任务重入检查 → 运行态置位」。
@@ -251,14 +265,11 @@ func (r *Runner) Wait(timeout time.Duration) {
 	}
 }
 
-// shouldReport 过滤「用户已删除的周期性任务」的迟到结果：
-// 一次性任务触发后仅退出调度（定义保留），仍须播报结果；
-// 周期性任务被用户删除时，被取消的那次运行不应再产生幽灵事件。
+// shouldReport 过滤「用户已删除的任务」的迟到结果：
+// 一次性任务触发后仅退出调度（定义保留，jobAlive 仍为真），照常播报；
+// 任务被删除后，被取消的那次运行不再产生幽灵事件。
 func (r *Runner) shouldReport(job CronJob) bool {
-	if r.jobAlive == nil || job.Kind == KindOnce {
-		return true
-	}
-	return r.jobAlive(job.ID)
+	return r.jobExists(job.ID)
 }
 
 // finishRun 收尾一次运行：把执行结果分类成运行记录并落盘。

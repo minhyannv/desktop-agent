@@ -164,12 +164,14 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 }
 
 // writeIndexLocked 落盘会话索引（0600 + 原子写），成功后同步内存缓存。
+// 写前按 UpdatedAt 倒序重排：索引约定最新会话在前（LoadIndex/恢复最近会话依赖顺序）。
 // 写失败时保留旧缓存，下次读取仍反映磁盘上的真实内容。
 func (s *Store) writeIndexLocked(metas []SessionMeta) {
 	if s.indexDegraded {
 		s.logger().Error("session: index load degraded, refuse to overwrite index.json")
 		return
 	}
+	sort.SliceStable(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
 	data, err := json.MarshalIndent(metas, "", "  ")
 	if err != nil {
 		return
@@ -182,24 +184,37 @@ func (s *Store) writeIndexLocked(metas []SessionMeta) {
 	s.indexLoaded = true
 }
 
-// UpdateIndex 更新一个会话的标题、更新时间并落盘，索引缺失时补一条。
-// 标题只在为空时写入（保持首回合标题不变）。
-func (s *Store) UpdateIndex(id, title string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// updateMetaLocked 查找并修改指定会话的索引元数据，找到即落盘。
+// 调用方必须持有 s.mu。返回 false 表示索引中没有该会话。
+func (s *Store) updateMetaLocked(id string, fn func(*SessionMeta)) bool {
 	metas := append([]SessionMeta(nil), s.loadIndexLocked()...)
 	for i := range metas {
 		if metas[i].ID != id {
 			continue
 		}
-		if title != "" && metas[i].Title == "" {
-			metas[i].Title = title
-		}
-		metas[i].UpdatedAt = time.Now().Unix()
+		fn(&metas[i])
 		s.writeIndexLocked(metas)
-		return
+		return true
 	}
-	s.writeIndexLocked(append(metas, SessionMeta{ID: id, Title: title, UpdatedAt: time.Now().Unix()}))
+	return false
+}
+
+// UpdateIndex 更新一个会话的标题、更新时间并落盘，索引缺失时补一条。
+// 标题只在为空时写入（保持首回合标题不变）。
+func (s *Store) UpdateIndex(id, title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().Unix()
+	if !s.updateMetaLocked(id, func(m *SessionMeta) {
+		if title != "" && m.Title == "" {
+			m.Title = title
+		}
+		m.UpdatedAt = now
+	}) {
+		metas := append(append([]SessionMeta(nil), s.loadIndexLocked()...),
+			SessionMeta{ID: id, Title: title, UpdatedAt: now})
+		s.writeIndexLocked(metas)
+	}
 }
 
 // maxSessionTitleRunes 是用户自定义会话标题的长度上限（按字符计）。
@@ -219,16 +234,7 @@ func (s *Store) SetTitle(id, title string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	metas := append([]SessionMeta(nil), s.loadIndexLocked()...)
-	for i := range metas {
-		if metas[i].ID != id {
-			continue
-		}
-		metas[i].Title = title
-		s.writeIndexLocked(metas)
-		return true
-	}
-	return false
+	return s.updateMetaLocked(id, func(m *SessionMeta) { m.Title = title })
 }
 
 // DeleteIndex 从索引移除一个会话条目并落盘，返回是否找到该 id。

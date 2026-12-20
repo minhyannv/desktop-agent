@@ -60,31 +60,33 @@ func NormalizeScriptFailurePolicy(policy string) string {
 	}
 }
 
+// hookOutputFields 是顶层输出与 hookSpecificOutput 共用的决策字段，
+// 两个结构按各自的 JSON 契约内嵌它（避免 5 个字段重复声明与手工对齐）。
+type hookOutputFields struct {
+	AdditionalContext    string         `json:"additionalContext,omitempty"`
+	UpdatedInput         map[string]any `json:"updatedInput,omitempty"`
+	UpdatedToolOutput    any            `json:"updatedToolOutput,omitempty"`
+	UpdatedOutput        any            `json:"updatedOutput,omitempty"`
+	UpdatedMCPToolOutput any            `json:"updatedMCPToolOutput,omitempty"`
+}
+
 // ScriptHookOutput 是脚本 stdout 可选返回的 JSON 决策结构，
 // 兼容常见 agent hooks 约定（decision=block/approve、hookSpecificOutput.permissionDecision 等）。
 type ScriptHookOutput struct {
-	Decision             string                 `json:"decision,omitempty"`
-	Reason               string                 `json:"reason,omitempty"`
-	Continue             *bool                  `json:"continue,omitempty"`
-	StopReason           string                 `json:"stopReason,omitempty"`
-	UpdatedInput         map[string]any         `json:"updatedInput,omitempty"`
-	AdditionalContext    string                 `json:"additionalContext,omitempty"`
-	UpdatedToolOutput    any                    `json:"updatedToolOutput,omitempty"`
-	UpdatedOutput        any                    `json:"updatedOutput,omitempty"`
-	UpdatedMCPToolOutput any                    `json:"updatedMCPToolOutput,omitempty"`
-	HookSpecificOutput   *ScriptHookSpecificOut `json:"hookSpecificOutput,omitempty"`
+	Decision           string                 `json:"decision,omitempty"`
+	Reason             string                 `json:"reason,omitempty"`
+	Continue           *bool                  `json:"continue,omitempty"`
+	StopReason         string                 `json:"stopReason,omitempty"`
+	HookSpecificOutput *ScriptHookSpecificOut `json:"hookSpecificOutput,omitempty"`
+	hookOutputFields
 }
 
 // ScriptHookSpecificOut 是 hookSpecificOutput 字段的结构化决策。
 type ScriptHookSpecificOut struct {
-	HookEventName            string         `json:"hookEventName,omitempty"`
-	PermissionDecision       string         `json:"permissionDecision,omitempty"`
-	PermissionDecisionReason string         `json:"permissionDecisionReason,omitempty"`
-	AdditionalContext        string         `json:"additionalContext,omitempty"`
-	UpdatedInput             map[string]any `json:"updatedInput,omitempty"`
-	UpdatedToolOutput        any            `json:"updatedToolOutput,omitempty"`
-	UpdatedOutput            any            `json:"updatedOutput,omitempty"`
-	UpdatedMCPToolOutput     any            `json:"updatedMCPToolOutput,omitempty"`
+	HookEventName            string `json:"hookEventName,omitempty"`
+	PermissionDecision       string `json:"permissionDecision,omitempty"`
+	PermissionDecisionReason string `json:"permissionDecisionReason,omitempty"`
+	hookOutputFields
 }
 
 // NormalizeScriptEvent 把事件名规范为约定大小写；未知事件返回空串。

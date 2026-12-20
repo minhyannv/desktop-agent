@@ -23,7 +23,7 @@ func TestScheduleAndReschedule(t *testing.T) {
 	}
 
 	// 改表达式/内容只更新定义，不清运行状态（这里 RunCount 记到 1）
-	cs.fire(job.ID) // 模拟一次触发：RunCount → 1
+	cs.fire(job.ID, cs.gens[job.ID]) // 模拟一次触发：RunCount → 1
 	updated, err := cs.Reschedule(job.ID, recurringSpec("0 18 * * *", "检查进度"))
 	if err != nil {
 		t.Fatalf("Reschedule 失败: %v", err)

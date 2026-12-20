@@ -54,9 +54,9 @@ func (t *LoadSkillResourceTool) Definition() openai.ChatCompletionToolUnionParam
 
 // Execute 执行 load_skill_resource：返回资源文件内容（UTF-8 截断保护）。
 func (t *LoadSkillResourceTool) Execute(args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[loadSkillResourceParams](args)
-	if errSt != ToolStatusSuccess {
-		return errMsg, errSt
+	params, err := parseToolArgs[loadSkillResourceParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	if params.Skill == "" || params.Path == "" {
 		return "Error: skill and path are required", ToolStatusError

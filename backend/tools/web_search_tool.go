@@ -101,7 +101,7 @@ func normalizeWebSearchOptions(opts WebSearchOptions) WebSearchOptions {
 
 // NewWebSearchTool 创建使用静态配置的联网搜索工具。
 func NewWebSearchTool(opts WebSearchOptions) *WebSearchTool {
-	return newWebSearchTool(normalizeWebSearchOptions(opts), nil)
+	return newWebSearchTool(opts, nil)
 }
 
 // NewWebSearchToolWithProvider 创建动态读取配置的联网搜索工具：
@@ -122,13 +122,13 @@ func newWebSearchTool(opts WebSearchOptions, provider WebSearchOptionsProvider) 
 	}
 }
 
-// options 返回本次调用使用的配置快照：动态 provider 每次读取并规范化，
-// 静态配置直接返回构造期值。
+// options 返回本次调用使用的规范化配置快照：静态配置与动态 provider
+// 都在这里统一归一化，构造期不再重复做一遍。
 func (t *WebSearchTool) options() WebSearchOptions {
 	if t.optsProvider != nil {
 		return normalizeWebSearchOptions(t.optsProvider.WebSearchOptions())
 	}
-	return t.opts
+	return normalizeWebSearchOptions(t.opts)
 }
 
 // Name 返回工具名称。
@@ -158,9 +158,9 @@ func (t *WebSearchTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 执行搜索；任何失败都作为可重试的错误文本回给模型，回合不中断。
 func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[webSearchParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[webSearchParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	query := strings.TrimSpace(params.Query)
 	if query == "" {
@@ -181,10 +181,7 @@ func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
 		limit = webSearchMaxResults
 	}
 
-	var (
-		results []webSearchResult
-		err     error
-	)
+	var results []webSearchResult
 	switch opts.Provider {
 	case "brave":
 		results, err = t.searchBrave(query, limit, opts.BraveAPIKey)

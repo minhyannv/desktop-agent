@@ -28,8 +28,9 @@ func WriteFile(path string, data []byte) error {
 	return AtomicWrite(path, data, FilePerm)
 }
 
-// AtomicWrite 原子写入：同目录临时文件 → 按 perm 设权 → 写入 → fsync → close → rename 替换目标。
+// AtomicWrite 原子写入：同目录临时文件（初始 0600）→ 写入 → fsync → 按 perm 设权 → close → rename 替换目标 → 同步父目录。
 // 临时文件与目标是同目录，rename 不跨文件系统；父目录须已存在，权限策略由调用方传入。
+// 设权放在内容写完并 fsync 之后：调用方传 0644 时，写半成品期间其他用户也读不到内容。
 // 注意：defer 清理只覆盖正常返回，os.Exit、崩溃、断电会跳过 defer，
 // 残留临时文件由启动时的 CleanTempFiles 统一清扫，目标文件因 rename 始终是完整的旧值或新值。
 func AtomicWrite(path string, data []byte, perm os.FileMode) error {
@@ -40,10 +41,6 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }() // rename 成功后已不存在。
 
-	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		return err
-	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
@@ -52,10 +49,29 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 		_ = f.Close()
 		return err
 	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
+// syncDir 尽力同步父目录元数据，保证 rename 结果在断电后仍可见。
+// Windows 不支持对目录 fsync，忽略错误。
+func syncDir(dir string) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_ = f.Sync()
 }
 
 // CleanTempFiles 递归删除数据根下 AtomicWrite 在 os.Exit、崩溃时跳过 defer 清理残留的 ".<name>.tmp-*" 文件。

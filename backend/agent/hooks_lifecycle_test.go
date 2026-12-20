@@ -233,6 +233,14 @@ func TestPreCompactInstructionsAndCompactSessionStart(t *testing.T) {
 	defer srv.Close()
 
 	ag, _, h := buildRunTestAgentWith(t, srv.URL)
+	// 手动压缩只压缩保留区（最近 6 条）之外的前缀：先预置足够长的历史，
+	// 否则无事可压时不会调用摘要模型（如实回填未生效）。
+	for i := 0; i < 6; i++ {
+		ag.msgsAppend(
+			openai.UserMessage(fmt.Sprintf("earlier user %d", i)),
+			openai.AssistantMessage(fmt.Sprintf("earlier answer %d", i)),
+		)
+	}
 	h.RegisterPreCompact(func(ev hooks.PreCompactEvent) hooks.PreCompactResult {
 		if ev.Trigger != "manual" {
 			return hooks.PreCompactResult{}

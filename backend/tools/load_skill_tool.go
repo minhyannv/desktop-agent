@@ -56,9 +56,9 @@ func (t *LoadSkillTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 执行 load_skill：返回技能 frontmatter 与指令正文的 JSON。
 func (t *LoadSkillTool) Execute(args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[loadSkillParams](args)
-	if errSt != ToolStatusSuccess {
-		return errMsg, errSt
+	params, err := parseToolArgs[loadSkillParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	if params.Name == "" {
 		return "Error: skill name is required", ToolStatusError

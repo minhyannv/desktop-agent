@@ -44,7 +44,12 @@ func (c *SkillCatalog) ImportSkillZip(zipPath string) (string, error) {
 		return "", err
 	}
 
-	tmp, err := os.MkdirTemp("", "skill-import-*")
+	// 临时目录建在 skills 目录内：与目标同盘，后续 os.Rename 才能原子挪入
+	// （Windows 下系统 TEMP 与数据目录常常不在同一盘符，跨盘 rename 必失败）。
+	if err := fileutil.MkdirAll(c.skillsDir); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(c.skillsDir, ".import-*")
 	if err != nil {
 		return "", fmt.Errorf("创建临时目录失败: %w", err)
 	}

@@ -64,9 +64,9 @@ func (t *MemoryReadTool) Definition() openai.ChatCompletionToolUnionParam {
 func (t *MemoryReadTool) Execute(args string) (string, ToolStatus) {
 	// 参数解析为局部变量：工具是注册表中的单例，实例字段会被
 	// 主回合与子代理并发读写造成数据竞争。
-	params, errMsg, errSt := parseToolArgs[memoryReadParams](args)
-	if errSt == ToolStatusError {
-		return errMsg, errSt
+	params, err := parseToolArgs[memoryReadParams](args)
+	if err != nil {
+		return toolError(err)
 	}
 	if t.mem == nil {
 		return "Error: memory system unavailable", ToolStatusError

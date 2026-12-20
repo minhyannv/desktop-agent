@@ -60,11 +60,11 @@ func (t *SpawnSubagentTool) Execute(args string) (string, ToolStatus) {
 // ExecuteWithContext 带回合 ctx 执行：实现 ContextTool，
 // ExecuteTool 会在正常分发路径上优先走这里。
 func (t *SpawnSubagentTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
-	params, errMsg, errSt := parseToolArgs[struct {
+	params, err := parseToolArgs[struct {
 		Description string `json:"description"`
 	}](args)
-	if errSt != ToolStatusSuccess {
-		return errMsg, errSt
+	if err != nil {
+		return toolError(err)
 	}
 	// 缺失/空描述时不启动子代理：模型在无任务描述下自行发挥，
 	// 可能调用文件工具执行无关操作，返回错误让模型带正确参数重试。

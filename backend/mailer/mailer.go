@@ -13,12 +13,7 @@ import (
 	"desktop-agent/backend/config"
 )
 
-// Sender 是发信端口：工具与测试可依赖此接口而非具体实现。
-type Sender interface {
-	Send(to, subject, body string) error
-}
-
-// SMTPMailer 是基于 SMTP 的 Sender 实现。
+// SMTPMailer 是基于 SMTP 的发信实现。
 type SMTPMailer struct {
 	cfg config.SMTPConfig
 }
@@ -99,16 +94,16 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 }
 
 // dial 按端口选择连接方式：465 隐式 TLS，其余明文连接（随后 STARTTLS）。
-// 统一先拨号并设 deadline，覆盖 TCP 与 TLS 握手挂起（tls.Dial 内部无超时）。
-// 连接建立后所有 SMTP 往返共用剩余额度，STARTTLS 在同一 conn 上升级，deadline 随之保留。
-// 服务器挂起时按超时失败而非永久阻塞。
+// 统一以拨号前时刻计算全链路 deadline，覆盖 TCP 连接、TLS 握手与全部 SMTP 往返；
+// 新建客户端失败时关闭已拨通连接，避免连接泄漏。
 func (m *SMTPMailer) dial(addr string) (*smtp.Client, error) {
 	host := strings.TrimSpace(m.cfg.Host)
+	start := time.Now()
 	raw, err := net.DialTimeout("tcp", addr, dialTimeout)
 	if err != nil {
 		return nil, err
 	}
-	_ = raw.SetDeadline(time.Now().Add(sendTimeout))
+	_ = raw.SetDeadline(start.Add(sendTimeout))
 	if implicitTLSPort(m.cfg.Port) {
 		conn := tls.Client(raw, &tls.Config{
 			ServerName: host,
@@ -118,9 +113,19 @@ func (m *SMTPMailer) dial(addr string) (*smtp.Client, error) {
 			_ = raw.Close()
 			return nil, err
 		}
-		return smtp.NewClient(conn, host)
+		client, err := smtp.NewClient(conn, host)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return client, nil
 	}
-	return smtp.NewClient(raw, host)
+	client, err := smtp.NewClient(raw, host)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return client, nil
 }
 
 // implicitTLSPort 判定端口是否走隐式 TLS（465 = SMTPS），其余端口先明文再 STARTTLS。

@@ -25,9 +25,6 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 	maxTokens := requestMaxTokens(cfg, a.recoveryState.HasEscalated())
 
 	model, client := st.model, st.client
-	if model == "" { // 防御：正常调用都在 Run 内，绑定已就绪
-		client, model = a.llm.Snapshot()
-	}
 	return recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
 		params := openai.ChatCompletionNewParams{
 			Model: openai.ChatModel(model),

@@ -71,8 +71,8 @@ func TestRunnerCancelRun(t *testing.T) {
 	}
 }
 
-// 已删除的周期性任务不再发结果邮件/幽灵事件；一次性任务仍须播报。
-func TestShouldReportSkipsDeletedRecurringJob(t *testing.T) {
+// 任务被删除后不再发结果邮件/幽灵事件；定义仍保留（含已触发的一次性任务）则照常播报。
+func TestShouldReportSkipsDeletedJob(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())
 	job, err := cs.Schedule(recurringSpec("@hourly", "检查"))
 	if err != nil {
@@ -86,9 +86,15 @@ func TestShouldReportSkipsDeletedRecurringJob(t *testing.T) {
 	if r.shouldReport(job) {
 		t.Error("已删除的周期性任务不应再播报结果")
 	}
+	// 一次性任务触发后仅退出调度，定义仍留在任务表里，应播报；
+	// 被删除后不在任务表里，不应播报。
 	oneShot := CronJob{ID: "one-shot", Kind: KindOnce}
+	if r.shouldReport(oneShot) {
+		t.Error("已删除的一次性任务不应再播报结果")
+	}
+	cs.jobs["one-shot"] = oneShot
 	if !r.shouldReport(oneShot) {
-		t.Error("一次性任务触发后仍应播报结果")
+		t.Error("定义仍保留的一次性任务应播报结果")
 	}
 }
 

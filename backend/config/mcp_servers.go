@@ -30,18 +30,30 @@ func ValidTransport(transport string) bool {
 	return transport == TransportStdio || transport == TransportSSE || transport == TransportHTTP
 }
 
+// cloneMCPServerConfig 返回配置值的深拷贝（切片与 Headers map 均独立）。
+func cloneMCPServerConfig(sc MCPServerConfig) MCPServerConfig {
+	out := sc
+	out.Args = append([]string(nil), sc.Args...)
+	out.Env = append([]string(nil), sc.Env...)
+	out.DisabledTools = append([]string(nil), sc.DisabledTools...)
+	if sc.Headers != nil {
+		out.Headers = make(map[string]string, len(sc.Headers))
+		for k, v := range sc.Headers {
+			out.Headers[k] = v
+		}
+	}
+	return out
+}
+
 // MCPServerConfigs 返回全部 MCP 服务器配置的副本（按名称索引）。
-// 切片字段（Args/Env/DisabledTools）一并深拷贝：浅拷贝共享底层数组，
-// 写侧 SetMCPToolEnabled 重建列表时会污染读侧副本。
+// 切片与 Headers map 一并深拷贝：浅拷贝共享底层容器，
+// 写侧 SetMCPToolEnabled 重建列表或调用方改写副本会污染另一端。
 func (c *Config) MCPServerConfigs() map[string]*MCPServerConfig {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := make(map[string]*MCPServerConfig, len(c.mcpServers))
 	for name, sc := range c.mcpServers {
-		copyCfg := *sc
-		copyCfg.Args = append([]string(nil), sc.Args...)
-		copyCfg.Env = append([]string(nil), sc.Env...)
-		copyCfg.DisabledTools = append([]string(nil), sc.DisabledTools...)
+		copyCfg := cloneMCPServerConfig(*sc)
 		out[name] = &copyCfg
 	}
 	return out
@@ -114,8 +126,8 @@ func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 
 // SetMCPServer 新增或更新一个 MCP 服务器配置并落盘。
 // transport 必须显式提供 stdio/sse/http；sse/http 必须提供 url，stdio 必须提供 command。
-// 更新时保留现有 Enabled 状态（编辑 URL/命令等不应悄悄重新启用已禁用的服务器），
-// 新建时默认启用。
+// 更新时保留现有 Enabled 状态与 DisabledTools 列表（编辑 URL/命令等不应悄悄重新启用
+// 已禁用的服务器或清空已禁用的工具），新建时默认启用。
 func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 	if name == "" {
 		return fmt.Errorf("服务器名称不能为空")
@@ -130,10 +142,12 @@ func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 	} else if sc.URL == "" {
 		return fmt.Errorf("远程模式需要填写服务器 URL")
 	}
+	sc = cloneMCPServerConfig(sc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if existing, ok := c.mcpServers[name]; ok {
 		sc.Enabled = existing.Enabled // 编辑：保留现有开关状态
+		sc.DisabledTools = append([]string(nil), existing.DisabledTools...)
 	} else {
 		sc.Enabled = true // 新建：默认启用
 	}

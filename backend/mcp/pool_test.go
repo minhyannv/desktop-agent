@@ -28,12 +28,12 @@ func TestToolPoolNamingAndFiltering(t *testing.T) {
 	}
 	m := NewMCPManager(cfg, context.Background())
 	defer m.CloseAll()
-	m.clients["srv.a"] = &MCPClient{Name: "srv.a", Tools: []MCPToolDef{
+	m.clients["srv.a"] = &mcpClient{Name: "srv.a", Tools: []mcpToolDef{
 		{Name: "read.data", Description: "读取"},
 		{Name: "skip"},
 		{Name: "read_data"},
 	}}
-	m.clients["off"] = &MCPClient{Name: "off", Tools: []MCPToolDef{{Name: "x"}}}
+	m.clients["off"] = &mcpClient{Name: "off", Tools: []mcpToolDef{{Name: "x"}}}
 
 	want := []string{"mcp__srv_a__read_data", "mcp__srv_a__read_data-2"}
 	if got := m.ToolPoolNames(); !reflect.DeepEqual(got, want) {

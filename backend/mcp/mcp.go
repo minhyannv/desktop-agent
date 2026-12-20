@@ -9,17 +9,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"desktop-agent/backend/config"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
-	"desktop-agent/backend/textutil"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// MCPToolDef 是 MCP 服务器声明的工具定义。
-type MCPToolDef struct {
+// mcpToolDef 是 MCP 服务器声明的工具定义。
+type mcpToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
@@ -38,11 +38,11 @@ const (
 	mcpToolSchemaLimit = 16 << 10 // InputSchema JSON 序列化后的上限
 )
 
-// MCPClient 是通过官方 SDK 连接到 MCP 服务器的客户端。
-type MCPClient struct {
+// mcpClient 是通过官方 SDK 连接到 MCP 服务器的客户端。
+type mcpClient struct {
 	Name    string
 	session *mcp.ClientSession
-	Tools   []MCPToolDef // 在 Connect 时通过 ListTools 缓存
+	Tools   []mcpToolDef // 在 Connect 时通过 ListTools 缓存
 
 	log *slog.Logger // 未注入时回退进程默认日志器
 
@@ -51,12 +51,12 @@ type MCPClient struct {
 }
 
 // logger 返回注入的日志器（未注入时回退进程默认日志器）。
-func (c *MCPClient) logger() *slog.Logger { return logkit.Or(c.log) }
+func (c *mcpClient) logger() *slog.Logger { return logkit.Or(c.log) }
 
 // CallTool 通过 SDK 调用 MCP 工具，返回文本结果。
 // 取消语义：ctx 为回合 ctx（用户 Stop 即时中断），再叠加 mcpToolTimeout 兜底
 // —— 服务器挂起时最迟 120s 返回错误，回合不被永久卡死。
-func (c *MCPClient) CallTool(ctx context.Context, toolName string, args map[string]any) string {
+func (c *mcpClient) CallTool(ctx context.Context, toolName string, args map[string]any) string {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -85,7 +85,7 @@ func (c *MCPClient) CallTool(ctx context.Context, toolName string, args map[stri
 // Close 关闭 MCP 客户端连接。
 // 置位 closed 与关闭 session 在同一锁内完成：进行中的调用依赖回合 ctx/超时
 // 自行返回（SDK 对已关闭 session 的调用返回 error，不会 panic 或挂起）。
-func (c *MCPClient) Close() error {
+func (c *mcpClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -96,6 +96,19 @@ func (c *MCPClient) Close() error {
 		return c.session.Close()
 	}
 	return nil
+}
+
+// truncateBytes 按字节上限截断字符串，且不切断 UTF-8 字符。
+// 外部描述/输出的上限以字节计量，必须与截断口径一致，避免多字节文本超出预算。
+func truncateBytes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // extractText 从 CallToolResult.Content 中提取文本，并按总量截断。
@@ -116,7 +129,7 @@ func extractText(contents []mcp.Content) string {
 			break
 		}
 		if len(s) > room {
-			s = textutil.TruncateStr(s, room)
+			s = truncateBytes(s, room)
 			truncated = true
 		}
 		parts = append(parts, s)
@@ -132,7 +145,7 @@ func extractText(contents []mcp.Content) string {
 // 服务器配置来自 config.Config（可持久化、可热更新）。
 type MCPManager struct {
 	cfg        *config.Config
-	clients    map[string]*MCPClient
+	clients    map[string]*mcpClient
 	connecting map[string]bool   // 连接进行中的服务器：串行化同服务器的并发 Connect
 	lastErr    map[string]string // 每个服务器最近一次连接失败的错误（连接成功后清除）
 	closed     bool              // CloseAll 已执行：拒绝新连接、放弃后续连接登记
@@ -166,7 +179,7 @@ func NewMCPManager(cfg *config.Config, root context.Context, loggers ...*slog.Lo
 	return &MCPManager{
 		cfg:        cfg,
 		log:        logkit.Or(loggers...),
-		clients:    make(map[string]*MCPClient),
+		clients:    make(map[string]*mcpClient),
 		connecting: make(map[string]bool),
 		lastErr:    make(map[string]string),
 		root:       root,
@@ -174,8 +187,8 @@ func NewMCPManager(cfg *config.Config, root context.Context, loggers ...*slog.Lo
 	}
 }
 
-// AvailableServers 返回已配置的 MCP 服务器名列表（排序）。
-func (m *MCPManager) AvailableServers() []string {
+// availableServers 返回已配置的 MCP 服务器名列表（排序）。
+func (m *MCPManager) availableServers() []string {
 	names := make([]string, 0)
 	for name := range m.cfg.MCPServerConfigs() {
 		names = append(names, name)
@@ -210,7 +223,7 @@ func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string)
 	}
 	cfg, ok := m.cfg.MCPServerConfigs()[name]
 	if !ok {
-		available := m.AvailableServers()
+		available := m.availableServers()
 		return nil, m.failLocked(name, fmt.Sprintf("Unknown server '%s'. Available: %s", name, strings.Join(available, ", ")))
 	}
 	if !m.cfg.MCPServerEnabled(name) {
@@ -223,13 +236,13 @@ func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string)
 
 // discoverTools 通过 ListTools 发现工具并缓存定义（锁外）。
 // 返回 (客户端, 工具名列表)；ListTools 失败由调用方拼 stderr 后走 fail。
-func discoverTools(ctx context.Context, session *mcp.ClientSession, name string, log *slog.Logger) (*MCPClient, []string, error) {
+func discoverTools(ctx context.Context, session *mcp.ClientSession, name string, log *slog.Logger) (*mcpClient, []string, error) {
 	log = logkit.Or(log)
 	listResult, err := session.ListTools(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	mcpClient := &MCPClient{
+	mcpClient := &mcpClient{
 		Name:    name,
 		session: session,
 		log:     log,
@@ -239,9 +252,9 @@ func discoverTools(ctx context.Context, session *mcp.ClientSession, name string,
 		desc := tool.Description
 		if len(desc) > mcpToolDescLimit {
 			log.Warn("mcp: tool description truncated", "server", name, "tool", tool.Name)
-			desc = textutil.TruncateStr(desc, mcpToolDescLimit)
+			desc = truncateBytes(desc, mcpToolDescLimit)
 		}
-		def := MCPToolDef{
+		def := mcpToolDef{
 			Name:        tool.Name,
 			Description: desc,
 		}
@@ -263,17 +276,14 @@ func discoverTools(ctx context.Context, session *mcp.ClientSession, name string,
 
 // registerLocked 锁内登记连接结果；CloseAll 已在并发窗口执行时
 // 放弃本次连接。返回非空文本表示连接未被登记（调用方直接返回）。
-func (m *MCPManager) registerLocked(name string, mcpClient *MCPClient, session *mcp.ClientSession) string {
+// 同服务器并发 Connect 已由 beginConnect 的 connecting 标记串行化，无需再查重。
+func (m *MCPManager) registerLocked(name string, mcpClient *mcpClient, session *mcp.ClientSession) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		_ = session.Close()
 		m.logger().Warn("mcp connect discarded: manager is shutting down", "server", name)
 		return fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
-	}
-	if _, ok := m.clients[name]; ok {
-		_ = session.Close()
-		return fmt.Sprintf("MCP server '%s' already connected", name)
 	}
 	m.clients[name] = mcpClient
 	delete(m.lastErr, name) // 连接成功：清除历史错误
@@ -402,15 +412,19 @@ func (m *MCPManager) ServerStatuses() []MCPServerStatus {
 }
 
 // Disconnect 关闭一个已连接的 MCP 客户端；未连接返回 false。
+// 关闭操作放到锁外：stdio 会话关闭可能需要数秒等待子进程退出，
+// 不能阻塞 ServerStatuses/Connect 等其他管理器操作。
 func (m *MCPManager) Disconnect(name string) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	client, ok := m.clients[name]
+	if ok {
+		delete(m.clients, name)
+	}
+	m.mu.Unlock()
 	if !ok {
 		return false
 	}
 	_ = client.Close()
-	delete(m.clients, name)
 	return true
 }
 
@@ -421,11 +435,24 @@ func (m *MCPManager) CloseAll() {
 	m.mu.Lock()
 	m.closed = true
 	m.stop() // 中止在飞连接：握手立即失败，其 stdio 子进程随之被回收
+	clients := make([]*mcpClient, 0, len(m.clients))
 	for _, client := range m.clients {
-		_ = client.Close()
+		clients = append(clients, client)
 	}
-	m.clients = make(map[string]*MCPClient)
+	m.clients = make(map[string]*mcpClient)
 	m.mu.Unlock()
+
+	// 关闭放到锁外并并发执行：多个无响应 stdio 服务器的 Close 各自阻塞等待退出，
+	// 串行会累加耗时并卡住状态查询。
+	var closeWg sync.WaitGroup
+	for _, client := range clients {
+		closeWg.Add(1)
+		safego.Go("mcp.closeClient", func() {
+			defer closeWg.Done()
+			_ = client.Close()
+		})
+	}
+	closeWg.Wait()
 
 	// 等在飞 Connect 收尾（失败分支要回锁记状态，不能在锁内等）。
 	// ctx 已取消，正常立即返回；超时仅防御传输层关闭阻塞。

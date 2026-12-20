@@ -16,7 +16,6 @@ type fakeBackend struct {
 	pausedJobs    map[string]bool // PauseCronJob 调用记录（jobID → paused）
 	sessionID     string          // 后端当前会话 ID（会话同步测试用）
 	history       []backend.TurnSummary
-	lastAssistant string
 	cfg           backend.ConfigInfo
 	cfgReadOnly   bool // 模拟写盘失败
 	recent        []string
@@ -95,8 +94,6 @@ func (f *fakeBackend) Steer(input string) error {
 	f.steerCalls = append(f.steerCalls, input)
 	return f.steerErr
 }
-
-func (f *fakeBackend) LastAssistantText() string { return f.lastAssistant }
 
 func (f *fakeBackend) ContextUsage() backend.ContextUsage { return backend.ContextUsage{} }
 

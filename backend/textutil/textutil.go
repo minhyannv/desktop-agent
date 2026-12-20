@@ -3,7 +3,6 @@ package textutil
 import (
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -128,35 +127,4 @@ func SanitizeFilename(id string) string {
 		out = "job"
 	}
 	return out
-}
-
-// Slugify 把名称转成安全的 slug（目录、文件名用），小写化后仅保留字母数字、下划线、连字符，
-// 其余字符（含空格、路径分隔符、控制字符）折叠成连字符，去除尾部连字符，空名回退 fallback，
-// 超长按 rune 截到 maxLen（不切坏 UTF-8）。
-// 名称来自 LLM 输出或用户输入，按不可信输入做白名单处理，防止经 filepath.Join 逃出目标目录。
-func Slugify(name, fallback string, maxLen int) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
-			b.WriteRune(r)
-			dash = false
-			continue
-		}
-		if b.Len() > 0 && !dash {
-			b.WriteByte('-')
-			dash = true
-		}
-	}
-	runes := []rune(b.String())
-	for len(runes) > 0 && runes[len(runes)-1] == '-' {
-		runes = runes[:len(runes)-1]
-	}
-	if len(runes) == 0 {
-		return fallback
-	}
-	if maxLen > 0 && len(runes) > maxLen {
-		runes = runes[:maxLen]
-	}
-	return string(runes)
 }

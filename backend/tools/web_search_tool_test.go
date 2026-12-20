@@ -226,11 +226,12 @@ func TestWebSearchToolDynamicProvider(t *testing.T) {
 // 构造期将非法 provider 回退为 duckduckgo，并将结果数限定在默认值与上限之间。
 func TestNewWebSearchToolDefaults(t *testing.T) {
 	tool := NewWebSearchTool(WebSearchOptions{Provider: "bogus", MaxResults: 999})
-	if tool.opts.Provider != "duckduckgo" {
-		t.Errorf("非法 provider 应回退 duckduckgo, got %q", tool.opts.Provider)
+	opts := tool.options()
+	if opts.Provider != "duckduckgo" {
+		t.Errorf("非法 provider 应回退 duckduckgo, got %q", opts.Provider)
 	}
-	if tool.opts.MaxResults != webSearchMaxResults {
-		t.Errorf("结果数应被收敛到 %d, got %d", webSearchMaxResults, tool.opts.MaxResults)
+	if opts.MaxResults != webSearchMaxResults {
+		t.Errorf("结果数应被收敛到 %d, got %d", webSearchMaxResults, opts.MaxResults)
 	}
 	if tool.Name() != "web_search" {
 		t.Errorf("工具名=%q", tool.Name())

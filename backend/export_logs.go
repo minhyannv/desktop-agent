@@ -23,29 +23,41 @@ func (s *System) ExportLogs(path string) error {
 
 	// 只打包日志文件夹（zip 本身已压缩）。
 	files := logger.Files(s.dataDir)
-	written := 0
+	if len(files) == 0 {
+		s.logger().Warn("export logs: no log files found", "dir", s.dataDir)
+		return fmt.Errorf("没有可导出的日志文件")
+	}
+	written, failed := 0, 0
+	var firstErr error
+	fail := func(lp string, err error) {
+		failed++
+		if firstErr == nil {
+			firstErr = err
+		}
+		s.logger().Warn("export logs: include log file failed", "file", lp, "error", err)
+	}
 	for _, lp := range files {
 		data, err := os.ReadFile(lp)
 		if err != nil {
-			s.logger().Warn("export logs: read log file failed", "file", lp, "error", err)
+			fail(lp, err)
 			continue
 		}
 		f, err := w.Create("logs/" + filepath.Base(lp))
 		if err != nil {
-			s.logger().Warn("export logs: create zip entry failed", "file", lp, "error", err)
+			fail(lp, err)
 			continue
 		}
 		if _, err := f.Write(data); err != nil {
 			// 该文件视为失败可跳过，但必须留痕，导出残缺可核对。
-			s.logger().Warn("export logs: write zip entry failed", "file", lp, "error", err)
+			fail(lp, err)
 			continue
 		}
 		written++
 	}
-	if len(files) > 0 && written == 0 {
+	if written == 0 {
 		_ = w.Close()
 		s.logger().Warn("export logs: no log file exported", "files", len(files))
-		return fmt.Errorf("没有可导出的日志文件（共发现 %d 个，读取或写入均失败）", len(files))
+		return fmt.Errorf("没有可导出的日志文件（共发现 %d 个，读取或写入均失败，首个原因：%v）", len(files), firstErr)
 	}
 	if err := w.Close(); err != nil {
 		s.logger().Warn("export logs: close zip writer failed", "error", err)
@@ -55,6 +67,7 @@ func (s *System) ExportLogs(path string) error {
 		s.logger().Warn("export logs: write zip failed", "path", path, "error", err)
 		return fmt.Errorf("保存压缩包失败：%w", err)
 	}
-	s.logger().Info("logs exported", "path", path, "files", written, "total", len(files), "bytes", buf.Len())
+	s.logger().Info("logs exported", "path", path, "files", written,
+		"total", len(files), "failed", failed, "bytes", buf.Len())
 	return nil
 }
