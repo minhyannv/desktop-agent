@@ -28,6 +28,8 @@ func (a *chatApp) view(c *ui.Context) {
 			a.toolsView(c)
 		case "skills":
 			a.skillsView(c)
+		case "plugins":
+			a.pluginsView(c)
 		case "memory":
 			a.memoryView(c)
 		default:
@@ -40,6 +42,8 @@ func (a *chatApp) view(c *ui.Context) {
 		a.renameSessionDialog(c)
 		a.skillDialog(c)
 		a.memDialog(c)
+		a.marketAddDialog(c)
+		a.pluginConfigDialog(c)
 		a.workspaceDialog(c)
 		a.settingsDialog(c)
 	}
@@ -153,6 +157,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 					a.navSection(c, "能力", func() {
 						item("tools", "工具", "", lucide.Wrench(), enabledTools)
 						item("skills", "技能", "", lucide.BookOpen(), enabledSkills)
+						item("plugins", "插件", "", lucide.Plug(), 0)
 						item("memory", "记忆", "", lucide.Brain(), 0)
 					})
 				})

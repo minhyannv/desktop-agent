@@ -100,12 +100,33 @@ type SettingsAPI interface {
 	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
 }
 
+type PluginAPI interface {
+	ListPlugins() []backend.PluginInfo                // 已安装插件快照（含加载失败条目）
+	InstallPluginDir(path string) (string, error)     // 安装本地插件目录（不自动启用）
+	ImportPluginZip(zipPath string) (string, error)   // 导入插件 zip（不自动启用）
+	SetPluginEnabled(name string, enabled bool) error // 启用/停用插件（技能/MCP/hooks 随之挂载或卸载）
+	RemovePlugin(name string) error                   // 移除插件（启用中的先停用）
+	// 斜杠命令：已启用插件提供的命令列表与输入展开。
+	ListSlashCommands() []backend.SlashCommandInfo
+	ExpandSlashCommand(input string) (string, bool)
+	// 插件 userConfig 配置表单读写。
+	GetPluginConfig(name string) (backend.PluginConfigInfo, error)
+	SetPluginConfig(name string, values map[string]any) error
+	// 插件市场：列表、添加、移除、刷新与从市场安装插件。
+	ListMarketplaces() []backend.MarketplaceInfo
+	AddMarketplace(source string) (string, error)
+	RemoveMarketplace(name string) error
+	RefreshMarketplace(name string) error
+	InstallMarketplacePlugin(market, pluginName string) (string, error)
+}
+
 // Backend 是 chatApp 依赖的完整后端能力组合。
 type Backend interface {
 	ChatAPI
 	SessionAPI
 	CronAPI
 	CapabilityAPI
+	PluginAPI
 	SettingsAPI
 }
 
@@ -283,6 +304,25 @@ type memEditState struct {
 	saving bool // 后台保存进行中（防重复提交）
 }
 
+// pluginConfigState：插件 userConfig 编辑对话框状态。
+type pluginConfigState struct {
+	open    bool
+	plugin  string
+	fields  []backend.PluginConfigField
+	values  map[string]*string // 非布尔字段输入值（sensitive 初始为空 = 保持原值）
+	bools   map[string]*bool   // 布尔字段开关指针
+	err     string
+	loading bool
+	saving  bool
+}
+
+// marketAddState：添加插件市场对话框状态。
+type marketAddState struct {
+	open   bool
+	source string
+	err    string
+}
+
 // permDialogState：权限确认对话框状态（回合 goroutine 与主线程的交接点）。
 type permDialogState struct {
 	pending *backend.PermissionRequest      // 待确认的权限请求（nil = 无；回合 goroutine 经 askPermission 置位）
@@ -306,6 +346,7 @@ type toggleState struct {
 	skillOn   toggleSet // 技能开关
 	mcpOn     toggleSet // MCP 服务器开关
 	mcpToolOn toggleSet // MCP 服务器内逐工具开关（key: 服务器|工具名）
+	pluginOn  toggleSet // 插件启用开关
 }
 
 // toggleSet 是一组「名字 → 开关指针」的即时绑定状态。
@@ -428,11 +469,14 @@ type modelState struct {
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
 // 写入，各面板渲染只读）。列表滚动与搜索过滤在 lists，开关图在 toggles。
 type snapshotsState struct {
-	todos    []backend.Todo            // agent 计划快照（每 2 秒刷新）
-	tools    []backend.ToolInfo        // 内置工具快照
-	mcps     []backend.MCPServerStatus // MCP 服务器状态快照
-	skills   []backend.SkillEntry      // 技能快照
-	memories []backend.MemorySummary   // 记忆摘要快照（正文经 GetMemory 按需读取）
+	todos         []backend.Todo             // agent 计划快照（每 2 秒刷新）
+	tools         []backend.ToolInfo         // 内置工具快照
+	mcps          []backend.MCPServerStatus  // MCP 服务器状态快照
+	skills        []backend.SkillEntry       // 技能快照
+	memories      []backend.MemorySummary    // 记忆摘要快照（正文经 GetMemory 按需读取）
+	plugins       []backend.PluginInfo       // 已安装插件快照（插件页）
+	marketplaces  []backend.MarketplaceInfo  // 插件市场快照（插件页）
+	slashCommands []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
 }
 
 // confirmState：危险操作二次确认对话框状态（全局浮层；askConfirm 置位、
@@ -445,17 +489,19 @@ type confirmState struct {
 // listStates：各面板列表的呈现状态（全部主线程读写）——ListState 承载
 // 滚动与虚拟化，搜索词驱动技能/记忆列表的过滤渲染。
 type listStates struct {
-	planList    components.ListState // 对话页待办条列表状态
-	cronList    components.ListState // 定时任务列表状态
-	cronSearch  string               // 定时任务页搜索词（按内容/调度/状态过滤）
-	toolList    components.ListState // 工具列表状态
-	mcpList     components.ListState // MCP 服务器列表状态（可滚动 + 虚拟化）
-	skillList   components.ListState // 技能列表状态
-	memList     components.ListState // 记忆列表状态
-	skillSearch string               // 技能页搜索词（按名称/描述过滤）
-	memSearch   string               // 记忆页搜索词（按标题过滤）
-	toolSearch  string               // 工具页内置工具搜索词（按名称/描述过滤）
-	mcpSearch   string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
+	planList     components.ListState // 对话页待办条列表状态
+	cronList     components.ListState // 定时任务列表状态
+	cronSearch   string               // 定时任务页搜索词（按内容/调度/状态过滤）
+	toolList     components.ListState // 工具列表状态
+	mcpList      components.ListState // MCP 服务器列表状态（可滚动 + 虚拟化）
+	skillList    components.ListState // 技能列表状态
+	memList      components.ListState // 记忆列表状态
+	pluginList   components.ListState // 插件列表状态
+	skillSearch  string               // 技能页搜索词（按名称/描述过滤）
+	memSearch    string               // 记忆页搜索词（按标题过滤）
+	toolSearch   string               // 工具页内置工具搜索词（按名称/描述过滤）
+	mcpSearch    string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
+	pluginSearch string               // 插件页搜索词（按名称/描述/组件过滤）
 }
 
 // chatApp 持有 UI 的全部状态，只在主线程（视图构建 / win.Update 回调）读写。
@@ -467,7 +513,7 @@ type chatApp struct {
 	sh      *shell.Shell
 	log     *slog.Logger // 未注入时回退进程默认日志器
 
-	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "memory" | "settings"
+	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "plugins" | "memory" | "settings"
 	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
 	// 快照序号：切页补拉、配置同步、定时轮询与 cron 事件即时刷新是并发
 	// goroutine，各自经 win.Update 回主线程；旧快照可能后到并覆盖新值。
@@ -481,6 +527,7 @@ type chatApp struct {
 	ctxUsage     backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
 	todoExpanded bool                   // 对话页内嵌待办条是否展开（默认收起）
 	importing    bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
+	pluginBusy   bool                   // 插件安装/移除进行中（防重复提交）
 
 	entries     []convEntry // 对话流：回合与系统提示
 	draft       string      // 输入框内容
@@ -490,23 +537,25 @@ type chatApp struct {
 
 	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
 
-	session   sessionState       // 会话列表、当前会话与历史抽屉
-	workspace workspaceState     // 当前工作目录、最近目录与切换弹窗状态
-	notice    noticeState        // 全局提示条
-	model     modelState         // 模型选择器
-	snapshots snapshotsState     // 后台数据快照（applyStateSnapshots 落地）
-	confirm   confirmState       // 危险操作二次确认
-	lists     listStates         // 各面板列表滚动与搜索过滤
-	perm      permDialogState    // 权限确认对话框状态
-	askUser   askUserDialogState // 提问对话框状态
-	cron      cronPanelState
-	toolPanel toolsPanelState
-	settings  settingsState
-	skillEdit skillEditState
-	memEdit   memEditState
-	toggles   toggleState
-	desktop   desktopState    // 托盘、全局快捷键、快速提问窗口与通知
-	quick     quickInputState // 快速提问草稿与焦点状态
+	session      sessionState       // 会话列表、当前会话与历史抽屉
+	workspace    workspaceState     // 当前工作目录、最近目录与切换弹窗状态
+	notice       noticeState        // 全局提示条
+	model        modelState         // 模型选择器
+	snapshots    snapshotsState     // 后台数据快照（applyStateSnapshots 落地）
+	confirm      confirmState       // 危险操作二次确认
+	lists        listStates         // 各面板列表滚动与搜索过滤
+	perm         permDialogState    // 权限确认对话框状态
+	askUser      askUserDialogState // 提问对话框状态
+	cron         cronPanelState
+	toolPanel    toolsPanelState
+	settings     settingsState
+	skillEdit    skillEditState
+	memEdit      memEditState
+	pluginConfig pluginConfigState
+	marketAdd    marketAddState
+	toggles      toggleState
+	desktop      desktopState    // 托盘、全局快捷键、快速提问窗口与通知
+	quick        quickInputState // 快速提问草稿与焦点状态
 }
 
 // logger 返回注入的日志器（未注入时回退进程默认日志器）。
@@ -607,6 +656,7 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			skillOn:   newToggleSet(map[string]*bool{}),
 			mcpOn:     newToggleSet(map[string]*bool{}),
 			mcpToolOn: newToggleSet(map[string]*bool{}),
+			pluginOn:  newToggleSet(map[string]*bool{}),
 		},
 	}
 	for _, l := range loggers {

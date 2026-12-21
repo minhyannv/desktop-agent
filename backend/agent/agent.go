@@ -42,6 +42,9 @@ type Params struct {
 	SessionID    string
 	SessionTitle string
 
+	// Subagents 具名子代理定义与子代理访问策略来源（可选；nil 时仅默认子代理且无插件能力）。
+	Subagents SubagentCatalog
+
 	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
 	// 所有工具调用都不经 UI 审批通道，需要确认即安全拒绝，绝不弹窗阻塞。
 	Unattended bool
@@ -61,6 +64,7 @@ type Agent struct {
 	subTools        *tools.ToolRegistry // 子代理工具注册表
 	hooks           HookRunner          // Hook 系统
 	catalog         SkillCatalog        // 技能目录
+	subagents       SubagentCatalog     // 具名子代理与子代理访问策略（插件提供）
 	memory          MemoryReader        // 记忆系统（只读面）
 	sessions        SessionStore        // 会话存储（快照/索引 IO + 跨 Agent 互斥）
 	mcp             MCPToolbox          // MCP 管理器工具面
@@ -183,6 +187,9 @@ func NewAgent(p Params) *Agent {
 	if p.MCP != nil {
 		a.mcp = p.MCP
 	}
+	if p.Subagents != nil {
+		a.subagents = p.Subagents
+	}
 	// Tools / Todos 是装配必需的能力：未注入时用空表与空存储兜底，
 	// 保证工具表、落盘快照（todos.Snapshot）与 todo 提醒等路径口径一致，
 	// 不出现「注册了 todo_write 却无存储」「落盘时对 nil 调用」的半接状态。
@@ -206,7 +213,7 @@ func NewAgent(p Params) *Agent {
 	a.tools.Register(tools.NewSpawnSubagentTool(a))
 
 	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
-	// 不含 task/todo_write（禁止递归）。
+	// 不含 task/todo_write（禁止递归）。技能工具在每次派生子代理时按访问策略构建受限视图。
 	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
 	// 子代理同样需要准确的当前日期/时间：与主 Agent 共用配置中心，
 	// 设置页保存时区后下一次查询立即生效。

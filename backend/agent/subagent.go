@@ -34,19 +34,26 @@ func (a *Agent) SpawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagent(ctx, description)
 }
 
-// subagentSystemPrompt 组装子代理系统提示：固定身份 +
+// SpawnNamedSubagent 按具名子代理类型启动子任务（插件 agents/*.md 定义）。
+// 类型未知时返回错误文本而不启动子代理。
+func (a *Agent) SpawnNamedSubagent(ctx context.Context, agentType, description string) string {
+	if ctx == nil {
+		ctx = a.auxCtx()
+	}
+	if a.subagents == nil {
+		return fmt.Sprintf("Error: unknown subagent_type %q", agentType)
+	}
+	def, ok := a.subagents.ResolveSubagent(agentType)
+	if !ok || def.Type == "" {
+		return fmt.Sprintf("Error: unknown subagent_type %q", agentType)
+	}
+	return a.spawnSubagentWithDef(ctx, &def, description)
+}
+
+// subagentSystemPrompt 组装默认子代理系统提示：固定身份 +
 // 时间工具使用说明（仅在工具可用时注入，避免下达无法执行的指令）。
 func (a *Agent) subagentSystemPrompt() string {
-	subSystem := fmt.Sprintf(
-		"You are a coding agent at %s. "+
-			"Complete the task you were given, then return a concise summary. "+
-			"Do not delegate further.",
-		a.currentWorkDir(),
-	)
-	if a.subagentHasTimeTool() {
-		subSystem += "\n\n" + timeSection
-	}
-	return subSystem
+	return a.subagentSystemPromptFor(nil)
 }
 
 // subagentHasTimeTool 判断子代理当前是否可调用 get_current_time：
@@ -59,10 +66,22 @@ func (a *Agent) subagentHasTimeTool() bool {
 // 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），最多 30 轮。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
 func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
+	return a.spawnSubagentWithDef(ctx, nil, description)
+}
+
+// spawnSubagentWithDef 按可选具名子代理定义启动子任务；
+// def 为 nil 时为默认通用子代理。
+func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, description string) string {
 	runID := fmt.Sprintf("sub-%d", a.subRunSeq.Add(1))
+	agentType := "subagent"
+	detailType := ""
+	if def != nil {
+		agentType = def.Type
+		detailType = def.Type
+	}
 	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "spawn_subagent", RunID: runID,
-		Text: textutil.TruncateStr(description, 160)})
-	a.logger().Info("subagent: spawned", "run", runID)
+		Text: textutil.TruncateStr(description, 160), Detail: detailType})
+	a.logger().Info("subagent: spawned", "run", runID, "type", detailType)
 
 	// 收尾统一发 sub_end：无论正常/出错/撞顶/取消，前端都能收敛子步骤。
 	// SubagentStop 在正常给出最终答案时内联触发（可返回反馈继续）；
@@ -75,7 +94,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	defer func() {
 		if !stopTriggered && a.hooks != nil {
 			stopTriggered = true
-			if feedback := a.triggerSubagentStop(ctx, runID, "subagent", lastAssistantMessage, false); feedback != "" {
+			if feedback := a.triggerSubagentStop(ctx, runID, agentType, lastAssistantMessage, false); feedback != "" {
 				a.logger().Warn("subagent: SubagentStop feedback ignored on terminal path",
 					"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
 			}
@@ -88,7 +107,12 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		a.logger().Info("subagent: done", "run", runID, "status", endStatus)
 	}()
 
-	subSystem := a.subagentSystemPrompt()
+	subSystem := a.subagentSystemPromptFor(def)
+	toolDefs, toolReg, mcpHandlers := a.subagentRuntime(def)
+	var allowTools []string
+	if def != nil {
+		allowTools = def.Tools
+	}
 
 	subMessages := []openai.ChatCompletionMessageParamUnion{
 		openai.SystemMessage(subSystem),
@@ -115,7 +139,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		params := openai.ChatCompletionNewParams{
 			Model:     openai.ChatModel(model),
 			Messages:  subMessages,
-			Tools:     a.subToolDefinitions(),
+			Tools:     toolDefs,
 			MaxTokens: openai.Int(8000),
 		}
 
@@ -151,7 +175,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 		if len(msg.ToolCalls) == 0 {
 			// SubagentStop：可返回反馈要求子代理继续（带次数上限避免死循环）。
 			stopTriggered = true
-			feedback := a.triggerSubagentStop(subCtx, runID, "subagent", msg.Content, stopNags > 0)
+			feedback := a.triggerSubagentStop(subCtx, runID, agentType, msg.Content, stopNags > 0)
 			if subCtx.Err() != nil {
 				// 取消落在 hook 期间：按中断终结，不能当作正常完成。
 				endStatus, endText = toolEndCancelled, "子代理已被用户中断"
@@ -182,7 +206,8 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 			}
 			// 每个 tool_call 都必须回填配对 result（含非 function 类型的错误结果），
 			// 否则孤儿 tool_use 会让下一轮请求被 API 拒绝。
-			subMessages = append(subMessages, openai.ToolMessage(a.runSubagentToolCall(subCtx, runID, tc), tc.ID))
+			subMessages = append(subMessages, openai.ToolMessage(
+				a.runSubagentToolCall(subCtx, runID, tc, toolReg, mcpHandlers, allowTools), tc.ID))
 		}
 	}
 
@@ -209,7 +234,7 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	}
 	if !stopTriggered {
 		stopTriggered = true
-		if feedback := a.triggerSubagentStop(ctx, runID, "subagent", result, false); feedback != "" {
+		if feedback := a.triggerSubagentStop(ctx, runID, agentType, result, false); feedback != "" {
 			a.logger().Warn("subagent: SubagentStop feedback ignored after turn limit/empty result",
 				"run", runID, "feedback", textutil.TruncateStr(feedback, 120))
 		}
@@ -226,7 +251,13 @@ func (a *Agent) runSubagentToolCall(
 	subCtx context.Context,
 	runID string,
 	tc openai.ChatCompletionMessageToolCallUnion,
+	toolReg *tools.ToolRegistry,
+	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
+	allowTools []string,
 ) string {
+	if toolReg == nil {
+		toolReg = a.subTools
+	}
 	if tc.Type != "function" {
 		return fmt.Sprintf("Error: unsupported tool_call type %q", tc.Type)
 	}
@@ -266,12 +297,20 @@ func (a *Agent) runSubagentToolCall(
 		argsJSON = string(encoded)
 		args = tcc.Input
 	}
-	tool := a.subTools.Get(tcc.Name)
+	if !toolAllowed(allowTools, tcc.Name) {
+		msg := fmt.Sprintf("Error: tool %q is not available to this subagent", tcc.Name)
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+			Status: toolEndDenied, Text: msg})
+		return msg
+	}
+	tool := toolReg.Get(tcc.Name)
 	var status tools.ToolStatus
 	var output string
 	if tool != nil {
 		// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
 		output, status = tools.ExecuteTool(subCtx, tool, argsJSON, tcc.OutsideApproved)
+	} else if h, ok := mcpHandlers[tcc.Name]; ok {
+		output, status = h(subCtx, args), tools.ToolStatusSuccess
 	} else {
 		output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 	}

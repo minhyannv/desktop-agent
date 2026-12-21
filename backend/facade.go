@@ -1,12 +1,16 @@
 package backend
 
 import (
+	"fmt"
+	"runtime"
+	"sort"
+	"strings"
+
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/mailer"
+	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/safego"
-	"runtime"
-	"sort"
 )
 
 // Submit 尝试开始一个异步 agent 回合（见 TurnEngine.Submit）。
@@ -475,4 +479,234 @@ func (s *System) RemoveMCPServer(name string) error {
 	}
 	s.mcp.Disconnect(name)
 	return nil
+}
+
+// ListPlugins 返回全部已安装插件的快照（按名称排序，包含加载失败的条目）。
+func (s *System) ListPlugins() []PluginInfo {
+	if s.plugins == nil {
+		return []PluginInfo{}
+	}
+	return s.plugins.List()
+}
+
+// InstallPluginDir 校验并安装一个本地插件目录（复制到缓存副本），返回插件名。
+// 安装后默认不启用：启用需经 SetPluginEnabled 由用户显式确认（插件 hooks/MCP 会执行外部进程）。
+func (s *System) InstallPluginDir(path string) (string, error) {
+	if s.plugins == nil {
+		return "", fmt.Errorf("插件管理器未初始化")
+	}
+	name, err := s.plugins.InstallDir(path)
+	if err != nil {
+		return "", err
+	}
+	s.logger().Info("plugin installed", "plugin", name)
+	return name, nil
+}
+
+// ImportPluginZip 从 zip 压缩包安装插件（不自动启用），返回插件名。
+func (s *System) ImportPluginZip(zipPath string) (string, error) {
+	if s.plugins == nil {
+		return "", fmt.Errorf("插件管理器未初始化")
+	}
+	name, err := s.plugins.InstallZip(zipPath)
+	if err != nil {
+		return "", err
+	}
+	s.logger().Info("plugin imported", "plugin", name)
+	return name, nil
+}
+
+// SetPluginEnabled 启用/停用一个插件：
+//   - 启用：技能以「插件名:技能名」注册进 SkillCatalog（只读），MCP 服务器进入工具池视图并异步连接，
+//     hooks 追加到脚本 hook 链；写盘失败或技能同步失败回滚启用状态。
+//   - 停用：断开其 MCP 服务器、移除技能与 hooks（下一回合生效）。
+func (s *System) SetPluginEnabled(name string, enabled bool) error {
+	if s.plugins == nil || s.skills == nil || s.mcp == nil {
+		return fmt.Errorf("插件运行时未初始化")
+	}
+	info, ok := s.plugins.Get(name)
+	if !ok {
+		return fmt.Errorf("插件不存在：%s", name)
+	}
+	if enabled && info.Error != "" {
+		return fmt.Errorf("插件 %q 加载失败，无法启用：%s", name, info.Error)
+	}
+	if enabled {
+		if cfgInfo, cfgErr := s.plugins.UserConfig(name); cfgErr == nil && len(cfgInfo.Missing) > 0 {
+			return fmt.Errorf("插件 %q 缺少必填配置：%s，请先在插件配置中填写", name, strings.Join(cfgInfo.Missing, "、"))
+		}
+	}
+	if err := s.plugins.SetEnabled(name, enabled); err != nil {
+		return err
+	}
+	if err := syncPluginSkills(s.skills, s.plugins); err != nil {
+		// 技能同步失败：回滚启用状态并恢复原技能集合，避免留下半启用状态。
+		_ = s.plugins.SetEnabled(name, !enabled)
+		_ = syncPluginSkills(s.skills, s.plugins)
+		return err
+	}
+	if enabled {
+		for _, raw := range info.MCPServers {
+			serverID := plugin.ServerKey(name, raw)
+			safego.Go("plugin.mcpConnect", func() {
+				if msg := s.mcp.Connect(serverID); msg != "" {
+					s.logger().Warn("plugin: mcp connect on enable failed", "plugin", name, "server", serverID, "msg", msg)
+				}
+			})
+		}
+	} else {
+		for _, raw := range info.MCPServers {
+			s.mcp.Disconnect(plugin.ServerKey(name, raw))
+		}
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logConfigUpdated("setPluginEnabled", "plugin", name, "enabled", enabled)
+	return nil
+}
+
+// RemovePlugin 删除一个已安装插件（启用中的先停用并清理其技能/MCP/hooks 与数据目录）。
+func (s *System) RemovePlugin(name string) error {
+	if s.plugins == nil {
+		return fmt.Errorf("插件管理器未初始化")
+	}
+	info, ok := s.plugins.Get(name)
+	if !ok {
+		return fmt.Errorf("插件不存在：%s", name)
+	}
+	if info.Enabled {
+		if err := s.SetPluginEnabled(name, false); err != nil {
+			return err
+		}
+	}
+	if err := s.plugins.Remove(name); err != nil {
+		return err
+	}
+	if s.skills != nil {
+		if err := syncPluginSkills(s.skills, s.plugins); err != nil {
+			s.logger().Warn("plugin: sync skills after remove failed", "plugin", name, "error", err)
+		}
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	return nil
+}
+
+// ListSlashCommands 返回已启用插件提供的斜杠命令快照（按限定名排序）。
+func (s *System) ListSlashCommands() []SlashCommandInfo {
+	if s.plugins == nil {
+		return []SlashCommandInfo{}
+	}
+	out := s.plugins.SlashCommands()
+	if out == nil {
+		return []SlashCommandInfo{}
+	}
+	return out
+}
+
+// ExpandSlashCommand 把 "/plugin:command args" 展开为提示词；未匹配返回 ("", false)。
+func (s *System) ExpandSlashCommand(input string) (string, bool) {
+	if s.plugins == nil {
+		return "", false
+	}
+	return s.plugins.ExpandSlashCommand(input)
+}
+
+// GetPluginConfig 返回插件 userConfig 的表单快照（敏感值不回显）。
+func (s *System) GetPluginConfig(name string) (PluginConfigInfo, error) {
+	if s.plugins == nil {
+		return PluginConfigInfo{}, fmt.Errorf("插件管理器未初始化")
+	}
+	return s.plugins.UserConfig(name)
+}
+
+// SetPluginConfig 保存插件 userConfig 并重载其展开配置；启用中的插件会重连其 MCP 服务器使新配置生效。
+func (s *System) SetPluginConfig(name string, values map[string]any) error {
+	if s.plugins == nil {
+		return fmt.Errorf("插件管理器未初始化")
+	}
+	info, _ := s.plugins.Get(name)
+	if err := s.plugins.SetUserConfig(name, values); err != nil {
+		return err
+	}
+	if info.Enabled && s.mcp != nil {
+		for _, raw := range info.MCPServers {
+			serverID := plugin.ServerKey(name, raw)
+			s.mcp.Disconnect(serverID)
+			safego.Go("plugin.mcpReconnect", func() {
+				if msg := s.mcp.Connect(serverID); msg != "" {
+					s.logger().Warn("plugin: mcp reconnect after config change failed", "plugin", name, "server", serverID, "msg", msg)
+				}
+			})
+		}
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logConfigUpdated("setPluginConfig", "plugin", name)
+	return nil
+}
+
+// ListMarketplaces 返回已添加插件市场的快照（按名称排序）。
+func (s *System) ListMarketplaces() []MarketplaceInfo {
+	if s.plugins == nil {
+		return []MarketplaceInfo{}
+	}
+	out := s.plugins.Marketplaces()
+	if out == nil {
+		return []MarketplaceInfo{}
+	}
+	return out
+}
+
+// AddMarketplace 拉取并添加一个插件市场（本地目录 / Git 仓库 / owner-repo / npm:包名）。
+func (s *System) AddMarketplace(source string) (string, error) {
+	if s.plugins == nil {
+		return "", fmt.Errorf("插件管理器未初始化")
+	}
+	name, err := s.plugins.AddMarketplace(source)
+	if err != nil {
+		return "", err
+	}
+	s.logger().Info("plugin marketplace added", "marketplace", name, "source", source)
+	return name, nil
+}
+
+// RemoveMarketplace 移除一个插件市场记录与缓存（不影响已安装插件）。
+func (s *System) RemoveMarketplace(name string) error {
+	if s.plugins == nil {
+		return fmt.Errorf("插件管理器未初始化")
+	}
+	if err := s.plugins.RemoveMarketplace(name); err != nil {
+		return err
+	}
+	s.logConfigUpdated("removeMarketplace", "marketplace", name)
+	return nil
+}
+
+// RefreshMarketplace 按记录来源刷新一个插件市场的缓存。
+func (s *System) RefreshMarketplace(name string) error {
+	if s.plugins == nil {
+		return fmt.Errorf("插件管理器未初始化")
+	}
+	if err := s.plugins.RefreshMarketplace(name); err != nil {
+		return err
+	}
+	s.logConfigUpdated("refreshMarketplace", "marketplace", name)
+	return nil
+}
+
+// InstallMarketplacePlugin 从已缓存市场安装指定插件（不自动启用），返回插件名。
+func (s *System) InstallMarketplacePlugin(market, pluginName string) (string, error) {
+	if s.plugins == nil {
+		return "", fmt.Errorf("插件管理器未初始化")
+	}
+	name, err := s.plugins.InstallMarketplacePlugin(market, pluginName)
+	if err != nil {
+		return "", err
+	}
+	s.logger().Info("plugin installed from marketplace", "plugin", name, "marketplace", market)
+	return name, nil
 }

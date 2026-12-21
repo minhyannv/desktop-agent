@@ -28,12 +28,23 @@ type fileConfig struct {
 	MCPServers     map[string]MCPServerConfig `json:"mcpServers"`
 	DisabledTools  []string                   `json:"disabledTools"`
 	DisabledSkills []string                   `json:"disabledSkills"`
-	Permissions    PermissionsConfig          `json:"permissions"`             // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
-	SMTP           SMTPConfig                 `json:"smtp"`                    // send_email 工具使用的 SMTP 配置（含明文密码，文件 0600）
-	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
-	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
-	Timezone       string                     `json:"timezone,omitempty"`      // 用户配置时区（空 = 跟随系统）
-	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`         // 用户脚本 hook 列表（内置安全 hook 不在此列）
+	Permissions    PermissionsConfig          `json:"permissions"`              // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
+	SMTP           SMTPConfig                 `json:"smtp"`                     // send_email 工具使用的 SMTP 配置（含明文密码，文件 0600）
+	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"`  // 敏感词检测配置
+	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`      // 联网搜索配置
+	Timezone       string                     `json:"timezone,omitempty"`       // 用户配置时区（空 = 跟随系统）
+	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`          // 用户脚本 hook 列表（内置安全 hook 不在此列）
+	EnabledPlugins []string                   `json:"enabledPlugins,omitempty"` // 已启用插件名（插件默认关闭，安装不等于启用）
+	// Marketplaces 已添加的插件市场记录（名称 → 来源；缓存目录在 dataDir/plugins/marketplaces/<name>）。
+	Marketplaces []MarketplaceRecord `json:"marketplaces,omitempty"`
+	// PluginUserConfig 插件 userConfig 的已保存值（插件名 → 键值映射）。
+	PluginUserConfig map[string]map[string]any `json:"pluginUserConfig,omitempty"`
+}
+
+// MarketplaceRecord 是一条已添加插件市场的持久化记录。
+type MarketplaceRecord struct {
+	Name   string `json:"name"`
+	Source string `json:"source"` // 原始来源（Git 仓库/owner-repo/npm:包名/本地目录）
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -62,6 +73,9 @@ type Config struct {
 	webSearch      WebSearchConfig             // 联网搜索配置（读写走锁）
 	timezone       string                      // 时区配置（空 = 跟随系统；读写走锁）
 	scriptHooks    []hooks.ScriptHookConfig    // 用户脚本 hook 列表（读写走锁）
+	enabledPlugins map[string]bool             // 已启用插件名集合（读写走锁）
+	marketplaces   map[string]string           // 已添加插件市场（名称 → 来源）
+	pluginConfigs  map[string]map[string]any   // 插件 userConfig 持久化值（插件名 → 键值）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -160,6 +174,9 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			f.WebSearch = disk.WebSearch
 			f.Timezone = disk.Timezone
 			f.Hooks = disk.Hooks
+			f.EnabledPlugins = disk.EnabledPlugins
+			f.Marketplaces = disk.Marketplaces
+			f.PluginUserConfig = disk.PluginUserConfig
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -191,6 +208,9 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		disabledTools:  make(map[string]bool, len(f.DisabledTools)),
 		disabledSkills: make(map[string]bool, len(f.DisabledSkills)),
 		permissions:    copyPermissions(f.Permissions),
+		enabledPlugins: make(map[string]bool, len(f.EnabledPlugins)),
+		marketplaces:   make(map[string]string, len(f.Marketplaces)),
+		pluginConfigs:  make(map[string]map[string]any, len(f.PluginUserConfig)),
 	}
 	for name, sc := range f.MCPServers {
 		copyCfg := sc
@@ -201,6 +221,22 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	}
 	for _, n := range f.DisabledSkills {
 		cfg.disabledSkills[n] = true
+	}
+	for _, n := range f.EnabledPlugins {
+		if n != "" {
+			cfg.enabledPlugins[n] = true
+		}
+	}
+	for _, rec := range f.Marketplaces {
+		if rec.Name != "" && rec.Source != "" {
+			cfg.marketplaces[rec.Name] = rec.Source
+		}
+	}
+	for name, vals := range f.PluginUserConfig {
+		if name == "" || len(vals) == 0 {
+			continue
+		}
+		cfg.pluginConfigs[name] = copyAnyMap(vals)
 	}
 	cfg.smtp = f.SMTP
 	cfg.smtp.Port = normalizeSMTPPort(cfg.smtp.Port) // 默认隐式 TLS 端口 465
@@ -262,6 +298,22 @@ func (c *Config) save() error {
 	f.WebSearch = c.webSearch
 	f.Timezone = c.timezone
 	f.Hooks = copyScriptHooks(c.scriptHooks)
+	for n := range c.enabledPlugins {
+		f.EnabledPlugins = append(f.EnabledPlugins, n)
+	}
+	sort.Strings(f.EnabledPlugins)
+	for name, source := range c.marketplaces {
+		f.Marketplaces = append(f.Marketplaces, MarketplaceRecord{Name: name, Source: source})
+	}
+	sort.Slice(f.Marketplaces, func(i, j int) bool { return f.Marketplaces[i].Name < f.Marketplaces[j].Name })
+	if len(c.pluginConfigs) > 0 {
+		f.PluginUserConfig = make(map[string]map[string]any, len(c.pluginConfigs))
+		for name, vals := range c.pluginConfigs {
+			if len(vals) > 0 {
+				f.PluginUserConfig[name] = copyAnyMap(vals)
+			}
+		}
+	}
 
 	buf, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

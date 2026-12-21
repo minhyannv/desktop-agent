@@ -17,7 +17,7 @@ import (
 func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	mcpSearch := a.lists.mcpSearch
 	mcps := filterByKey(a.snapshots.mcps, mcpSearch, func(s backend.MCPServerStatus) string {
-		return s.Name + " " + s.Transport + " " + s.Endpoint + " " + strings.Join(s.ToolNames, " ")
+		return s.Name + " " + s.Transport + " " + s.Endpoint + " " + s.Plugin + " " + strings.Join(s.ToolNames, " ")
 	})
 	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
 		components.Text(c, "MCP 服务器").FontSize(fontBody).Bold().Grow(1)
@@ -74,48 +74,55 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 
 // mcpServerCard 渲染单个 MCP 服务器卡：头部拆为标题/状态操作行与端点/连接行，
 // 窄窗口自动换行；包含连接状态徽标、服务器级开关、删除按钮、连接提示行与逐工具开关。
+// 由插件提供的服务器（Plugin 非空）在卡片上只读展示配置，启停与配置修改引导到插件页。
 func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
 	connecting := a.toolPanel.connecting[s.Name]
+	pluginProvided := s.Plugin != ""
 	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
-		// 第一行：名称、传输徽标与状态徽标；尾部是启用开关和删除。
+		// 第一行：名称、传输/来源徽标与状态徽标；尾部是启用开关和删除（插件服务器隐藏）。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Plug()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, s.Name).Bold()
 			if s.Transport != "" && s.Transport != "stdio" {
 				components.Badge(c, s.Transport, components.BadgeOptions{Tone: components.BadgeAccent})
 			}
+			if pluginProvided {
+				components.Badge(c, "插件 · "+s.Plugin, components.BadgeOptions{Tone: components.BadgeNeutral})
+			}
 			ui.Box(c).Grow(1)
 			a.mcpConnBadge(c, s)
-			components.Switch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
-				components.SwitchOptions{HideLabel: true, Compact: true})
-			cardMenuButton(c, func(m *ui.Menu) {
-				if m.Item("编辑").Chosen() {
-					cfg, ok := a.backend.GetMCPServerConfig(s.Name)
-					if !ok {
-						a.showNotice("读取 MCP 配置失败：服务器不存在", false)
-						return
+			if !pluginProvided {
+				components.Switch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
+					components.SwitchOptions{HideLabel: true, Compact: true})
+				cardMenuButton(c, func(m *ui.Menu) {
+					if m.Item("编辑").Chosen() {
+						cfg, ok := a.backend.GetMCPServerConfig(s.Name)
+						if !ok {
+							a.showNotice("读取 MCP 配置失败：服务器不存在", false)
+							return
+						}
+						a.toolPanel.addOpen = false // 新增与编辑互斥展开
+						a.toolPanel.editing = s.Name
+						a.toolPanel.editDraft = newMCPDraftFromConfig(cfg)
+						a.toolPanel.editErr = ""
 					}
-					a.toolPanel.addOpen = false // 新增与编辑互斥展开
-					a.toolPanel.editing = s.Name
-					a.toolPanel.editDraft = newMCPDraftFromConfig(cfg)
-					a.toolPanel.editErr = ""
-				}
-				if it := m.Item("删除").Danger(); it.Chosen() {
-					name := s.Name
-					a.askConfirm("删除 MCP 服务器",
-						"移除「"+name+"」及其连接配置？相关 MCP 工具将失效，且不可撤销。",
-						"删除", func() {
-							if err := a.backend.RemoveMCPServer(name); err != nil {
-								a.showNotice("删除失败："+err.Error(), false)
-							}
-							if a.toolPanel.editing == name {
-								a.cancelMCPEdit()
-							}
-							a.pollSnapshotsAsync()
-						})
-				}
-			})
+					if it := m.Item("删除").Danger(); it.Chosen() {
+						name := s.Name
+						a.askConfirm("删除 MCP 服务器",
+							"移除「"+name+"」及其连接配置？相关 MCP 工具将失效，且不可撤销。",
+							"删除", func() {
+								if err := a.backend.RemoveMCPServer(name); err != nil {
+									a.showNotice("删除失败："+err.Error(), false)
+								}
+								if a.toolPanel.editing == name {
+									a.cancelMCPEdit()
+								}
+								a.pollSnapshotsAsync()
+							})
+					}
+				})
+			}
 		})
 		// 第二行：端点与连接/断开操作；窄窗口自动换行。
 		canConnect := s.Connected || (s.Enabled && !connecting)
@@ -158,32 +165,43 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 		if a.toolPanel.editing == s.Name {
 			a.mcpEditForm(c, s.Name)
 		}
-		// 逐工具开关：仅已连接且发现过工具的服务器展示。
-		for _, tool := range s.ToolNames {
-			key := s.Name + "|" + tool
-			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
-				components.Text(c, tool).FontSize(fontCaption).Grow(1)
-				components.Switch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool,
-					components.SwitchOptions{HideLabel: true, Compact: true})
-			})
-			a.toggles.mcpToolOn.commit(key, func(on bool) {
-				if err := a.backend.SetMCPToolEnabled(s.Name, tool, on); err != nil {
-					a.showNotice("MCP 工具开关保存失败："+err.Error(), false)
+		if pluginProvided {
+			components.Text(c, "由插件提供：启用/停用与配置修改请在「插件」页操作。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
+		}
+		// 逐工具开关：仅已连接且发现过工具的服务器展示；插件服务器只读展示工具名。
+		if pluginProvided {
+			if len(s.ToolNames) > 0 {
+				components.Text(c, "工具："+strings.Join(s.ToolNames, "、")).
+					FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+			}
+		} else {
+			for _, tool := range s.ToolNames {
+				key := s.Name + "|" + tool
+				ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
+					components.Text(c, tool).FontSize(fontCaption).Grow(1)
+					components.Switch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool,
+						components.SwitchOptions{HideLabel: true, Compact: true})
+				})
+				a.toggles.mcpToolOn.commit(key, func(on bool) {
+					if err := a.backend.SetMCPToolEnabled(s.Name, tool, on); err != nil {
+						a.showNotice("MCP 工具开关保存失败："+err.Error(), false)
+					}
+				})
+			}
+			a.toggles.mcpOn.commit(s.Name, func(on bool) {
+				if err := a.backend.SetMCPServerEnabled(s.Name, on); err != nil {
+					a.showNotice("MCP 开关保存失败："+err.Error(), false)
+					return
 				}
+				if a.runningNow() && !on {
+					// 断开立即生效，但当前回合已组装的 mcpHandlers 仍持有旧连接，
+					// 下一次工具调用才会报错 —— 必须提前告诉用户，而不是静默。
+					a.showNotice("已断开 "+s.Name+"；当前回合仍持有旧工具池，下一次调用可能失败", false)
+				}
+				a.pollSnapshotsAsync() // 连接状态徽标即时跟上
 			})
 		}
-		a.toggles.mcpOn.commit(s.Name, func(on bool) {
-			if err := a.backend.SetMCPServerEnabled(s.Name, on); err != nil {
-				a.showNotice("MCP 开关保存失败："+err.Error(), false)
-				return
-			}
-			if a.runningNow() && !on {
-				// 断开立即生效，但当前回合已组装的 mcpHandlers 仍持有旧连接，
-				// 下一次工具调用才会报错 —— 必须提前告诉用户，而不是静默。
-				a.showNotice("已断开 "+s.Name+"；当前回合仍持有旧工具池，下一次调用可能失败", false)
-			}
-			a.pollSnapshotsAsync() // 连接状态徽标即时跟上
-		})
 	})
 }
 

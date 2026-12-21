@@ -7,6 +7,7 @@ import (
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/session"
+	"desktop-agent/backend/skill"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -62,6 +63,46 @@ type MCPToolbox interface {
 // SkillCatalog 是 Agent 读取技能目录 XML 的面。
 type SkillCatalog interface {
 	ListXML() string
+}
+
+// SkillTreeCatalog 是技能目录的可选扩展面：子代理需要过滤插件技能并使用技能工具。
+type SkillTreeCatalog interface {
+	SkillCatalog
+	LoadSkill(name string) (*skill.Frontmatter, string, error)
+	LoadResource(name, resourcePath string) ([]byte, error)
+	IsExternal(name string) bool
+	ListXMLFiltered(allowExternal func(string) bool) string
+}
+
+// SubagentMCPToolbox 是 MCP 管理器的可选扩展面：为子代理组装受限工具池。
+type SubagentMCPToolbox interface {
+	AssembleSubagentToolPool(
+		reserved map[string]bool,
+		allowServers map[string]bool,
+		allowAll bool,
+	) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string)
+}
+
+// SubagentDef 是插件提供的具名子代理定义。
+type SubagentDef struct {
+	Type        string // 限定名 plugin:agent
+	Description string
+	Tools       []string // 可选工具白名单（支持 * 后缀通配）
+	Prompt      string
+}
+
+// SubagentAccess 是已启用插件向子代理开放的能力集合。
+type SubagentAccess struct {
+	MCPServers    map[string]bool // 允许访问的 MCP 服务器限定名（plugin__server）
+	Skills        map[string]bool // 允许访问的插件技能限定名（plugin:skill）
+	AllMCPServers bool
+	AllSkills     bool
+}
+
+// SubagentCatalog 是具名子代理与子代理访问策略的来源（由插件适配器实现）。
+type SubagentCatalog interface {
+	ResolveSubagent(name string) (SubagentDef, bool)
+	SubagentAccess() SubagentAccess
 }
 
 // TodoStore 是本 Agent 的计划存储面。

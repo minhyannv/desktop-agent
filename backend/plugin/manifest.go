@@ -1,0 +1,986 @@
+package plugin
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"desktop-agent/backend/skill"
+	"desktop-agent/backend/workspace"
+)
+
+// 插件 manifest 路径（按优先级）：
+//   - plugin.json              Agent Plugins 可移植布局 / Codex 推荐布局
+//   - .claude-plugin/plugin.json  Claude Code 布局
+//   - .codex-plugin/plugin.json   Codex 兼容旧布局
+const (
+	manifestPortable = "plugin.json"
+	manifestClaude   = ".claude-plugin/plugin.json"
+	manifestCodex    = ".codex-plugin/plugin.json"
+)
+
+// 插件 hooks 支持的事件（与 backend/hooks 的脚本 hook 事件一一对应）。
+// 插件里出现其他事件（如 Claude 的 Notification/PermissionRequest）只跳过并记录警告。
+var pluginHookEvents = map[string]string{
+	"userpromptsubmit": "UserPromptSubmit",
+	"pretooluse":       "PreToolUse",
+	"posttooluse":      "PostToolUse",
+	"stop":             "Stop",
+	"sessionstart":     "SessionStart",
+	"sessionend":       "SessionEnd",
+	"precompact":       "PreCompact",
+	"subagentstop":     "SubagentStop",
+}
+
+// 插件 hook 超时（秒）边界，与 backend/hooks 的脚本 hook 口径一致。
+const (
+	defaultHookTimeoutSeconds = 10
+	maxHookTimeoutSeconds     = 300
+)
+
+var (
+	pluginNameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
+	serverNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+// SkillRef 是插件内的一个技能：Dir 为技能目录，Name 为 SKILL.md 声明的原始名。
+type SkillRef struct {
+	Name string
+	Dir  string
+}
+
+// Command 是插件内 commands/*.md 声明的一条斜杠命令。
+// Body 为提示词模板，支持 $ARGUMENTS、$1..$9 与插件路径 / user_config 变量。
+type Command struct {
+	Name         string
+	Description  string
+	ArgumentHint string
+	Body         string
+}
+
+// AgentDef 是插件内 agents/*.md 声明的一个具名子代理。
+// Prompt 为系统提示正文；Tools 为可选工具白名单（空表示不额外限制）。
+type AgentDef struct {
+	Name        string
+	Description string
+	Tools       []string
+	Model       string
+	Prompt      string
+}
+
+// UserConfigField 是 manifest 中 userConfig 声明的一项用户配置。
+type UserConfigField struct {
+	Key         string
+	Type        string // string / number / boolean / directory / file
+	Title       string
+	Description string
+	Required    bool
+	Sensitive   bool
+	Multiple    bool
+	Default     any
+	Options     []string
+}
+
+// SubagentAccess 是插件向子代理开放自身 MCP 服务器与技能的声明。
+// 默认全部关闭（子代理默认看不到插件 MCP 与插件技能）；All* 为 true 时开放该插件全部组件。
+type SubagentAccess struct {
+	MCPServers    []string // 允许的服务器原始名（或限定名）
+	Skills        []string // 允许的技能原始名（或限定名）
+	AllMCPServers bool
+	AllSkills     bool
+}
+
+// MCPServer 是插件声明的一个 MCP 服务器（变量已在加载时展开为绝对路径）。
+type MCPServer struct {
+	Name      string
+	Transport string // stdio / sse / http
+	Command   string
+	Args      []string
+	Env       []string // KEY=VALUE
+	URL       string
+	Headers   map[string]string
+}
+
+// Hook 是插件声明的一条脚本 hook（变量已在加载时展开为绝对路径）。
+type Hook struct {
+	Event          string
+	Command        string
+	Args           []string
+	Matcher        string
+	Shell          bool
+	OnFailure      string // block / allow
+	TimeoutSeconds int
+}
+
+// Bundle 是一个已校验插件的运行时视图。
+type Bundle struct {
+	Name        string
+	Version     string
+	Description string
+	Root        string // 插件安装根目录（绝对路径）
+	DataDir     string // 插件持久数据目录（绝对路径，首次引用时创建）
+
+	Skills     []SkillRef
+	MCPServers []MCPServer
+	Hooks      []Hook
+	Commands   []Command
+	Agents     []AgentDef
+	UserConfig []UserConfigField
+	// SubagentAccess 声明子代理可访问的插件能力（默认关闭）。
+	SubagentAccess SubagentAccess
+	Warnings       []string
+}
+
+// QualifiedSkill 返回插件技能的命名空间键（目录层别名，插件名:技能名）。
+func (b *Bundle) QualifiedSkill(name string) string { return b.Name + ":" + name }
+
+// ServerKey 返回插件 MCP 服务器的运行时键（插件名__服务器名）。
+// 适配器与门面共用同一规则，避免两处拼接漂移。
+func ServerKey(pluginName, server string) string { return pluginName + "__" + server }
+
+// QualifiedServer 返回插件 MCP 服务器的命名空间键（插件名__服务器名）。
+func (b *Bundle) QualifiedServer(name string) string { return ServerKey(b.Name, name) }
+
+// rawManifest 是三种 manifest 的并集视图：未知字段忽略，兼容各家的字段名。
+type rawManifest struct {
+	Name           string                     `json:"name"`
+	Version        json.RawMessage            `json:"version"`
+	Description    string                     `json:"description"`
+	Skills         json.RawMessage            `json:"skills"`
+	Hooks          json.RawMessage            `json:"hooks"`
+	MCPServers     json.RawMessage            `json:"mcpServers"`
+	Commands       json.RawMessage            `json:"commands"`
+	Agents         json.RawMessage            `json:"agents"`
+	UserConfig     json.RawMessage            `json:"userConfig"`
+	SubagentAccess json.RawMessage            `json:"subagentAccess"`
+	Extensions     map[string]json.RawMessage `json:"extensions"`
+}
+
+// rawOpenAIExtension 是 extensions.com.openai 里本实现关心的字段。
+type rawOpenAIExtension struct {
+	Hooks json.RawMessage `json:"hooks"`
+}
+
+// rawMCPServer 是 MCP 服务器配置的宽松 JSON 形态。
+// transport 兼容 type（Agent Plugins / Codex）与 transport（本质），env 兼容数组与对象。
+type rawMCPServer struct {
+	Type      string            `json:"type"`
+	Transport string            `json:"transport"`
+	Command   string            `json:"command"`
+	Args      []string          `json:"args"`
+	Env       json.RawMessage   `json:"env"`
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers"`
+}
+
+// LoadBundle 解析并校验一个插件目录，返回归一化后的 Bundle。
+// dataDir 是该插件的持久数据目录（用于展开 ${PLUGIN_DATA} 等变量，不要求已存在）。
+func LoadBundle(root, dataDir string) (*Bundle, error) {
+	return LoadBundleWithConfig(root, dataDir, nil)
+}
+
+// LoadBundleWithConfig 同 LoadBundle，并带入已持久化的 userConfig 值展开 ${user_config.*}。
+// 未提供值的占位符保留原样，便于在启用前校验必填配置。
+func LoadBundleWithConfig(root, dataDir string, userValues map[string]any) (*Bundle, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("解析插件目录失败: %w", err)
+	}
+	absData, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("解析插件数据目录失败: %w", err)
+	}
+	st, err := os.Stat(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("插件目录不可访问: %w", err)
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("插件路径不是目录: %s", absRoot)
+	}
+
+	manifestPath, err := findManifest(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取 manifest 失败: %w", err)
+	}
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("manifest 超过 1MB 上限")
+	}
+	var raw rawManifest
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("manifest JSON 解析失败: %w", err)
+	}
+	name := strings.TrimSpace(raw.Name)
+	if err := validatePluginName(name); err != nil {
+		return nil, err
+	}
+
+	userFields, err := collectUserConfig(raw.UserConfig)
+	if err != nil {
+		return nil, err
+	}
+	subAccess, err := parseSubagentAccess(raw.SubagentAccess)
+	if err != nil {
+		return nil, err
+	}
+
+	b := &Bundle{
+		Name:           name,
+		Version:        parseVersion(raw.Version),
+		Description:    strings.TrimSpace(raw.Description),
+		Root:           absRoot,
+		DataDir:        absData,
+		UserConfig:     userFields,
+		SubagentAccess: subAccess,
+	}
+
+	v := varCtx{root: absRoot, dataDir: absData, user: userConfigLookup(userFields, userValues)}
+	b.Skills, err = collectSkills(absRoot, raw.Skills)
+	if err != nil {
+		return nil, err
+	}
+	b.MCPServers, err = collectMCPServers(absRoot, absData, raw.MCPServers, v)
+	if err != nil {
+		return nil, err
+	}
+	b.Hooks, err = collectHooks(absRoot, absData, raw, v, b.warnf)
+	if err != nil {
+		return nil, err
+	}
+	b.Commands, err = collectCommands(absRoot, raw.Commands)
+	if err != nil {
+		return nil, err
+	}
+	b.Agents, err = collectAgents(absRoot, raw.Agents)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// userConfigLookup 把 userConfig 声明 + 用户值归一化成变量展开用的字符串表：
+// 用户值优先，其次字段默认值；敏感或未配置的键不出现在表中（占位符保留原样）。
+func userConfigLookup(fields []UserConfigField, values map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, f := range fields {
+		if v, ok := values[f.Key]; ok && v != nil {
+			out[f.Key] = scalarString(v)
+			continue
+		}
+		if f.Default != nil {
+			out[f.Key] = scalarString(f.Default)
+		}
+	}
+	return out
+}
+
+// scalarString 把配置值转为展开后的字符串形态。
+func scalarString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	case json.Number:
+		return x.String()
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// findManifest 按优先级查找插件 manifest，不存在时报错。
+func findManifest(root string) (string, error) {
+	for _, rel := range []string{manifestPortable, manifestClaude, manifestCodex} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("插件缺少 manifest（需要 plugin.json、.claude-plugin/plugin.json 或 .codex-plugin/plugin.json）")
+}
+
+// validatePluginName 校验插件标识：kebab-case，小写字母/数字/连字符，首尾非连字符。
+func validatePluginName(name string) error {
+	if name == "" {
+		return fmt.Errorf("插件 manifest 缺少 name")
+	}
+	if strings.Contains(name, "--") || !pluginNameRe.MatchString(name) {
+		return fmt.Errorf("插件名 %q 非法：仅允许小写字母、数字与连字符，且不能以连字符开头/结尾或连续出现", name)
+	}
+	return nil
+}
+
+// parseVersion 兼容字符串与数字版本号；缺省返回空串。
+func parseVersion(raw json.RawMessage) string {
+	if !hasJSON(raw) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n.String()
+	}
+	return ""
+}
+
+// hasJSON 报告 raw 是否提供了非 null 的值。
+func hasJSON(raw json.RawMessage) bool {
+	t := strings.TrimSpace(string(raw))
+	return t != "" && t != "null"
+}
+
+func (b *Bundle) warnf(format string, args ...any) {
+	b.Warnings = append(b.Warnings, fmt.Sprintf(format, args...))
+}
+
+// resolveComponentPath 把 manifest 中的相对路径解析到插件根内，拒绝绝对路径、.. 与链接逃逸。
+func resolveComponentPath(root, rel string) (string, error) {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return "", fmt.Errorf("组件路径为空")
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(strings.ReplaceAll(rel, "\\", "/")))
+	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("组件路径 %q 超出插件目录", rel)
+	}
+	if cleaned == "." {
+		return root, nil
+	}
+	lexical := filepath.Join(root, cleaned)
+	if workspace.HasLinkComponent(root, lexical) {
+		return "", fmt.Errorf("组件路径 %q 不能经过链接", rel)
+	}
+	abs, err := workspace.SafePath(root, cleaned)
+	if err != nil {
+		return "", fmt.Errorf("组件路径 %q 超出插件目录", rel)
+	}
+	return abs, nil
+}
+
+// rawPathList 解析 "skills": "./x" 或 ["./x", "./y"]。
+func rawPathList(raw json.RawMessage) ([]string, error) {
+	if !hasJSON(raw) {
+		return nil, nil
+	}
+	var one string
+	if err := json.Unmarshal(raw, &one); err == nil {
+		return []string{one}, nil
+	}
+	var many []string
+	if err := json.Unmarshal(raw, &many); err == nil {
+		return many, nil
+	}
+	return nil, fmt.Errorf("路径字段必须是字符串或字符串数组")
+}
+
+// loadSkillDir 严格解析一个技能目录（SKILL.md 必须在目录顶层，经 ParseSKILLMD 校验）。
+func loadSkillDir(dir, expectedName string) (SkillRef, error) {
+	md := filepath.Join(dir, "SKILL.md")
+	if workspace.HasLinkComponent(dir, md) {
+		return SkillRef{}, fmt.Errorf("SKILL.md 不能是链接")
+	}
+	data, err := os.ReadFile(md)
+	if err != nil {
+		return SkillRef{}, fmt.Errorf("缺少 SKILL.md: %w", err)
+	}
+	fm, _, err := skill.ParseSKILLMD(data)
+	if err != nil {
+		return SkillRef{}, fmt.Errorf("SKILL.md 校验失败: %w", err)
+	}
+	if expectedName != "" && fm.Name != expectedName {
+		return SkillRef{}, fmt.Errorf("SKILL.md 的 name（%s）与技能目录名（%s）不一致", fm.Name, expectedName)
+	}
+	return SkillRef{Name: fm.Name, Dir: dir}, nil
+}
+
+// collectSkills 汇总插件技能：默认 skills/ 目录 + manifest 声明的路径（追加语义）+ 根 SKILL.md。
+func collectSkills(root string, rawSkills json.RawMessage) ([]SkillRef, error) {
+	var out []SkillRef
+	seenDir := map[string]bool{}
+	seenName := map[string]bool{}
+	add := func(ref SkillRef) error {
+		if seenName[ref.Name] {
+			return fmt.Errorf("插件内技能重名：%s", ref.Name)
+		}
+		seenName[ref.Name] = true
+		if !seenDir[ref.Dir] {
+			seenDir[ref.Dir] = true
+			out = append(out, ref)
+		}
+		return nil
+	}
+
+	// scanDir 扫描一个技能根目录：目录本身是技能，或包含若干技能子目录。
+	scanDir := func(dir string) error {
+		if st, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil && st.Mode().IsRegular() {
+			parent := filepath.Base(dir)
+			expected := parent
+			if dir == root {
+				expected = "" // 插件根直接当技能时，以 frontmatter.name 为准
+			}
+			ref, err := loadSkillDir(dir, expected)
+			if err != nil {
+				return err
+			}
+			return add(ref)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("读取技能目录失败: %w", err)
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			sub := filepath.Join(dir, e.Name())
+			if _, err := os.Stat(filepath.Join(sub, "SKILL.md")); err != nil {
+				continue // 普通资源目录不是技能
+			}
+			ref, err := loadSkillDir(sub, e.Name())
+			if err != nil {
+				return err
+			}
+			if err := add(ref); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	defaultDir := filepath.Join(root, "skills")
+	if st, err := os.Stat(defaultDir); err == nil && st.IsDir() {
+		if err := scanDir(defaultDir); err != nil {
+			return nil, err
+		}
+	}
+
+	paths, err := rawPathList(rawSkills)
+	if err != nil {
+		return nil, fmt.Errorf("skills 字段非法: %w", err)
+	}
+	for _, p := range paths {
+		dir, err := resolveComponentPath(root, p)
+		if err != nil {
+			return nil, err
+		}
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("技能路径不存在或不是目录: %s", p)
+		}
+		if err := scanDir(dir); err != nil {
+			return nil, err
+		}
+	}
+
+	// Claude 约定：根目录直接放 SKILL.md 时视为单个技能（默认 skills/ 不存在时）。
+	if len(out) == 0 && len(paths) == 0 {
+		if st, err := os.Stat(filepath.Join(root, "SKILL.md")); err == nil && st.Mode().IsRegular() {
+			ref, err := loadSkillDir(root, "")
+			if err != nil {
+				return nil, err
+			}
+			if err := add(ref); err != nil {
+				return nil, err
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// collectMCPServers 汇总 MCP 配置：根 .mcp.json / mcp.json + manifest mcpServers（路径或内联，后者覆盖同名）。
+func collectMCPServers(root, dataDir string, rawMCP json.RawMessage, v varCtx) ([]MCPServer, error) {
+	acc := map[string]MCPServer{}
+
+	// 默认文件：.mcp.json 先加载，mcp.json（可移植布局）后加载覆盖同名。
+	for _, rel := range []string{".mcp.json", "mcp.json"} {
+		p := filepath.Join(root, rel)
+		st, err := os.Stat(p)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		if workspace.HasLinkComponent(root, p) {
+			return nil, fmt.Errorf("%s 不能是链接", rel)
+		}
+		file, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("读取 %s 失败: %w", rel, err)
+		}
+		if err := decodeMCPFile(file, v, acc); err != nil {
+			return nil, fmt.Errorf("%s: %w", rel, err)
+		}
+	}
+
+	// manifest mcpServers：路径（字符串/数组）或内联对象。
+	if hasJSON(rawMCP) {
+		var one string
+		if err := json.Unmarshal(rawMCP, &one); err == nil {
+			if err := loadMCPFileRef(root, v, one, acc); err != nil {
+				return nil, err
+			}
+		} else {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(rawMCP, &arr); err == nil {
+				for i, item := range arr {
+					var s string
+					if err := json.Unmarshal(item, &s); err == nil {
+						if err := loadMCPFileRef(root, v, s, acc); err != nil {
+							return nil, fmt.Errorf("mcpServers[%d]: %w", i, err)
+						}
+						continue
+					}
+					if err := decodeInlineMCP(item, v, acc); err != nil {
+						return nil, fmt.Errorf("mcpServers[%d]: %w", i, err)
+					}
+				}
+			} else if err := decodeInlineMCP(rawMCP, v, acc); err != nil {
+				return nil, fmt.Errorf("mcpServers 字段非法: %w", err)
+			}
+		}
+	}
+
+	out := make([]MCPServer, 0, len(acc))
+	for _, s := range acc {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// loadMCPFileRef 读取 manifest 中指向的 MCP JSON 文件（相对插件根）。
+func loadMCPFileRef(root string, v varCtx, rel string, acc map[string]MCPServer) error {
+	p, err := resolveComponentPath(root, rel)
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("MCP 配置文件不存在: %s", rel)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Errorf("读取 MCP 配置 %s 失败: %w", rel, err)
+	}
+	return decodeMCPFile(data, v, acc)
+}
+
+// decodeMCPFile 解析 MCP JSON 文件：支持 {"mcpServers": {...}} 与直接服务器映射。
+func decodeMCPFile(data []byte, v varCtx, acc map[string]MCPServer) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return fmt.Errorf("MCP 配置 JSON 解析失败: %w", err)
+	}
+	if inner, ok := top["mcpServers"]; ok {
+		return decodeInlineMCP(inner, v, acc)
+	}
+	return decodeInlineMCP(data, v, acc)
+}
+
+// decodeInlineMCP 解析服务器名到配置的映射。
+func decodeInlineMCP(raw json.RawMessage, v varCtx, acc map[string]MCPServer) error {
+	var servers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &servers); err != nil {
+		return fmt.Errorf("MCP 服务器映射解析失败: %w", err)
+	}
+	for name, item := range servers {
+		srv, err := parseMCPServer(name, item, v)
+		if err != nil {
+			return err
+		}
+		acc[srv.Name] = srv
+	}
+	return nil
+}
+
+// parseMCPServer 把单个服务器配置归一化成 MCPServer，并做传输与必填校验。
+func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, error) {
+	if !serverNameRe.MatchString(name) {
+		return MCPServer{}, fmt.Errorf("MCP 服务器名 %q 非法：仅允许字母、数字、点、下划线与连字符", name)
+	}
+	var rs rawMCPServer
+	if err := json.Unmarshal(raw, &rs); err != nil {
+		return MCPServer{}, fmt.Errorf("MCP 服务器 %q 配置解析失败: %w", name, err)
+	}
+	transport := strings.ToLower(strings.TrimSpace(rs.Type))
+	if transport == "" {
+		transport = strings.ToLower(strings.TrimSpace(rs.Transport))
+	}
+	if transport == "" {
+		if strings.TrimSpace(rs.Command) != "" {
+			transport = "stdio"
+		} else if strings.TrimSpace(rs.URL) != "" {
+			transport = "http"
+		}
+	}
+	switch transport {
+	case "stdio", "sse", "http":
+	default:
+		return MCPServer{}, fmt.Errorf("MCP 服务器 %q 使用了不支持的传输类型 %q", name, transport)
+	}
+	srv := MCPServer{
+		Name:      name,
+		Transport: transport,
+		Command:   v.expand(strings.TrimSpace(rs.Command)),
+		Args:      v.expandSlice(rs.Args),
+		URL:       v.expand(strings.TrimSpace(rs.URL)),
+		Headers:   map[string]string{},
+	}
+	if transport == "stdio" {
+		if srv.Command == "" {
+			return MCPServer{}, fmt.Errorf("MCP 服务器 %q（stdio）缺少 command", name)
+		}
+		env, err := parseMCPEnv(rs.Env)
+		if err != nil {
+			return MCPServer{}, fmt.Errorf("MCP 服务器 %q 的 env 非法: %w", name, err)
+		}
+		srv.Env = v.expandSlice(env)
+		if !hasEnvKey(srv.Env, "CLAUDE_PLUGIN_ROOT") {
+			srv.Env = append(srv.Env, "CLAUDE_PLUGIN_ROOT="+filepath.ToSlash(v.root))
+		}
+		if !hasEnvKey(srv.Env, "CLAUDE_PLUGIN_DATA") {
+			srv.Env = append(srv.Env, "CLAUDE_PLUGIN_DATA="+filepath.ToSlash(v.dataDir))
+		}
+	} else {
+		if srv.URL == "" {
+			return MCPServer{}, fmt.Errorf("MCP 服务器 %q（%s）缺少 url", name, transport)
+		}
+		// 未配置的 userConfig 占位符保留原样：允许加载，由启用前必填校验拦截。
+		if !strings.Contains(srv.URL, "${user_config.") {
+			u, err := url.Parse(srv.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return MCPServer{}, fmt.Errorf("MCP 服务器 %q 的 url 非法：%s", name, srv.URL)
+			}
+		}
+		for k, val := range rs.Headers {
+			srv.Headers[k] = v.expand(val)
+		}
+	}
+	return srv, nil
+}
+
+// parseMCPEnv 兼容 env 为字符串数组（KEY=VALUE）或对象映射。
+func parseMCPEnv(raw json.RawMessage) ([]string, error) {
+	if !hasJSON(raw) {
+		return nil, nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		for _, item := range list {
+			if !strings.Contains(item, "=") {
+				return nil, fmt.Errorf("环境变量条目必须是 KEY=VALUE：%q", item)
+			}
+		}
+		return list, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, fmt.Errorf("env 必须是 KEY=VALUE 数组或对象")
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		var s string
+		if err := json.Unmarshal(obj[k], &s); err != nil {
+			if err := json.Unmarshal(obj[k], new(json.Number)); err != nil {
+				return nil, fmt.Errorf("环境变量 %s 的值必须是字符串或数字", k)
+			}
+			s = strings.TrimSpace(string(obj[k]))
+		}
+		out = append(out, k+"="+s)
+	}
+	return out, nil
+}
+
+func hasEnvKey(env []string, key string) bool {
+	prefix := key + "="
+	for _, e := range env {
+		if strings.HasPrefix(e, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// varCtx 是插件变量展开上下文：路径变量 + userConfig 值。
+type varCtx struct {
+	root    string
+	dataDir string
+	user    map[string]string
+}
+
+// expand 展开插件路径变量（${CLAUDE_PLUGIN_ROOT} / ${PLUGIN_ROOT} / ${CODEX_PLUGIN_ROOT} / data 变量）
+// 与 userConfig 变量（${user_config.KEY}）；未配置的 userConfig 占位符保留原样。
+func (v varCtx) expand(s string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	rootSlash := filepath.ToSlash(v.root)
+	dataSlash := filepath.ToSlash(v.dataDir)
+	r := strings.NewReplacer(
+		"${CLAUDE_PLUGIN_ROOT}", rootSlash,
+		"${PLUGIN_ROOT}", rootSlash,
+		"${CODEX_PLUGIN_ROOT}", rootSlash,
+		"${CLAUDE_PLUGIN_DATA}", dataSlash,
+		"${PLUGIN_DATA}", dataSlash,
+	)
+	s = r.Replace(s)
+	if strings.Contains(s, "${user_config.") {
+		for k, val := range v.user {
+			s = strings.ReplaceAll(s, "${user_config."+k+"}", val)
+		}
+	}
+	return s
+}
+
+func (v varCtx) expandSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = v.expand(s)
+	}
+	return out
+}
+
+// collectHooks 汇总插件 hooks：默认 hooks/hooks.json + manifest hooks + extensions.com.openai.hooks。
+// 只识别 Claude 风格的 { "hooks": { Event: [{ matcher, hooks: [{type:"command", command, ...}] }] } }。
+func collectHooks(root, dataDir string, raw rawManifest, v varCtx, warn func(string, ...any)) ([]Hook, error) {
+	var out []Hook
+	seen := map[string]bool{}
+	add := func(h Hook) {
+		key := strings.Join([]string{h.Event, h.Matcher, h.Command, strings.Join(h.Args, "\x00")}, "|")
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, h)
+	}
+
+	// 默认 hooks/hooks.json
+	def := filepath.Join(root, "hooks", "hooks.json")
+	if st, err := os.Stat(def); err == nil && st.Mode().IsRegular() {
+		if workspace.HasLinkComponent(root, def) {
+			return nil, fmt.Errorf("hooks/hooks.json 不能是链接")
+		}
+		data, err := os.ReadFile(def)
+		if err != nil {
+			return nil, fmt.Errorf("读取 hooks/hooks.json 失败: %w", err)
+		}
+		if err := decodeHookFile(data, v, add, warn); err != nil {
+			return nil, fmt.Errorf("hooks/hooks.json: %w", err)
+		}
+	}
+
+	// manifest hooks（路径 / 数组 / 内联对象）
+	if hasJSON(raw.Hooks) {
+		if err := decodeHookRef(raw.Hooks, "hooks", root, v, add, warn); err != nil {
+			return nil, err
+		}
+	}
+	// Codex：extensions.com.openai.hooks
+	if extRaw, ok := raw.Extensions["com.openai"]; ok && hasJSON(extRaw) {
+		var ext rawOpenAIExtension
+		if err := json.Unmarshal(extRaw, &ext); err != nil {
+			return nil, fmt.Errorf("extensions.com.openai 解析失败: %w", err)
+		}
+		if hasJSON(ext.Hooks) {
+			if err := decodeHookRef(ext.Hooks, "extensions.com.openai.hooks", root, v, add, warn); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+// decodeHookRef 处理 hooks 字段的三种形态：路径字符串、数组（路径或内联）、内联对象。
+func decodeHookRef(raw json.RawMessage, label, root string, v varCtx, add func(Hook), warn func(string, ...any)) error {
+	var one string
+	if err := json.Unmarshal(raw, &one); err == nil {
+		return decodeHookFileByRef(one, label, root, v, add, warn)
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err == nil {
+		for i, item := range arr {
+			var s string
+			if err := json.Unmarshal(item, &s); err == nil {
+				if err := decodeHookFileByRef(s, fmt.Sprintf("%s[%d]", label, i), root, v, add, warn); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := decodeHookObject(item, v, add, warn); err != nil {
+				return fmt.Errorf("%s[%d]: %w", label, i, err)
+			}
+		}
+		return nil
+	}
+	if err := decodeHookObject(raw, v, add, warn); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	return nil
+}
+
+func decodeHookFileByRef(rel, label, root string, v varCtx, add func(Hook), warn func(string, ...any)) error {
+	p, err := resolveComponentPath(root, rel)
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("%s: hooks 文件不存在: %s", label, rel)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Errorf("%s: 读取 hooks 文件失败: %w", label, err)
+	}
+	if err := decodeHookFile(data, v, add, warn); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	return nil
+}
+
+// decodeHookFile 解析 hooks JSON 文件（顶层 "hooks" 包裹或直接事件映射均可）。
+func decodeHookFile(data []byte, v varCtx, add func(Hook), warn func(string, ...any)) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return fmt.Errorf("hooks JSON 解析失败: %w", err)
+	}
+	if inner, ok := top["hooks"]; ok {
+		return decodeHookObject(inner, v, add, warn)
+	}
+	return decodeHookObject(data, v, add, warn)
+}
+
+// decodeHookObject 解析事件映射（事件名 → matcher 块数组，兼容直接命令项数组）。
+func decodeHookObject(raw json.RawMessage, v varCtx, add func(Hook), warn func(string, ...any)) error {
+	var events map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &events); err != nil {
+		return fmt.Errorf("hooks 配置必须是事件映射: %w", err)
+	}
+	keys := make([]string, 0, len(events))
+	for k := range events {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, ev := range keys {
+		canon, ok := pluginHookEvents[strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(ev))]
+		if !ok {
+			warn("跳过不支持的 hook 事件 %q", ev)
+			continue
+		}
+		var blocks []json.RawMessage
+		if err := json.Unmarshal(events[ev], &blocks); err != nil {
+			return fmt.Errorf("hook 事件 %s 必须是数组", ev)
+		}
+		for _, blockRaw := range blocks {
+			matcher := ""
+			var holder struct {
+				Matcher string            `json:"matcher"`
+				Hooks   []json.RawMessage `json:"hooks"`
+			}
+			if err := json.Unmarshal(blockRaw, &holder); err != nil {
+				return fmt.Errorf("hook 事件 %s 条目解析失败: %w", ev, err)
+			}
+			matcher = strings.TrimSpace(holder.Matcher)
+			if matcher != "" && matcher != "*" {
+				if _, err := regexp.Compile(matcher); err != nil {
+					return fmt.Errorf("hook 事件 %s 的 matcher 正则非法: %w", ev, err)
+				}
+			}
+			// 兼容省略 matcher 块级包裹、直接写命令项的情况。
+			items := holder.Hooks
+			if len(items) == 0 {
+				items = []json.RawMessage{blockRaw}
+			}
+			for _, itemRaw := range items {
+				var item struct {
+					Type    string          `json:"type"`
+					Command string          `json:"command"`
+					Args    []string        `json:"args"`
+					Timeout json.RawMessage `json:"timeout"`
+				}
+				if err := json.Unmarshal(itemRaw, &item); err != nil {
+					return fmt.Errorf("hook 事件 %s 的命令条目解析失败: %w", ev, err)
+				}
+				typ := strings.ToLower(strings.TrimSpace(item.Type))
+				if typ == "" {
+					typ = "command"
+				}
+				if typ != "command" {
+					warn("跳过不支持的 hook 类型 %q（事件 %s）", item.Type, ev)
+					continue
+				}
+				cmd := strings.TrimSpace(item.Command)
+				if cmd == "" {
+					return fmt.Errorf("hook 事件 %s 的命令为空", ev)
+				}
+				h := Hook{
+					Event:          canon,
+					Command:        v.expand(cmd),
+					Args:           v.expandSlice(item.Args),
+					Matcher:        matcher,
+					Shell:          true,
+					OnFailure:      "block",
+					TimeoutSeconds: parseHookTimeout(item.Timeout),
+				}
+				add(h)
+			}
+		}
+	}
+	return nil
+}
+
+// parseHookTimeout 解析 timeout 秒数：缺省/非法取默认，超过上限收敛。
+func parseHookTimeout(raw json.RawMessage) int {
+	if !hasJSON(raw) {
+		return defaultHookTimeoutSeconds
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return defaultHookTimeoutSeconds
+	}
+	if v, err := n.Int64(); err == nil {
+		if v <= 0 {
+			return defaultHookTimeoutSeconds
+		}
+		if v > maxHookTimeoutSeconds {
+			return maxHookTimeoutSeconds
+		}
+		return int(v)
+	}
+	if f, err := n.Float64(); err == nil {
+		if f <= 0 {
+			return defaultHookTimeoutSeconds
+		}
+		if f > maxHookTimeoutSeconds {
+			return maxHookTimeoutSeconds
+		}
+		return int(f)
+	}
+	return defaultHookTimeoutSeconds
+}

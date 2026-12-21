@@ -12,6 +12,8 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/components/chat"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // copyText 把文本写入系统剪贴板并给出提示；单测/窗口未就绪时不触碰原生剪贴板。
@@ -58,6 +60,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 		}
 		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
 		a.todoSection(c)
+		a.slashHint(c)
 		a.composer(c)
 		a.contextBar(c)
 	})
@@ -454,12 +457,55 @@ func (a *chatApp) steerTurn(text string) error {
 // submitTurn 提交一轮新的用户输入并追加本地 Waiting 回合卡。
 // 返回 false 表示引擎忙或已关闭，调用方负责提示并保留草稿。
 func (a *chatApp) submitTurn(text string) bool {
-	if !a.backend.Submit(text) {
+	// 斜杠命令薄层：输入以 "/" 开头且命中已启用插件命令时，展开为提示词提交；
+	// 对话气泡仍展示用户原始输入。
+	submit := text
+	if strings.HasPrefix(text, "/") {
+		if expanded, ok := a.backend.ExpandSlashCommand(text); ok && strings.TrimSpace(expanded) != "" {
+			submit = expanded
+		}
+	}
+	if !a.backend.Submit(submit) {
 		return false
 	}
 	a.session.historyExpanded = false
 	a.appendTurn(text, chat.Waiting)
 	return true
+}
+
+// slashHint 在输入框上方展示匹配的斜杠命令建议（点击填入命令名）。
+func (a *chatApp) slashHint(c *ui.Context) {
+	draft := strings.TrimSpace(a.draft)
+	if !strings.HasPrefix(draft, "/") || len(a.snapshots.slashCommands) == 0 {
+		return
+	}
+	token := draft[1:]
+	if strings.ContainsAny(token, " \t") {
+		return // 已开始输入参数，不再占位提示
+	}
+	var matched []backend.SlashCommandInfo
+	for _, cmd := range a.snapshots.slashCommands {
+		if strings.HasPrefix(cmd.Name, token) {
+			matched = append(matched, cmd)
+		}
+	}
+	if len(matched) == 0 {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space8).Children(func() {
+		components.Text(c, "斜杠命令：").FontSize(fontCaption).TextColor(t.TextMuted)
+		for _, cmd := range matched {
+			name := "/" + cmd.Name
+			label := name
+			if cmd.Description != "" {
+				label += " · " + cmd.Description
+			}
+			if components.Button(c, label, components.ButtonOutline).Clicked() {
+				a.draft = name + " "
+			}
+		}
+	})
 }
 
 // send 由输入框 Enter、发送按钮或欢迎页 chip 触发（主线程）。

@@ -1,8 +1,6 @@
 package tools
 
 import (
-	"desktop-agent/backend/skill"
-
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -20,11 +18,11 @@ type loadSkillResourceParams struct {
 // LoadSkillResourceTool 读取技能目录内的资源文件
 // （references/、assets/、scripts/ 之下）。
 type LoadSkillResourceTool struct {
-	catalog *skill.SkillCatalog
+	catalog SkillCatalog
 }
 
 // NewLoadSkillResourceTool 创建 LoadSkillResourceTool。
-func NewLoadSkillResourceTool(catalog *skill.SkillCatalog) *LoadSkillResourceTool {
+func NewLoadSkillResourceTool(catalog SkillCatalog) *LoadSkillResourceTool {
 	return &LoadSkillResourceTool{catalog: catalog}
 }
 

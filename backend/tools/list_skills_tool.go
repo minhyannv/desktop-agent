@@ -1,8 +1,6 @@
 package tools
 
 import (
-	"desktop-agent/backend/skill"
-
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -12,11 +10,11 @@ const listSkillsToolDescription = "Lists all available skills with their names a
 
 // ListSkillsTool 列出全部可用技能（名称 + 描述，XML 格式）。
 type ListSkillsTool struct {
-	catalog *skill.SkillCatalog
+	catalog SkillCatalog
 }
 
 // NewListSkillsTool 创建 ListSkillsTool。
-func NewListSkillsTool(catalog *skill.SkillCatalog) *ListSkillsTool {
+func NewListSkillsTool(catalog SkillCatalog) *ListSkillsTool {
 	return &ListSkillsTool{catalog: catalog}
 }
 

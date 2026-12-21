@@ -76,20 +76,23 @@ func (a *chatApp) statePoller() {
 // 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
 // 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
 type stateSnapshots struct {
-	seq         uint64 // 发起序号：旧快照后到时不覆盖新快照
-	todos       []backend.Todo
-	jobs        []backend.CronJob
-	cronRuns    map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
-	cronRunning map[string]bool
-	tools       []backend.ToolInfo
-	mcps        []backend.MCPServerStatus
-	skills      []backend.SkillEntry
-	memories    []backend.MemorySummary
-	ctxUsage    backend.ContextUsage
-	ctxUsageSet bool
-	sessions    []backend.SessionMeta
-	sessionID   string
-	perm        backend.PermissionSettings // 工具审批配置
+	seq           uint64 // 发起序号：旧快照后到时不覆盖新快照
+	todos         []backend.Todo
+	jobs          []backend.CronJob
+	cronRuns      map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
+	cronRunning   map[string]bool
+	tools         []backend.ToolInfo
+	mcps          []backend.MCPServerStatus
+	skills        []backend.SkillEntry
+	plugins       []backend.PluginInfo
+	marketplaces  []backend.MarketplaceInfo
+	slashCommands []backend.SlashCommandInfo
+	memories      []backend.MemorySummary
+	ctxUsage      backend.ContextUsage
+	ctxUsageSet   bool
+	sessions      []backend.SessionMeta
+	sessionID     string
+	perm          backend.PermissionSettings // 工具审批配置
 }
 
 // nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
@@ -124,8 +127,13 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		sn.ctxUsageSet = true
 		sn.sessions = nonNilSlice(a.backend.ListSessions())
 		sn.sessionID = a.backend.SessionID()
+		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
 	case "tools":
 		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
+	case "plugins":
+		sn.plugins = nonNilSlice(a.backend.ListPlugins())
+		sn.marketplaces = nonNilSlice(a.backend.ListMarketplaces())
+		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
 	case "memory":
 		sn.memories = nonNilSlice(a.backend.ListMemories())
 	}
@@ -182,6 +190,16 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		a.snapshots.skills = sn.skills
 		a.rebuildSkillToggles(sn.skills)
 	}
+	if sn.plugins != nil && !reflect.DeepEqual(a.snapshots.plugins, sn.plugins) {
+		a.snapshots.plugins = sn.plugins
+		a.rebuildPluginToggles(sn.plugins)
+	}
+	if sn.marketplaces != nil {
+		a.snapshots.marketplaces = sn.marketplaces
+	}
+	if sn.slashCommands != nil {
+		a.snapshots.slashCommands = sn.slashCommands
+	}
 	if sn.memories != nil {
 		a.snapshots.memories = sn.memories
 	}
@@ -227,4 +245,11 @@ func (a *chatApp) rebuildSkillToggles(list []backend.SkillEntry) {
 	a.toggles.skillOn.replace(enabledToggleMap(list,
 		func(s backend.SkillEntry) string { return s.Name },
 		func(s backend.SkillEntry) bool { return s.Enabled }))
+}
+
+// rebuildPluginToggles 重建插件启用开关图（plugins 快照变化时）。
+func (a *chatApp) rebuildPluginToggles(list []backend.PluginInfo) {
+	a.toggles.pluginOn.replace(enabledToggleMap(list,
+		func(p backend.PluginInfo) string { return p.Name },
+		func(p backend.PluginInfo) bool { return p.Enabled }))
 }

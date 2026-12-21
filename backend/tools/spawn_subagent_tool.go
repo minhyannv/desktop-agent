@@ -15,6 +15,11 @@ type SubagentSpawner interface {
 	SpawnSubagent(ctx context.Context, description string) string
 }
 
+// NamedSubagentSpawner 是可选扩展：按具名子代理类型启动（插件提供的 agents/*.md）。
+type NamedSubagentSpawner interface {
+	SpawnNamedSubagent(ctx context.Context, agentType, description string) string
+}
+
 // SpawnSubagentTool 让主代理能启动子代理处理复杂子任务，只返回最终结论。
 type SpawnSubagentTool struct {
 	spawner SubagentSpawner
@@ -31,7 +36,7 @@ func (t *SpawnSubagentTool) Name() string {
 }
 
 // spawnSubagentDescription 是 spawn_subagent 工具的人类可读描述，Definition 与 Description 共用。
-const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns."
+const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns. Set subagent_type to use a named subagent supplied by an enabled plugin."
 
 // Description 返回工具的人类可读描述。
 func (t *SpawnSubagentTool) Description() string {
@@ -46,6 +51,10 @@ func (t *SpawnSubagentTool) Definition() openai.ChatCompletionToolUnionParam {
 			"description": map[string]any{
 				"type":        "string",
 				"description": "A description of the subtask to delegate to the subagent.",
+			},
+			"subagent_type": map[string]any{
+				"type":        "string",
+				"description": "Optional named subagent type provided by an enabled plugin (for example \"plugin-name:agent-name\"). Omit for the default general-purpose subagent.",
 			},
 		},
 		"required": []string{"description"},
@@ -62,6 +71,7 @@ func (t *SpawnSubagentTool) Execute(args string) (string, ToolStatus) {
 func (t *SpawnSubagentTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
 	params, err := parseToolArgs[struct {
 		Description string `json:"description"`
+		AgentType   string `json:"subagent_type"`
 	}](args)
 	if err != nil {
 		return toolError(err)
@@ -73,6 +83,14 @@ func (t *SpawnSubagentTool) ExecuteWithContext(ctx context.Context, args string)
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	agentType := strings.TrimSpace(params.AgentType)
+	if agentType != "" {
+		named, ok := t.spawner.(NamedSubagentSpawner)
+		if !ok {
+			return "Error: subagent_type is not supported by this runner", ToolStatusError
+		}
+		return named.SpawnNamedSubagent(ctx, agentType, params.Description), ToolStatusSuccess
 	}
 	return t.spawner.SpawnSubagent(ctx, params.Description), ToolStatusSuccess
 }

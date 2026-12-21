@@ -18,6 +18,7 @@ import (
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
+	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/safego"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/session"
@@ -35,17 +36,18 @@ type System struct {
 	ws      *workspace.Root    // 当前工作区（可切换；持久化当前目录与最近目录）
 	dataDir string             // 用户级数据根（日志导出等应用数据写入）
 
-	tools  *tools.ToolRegistry
-	agent  *agent.Agent
-	hooks  *hooks.HookSystem
-	cron   *cron.CronScheduler
-	mcp    *mcp.MCPManager
-	todos  *plan.Store
-	skills *skill.SkillCatalog
-	memory *memory.MemorySystem
-	engine *TurnEngine
-	cronR  *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
-	sw     *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
+	tools   *tools.ToolRegistry
+	agent   *agent.Agent
+	hooks   *hooks.HookSystem
+	cron    *cron.CronScheduler
+	mcp     *mcp.MCPManager
+	plugins *plugin.Manager
+	todos   *plan.Store
+	skills  *skill.SkillCatalog
+	memory  *memory.MemorySystem
+	engine  *TurnEngine
+	cronR   *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
+	sw      *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
 
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
 	// 调用 Shutdown，后到者在首个清理完成后立即返回。
@@ -127,13 +129,22 @@ func Setup(rootCtx context.Context) *System {
 	log.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
 
 	catalog := setupSkills(dataDir, cfg, log)
+	// 插件管理器先于依赖它的子系统装配：启动时重扫已安装插件并挂载已启用插件的外部技能。
+	pluginMgr := plugin.NewManager(dataDir, cfg, log)
+	pluginMgr.CleanTempDirs()
+	pluginSubagents := &pluginSubagentCatalog{m: pluginMgr}
+	if err := syncPluginSkills(catalog, pluginMgr); err != nil {
+		log.Warn("plugin: sync skills on startup failed", "error", err)
+	}
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), log)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
-	mcpManager := mcp.NewMCPManager(cfg, rootCtx, log)
+	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
+	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
+	mcpManager := mcp.NewMCPManager(mcpCatalog, rootCtx, log)
 	swSvc := setupSensitiveWord(dataDir, cfg, log)
-	hookSys := setupHooks(cfg, swSvc, ws, log)
+	hookSys := setupHooksWithPlugins(cfg, swSvc, ws, pluginHooksProvider(pluginMgr), log)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
 	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"), log)
@@ -151,6 +162,7 @@ func Setup(rootCtx context.Context) *System {
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
+		Subagents: pluginSubagents,
 		Log:       log,
 	})
 
@@ -178,8 +190,9 @@ func Setup(rootCtx context.Context) *System {
 			DataDir:   dataDir,
 			MCP:       mcpManager,
 			Sessions:  cronSessions,
+			Subagents: pluginSubagents,
 			Log:       log,
-		}, swSvc),
+		}, swSvc, pluginHooksProvider(pluginMgr)),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithLogger(log),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
@@ -207,6 +220,7 @@ func Setup(rootCtx context.Context) *System {
 		hooks:   hookSys,
 		cron:    cronScheduler,
 		mcp:     mcpManager,
+		plugins: pluginMgr,
 		todos:   todoStore,
 		skills:  catalog,
 		memory:  memSys,
@@ -307,10 +321,15 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry, loggers ...*slog.Log
 }
 
 // setupHooks 创建主 Hook 系统并注册全部 hook：
-// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook。
+// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook（不含插件 hooks，兼容测试用入口）。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
 func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	hookSys := buildHooks(cfg, sw, ws, loggers...)
+	return setupHooksWithPlugins(cfg, sw, ws, nil, loggers...)
+}
+
+// setupHooksWithPlugins 同 setupHooks，并把已启用插件的 hooks 追加到脚本 hook 提供者。
+func setupHooksWithPlugins(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
+	hookSys := buildHooks(cfg, sw, ws, pluginHooks, loggers...)
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, logkit.Or(loggers...)))
 	return hookSys
 }
@@ -318,13 +337,18 @@ func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Prov
 // newBaseHooks 创建 cron 子代理使用的基础 hook 链（不含主代理专属的上下文注入）：
 // 内置安全 hook 固定在先，用户脚本 hook 追加在后且不可绕过内置检查。
 func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	return buildHooks(cfg, sw, ws, loggers...)
+	return buildHooks(cfg, sw, ws, nil, loggers...)
+}
+
+// newBaseHooksWithPlugins 同 newBaseHooks，并追加已启用插件的 hooks。
+func newBaseHooksWithPlugins(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
+	return buildHooks(cfg, sw, ws, pluginHooks, loggers...)
 }
 
 // buildHooks 装配主代理与 cron 子代理共用的 hook 链：
 // 工具审批（同一实例兼作脚本 hook 的 validator）、调用日志、大输出观察、
-// 敏感词拦截与用户脚本 hook。
-func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
+// 敏感词拦截与脚本 hooks（用户 hooks + 插件 hooks 追加）。
+func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
 	log := logkit.Or(loggers...)
 	hookSys := hooks.NewHookSystem(log)
 	permissionHook := hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log)
@@ -334,17 +358,22 @@ func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Prov
 	if sw != nil {
 		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw, log))
 	}
-	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws, permissionHook)
+	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg, pluginHooks), ws, permissionHook)
 	return hookSys
 }
 
-// scriptHookProvider 返回实时读取配置的脚本 hook 提供者；cfg 为 nil 时保持空列表。
-func scriptHookProvider(cfg *config.Config) hooks.ScriptHookProvider {
+// scriptHookProvider 返回实时读取用户配置与插件 hooks 的脚本 hook 提供者；
+// 任一为 nil 时保持空列表。
+func scriptHookProvider(cfg *config.Config, pluginHooks func() []hooks.ScriptHookConfig) hooks.ScriptHookProvider {
 	return func() []hooks.ScriptHookConfig {
-		if cfg == nil {
-			return nil
+		var out []hooks.ScriptHookConfig
+		if cfg != nil {
+			out = append(out, cfg.ScriptHooksInfo()...)
 		}
-		return cfg.ScriptHooksInfo()
+		if pluginHooks != nil {
+			out = append(out, pluginHooks()...)
+		}
+		return out
 	}
 }
 

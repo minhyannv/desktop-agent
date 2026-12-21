@@ -24,13 +24,21 @@ type loadSkillResult struct {
 	Frontmatter  *skill.Frontmatter `json:"frontmatter"`
 }
 
+// SkillCatalog 是技能工具依赖的最小目录面：
+// *skill.SkillCatalog 与子代理受限视图都实现它。
+type SkillCatalog interface {
+	ListXML() string
+	LoadSkill(name string) (*skill.Frontmatter, string, error)
+	LoadResource(name, resourcePath string) ([]byte, error)
+}
+
 // LoadSkillTool 让代理按名称加载技能的指令与元数据。
 type LoadSkillTool struct {
-	catalog *skill.SkillCatalog
+	catalog SkillCatalog
 }
 
 // NewLoadSkillTool 创建 LoadSkillTool。
-func NewLoadSkillTool(catalog *skill.SkillCatalog) *LoadSkillTool {
+func NewLoadSkillTool(catalog SkillCatalog) *LoadSkillTool {
 	return &LoadSkillTool{catalog: catalog}
 }
 

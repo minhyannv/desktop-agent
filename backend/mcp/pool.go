@@ -44,8 +44,17 @@ type poolTool struct {
 // 服务器按名称排序遍历：normalize 后的工具名撞名时，后缀分配与服务器集合
 // 一一对应、跨调用可复现。reserved 为内置工具占用的名字。
 func (m *MCPManager) poolTools(reserved map[string]bool) []poolTool {
+	return m.poolToolsFiltered(reserved, nil)
+}
+
+// poolToolsFiltered 同 poolTools，但仅纳入 allowServer(serverName) 为 true 的服务器；
+// allowServer 为 nil 表示不额外过滤。调用方必须已持有 m.mu。
+func (m *MCPManager) poolToolsFiltered(reserved map[string]bool, allowServer func(string) bool) []poolTool {
 	serverNames := make([]string, 0, len(m.clients))
 	for serverName := range m.clients {
+		if allowServer != nil && !allowServer(serverName) {
+			continue
+		}
 		serverNames = append(serverNames, serverName)
 	}
 	sort.Strings(serverNames)
@@ -121,5 +130,33 @@ func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUni
 		}
 	}
 
+	return tools, handlers
+}
+
+// AssembleSubagentToolPool 为子代理组装受限 MCP 工具池：只纳入 allowAll 或 allowServers 允许的服务器。
+// 返回 (MCP 工具定义列表, handler 映射)；reserved 为子代理内置工具占用的名字。
+func (m *MCPManager) AssembleSubagentToolPool(reserved map[string]bool, allowServers map[string]bool, allowAll bool) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
+	var tools []openai.ChatCompletionToolUnionParam
+	handlers := make(map[string]func(ctx context.Context, args map[string]any) string)
+
+	allow := func(serverName string) bool {
+		if allowAll {
+			return true
+		}
+		return allowServers[serverName]
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.poolToolsFiltered(reserved, allow) {
+		tools = append(tools, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+			Name:        t.name,
+			Description: openai.String(t.def.Description),
+			Parameters:  shared.FunctionParameters(t.def.InputSchema),
+		}))
+		handlers[t.name] = func(ctx context.Context, args map[string]any) string {
+			return t.client.CallTool(ctx, t.def.Name, args)
+		}
+	}
 	return tools, handlers
 }

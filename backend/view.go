@@ -10,6 +10,7 @@ import (
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
+	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
@@ -49,6 +50,27 @@ type SkillEntry = skill.SkillEntry
 
 // Skill 对应一个技能的元数据和内容。
 type Skill = skill.Skill
+
+// PluginInfo 是一个已安装插件（含加载错误）的只读快照（插件页展示用）。
+type PluginInfo = plugin.Info
+
+// PluginConfigInfo 是插件 userConfig 表单快照（字段声明 + 当前值 + 缺失必填项）。
+type PluginConfigInfo = plugin.ConfigInfo
+
+// PluginConfigField 是插件 userConfig 的一项字段声明。
+type PluginConfigField = plugin.UserConfigField
+
+// SlashCommandInfo 是插件提供的斜杠命令快照。
+type SlashCommandInfo = plugin.SlashCommandInfo
+
+// MarketplaceInfo 是已添加插件市场的只读快照。
+type MarketplaceInfo = plugin.MarketplaceInfo
+
+// MarketplacePluginInfo 是市场清单中一个插件的摘要。
+type MarketplacePluginInfo = plugin.MarketplacePluginInfo
+
+// OfficialMarketplaceSource 是官方插件市场的 GitHub 仓库（owner/repo）。
+const OfficialMarketplaceSource = plugin.OfficialMarketplaceSource
 
 // MemoryEntry 对应一条记忆的标题和正文。
 // 标题即标识：同标题是同一条记忆，不单独暴露存储主键。

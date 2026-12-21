@@ -75,3 +75,56 @@ func TestNormalizeMCPName(t *testing.T) {
 		t.Errorf("合法字符应保留: %q", got)
 	}
 }
+
+// 子代理受限工具池：仅纳入允许的服务器，allowAll 放开全部；
+// 命名/禁用规则与主池一致。
+func TestAssembleSubagentToolPool(t *testing.T) {
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	for _, name := range []string{"alpha", "beta"} {
+		if err := cfg.SetMCPServer(name, config.MCPServerConfig{
+			Transport: config.TransportStdio, Command: "x",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cfg.SetMCPToolEnabled("alpha", "skip", false); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMCPManager(cfg, context.Background())
+	defer m.CloseAll()
+	m.clients["alpha"] = &mcpClient{Name: "alpha", Tools: []mcpToolDef{
+		{Name: "read"},
+		{Name: "skip"},
+	}}
+	m.clients["beta"] = &mcpClient{Name: "beta", Tools: []mcpToolDef{{Name: "write"}}}
+
+	defs, handlers := m.AssembleSubagentToolPool(nil, map[string]bool{"alpha": true}, false)
+	if len(defs) != 1 || len(handlers) != 1 || handlers["mcp__alpha__read"] == nil {
+		t.Fatalf("仅允许 alpha 时 = defs:%d handlers:%v", len(defs), handlers)
+	}
+	if handlers["mcp__alpha__skip"] != nil {
+		t.Error("被禁用的工具不应进入子代理池")
+	}
+	if handlers["mcp__beta__write"] != nil {
+		t.Error("未允许的服务器不应进入子代理池")
+	}
+
+	// 未允许任何服务器（allowAll=false）返回空池。
+	defs, handlers = m.AssembleSubagentToolPool(nil, nil, false)
+	if len(defs) != 0 || len(handlers) != 0 {
+		t.Errorf("无允许服务器应为空池: defs=%d handlers=%v", len(defs), handlers)
+	}
+
+	// allowAll 放开全部服务器。
+	defs, handlers = m.AssembleSubagentToolPool(nil, nil, true)
+	if len(defs) != 2 || handlers["mcp__alpha__read"] == nil || handlers["mcp__beta__write"] == nil {
+		t.Errorf("allowAll 应包含两个服务器工具: defs=%d handlers=%v", len(defs), handlers)
+	}
+
+	// reserved 占用首选名时追加确定性后缀。
+	defs, handlers = m.AssembleSubagentToolPool(map[string]bool{"mcp__alpha__read": true},
+		map[string]bool{"alpha": true}, false)
+	if len(defs) != 1 || handlers["mcp__alpha__read-2"] == nil {
+		t.Errorf("reserved 冲突应追加后缀: handlers=%v", handlers)
+	}
+}

@@ -141,10 +141,25 @@ func extractText(contents []mcp.Content) string {
 	return strings.Join(parts, "\n")
 }
 
+// ServerCatalog 是 MCP 管理器读取的服务器配置视图。
+// 由组装根适配：用户配置的 mcpServers + 已启用插件声明的服务器（命名空间隔离）合并而成；
+// *config.Config 本身实现该接口（只关心用户配置的服务器）。
+type ServerCatalog interface {
+	MCPServerConfigs() map[string]*config.MCPServerConfig
+	MCPServerEnabled(name string) bool
+	MCPServerDisabledTools(name string) map[string]bool
+}
+
+// serverOrigin 是可选能力：返回服务器由哪个插件提供（用户配置的服务器返回空串）。
+// 仅用于状态快照展示，不要求所有 ServerCatalog 实现。
+type serverOrigin interface {
+	MCPServerOrigin(name string) string
+}
+
 // MCPManager 管理所有已连接的 MCP 客户端。
-// 服务器配置来自 config.Config（可持久化、可热更新）。
+// 服务器配置来自 ServerCatalog（用户配置 + 插件提供的服务器，可热更新）。
 type MCPManager struct {
-	cfg        *config.Config
+	cfg        ServerCatalog
 	clients    map[string]*mcpClient
 	connecting map[string]bool   // 连接进行中的服务器：串行化同服务器的并发 Connect
 	lastErr    map[string]string // 每个服务器最近一次连接失败的错误（连接成功后清除）
@@ -169,9 +184,11 @@ func (m *MCPManager) logger() *slog.Logger { return logkit.Or(m.log) }
 // 实测约 5s 才返回，故兜底取 10s（与 Shutdown 里回合/cron 的兜底一致）以覆盖该情形。
 const closeAllWait = 10 * time.Second
 
-// NewMCPManager 创建 MCPManager，从配置中心读取 MCP 服务器配置。
+// NewMCPManager 创建 MCPManager，从 ServerCatalog 读取 MCP 服务器配置。
+// *config.Config 满足 ServerCatalog：直接传 cfg 即只管理用户配置的服务器；
+// 组装根可传入合并了插件服务器的适配器。
 // root 为进程生命周期根 ctx（nil 时退化为 Background，仅测试使用）。
-func NewMCPManager(cfg *config.Config, root context.Context, loggers ...*slog.Logger) *MCPManager {
+func NewMCPManager(cfg ServerCatalog, root context.Context, loggers ...*slog.Logger) *MCPManager {
 	if root == nil {
 		root = context.Background()
 	}
@@ -374,6 +391,7 @@ type MCPServerStatus struct {
 	Endpoint  string // 展示用端点：stdio 为命令，sse/http 为 URL
 	Enabled   bool   // 是否启用
 	Connected bool
+	Plugin    string // 提供该服务器的插件名；用户自行配置的服务器为空
 	ToolCount int
 	ToolNames []string        // 已发现的工具名（连接后填充）
 	ToolDis   map[string]bool // 该服务器内被禁用的工具名集合
@@ -397,6 +415,9 @@ func (m *MCPManager) ServerStatuses() []MCPServerStatus {
 			st.Endpoint = cfg.URL
 		}
 		st.ToolDis = m.cfg.MCPServerDisabledTools(name)
+		if origin, ok := m.cfg.(serverOrigin); ok {
+			st.Plugin = origin.MCPServerOrigin(name)
+		}
 		if client, ok := m.clients[name]; ok {
 			st.Connected = true
 			st.ToolCount = len(client.Tools)

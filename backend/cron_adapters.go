@@ -5,6 +5,7 @@ import (
 
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/cron"
+	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
@@ -14,13 +15,19 @@ import (
 // 每次触发按 SessionID 从会话存储恢复历史（模型记得上次进度），
 // 不常驻 Agent —— 配置变更与任务删除都无需额外的同步/回收。
 type agentCronExecutor struct {
-	params agent.Params           // 组装模板（SessionID/SessionTitle/Hooks/Todos 按任务覆盖后构造子 Agent）
-	sw     *sensitiveword.Service // 敏感词检测服务（主代理与 cron 子代理共用同一实例）
+	params      agent.Params                    // 组装模板（SessionID/SessionTitle/Hooks/Todos 按任务覆盖后构造子 Agent）
+	sw          *sensitiveword.Service          // 敏感词检测服务（主代理与 cron 子代理共用同一实例）
+	pluginHooks func() []hooks.ScriptHookConfig // 已启用插件 hooks（与主代理同源，实时读取）
 }
 
 // newAgentCronExecutor 创建执行器适配器。
-func newAgentCronExecutor(p agent.Params, sw *sensitiveword.Service) *agentCronExecutor {
-	return &agentCronExecutor{params: p, sw: sw}
+// pluginHooks 可选：传入后 cron 子代理的 hook 链也追加插件 hooks。
+func newAgentCronExecutor(p agent.Params, sw *sensitiveword.Service, pluginHooks ...func() []hooks.ScriptHookConfig) *agentCronExecutor {
+	var ph func() []hooks.ScriptHookConfig
+	if len(pluginHooks) > 0 {
+		ph = pluginHooks[0]
+	}
+	return &agentCronExecutor{params: p, sw: sw, pluginHooks: ph}
 }
 
 // RunJob 执行一次任务提示并返回自然结果（状态/错误/最终回复）。
@@ -56,7 +63,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 独立 Hook 系统：保留审批/日志/大输出防护，但不注册 UI asker ——
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：
 	// 只有审批模式配置为「无需审批」的工具能在这里执行。
-	p.Hooks = newBaseHooks(e.params.Cfg, e.sw, e.params.Workspace, e.params.Log)
+	p.Hooks = newBaseHooksWithPlugins(e.params.Cfg, e.sw, e.params.Workspace, e.pluginHooks, e.params.Log)
 	ag := agent.NewAgent(p)
 	ag.Start()
 	return ag
