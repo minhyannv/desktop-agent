@@ -7,11 +7,17 @@ import (
 	"strings"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/safego"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/textutil"
+	"desktop-agent/backend/tools"
+	"desktop-agent/backend/updatecheck"
+	"desktop-agent/backend/usage"
+	"desktop-agent/backend/usercommand"
 )
 
 // Submit 尝试开始一个异步 agent 回合（见 TurnEngine.Submit）。
@@ -252,6 +258,7 @@ func (s *System) Cancel() { s.engine.Cancel() }
 func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
 	degraded, degradeReason := s.cfg.LoadDegraded()
+	uiPrefs := s.cfg.UIPreferencesInfo()
 	return ConfigInfo{
 		Models:               info.Models,
 		ActiveModel:          info.Model,
@@ -267,6 +274,10 @@ func (s *System) Config() ConfigInfo {
 		TimezoneOptions:      config.TimezoneOptions(),
 		LoadDegraded:         degraded,
 		DegradedReason:       degradeReason,
+		Theme:                uiPrefs.Theme,
+		Language:             uiPrefs.Language,
+		UpdateSource:         uiPrefs.UpdateSource,
+		KeychainKind:         s.keychainKind(),
 	}
 }
 
@@ -290,13 +301,232 @@ func (s *System) SetActiveModel(name string) error {
 }
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
+// API Key 优先写入系统钥匙串（或私有回退文件），config.json 只保存引用标记。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
+	old := s.cfg.LLMInfo().Models
+	if s.secrets != nil && s.secrets.Available() {
+		for i := range models {
+			key := strings.TrimSpace(models[i].APIKey)
+			if key != "" {
+				if err := s.secrets.Set("model:"+strings.TrimSpace(models[i].Name), key); err != nil {
+					return fmt.Errorf("保存模型密钥失败：%w", err)
+				}
+				models[i].Keychain = true
+				models[i].APIKey = ""
+			}
+		}
+	}
 	if err := s.cfg.SetModels(models, active); err != nil {
 		return err
+	}
+	if s.secrets != nil {
+		// 删除已移除模型的钥匙串条目。
+		keep := make(map[string]bool, len(models))
+		for _, m := range models {
+			keep[strings.TrimSpace(m.Name)] = true
+		}
+		for _, m := range old {
+			if m.Keychain && !keep[m.Name] {
+				_ = s.secrets.Delete("model:" + m.Name)
+			}
+		}
+		s.cfg.HydrateModelKeys(func(account string) (string, error) { return s.secrets.Get(account) })
 	}
 	s.agent.ApplyConfig()
 	s.logConfigUpdated("saveModels", "count", len(models), "active", active)
 	return nil
+}
+
+// keychainKind 返回密钥存储类型（system / file / 空）。
+func (s *System) keychainKind() string {
+	if s.secrets == nil {
+		return ""
+	}
+	return s.secrets.Kind()
+}
+
+// SearchSessions 在全部会话中做全文搜索。
+func (s *System) SearchSessions(query string) []session.SearchHit {
+	if s.agent == nil {
+		return []session.SearchHit{}
+	}
+	return s.agent.SearchSessions(query)
+}
+
+// EditAndResend 截断当前会话到指定回合之前并重新提交编辑后的用户消息。
+func (s *System) EditAndResend(turnIndex int, input string) error {
+	if strings.TrimSpace(input) == "" {
+		return fmt.Errorf("消息不能为空")
+	}
+	unlock, ok := s.engine.TryLockIdle()
+	if !ok {
+		return fmt.Errorf("回合进行中，无法编辑历史消息")
+	}
+	err := s.agent.TruncateForEdit(turnIndex)
+	unlock()
+	if err != nil {
+		return err
+	}
+	if !s.engine.Submit(input) {
+		return fmt.Errorf("提交失败：应用正在关闭或上一回合尚未结束")
+	}
+	return nil
+}
+
+// BranchSession 从指定回合创建分支会话并切换过去。
+func (s *System) BranchSession(turnIndex int) (string, error) {
+	if s.agent == nil {
+		return "", fmt.Errorf("代理未初始化")
+	}
+	id, err := s.agent.BranchSession(turnIndex)
+	if err != nil {
+		return "", err
+	}
+	if s.hooks != nil {
+		s.hooks.SetSession(id)
+	}
+	return id, nil
+}
+
+// SubmitWithFiles 读取用户选择的附件并提交回合（图片转 data URL，文本内嵌）。
+func (s *System) SubmitWithFiles(input string, paths []string) bool {
+	atts, err := loadAttachments(paths)
+	if err != nil {
+		s.logger().Warn("attachments: load failed", "error", err)
+		return false
+	}
+	if len(atts) == 0 {
+		return s.engine.Submit(input)
+	}
+	return s.engine.SubmitWithAttachments(input, atts)
+}
+
+// UsageStats 返回 token/成本统计快照（按当前会话、今日、累计与今日按模型）。
+func (s *System) UsageStats() usage.Snapshot {
+	if s.usage == nil {
+		return usage.Snapshot{Models: map[string]usage.Bucket{}}
+	}
+	return s.usage.Snapshot(s.SessionID())
+}
+
+// ListJobs 返回后台 shell 任务快照。
+func (s *System) ListJobs() []tools.JobInfo {
+	if s.jobs == nil {
+		return []tools.JobInfo{}
+	}
+	return s.jobs.List()
+}
+
+// JobOutput 返回指定后台任务快照。
+func (s *System) JobOutput(id string) (tools.JobInfo, bool) {
+	if s.jobs == nil {
+		return tools.JobInfo{}, false
+	}
+	return s.jobs.Output(id)
+}
+
+// KillJob 终止指定后台任务。
+func (s *System) KillJob(id string) bool {
+	if s.jobs == nil {
+		return false
+	}
+	return s.jobs.Kill(id)
+}
+
+// ListFileChanges 返回工作区文件变更记录（最新在前）。
+func (s *System) ListFileChanges() []changes.Change {
+	if s.changes == nil {
+		return []changes.Change{}
+	}
+	return s.changes.List()
+}
+
+// RollbackFileChange 回滚一条文件变更。
+func (s *System) RollbackFileChange(id string) error {
+	if s.changes == nil {
+		return fmt.Errorf("变更跟踪未初始化")
+	}
+	return s.changes.Rollback(id)
+}
+
+// ClearFileChanges 清空文件变更记录与备份。
+func (s *System) ClearFileChanges() {
+	if s.changes != nil {
+		s.changes.Clear()
+	}
+}
+
+// ListUserCommands 返回用户自定义斜杠命令列表。
+func (s *System) ListUserCommands() []usercommand.Info {
+	if s.commands == nil {
+		return []usercommand.Info{}
+	}
+	return s.commands.Infos()
+}
+
+// GetUserCommand 读取单条用户命令完整内容。
+func (s *System) GetUserCommand(name string) (usercommand.Command, bool) {
+	if s.commands == nil {
+		return usercommand.Command{}, false
+	}
+	return s.commands.Get(name)
+}
+
+// SaveUserCommand 新建或更新用户自定义斜杠命令。
+func (s *System) SaveUserCommand(srcName, content string) error {
+	if s.commands == nil {
+		return fmt.Errorf("命令目录未初始化")
+	}
+	return s.commands.Save(srcName, content)
+}
+
+// DeleteUserCommand 删除用户自定义斜杠命令。
+func (s *System) DeleteUserCommand(name string) error {
+	if s.commands == nil {
+		return fmt.Errorf("命令目录未初始化")
+	}
+	return s.commands.Delete(name)
+}
+
+// SetTheme 设置界面主题（system/light/dark）。
+func (s *System) SetTheme(theme string) error {
+	if err := s.cfg.SetTheme(theme); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setTheme", "theme", theme)
+	return nil
+}
+
+// SetLanguage 设置界面语言（zh/en）。
+func (s *System) SetLanguage(lang string) error {
+	if err := s.cfg.SetLanguage(lang); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setLanguage", "language", lang)
+	return nil
+}
+
+// SetUpdateSource 设置更新检查源地址。
+func (s *System) SetUpdateSource(url string) error {
+	if err := s.cfg.SetUpdateSource(url); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setUpdateSource", "url", url)
+	return nil
+}
+
+// CheckUpdate 从配置的更新源检查新版本。
+func (s *System) CheckUpdate() (updatecheck.Info, error) {
+	src := s.cfg.UIPreferencesInfo().UpdateSource
+	if strings.TrimSpace(src) == "" {
+		return updatecheck.Info{}, fmt.Errorf("未配置更新源，请在设置中填写")
+	}
+	return updatecheck.Check(s.ctx, Version, src)
+}
+
+// DownloadUpdate 下载更新包到指定路径并校验可选 SHA256。
+func (s *System) DownloadUpdate(url, destPath, sha string) error {
+	return updatecheck.Download(s.ctx, url, destPath, sha)
 }
 
 // SetSMTP 更新 SMTP 邮件发送配置并落盘。send_email 工具每次发信实时读配置，无需额外热切换。
@@ -638,18 +868,26 @@ func (s *System) RemovePlugin(name string) error {
 
 // ListSlashCommands 返回已启用插件提供的斜杠命令快照（按限定名排序）。
 func (s *System) ListSlashCommands() []SlashCommandInfo {
-	if s.plugins == nil {
-		return []SlashCommandInfo{}
+	out := make([]SlashCommandInfo, 0)
+	if s.commands != nil {
+		for _, info := range s.commands.Infos() {
+			out = append(out, SlashCommandInfo{Name: info.Name, Description: info.Description})
+		}
 	}
-	out := s.plugins.SlashCommands()
-	if out == nil {
-		return []SlashCommandInfo{}
+	if s.plugins != nil {
+		out = append(out, s.plugins.SlashCommands()...)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
 // ExpandSlashCommand 把 "/plugin:command args" 展开为提示词；未匹配返回 ("", false)。
 func (s *System) ExpandSlashCommand(input string) (string, bool) {
+	if s.commands != nil {
+		if expanded, ok := s.commands.Expand(input); ok {
+			return expanded, true
+		}
+	}
 	if s.plugins == nil {
 		return "", false
 	}

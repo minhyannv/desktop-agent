@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
@@ -14,6 +15,9 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/updatecheck"
+	"desktop-agent/backend/usage"
+	"desktop-agent/backend/usercommand"
 )
 
 // 本文件是门面暴露的全部视图类型与协议常量。
@@ -35,6 +39,34 @@ type TurnSummary = session.TurnSummary
 
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
 type SessionMeta = session.SessionMeta
+
+// SessionSearchHit 是会话全文搜索命中。
+type SessionSearchHit = session.SearchHit
+
+// UsageSnapshot / UsageBucket 是 token 用量与成本统计快照。
+type UsageSnapshot = usage.Snapshot
+type UsageBucket = usage.Bucket
+
+// JobInfo 是后台 shell 任务快照。
+type JobInfo = tools.JobInfo
+
+// 后台任务状态常量。
+const (
+	JobStatusRunning = tools.JobStatusRunning
+	JobStatusExited  = tools.JobStatusExited
+	JobStatusFailed  = tools.JobStatusFailed
+	JobStatusKilled  = tools.JobStatusKilled
+)
+
+// FileChange 是一条工作区文件变更记录。
+type FileChange = changes.Change
+
+// UserCommand / UserCommandInfo 是用户自定义斜杠命令。
+type UserCommand = usercommand.Command
+type UserCommandInfo = usercommand.Info
+
+// UpdateInfo 是更新检查结果。
+type UpdateInfo = updatecheck.Info
 
 // ToolInfo 是工具的只读快照（UI 展示用）。
 type ToolInfo = tools.ToolInfo
@@ -134,6 +166,7 @@ type AgentEvent struct {
 	Status   string // 状态标记
 	StreamID string // 流式输出标识
 	RunID    string // 子代理运行标识
+	CallID   string // 工具调用 ID（并行调用配对）
 }
 
 const (
@@ -250,4 +283,8 @@ type ConfigInfo struct {
 	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
 	LoadDegraded   bool
 	DegradedReason string
+	Theme          string // 界面主题：system/light/dark
+	Language       string // 界面语言：zh/en
+	UpdateSource   string // 更新检查源地址
+	KeychainKind   string // 模型密钥存储类型：system / file
 }

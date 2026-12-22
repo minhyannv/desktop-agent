@@ -39,10 +39,17 @@ func (a *chatApp) runningNow() bool { return a.currentTurn != nil }
 // restoreHistory 恢复历史，避免各自维护 ID 分配与引用。
 func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 	a.nextTurn++
+	turnIdx := 0
+	for _, e := range a.entries {
+		if e.turn != nil && e.turn.turnIndex >= 0 {
+			turnIdx++
+		}
+	}
 	tr := &turnRecord{
-		id:     fmt.Sprintf("turn-%d", a.nextTurn),
-		prompt: prompt,
-		status: status,
+		id:        fmt.Sprintf("turn-%d", a.nextTurn),
+		prompt:    prompt,
+		status:    status,
+		turnIndex: turnIdx,
 	}
 	a.entries = append(a.entries, convEntry{turn: tr})
 	a.currentTurn = tr
@@ -89,6 +96,7 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 			a.nextTool++
 			tr.tools = append(tr.tools, toolCall{
 				id:     fmt.Sprintf("tool-%d", a.nextTool),
+				callID: ev.CallID,
 				action: ev.Tool,
 				detail: ev.Detail, // 后端 ToolStart 把参数预览放 Detail（协议注释语义）
 				status: chat.Running,
@@ -96,14 +104,28 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 		}
 	case backend.EventToolEnd:
 		if tr := a.liveTurn(); tr != nil {
-			// 从后往前找同名且仍在运行的工具调用（同一工具可多次调用）。
-			for i := len(tr.tools) - 1; i >= 0; i-- {
-				if tr.tools[i].action == ev.Tool && tr.tools[i].status == chat.Running {
-					tr.tools[i].status = toolEndStatus(ev.Status)
-					tr.tools[i].output = ev.Text // 后端 ToolEnd 把输出预览放 Text（协议注释语义）
-					// Detail 带本次完整输出，展开工具卡可看全文。
-					tr.tools[i].fullOutput = ev.Detail
-					break
+			matched := false
+			if ev.CallID != "" {
+				for i := range tr.tools {
+					if tr.tools[i].callID == ev.CallID && tr.tools[i].status == chat.Running {
+						tr.tools[i].status = toolEndStatus(ev.Status)
+						tr.tools[i].output = ev.Text
+						tr.tools[i].fullOutput = ev.Detail
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				// 从后往前找同名且仍在运行的工具调用（同一工具可多次调用）。
+				for i := len(tr.tools) - 1; i >= 0; i-- {
+					if tr.tools[i].action == ev.Tool && tr.tools[i].status == chat.Running {
+						tr.tools[i].status = toolEndStatus(ev.Status)
+						tr.tools[i].output = ev.Text // 后端 ToolEnd 把输出预览放 Text（协议注释语义）
+						// Detail 带本次完整输出，展开工具卡可看全文。
+						tr.tools[i].fullOutput = ev.Detail
+						break
+					}
 				}
 			}
 		}
@@ -193,21 +215,39 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 				return &tr.tools[i]
 			}
 		}
+		if ev.CallID != "" {
+			for i := range tr.tools {
+				if tr.tools[i].callID == ev.CallID {
+					tr.tools[i].runID = ev.RunID
+					return &tr.tools[i]
+				}
+			}
+		}
 		return nil
 	}
 	switch ev.Kind {
 	case backend.EventSubStart:
-		// 同一回合可顺序多次 task：取最后一张未绑定且仍在运行的 task 卡。
+		// 优先按 CallID 精确绑定父卡（并行子代理）；否则回退取最后一张未绑定 task 卡。
+		bind := func(tc *toolCall) {
+			tc.runID = ev.RunID
+			tc.subs = append(tc.subs, subStep{
+				id: ev.RunID + "-start", action: "子代理",
+				detail: ev.Text, status: chat.Running,
+			})
+			tc.state.Expanded = true
+		}
+		if ev.CallID != "" {
+			for i := range tr.tools {
+				if tr.tools[i].callID == ev.CallID && tr.tools[i].runID == "" {
+					bind(&tr.tools[i])
+					return
+				}
+			}
+		}
 		for i := len(tr.tools) - 1; i >= 0; i-- {
 			tc := &tr.tools[i]
 			if tc.action == "spawn_subagent" && tc.runID == "" && tc.status == chat.Running {
-				tc.runID = ev.RunID
-				tc.subs = append(tc.subs, subStep{
-					id: ev.RunID + "-start", action: "子代理",
-					detail: ev.Text, status: chat.Running,
-				})
-				// 子代理开始时自动展开 task 行，进度即时可见；用户仍可手动收起。
-				tc.state.Expanded = true
+				bind(tc)
 				return
 			}
 		}

@@ -31,7 +31,6 @@ type HookRunner interface {
 	TriggerPostToolUseResult(tc *hooks.ToolCallCtx, output string) hooks.PostToolUseResult
 	TriggerPreCompact(ev hooks.PreCompactEvent) hooks.PreCompactResult
 	TriggerSubagentStop(ev hooks.SubagentStopEvent) string
-	TriggerStopWithState(lastAssistantMessage string, stopHookActive bool) string
 	TriggerStopWithStateContext(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
 }
 
@@ -50,6 +49,7 @@ type SessionStore interface {
 	DeleteIndex(id string) bool
 	Remove(id string)
 	SetTitle(id, title string) bool
+	Search(query string, limit int) []session.SearchHit
 }
 
 // MCPToolbox 是 Agent 对 MCP 管理器的工具面。

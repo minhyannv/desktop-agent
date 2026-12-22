@@ -383,3 +383,94 @@ func (s *Store) Remove(id string) {
 	s.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(s.dir, id))
 }
+
+// SearchHit 是会话全文搜索的一条命中。
+type SearchHit struct {
+	SessionID string `json:"sessionId"`
+	Title     string `json:"title"`
+	UpdatedAt int64  `json:"updatedAt"`
+	TurnIndex int    `json:"turnIndex"` // -1 表示命中标题
+	Field     string `json:"field"`     // prompt / final / error / thinking / tool / notice / steer / title
+	Snippet   string `json:"snippet"`
+}
+
+// searchSnippet 在文本中查找 query（大小写不敏感），返回命中附近的 UTF-8 安全片段。
+func searchSnippet(text, lowerQuery string, maxRunes int) (string, bool) {
+	lower := strings.ToLower(text)
+	byteIdx := strings.Index(lower, lowerQuery)
+	if byteIdx < 0 {
+		return "", false
+	}
+	// 将字节偏移转为 rune 偏移，避免切坏多字节字符。
+	runeIdx := len([]rune(text[:byteIdx]))
+	runes := []rune(text)
+	start := runeIdx - maxRunes/3
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxRunes
+	if end > len(runes) {
+		end = len(runes)
+	}
+	snippet := strings.TrimSpace(string(runes[start:end]))
+	if start > 0 {
+		snippet = "…" + snippet
+	}
+	if end < len(runes) {
+		snippet = snippet + "…"
+	}
+	return snippet, true
+}
+
+// Search 在全部会话的标题与回合内容中做大小写不敏感的全文搜索，
+// 返回按会话更新时间倒序排列的命中（最多 limit 条，limit<=0 时默认 50）。
+func (s *Store) Search(query string, limit int) []SearchHit {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []SearchHit{}
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	lowerQuery := strings.ToLower(query)
+	metas := s.LoadIndex()
+	out := make([]SearchHit, 0)
+	for _, meta := range metas {
+		if len(out) >= limit {
+			break
+		}
+		if snippet, ok := searchSnippet(meta.Title, lowerQuery, 80); ok {
+			out = append(out, SearchHit{SessionID: meta.ID, Title: meta.Title, UpdatedAt: meta.UpdatedAt, TurnIndex: -1, Field: "title", Snippet: snippet})
+			if len(out) >= limit {
+				break
+			}
+		}
+		_, turns := s.Load(meta.ID)
+		for ti := len(turns) - 1; ti >= 0 && len(out) < limit; ti-- {
+			t := turns[ti]
+			type field struct{ name, text string }
+			fields := []field{
+				{"prompt", t.Prompt}, {"final", t.Final}, {"error", t.Error},
+				{"thinking", t.Thinking},
+			}
+			for _, st := range t.Steers {
+				fields = append(fields, field{"steer", st})
+			}
+			for _, n := range t.Notices {
+				fields = append(fields, field{"notice", n})
+			}
+			for _, step := range t.Steps {
+				fields = append(fields, field{"tool", step.Action + " " + step.Detail + "\n" + step.Output})
+			}
+			for _, f := range fields {
+				if snippet, ok := searchSnippet(f.text, lowerQuery, 80); ok {
+					out = append(out, SearchHit{SessionID: meta.ID, Title: meta.Title, UpdatedAt: meta.UpdatedAt, TurnIndex: ti, Field: f.name, Snippet: snippet})
+					if len(out) >= limit {
+						break
+					}
+				}
+			}
+		}
+	}
+	return out
+}

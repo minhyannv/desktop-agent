@@ -73,7 +73,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 	if def != nil && strings.TrimSpace(def.Model) != "" {
 		name := strings.TrimSpace(def.Model)
 		if a.cfg == nil {
-			// 无配置源（单测/零值 Agent）：保留旧行为，仅覆盖模型名。
+			// 无配置源（单测/零值 Agent）：仅覆盖模型名。
 			client, _ := a.llm.Snapshot()
 			return client, name, nil, nil
 		}
@@ -105,13 +105,14 @@ func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 // def 为 nil 时为默认通用子代理。
 func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, description string) string {
 	runID := fmt.Sprintf("sub-%d", a.subRunSeq.Add(1))
+	parentCallID := callIDFromContext(ctx)
 	agentType := "subagent"
 	detailType := ""
 	if def != nil {
 		agentType = def.Type
 		detailType = def.Type
 	}
-	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "spawn_subagent", RunID: runID,
+	a.Emit(AgentEvent{Kind: EventSubStart, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 		Text: textutil.TruncateStr(description, 160), Detail: detailType})
 	a.logger().Info("subagent: spawned", "run", runID, "type", detailType)
 
@@ -134,7 +135,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		if endText == "" {
 			endText = "子代理已结束"
 		}
-		a.Emit(AgentEvent{Kind: EventSubEnd, Tool: "spawn_subagent", RunID: runID,
+		a.Emit(AgentEvent{Kind: EventSubEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Status: endStatus, Text: endText})
 		a.logger().Info("subagent: done", "run", runID, "status", endStatus)
 	}()
@@ -210,15 +211,17 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 			endStatus, endText = toolEndError, fmt.Sprintf("子代理出错: %v", err)
 			return fmt.Sprintf("Subagent error: %v", err)
 		}
+		a.recordUsageFor(model, modelCfg, resp)
 		if len(resp.Choices) == 0 {
 			endStatus, endText = toolEndError, "子代理出错: 响应无有效内容"
 			return "Subagent error: empty choices in response"
 		}
 
 		msg := resp.Choices[0].Message
-		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID,
+		ctxTokens := (compact.EstimateSize(subMessages) + 3) / 4
+		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Text:   textutil.TruncateStr(msg.Content, 160),
-			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
+			Detail: fmt.Sprintf("第 %d/30 轮 · 上下文约 %d tokens", turn+1, ctxTokens)})
 		if resp.Choices[0].FinishReason == "length" {
 			// 撞输出上限：先升级 max_tokens 重试原请求（不保留截断输出）；
 			// 升级后仍截断则保留可续写正文并注入续写提示（丢弃损坏的 tool_calls），
@@ -291,7 +294,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 			// 每个 tool_call 都必须回填配对 result（含非 function 类型的错误结果），
 			// 否则孤儿 tool_use 会让下一轮请求被 API 拒绝。
 			subMessages = append(subMessages, openai.ToolMessage(
-				a.runSubagentToolCall(subCtx, runID, tc, toolReg, mcpHandlers, allowTools), tc.ID))
+				a.runSubagentToolCall(withCallID(subCtx, parentCallID), runID, tc, toolReg, mcpHandlers, allowTools), tc.ID))
 		}
 	}
 
@@ -379,13 +382,14 @@ func (a *Agent) runSubagentToolCall(
 
 	tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: tc.Function.Name, Input: args, Cwd: a.currentWorkDir(),
 		Ctx: subCtx, Unattended: a.unattended}
-	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
+	parentCallID := callIDFromContext(subCtx)
+	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name,
 			textutil.TruncateStr(textutil.RedactSecrets(tc.Function.Arguments), 160))})
 	// 工具白名单先于任何 hook 判定：白名单外调用直接拒绝，不弹审批、不执行脚本。
 	if !toolAllowed(allowTools, tcc.Name) {
 		msg := fmt.Sprintf("Error: tool %q is not available to this subagent", tcc.Name)
-		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Status: toolEndDenied, Text: msg})
 		return msg
 	}
@@ -399,7 +403,7 @@ func (a *Agent) runSubagentToolCall(
 	}
 	if subCtx != nil && subCtx.Err() != nil {
 		msg := "Error: subagent cancelled before tool execution"
-		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Status: toolEndCancelled, Text: msg})
 		return msg
 	}
@@ -409,7 +413,7 @@ func (a *Agent) runSubagentToolCall(
 		encoded, err := json.Marshal(tcc.Input)
 		if err != nil {
 			msg := fmt.Sprintf("Error encoding updated arguments: %v", err)
-			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+			a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 				Status: toolEndError, Text: msg})
 			return msg
 		}
@@ -438,7 +442,7 @@ func (a *Agent) runSubagentToolCall(
 	preview := textutil.RedactSecrets(textutil.TruncateStr(output, 160))
 	a.logger().Info("subagent: tool call", "tool", tcc.Name, "output", preview)
 	// 工具状态直达 sub_tool_end 事件，失败如实标记为 error（与主循环同口径）。
-	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 		Status: toolEventStatus(status), Text: preview})
 	return output
 }

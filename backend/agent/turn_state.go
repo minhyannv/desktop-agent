@@ -27,6 +27,7 @@ type turnState struct {
 	cancelReported    bool               // EventTurnCancel 是否已上报（取消检查点多个，事件只发一次）
 	pendingTool       string             // 已发 ToolStart 但尚未发 ToolEnd 的工具名
 	pendingDetail     string             // 该工具的参数预览（落档回合步骤用）
+	pendingCallID     string             // 当前工具的调用 ID（事件配对用）
 	todoFinishNags    int                // 回合末因 todo 未完成而强制继续的次数（上限 maxTodoFinishNags）
 	stopHookNags      int                // 回合末 Stop hook 要求继续的次数（上限 maxStopHookNags）
 	finalized         bool               // 回合实质完成（最终答案已入历史）：此后 ctx 取消不改判状态
@@ -52,7 +53,7 @@ func (a *Agent) startTool(st *turnState, name, args string) {
 	// 参数预览会进前端工具卡、回合摘要并落盘会话快照，
 	// 与日志一样需要脱敏（printToolArgs 只处理了日志那一路）。
 	detail := textutil.RedactSecrets(textutil.TruncateStr(args, 160))
-	a.Emit(AgentEvent{Kind: EventToolStart, Tool: name, Detail: detail})
+	a.Emit(AgentEvent{Kind: EventToolStart, Tool: name, Detail: detail, CallID: st.pendingCallID})
 	st.pendingTool, st.pendingDetail = name, detail
 	a.printToolArgs(args)
 }
@@ -65,8 +66,8 @@ func (a *Agent) endTool(st *turnState, status, text string, full ...string) {
 	if st.pendingTool == "" {
 		return
 	}
-	name, detail := st.pendingTool, st.pendingDetail
-	st.pendingTool, st.pendingDetail = "", ""
+	name, detail, callID := st.pendingTool, st.pendingDetail, st.pendingCallID
+	st.pendingTool, st.pendingDetail, st.pendingCallID = "", "", ""
 	// 输出预览同时进 UI 事件与会话快照，统一在收口处脱敏。
 	text = textutil.RedactSecrets(text)
 	// full 只走事件通道给当前 UI 展开查看，不落档会话快照（避免历史膨胀）。
@@ -75,7 +76,7 @@ func (a *Agent) endTool(st *turnState, status, text string, full ...string) {
 		fullDetail = textutil.RedactSecretPatterns(textutil.TruncateStr(full[0], 20000))
 	}
 	a.Emit(AgentEvent{Kind: EventToolEnd, Tool: name, Status: status,
-		Text: text, Detail: fullDetail})
+		Text: text, Detail: fullDetail, CallID: callID})
 	st.steps = append(st.steps, session.TurnStep{
 		Action: name, Detail: detail, Output: text, Status: status,
 	})

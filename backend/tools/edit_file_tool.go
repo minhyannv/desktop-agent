@@ -3,8 +3,10 @@ package tools
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
@@ -14,6 +16,7 @@ import (
 // EditFileTool 实现文件精确替换工具。
 type EditFileTool struct {
 	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
+	tracker *changes.Tracker   // 可选：记录文件变更用于审阅与回滚
 }
 
 // editFileParams 定义 edit_file 工具接收的参数。
@@ -27,6 +30,9 @@ type editFileParams struct {
 func NewEditFileTool(workDir workspace.Provider) *EditFileTool {
 	return &EditFileTool{workDir: workDir}
 }
+
+// SetTracker 注入文件变更跟踪器。
+func (e *EditFileTool) SetTracker(t *changes.Tracker) { e.tracker = t }
 
 // editFileToolDescription 是 edit_file 工具的人类可读描述，Definition 与 Description 共用。
 const editFileToolDescription = "Replace exact text in a file once."
@@ -127,6 +133,15 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 
 	if err := writeFileAtomic(abs, []byte(updated), 0o644); err != nil {
 		return toolError(err)
+	}
+	if e.tracker != nil {
+		rel := params.Path
+		if root := providerDir(e.workDir); root != "" {
+			if r, err := filepath.Rel(root, abs); err == nil {
+				rel = filepath.ToSlash(r)
+			}
+		}
+		e.tracker.Record(abs, rel, "edit", data, true, []byte(updated))
 	}
 
 	return fmt.Sprintf("Edited %s", params.Path), ToolStatusSuccess

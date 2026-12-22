@@ -19,7 +19,7 @@ func TestAskPermissionHonorsCanceledContext(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if dec := h.askPermission(PermissionRequest{Ctx: ctx, Scope: "bash"}, nil); dec != PermissionDeny {
+		if dec := h.Approvals().AskPermission(PermissionRequest{Ctx: ctx, Scope: "bash"}, nil); dec != PermissionDeny {
 			t.Errorf("已取消应拒绝，dec=%v", dec)
 		}
 		if called {
@@ -35,7 +35,7 @@ func TestAskPermissionHonorsCanceledContext(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if dec := h.askPermission(PermissionRequest{Ctx: ctx, Scope: "bash"}, nil); dec != PermissionDeny {
+		if dec := h.Approvals().AskPermission(PermissionRequest{Ctx: ctx, Scope: "bash"}, nil); dec != PermissionDeny {
 			t.Errorf("取消优先于迟到允许，dec=%v", dec)
 		}
 	})
@@ -45,7 +45,7 @@ func TestAskPermissionHonorsCanceledContext(t *testing.T) {
 		h.SetAsker(func(context.Context, PermissionRequest) PermissionDecision {
 			return PermissionAllowOnce
 		})
-		if dec := h.askPermission(PermissionRequest{
+		if dec := h.Approvals().AskPermission(PermissionRequest{
 			Ctx: context.Background(), Scope: "bash",
 		}, nil); dec != PermissionAllowOnce {
 			t.Errorf("正常允许应透传，dec=%v", dec)
@@ -54,7 +54,7 @@ func TestAskPermissionHonorsCanceledContext(t *testing.T) {
 
 	t.Run("未接入通道时安全拒绝", func(t *testing.T) {
 		h := NewHookSystem()
-		dec := h.askPermission(PermissionRequest{Ctx: context.Background(), Scope: "bash"}, []string{"bash"})
+		dec := h.Approvals().AskPermission(PermissionRequest{Ctx: context.Background(), Scope: "bash"}, []string{"bash"})
 		if dec != PermissionDeny {
 			t.Errorf("无人值守（无 asker）应拒绝，dec=%v", dec)
 		}
@@ -72,7 +72,7 @@ func TestSessionApprovalMemory(t *testing.T) {
 	})
 
 	h.SetSession("s1")
-	h.askPermission(PermissionRequest{Ctx: context.Background(), Scope: "write_file"}, []string{"write_file"})
+	h.Approvals().AskPermission(PermissionRequest{Ctx: context.Background(), Scope: "write_file"}, []string{"write_file"})
 	if !h.IsSessionAllowed("write_file") {
 		t.Fatal("本会话允许后应记住审批对象")
 	}

@@ -23,6 +23,18 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 	msg openai.ChatCompletionMessage,
 	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
 ) (results []openai.ChatCompletionMessageParamUnion, interrupted bool) {
+	if len(msg.ToolCalls) > 1 {
+		parallel := true
+		for _, tc := range msg.ToolCalls {
+			if tc.Type == "function" && tc.Function.Name == "compact" {
+				parallel = false // compact 会改写历史前缀，必须单独顺序执行
+				break
+			}
+		}
+		if parallel {
+			return a.dispatchToolCallsParallel(ctx, st, msg, mcpHandlers)
+		}
+	}
 	for _, tc := range msg.ToolCalls {
 		if tc.Type != "function" {
 			// 非 function 类型无法执行：回填错误 result 保证协议配对，
@@ -37,6 +49,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		name := tc.Function.Name
 		a.logger().Info("tool: call", "tool", name)
 
+		st.pendingCallID = tc.ID
 		a.startTool(st, name, tc.Function.Arguments)
 
 		// 三个提前退出分支动作相同，集中定义避免漏发 ToolEnd（非 function 分支在 startTool 之前，不参与配对）。
@@ -87,7 +100,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		}
 
 		tcc := &hooks.ToolCallCtx{ID: tc.ID, Name: name, Input: args, Cwd: a.currentWorkDir(),
-			Ctx: ctx, Unattended: a.unattended}
+			Ctx: withCallID(ctx, tc.ID), Unattended: a.unattended}
 		if a.hooks != nil {
 			if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
 				finish(blocked, toolEndDenied, blocked)
@@ -111,7 +124,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			args = tcc.Input
 		}
 
-		output, status := a.runForegroundTool(ctx, tcc, argsJSON, args, mcpHandlers)
+		output, status := a.runForegroundTool(withCallID(ctx, tc.ID), tcc, argsJSON, args, mcpHandlers)
 		output = a.applyPostToolUseHooks(tcc, output)
 		// 超长输出即时落盘（与压缩 L3 同款）：历史里只留占位符引用 +
 		// 2000 字符预览，模型可用文件工具按路径回读全文，不再截断丢弃
@@ -174,6 +187,9 @@ func bindAgentTools(base *tools.ToolRegistry, todos *plan.Store, reset func()) *
 // assembleToolPool 组装 builtin + MCP 工具为动态池，返回工具定义列表与 MCP handler 映射。
 // builtin 定义只用于请求，执行统一走 a.tools。
 func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
+	if a.cfg != nil && !a.cfg.LLMInfo().Active.SupportsToolCalls() {
+		return nil, map[string]func(ctx context.Context, args map[string]any) string{}
+	}
 	builtinDefs := make([]openai.ChatCompletionToolUnionParam, 0)
 	reserved := make(map[string]bool)
 	for _, name := range a.tools.Names() {

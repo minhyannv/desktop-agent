@@ -14,14 +14,30 @@ type ContextUsage struct {
 	Compacting bool // 是否正在执行上下文压缩
 }
 
+// contextLimitBytes 返回当前模型的自动压缩字节阈值：
+// 模型声明了 contextWindow（tokens）时按 60% 窗口折算为 JSON 字节（4 字节/token），
+// 未声明时沿用 compact.ContextLimit。
+func (a *Agent) contextLimitBytes() int {
+	if a.cfg != nil {
+		if w := a.cfg.LLMInfo().Active.ContextWindow; w > 0 {
+			limit := int(int64(w) * 4 * 60 / 100)
+			if limit > 0 {
+				return limit
+			}
+		}
+	}
+	return compact.ContextLimit
+}
+
 // ContextUsage 返回当前对话历史的上下文占用快照。
 func (a *Agent) ContextUsage() ContextUsage {
-	// 与压缩触发条件同口径（EstimateSize > compact.ContextLimit）：
+	// 与压缩触发条件同口径（EstimateSize > contextLimitBytes）：
 	// 口径偏差会让 Percent 在压缩触发前后出现不可解释的跳变
 	used := compact.EstimateSize(a.msgsSnapshot())
+	limit := a.contextLimitBytes()
 	usage := ContextUsage{
 		Tokens:     (used + 3) / 4,
-		Percent:    used * 100 / compact.ContextLimit,
+		Percent:    used * 100 / limit,
 		Compacting: a.compacting.Load(),
 	}
 	usage.NearLimit = usage.Percent >= 80

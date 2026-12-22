@@ -152,7 +152,7 @@ func extractZipTo(zipPath, dst string) error {
 // detectPluginBase 找出 zip 内插件根前缀："" 表示包根，或 "<top>/"。
 func detectPluginBase(entries []zipEntry) (string, error) {
 	hasManifest := func(prefix string) bool {
-		for _, rel := range []string{manifestPortable, manifestClaude, manifestCodex} {
+		for _, rel := range []string{manifestPortable, manifestClaude} {
 			want := prefix + rel
 			for _, e := range entries {
 				if e.name == want {
@@ -169,7 +169,7 @@ func detectPluginBase(entries []zipEntry) (string, error) {
 	for _, e := range entries {
 		slash := strings.Index(e.name, "/")
 		if slash <= 0 {
-			return "", fmt.Errorf("压缩包内没有插件 manifest（plugin.json / .claude-plugin/plugin.json / .codex-plugin/plugin.json）")
+			return "", fmt.Errorf("压缩包内没有插件 manifest（plugin.json / .claude-plugin/plugin.json）")
 		}
 		seg := e.name[:slash]
 		if top == "" {
@@ -181,7 +181,7 @@ func detectPluginBase(entries []zipEntry) (string, error) {
 	if top != "" && hasManifest(top+"/") {
 		return top + "/", nil
 	}
-	return "", fmt.Errorf("压缩包内没有插件 manifest（plugin.json / .claude-plugin/plugin.json / .codex-plugin/plugin.json）")
+	return "", fmt.Errorf("压缩包内没有插件 manifest（plugin.json / .claude-plugin/plugin.json）")
 }
 
 // cleanZipPath 校验并清洗 zip 条目路径：拒绝绝对路径、盘符、反斜杠逃逸与 ".."。

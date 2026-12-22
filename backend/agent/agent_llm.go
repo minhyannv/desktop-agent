@@ -40,9 +40,12 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 
 		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
 		if !a.llm.StreamDisabled() {
-			resp, reasoning, err := a.streamCompletion(ctx, client, params, opts, streamID)
+			streamParams := params
+			streamParams.StreamOptions = openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}
+			resp, reasoning, err := a.streamCompletion(ctx, client, streamParams, opts, streamID)
 			if err == nil {
 				a.commitModelOutput(st, streamID, resp, reasoning)
+				a.recordUsage(st, resp)
 				return resp, nil
 			}
 			// 取消与瞬态错误交给 withRetry；下一次尝试换新 StreamID，
@@ -64,6 +67,7 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 		resp, err := client.Chat.Completions.New(ctx, params, opts...)
 		if err == nil {
 			a.commitModelOutput(st, streamID, resp, extractReasoningMessage(resp.RawJSON()))
+			a.recordUsage(st, resp)
 		}
 		return resp, err
 	})

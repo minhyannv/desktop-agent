@@ -19,6 +19,7 @@ func toAgentEvent(e agent.AgentEvent) AgentEvent {
 		Status:   e.Status,
 		StreamID: e.StreamID,
 		RunID:    e.RunID,
+		CallID:   e.CallID,
 	}
 }
 

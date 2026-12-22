@@ -17,13 +17,11 @@ import (
 )
 
 // 插件 manifest 路径（按优先级）：
-//   - plugin.json              Agent Plugins 可移植布局 / Codex 推荐布局
+//   - plugin.json                 Agent Plugins 可移植布局 / Codex 布局
 //   - .claude-plugin/plugin.json  Claude Code 布局
-//   - .codex-plugin/plugin.json   Codex 兼容旧布局
 const (
 	manifestPortable = "plugin.json"
 	manifestClaude   = ".claude-plugin/plugin.json"
-	manifestCodex    = ".codex-plugin/plugin.json"
 )
 
 // 插件 hooks 支持的事件（与 backend/hooks 的脚本 hook 事件一一对应）。
@@ -148,7 +146,7 @@ func ServerKey(pluginName, server string) string { return pluginName + "__" + se
 // QualifiedServer 返回插件 MCP 服务器的命名空间键（插件名__服务器名）。
 func (b *Bundle) QualifiedServer(name string) string { return ServerKey(b.Name, name) }
 
-// rawManifest 是三种 manifest 的并集视图：未知字段忽略，兼容各家的字段名。
+// rawManifest 是两种 manifest 的并集视图：未知字段忽略，兼容各家的字段名。
 type rawManifest struct {
 	Name           string                     `json:"name"`
 	Version        json.RawMessage            `json:"version"`
@@ -314,7 +312,7 @@ func scalarString(v any) string {
 // findManifest 按优先级查找插件 manifest，不存在时报错。
 // 候选文件经过链接（含父目录链接）时直接拒绝，避免借 manifest 读取插件根之外的内容。
 func findManifest(root string) (string, error) {
-	for _, rel := range []string{manifestPortable, manifestClaude, manifestCodex} {
+	for _, rel := range []string{manifestPortable, manifestClaude} {
 		p := filepath.Join(root, filepath.FromSlash(rel))
 		st, err := os.Lstat(p)
 		if err != nil {
@@ -327,7 +325,7 @@ func findManifest(root string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("插件缺少 manifest（需要 plugin.json、.claude-plugin/plugin.json 或 .codex-plugin/plugin.json）")
+	return "", fmt.Errorf("插件缺少 manifest（需要 plugin.json 或 .claude-plugin/plugin.json）")
 }
 
 // validateServerName 校验 MCP 服务器名：只允许字母、数字、点、下划线与连字符，

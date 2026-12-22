@@ -103,6 +103,11 @@ type stateSnapshots struct {
 	sessions       []backend.SessionMeta
 	sessionID      string
 	perm           backend.PermissionSettings // 工具审批配置
+	usage          backend.UsageSnapshot
+	usageSet       bool
+	bgJobs         []backend.JobInfo
+	changes        []backend.FileChange
+	userCommands   []backend.UserCommandInfo
 }
 
 // nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
@@ -129,6 +134,9 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		tools:       nonNilSlice(a.backend.ListTools()),
 		skills:      nonNilSlice(a.backend.ListSkills()),
 		perm:        a.backend.Permissions(),
+		bgJobs:      nonNilSlice(a.backend.ListJobs()),
+		usage:       a.backend.UsageStats(),
+		usageSet:    true,
 	}
 	switch nav {
 	case "chat":
@@ -149,6 +157,10 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
 	case "memory":
 		sn.memories = nonNilSlice(a.backend.ListMemories())
+	case "changes":
+		sn.changes = nonNilSlice(a.backend.ListFileChanges())
+	case "commands":
+		sn.userCommands = nonNilSlice(a.backend.ListUserCommands())
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
 		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
@@ -191,6 +203,19 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 			merged[id] = true
 		}
 		a.cron.running = merged
+	}
+	if sn.bgJobs != nil {
+		a.snapshots.jobs = sn.bgJobs
+	}
+	if sn.changes != nil {
+		a.snapshots.changes = sn.changes
+	}
+	if sn.userCommands != nil {
+		a.snapshots.userCommands = sn.userCommands
+	}
+	if sn.usageSet {
+		a.snapshots.usage = sn.usage
+		a.snapshots.usageSet = true
 	}
 	if sn.tools != nil && !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
 		a.snapshots.tools = sn.tools

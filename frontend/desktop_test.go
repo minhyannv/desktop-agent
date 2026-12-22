@@ -53,7 +53,7 @@ func TestTrayIconPNGIsValid(t *testing.T) {
 	if opaque == 0 || clear == 0 {
 		t.Errorf("图标像素异常：opaque=%d clear=%d", opaque, clear)
 	}
-	// 非 macOS 模板图标应使用品牌暖陶土底色（红色分量高于蓝色），而不是旧版强调蓝。
+	// 非 macOS 模板图标应使用品牌暖陶土底色（红色分量高于蓝色），而不是蓝色。
 	if runtime.GOOS != "darwin" {
 		warm := 0
 		for y := 0; y < 32; y++ {

@@ -716,3 +716,69 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	app.workspace.recent = append([]string(nil), fake.recent...)
 	return app, fake
 }
+
+// ---- 新增能力桩：后台任务 / 文件变更 / 用户命令 / 附件 / 搜索 / 编辑 / 主题 / 备份 ----
+
+func (f *fakeBackend) SubmitWithFiles(input string, paths []string) bool {
+	if f.submitBusy {
+		return false
+	}
+	if len(paths) > 0 {
+		f.submitted = append(f.submitted, input+" [files:"+strings.Join(paths, ",")+"]")
+	} else {
+		f.submitted = append(f.submitted, input)
+	}
+	return true
+}
+
+func (f *fakeBackend) UsageStats() backend.UsageSnapshot {
+	return backend.UsageSnapshot{Models: map[string]backend.UsageBucket{}}
+}
+
+func (f *fakeBackend) SearchSessions(query string) []backend.SessionSearchHit {
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := []backend.SessionSearchHit{}
+	if q == "" {
+		return out
+	}
+	for _, s := range f.sessions {
+		if strings.Contains(strings.ToLower(s.Title), q) {
+			out = append(out, backend.SessionSearchHit{SessionID: s.ID, Title: s.Title, UpdatedAt: s.UpdatedAt, TurnIndex: -1, Field: "title", Snippet: s.Title})
+		}
+	}
+	return out
+}
+
+func (f *fakeBackend) EditAndResend(turnIndex int, input string) error {
+	f.submitted = append(f.submitted, input)
+	return nil
+}
+
+func (f *fakeBackend) BranchSession(turnIndex int) (string, error) { return "branch-id", nil }
+
+func (f *fakeBackend) ListJobs() []backend.JobInfo { return nil }
+func (f *fakeBackend) JobOutput(id string) (backend.JobInfo, bool) {
+	return backend.JobInfo{}, false
+}
+func (f *fakeBackend) KillJob(id string) bool { return true }
+
+func (f *fakeBackend) ListFileChanges() []backend.FileChange { return nil }
+func (f *fakeBackend) RollbackFileChange(id string) error    { return nil }
+func (f *fakeBackend) ClearFileChanges()                     {}
+
+func (f *fakeBackend) ListUserCommands() []backend.UserCommandInfo { return nil }
+func (f *fakeBackend) GetUserCommand(name string) (backend.UserCommand, bool) {
+	return backend.UserCommand{}, false
+}
+func (f *fakeBackend) SaveUserCommand(srcName, content string) error { return nil }
+func (f *fakeBackend) DeleteUserCommand(name string) error           { return nil }
+
+func (f *fakeBackend) SetTheme(theme string) error      { return nil }
+func (f *fakeBackend) SetLanguage(lang string) error    { return nil }
+func (f *fakeBackend) SetUpdateSource(url string) error { return nil }
+func (f *fakeBackend) CheckUpdate() (backend.UpdateInfo, error) {
+	return backend.UpdateInfo{}, nil
+}
+func (f *fakeBackend) DownloadUpdate(url, destPath, sha string) error { return nil }
+func (f *fakeBackend) ExportBackup(path string) error                 { return nil }
+func (f *fakeBackend) ImportBackup(path string) error                 { return nil }

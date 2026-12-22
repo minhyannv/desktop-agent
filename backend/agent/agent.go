@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
 	logkit "desktop-agent/backend/logger"
@@ -17,6 +18,7 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/usage"
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
@@ -44,6 +46,13 @@ type Params struct {
 
 	// Subagents 具名子代理定义与子代理访问策略来源（插件/用户配置；可选；nil 时仅默认子代理）。
 	Subagents SubagentCatalog
+
+	// Usage 可选：token 用量与成本统计存储。
+	Usage *usage.Store
+	// Jobs 可选：后台 shell 任务管理器（与主工具表共享）。
+	Jobs *tools.JobManager
+	// Changes 可选：文件变更跟踪器（子代理文件工具记录变更）。
+	Changes *changes.Tracker
 
 	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
 	// 所有工具调用都不经 UI 审批通道，需要确认即安全拒绝，绝不弹窗阻塞。
@@ -76,6 +85,7 @@ type Agent struct {
 	toolResultsDir  string              // 大工具结果持久化目录
 	unattended      bool                // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
 	recoveryState   *recovery.State     // 错误恢复状态（自带互斥锁）
+	usage           *usage.Store        // token/成本统计（可选）
 	roundsSinceTodo atomic.Int32        // 距上次 todo 更新的轮数（nag 计数器）
 	onEvent         func(AgentEvent)    // 事件回调（UI 实时展示用；nil 不通知）
 	onEventMu       sync.Mutex          // onEvent 读写锁（跨 goroutine Emit）
@@ -165,6 +175,7 @@ func NewAgent(p Params) *Agent {
 		toolResultsDir:    fmt.Sprintf("%s/.tool-results", p.DataDir),
 		recoveryState:     &recovery.State{},
 		workspace:         p.Workspace,
+		usage:             p.Usage,
 		unattended:        p.Unattended,
 		fixedSessionID:    p.SessionID,
 		fixedSessionTitle: p.SessionTitle,
@@ -214,7 +225,15 @@ func NewAgent(p Params) *Agent {
 
 	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
 	// 不含 task/todo_write（禁止递归）。技能工具在每次派生子代理时按访问策略构建受限视图。
-	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
+	tools.RegisterWorkspaceToolsWithJobs(a.subTools, p.Workspace, p.Jobs)
+	if p.Changes != nil {
+		if wt, ok := a.subTools.Get("write_file").(*tools.WriteFileTool); ok {
+			wt.SetTracker(p.Changes)
+		}
+		if et, ok := a.subTools.Get("edit_file").(*tools.EditFileTool); ok {
+			et.SetTracker(p.Changes)
+		}
+	}
 	// 子代理同样需要准确的当前日期/时间：与主 Agent 共用配置中心，
 	// 设置页保存时区后下一次查询立即生效。
 	a.subTools.Register(tools.NewGetCurrentTimeToolWithProvider(p.Cfg))

@@ -100,25 +100,19 @@ func (s pluginSource) kindLabel() string {
 	}
 }
 
-// loadMarketplaceManifest 读取目录内的 market 清单（.claude-plugin/marketplace.json 优先）。
+// loadMarketplaceManifest 读取目录内的 .claude-plugin/marketplace.json 清单。
 func loadMarketplaceManifest(dir string) (*marketplaceManifest, error) {
-	var manifestPath string
-	for _, rel := range []string{".claude-plugin/marketplace.json", "marketplace.json"} {
-		p := filepath.Join(dir, filepath.FromSlash(rel))
-		st, err := os.Lstat(p)
-		if err != nil {
-			continue
-		}
-		if st.Mode()&os.ModeSymlink != 0 || workspace.HasLinkComponent(dir, p) {
-			return nil, fmt.Errorf("%s 不能是链接", rel)
-		}
-		if st.Mode().IsRegular() {
-			manifestPath = p
-			break
-		}
+	rel := ".claude-plugin/marketplace.json"
+	manifestPath := filepath.Join(dir, filepath.FromSlash(rel))
+	st, err := os.Lstat(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("目录不是插件市场：缺少 %s", rel)
 	}
-	if manifestPath == "" {
-		return nil, fmt.Errorf("目录不是插件市场：缺少 .claude-plugin/marketplace.json 或 marketplace.json")
+	if st.Mode()&os.ModeSymlink != 0 || workspace.HasLinkComponent(dir, manifestPath) {
+		return nil, fmt.Errorf("%s 不能是链接", rel)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("目录不是插件市场：缺少 %s", rel)
 	}
 	data, err := readFileLimited(manifestPath, maxPluginDocSize, "市场清单")
 	if err != nil {

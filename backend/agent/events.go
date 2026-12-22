@@ -14,6 +14,8 @@ type AgentEvent struct {
 	// RunID 是子代理运行标识：spawnSubagent 每次启动分配一个，sub_* 事件携带，
 	// 前端据此把子步骤归到触发它的 task 工具卡下（同一回合可多次 task，互不串号）。
 	RunID string
+	// CallID 是工具调用 ID（并行工具调用时前端据此精确配对开始/结束与子代理事件）。
+	CallID string
 }
 
 // AgentEventKind 标识前后端事件的类型。

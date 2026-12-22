@@ -24,25 +24,30 @@ import (
 // SettingsAPI 运行时配置。backend.System 实现全部角色；测试可整体替换，
 // 新页面也可只依赖所需角色接口。
 type ChatAPI interface {
-	Submit(input string) bool                      // 提交用户输入开始回合；忙时返回 false
-	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
-	Cancel()                                       // 请求中断当前进行中的回合（幂等）
-	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
-	HistoryTurns() []backend.TurnSummary           // 跨重启持久化的回合摘要（恢复对话展示）
-	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
-	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
-	SetUserAsker(fn backend.UserAsker)             // 注册用户提问通道（未注册时 ask_user 自动降级）
+	Submit(input string) bool                          // 提交用户输入开始回合；忙时返回 false
+	SubmitWithFiles(input string, paths []string) bool // 带本地附件提交回合
+	Steer(input string) error                          // 向进行中的回合插入引导消息；不可插入时返回原因
+	Cancel()                                           // 请求中断当前进行中的回合（幂等）
+	ContextUsage() backend.ContextUsage                // 上下文占用快照（token 估算 + 压缩状态）
+	UsageStats() backend.UsageSnapshot                 // token/成本统计快照
+	HistoryTurns() []backend.TurnSummary               // 跨重启持久化的回合摘要（恢复对话展示）
+	SetOnEvent(fn func(backend.AgentEvent))            // 注册事件回调（唯一事件通道）
+	SetPermissionAsker(fn backend.PermissionAsker)     // 注册权限确认通道（未注册时后端安全拒绝）
+	SetUserAsker(fn backend.UserAsker)                 // 注册用户提问通道（未注册时 ask_user 自动降级）
 }
 
 type SessionAPI interface {
-	ListSessions() []backend.SessionMeta // 会话列表（按更新时间倒序）
-	SessionID() string                   // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                  // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool        // 切换会话（重置并加载目标会话历史）
-	RenameSession(id, title string) bool // 重命名会话标题（空标题/不存在返回 false）
-	ExportSession(id, path string) error // 把指定会话导出为 Markdown 到用户选定路径
-	DeleteSession(id string) bool        // 删除会话
-	ListTodos() []backend.Todo           // agent 计划快照（todo_write 写入，按会话隔离）
+	ListSessions() []backend.SessionMeta                    // 会话列表（按更新时间倒序）
+	SessionID() string                                      // 后端当前会话 ID（会话同步的权威来源）
+	NewSession() string                                     // 新建会话并切换（返回新会话 ID）
+	SwitchSession(id string) bool                           // 切换会话（重置并加载目标会话历史）
+	RenameSession(id, title string) bool                    // 重命名会话标题（空标题/不存在返回 false）
+	ExportSession(id, path string) error                    // 把指定会话导出为 Markdown 到用户选定路径
+	DeleteSession(id string) bool                           // 删除会话
+	SearchSessions(query string) []backend.SessionSearchHit // 会话全文搜索
+	EditAndResend(turnIndex int, input string) error        // 编辑历史消息并重新提交
+	BranchSession(turnIndex int) (string, error)            // 从指定回合创建分支会话
+	ListTodos() []backend.Todo                              // agent 计划快照（todo_write 写入，按会话隔离）
 }
 
 type CronAPI interface {
@@ -74,6 +79,16 @@ type CapabilityAPI interface {
 	ListSubagents() []backend.SubagentDef               // 用户自定义具名子代理定义快照（按名称排序）
 	SaveSubagent(def backend.SubagentDef) error         // 新增/覆盖自定义具名子代理并落盘
 	DeleteSubagent(name string) error                   // 删除自定义具名子代理
+	ListJobs() []backend.JobInfo                        // 后台 shell 任务快照
+	JobOutput(id string) (backend.JobInfo, bool)        // 读取单个后台任务输出
+	KillJob(id string) bool                             // 终止后台任务
+	ListFileChanges() []backend.FileChange              // 工作区文件变更记录
+	RollbackFileChange(id string) error                 // 回滚一条文件变更
+	ClearFileChanges()                                  // 清空文件变更记录
+	ListUserCommands() []backend.UserCommandInfo        // 用户自定义斜杠命令
+	GetUserCommand(name string) (backend.UserCommand, bool)
+	SaveUserCommand(srcName, content string) error
+	DeleteUserCommand(name string) error
 }
 
 type SettingsAPI interface {
@@ -101,6 +116,13 @@ type SettingsAPI interface {
 	GetMCPServerConfig(name string) (backend.MCPServerConfig, bool)                                         // 读取单个 MCP 服务器完整配置（编辑回填用）
 	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器
 	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
+	SetTheme(theme string) error
+	SetLanguage(lang string) error
+	SetUpdateSource(url string) error
+	CheckUpdate() (backend.UpdateInfo, error)
+	DownloadUpdate(url, destPath, sha string) error
+	ExportBackup(path string) error
+	ImportBackup(path string) error
 }
 
 type PluginAPI interface {
@@ -153,6 +175,7 @@ type subStep struct {
 // toolCall 记录回合内的一次工具调用（活动卡）。
 type toolCall struct {
 	id         string // 稳定 ID（活动卡 Key 与状态归属）
+	callID     string // 后端 tool_call ID（并行调用配对）
 	action     string // 工具名
 	detail     string // 调用目标/说明
 	output     string // 完成后的输出预览（回合摘要落档用）
@@ -180,6 +203,7 @@ type turnRecord struct {
 	stopNote          string         // 用户中断提示（中性文案，区别于错误）
 	steers            []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
 	state             chat.TurnState // 回合折叠状态，每回合独立保留
+	turnIndex         int            // 对应持久化回合下标（编辑/分支用；-1 表示未知）
 }
 
 // workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
@@ -242,7 +266,20 @@ type toolsPanelState struct {
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
-	tab                   int      // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	tab                   int    // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	themeDraft            string // 主题草稿：system/light/dark
+	langDraft             string // 界面语言草稿：zh/en
+	uiStatus              string
+	uiStatusOK            bool
+	updateSourceDraft     string
+	updateStatus          string
+	updateStatusOK        bool
+	updateInfo            *backend.UpdateInfo
+	updateChecking        bool
+	updateDownloading     bool
+	backupStatus          string
+	backupStatusOK        bool
+	backupBusy            bool
 	loaded                bool     // 草稿已从后端配置初始化（保存/重置后置 false 重建）
 	draft                 cfgDraft // 模型列表编辑草稿（BaseURL/APIKey 每模型独立必填）
 	status                string   // 保存/重置结果提示
@@ -513,14 +550,17 @@ func (s *selectSet) replace(on map[string]string) {
 // sessionState：会话状态 —— 会话列表、当前会话与历史抽屉（全部主线程
 // 读写；sessionID 以后端 SessionID() 为权威来源，经快照通道对齐）。
 type sessionState struct {
-	sessions        []backend.SessionMeta // 会话列表（每 2 秒刷新，更新时间倒序）
-	sessionID       string                // 当前会话 ID（以后端 SessionID() 为权威来源同步）
-	historyExpanded bool                  // 历史抽屉打开意图
-	historyOpen     bool                  // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
-	search          string                // 历史抽屉搜索词（按标题过滤，忽略大小写）
-	renameOpen      bool                  // 重命名浮层开关
-	renameID        string                // 待重命名会话 ID
-	renameTitle     string                // 重命名草稿
+	sessions        []backend.SessionMeta      // 会话列表（每 2 秒刷新，更新时间倒序）
+	searchHits      []backend.SessionSearchHit // 全文搜索结果
+	searchQuery     string                     // 搜索结果对应的查询词
+	searchSeq       uint64                     // 搜索请求序号
+	sessionID       string                     // 当前会话 ID（以后端 SessionID() 为权威来源同步）
+	historyExpanded bool                       // 历史抽屉打开意图
+	historyOpen     bool                       // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
+	search          string                     // 历史抽屉搜索词（按标题过滤，忽略大小写）
+	renameOpen      bool                       // 重命名浮层开关
+	renameID        string                     // 待重命名会话 ID
+	renameTitle     string                     // 重命名草稿
 }
 
 // noticeState：全局提示条状态（showNotice 置位、noticeBar 渲染，
@@ -542,6 +582,11 @@ type modelState struct {
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
 // 写入，各面板渲染只读）。列表滚动与搜索过滤在 lists，开关图在 toggles。
 type snapshotsState struct {
+	usage         backend.UsageSnapshot // token/成本统计快照
+	usageSet      bool
+	jobs          []backend.JobInfo          // 后台 shell 任务快照
+	changes       []backend.FileChange       // 工作区文件变更记录
+	userCommands  []backend.UserCommandInfo  // 用户自定义斜杠命令
 	todos         []backend.Todo             // agent 计划快照（每 2 秒刷新）
 	tools         []backend.ToolInfo         // 内置工具快照
 	mcps          []backend.MCPServerStatus  // MCP 服务器状态快照
@@ -588,6 +633,13 @@ type chatApp struct {
 	win     *mygo.Window
 	sh      *shell.Shell
 	log     *slog.Logger // 未注入时回退进程默认日志器
+
+	lang           string          // 界面语言：zh/en（i18n 文案翻译）
+	pendingFiles   []string        // 待随下一条消息提交的本地附件路径
+	editingTurn    int             // 正在编辑重发的历史回合下标（-1 = 未编辑）
+	jobExpanded    map[string]bool // 后台任务输出展开态
+	changeExpanded map[string]bool // 文件变更 diff 展开态
+	commandEdit    skillEditState  // 用户斜杠命令编辑器状态
 
 	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "plugins" | "memory" | "settings"
 	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
@@ -721,6 +773,9 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 		pluginsEpoch:   1,
 		subagentsEpoch: 1,
 		sessionEpoch:   1,
+		editingTurn:    -1,
+		jobExpanded:    map[string]bool{},
+		changeExpanded: map[string]bool{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
@@ -758,6 +813,8 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 func Run(bk Backend) error {
 	app := newChatApp(bk)
 	cfg := bk.Config()
+	applyThemeSource(cfg.Theme)
+	app.lang = cfg.Language
 	app.model.models, app.model.activeModel = cfg.Models, cfg.ActiveModel
 	app.workspace.current = cfg.WorkDir
 	if app.workspace.recent = bk.RecentWorkspaces(); app.workspace.recent == nil {
@@ -811,6 +868,7 @@ func (a *chatApp) setNav(id string) {
 // 仅在 UI 主线程调用；窗口未就绪时跳过补拉，同步部分仍然生效。
 func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
+	a.lang = cfg.Language
 	a.model.models, a.model.activeModel = cfg.Models, cfg.ActiveModel
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）
 	a.pollSnapshotsAsync()

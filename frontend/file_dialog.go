@@ -29,3 +29,14 @@ func chooseOpenPathAsync(a *chatApp, task string, opts mygo.OpenDialogOptions, d
 		done(path, derr)
 	})
 }
+
+// chooseOpenPathsAsync 在后台调起系统打开对话框并取全部选中路径；done 回到主线程执行。
+func chooseOpenPathsAsync(a *chatApp, task string, opts mygo.OpenDialogOptions, done func(paths []string, err error)) {
+	var paths []string
+	var derr error
+	runAsync(a, task, func() {
+		paths, derr = mygo.Dialog.Open(opts)
+	}, func() {
+		done(paths, derr)
+	})
+}

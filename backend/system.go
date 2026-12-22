@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/keychain"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/mcp"
@@ -24,6 +26,8 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
+	"desktop-agent/backend/usage"
+	"desktop-agent/backend/usercommand"
 	"desktop-agent/backend/workspace"
 )
 
@@ -36,18 +40,23 @@ type System struct {
 	ws      *workspace.Root    // 当前工作区（可切换；持久化当前目录与最近目录）
 	dataDir string             // 用户级数据根（日志导出等应用数据写入）
 
-	tools   *tools.ToolRegistry
-	agent   *agent.Agent
-	hooks   *hooks.HookSystem
-	cron    *cron.CronScheduler
-	mcp     *mcp.MCPManager
-	plugins *plugin.Manager
-	todos   *plan.Store
-	skills  *skill.SkillCatalog
-	memory  *memory.MemorySystem
-	engine  *TurnEngine
-	cronR   *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
-	sw      *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
+	tools    *tools.ToolRegistry
+	agent    *agent.Agent
+	hooks    *hooks.HookSystem
+	cron     *cron.CronScheduler
+	mcp      *mcp.MCPManager
+	plugins  *plugin.Manager
+	todos    *plan.Store
+	skills   *skill.SkillCatalog
+	memory   *memory.MemorySystem
+	engine   *TurnEngine
+	cronR    *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
+	sw       *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
+	usage    *usage.Store           // token/成本统计
+	changes  *changes.Tracker       // 工作区文件变更审阅与回滚
+	jobs     *tools.JobManager      // 后台 shell 任务
+	secrets  keychain.Store         // 模型 API Key 钥匙串
+	commands *usercommand.Catalog   // 用户自定义斜杠命令
 
 	// mcpOpSeq 为每个 MCP 服务器记录最近一次连接/断开操作序号，避免快速切换时
 	// 旧的异步 Connect goroutine 覆盖新状态（零值可用，首次操作时懒初始化）。
@@ -129,6 +138,9 @@ func (s *System) Shutdown() {
 		if s.agent != nil {
 			s.agent.EndSession("prompt_input_exit")
 		}
+		if s.jobs != nil {
+			s.jobs.KillAll()
+		}
 		s.mcp.CloseAll()
 		// 在飞回合已结束（或超时放弃等待），此时关闭记忆库；
 		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
@@ -156,6 +168,8 @@ func Setup(rootCtx context.Context) *System {
 	// 配置必须挂在隔离后的 dataDir 下：数据根被移出工作区时，
 	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
 	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir), log)
+	secrets := keychain.New("desktop-agent", filepath.Join(dataDir, "secrets.json"), log)
+	cfg.HydrateModelKeys(func(account string) (string, error) { return secrets.Get(account) })
 	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）。
 	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
@@ -173,7 +187,11 @@ func Setup(rootCtx context.Context) *System {
 	}
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), log)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
+	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
+	changeTracker := changes.NewTracker(dataDir, log)
+	jobManager := tools.NewJobManager()
+	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
+	toolReg := setupToolsWithJobs(ws, todoStore, catalog, configToolPorts{cfg: cfg}, jobManager, changeTracker, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
 	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
 	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
@@ -198,6 +216,9 @@ func Setup(rootCtx context.Context) *System {
 		Todos:     todoStore,
 		Sessions:  sessions,
 		Subagents: pluginSubagents,
+		Usage:     usageStore,
+		Jobs:      jobManager,
+		Changes:   changeTracker,
 		Log:       log,
 	})
 
@@ -226,6 +247,9 @@ func Setup(rootCtx context.Context) *System {
 			MCP:       mcpManager,
 			Sessions:  cronSessions,
 			Subagents: pluginSubagents,
+			Usage:     usageStore,
+			Jobs:      jobManager,
+			Changes:   changeTracker,
 			Log:       log,
 		}, swSvc, pluginHooksProvider(pluginMgr)),
 		ctx, filepath.Join(dataDir, "cron-runs"),
@@ -244,23 +268,28 @@ func Setup(rootCtx context.Context) *System {
 	startMCPReconnect(mcpManager, log)
 
 	sys := &System{
-		log:     log,
-		cfg:     cfg,
-		ctx:     ctx,
-		cancel:  cancel,
-		ws:      ws,
-		dataDir: dataDir,
-		tools:   toolReg,
-		agent:   mainAgent,
-		hooks:   hookSys,
-		cron:    cronScheduler,
-		mcp:     mcpManager,
-		plugins: pluginMgr,
-		todos:   todoStore,
-		skills:  catalog,
-		memory:  memSys,
-		cronR:   cronRunner,
-		sw:      swSvc,
+		log:      log,
+		cfg:      cfg,
+		ctx:      ctx,
+		cancel:   cancel,
+		ws:       ws,
+		dataDir:  dataDir,
+		tools:    toolReg,
+		agent:    mainAgent,
+		hooks:    hookSys,
+		cron:     cronScheduler,
+		mcp:      mcpManager,
+		plugins:  pluginMgr,
+		todos:    todoStore,
+		skills:   catalog,
+		memory:   memSys,
+		cronR:    cronRunner,
+		sw:       swSvc,
+		usage:    usageStore,
+		changes:  changeTracker,
+		jobs:     jobManager,
+		secrets:  secrets,
+		commands: userCommands,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	return sys
@@ -332,8 +361,21 @@ func (p configToolPorts) Send(to, subject, body string) error {
 
 // setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
 func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
+	return setupToolsWithJobs(workDir, todoStore, catalog, ports, tools.NewJobManager(), nil, loggers...)
+}
+
+// setupToolsWithJobs 同 setupTools，并注入共享后台任务管理器与文件变更跟踪器。
+func setupToolsWithJobs(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, jobs *tools.JobManager, tracker *changes.Tracker, loggers ...*slog.Logger) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
-	tools.RegisterWorkspaceTools(toolReg, workDir)
+	tools.RegisterWorkspaceToolsWithJobs(toolReg, workDir, jobs)
+	if tracker != nil {
+		if wt, ok := toolReg.Get("write_file").(*tools.WriteFileTool); ok {
+			wt.SetTracker(tracker)
+		}
+		if et, ok := toolReg.Get("edit_file").(*tools.EditFileTool); ok {
+			et.SetTracker(tracker)
+		}
+	}
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore, loggers...))
 	toolReg.Register(tools.NewLoadSkillTool(catalog))
 	toolReg.Register(tools.NewListSkillsTool(catalog))

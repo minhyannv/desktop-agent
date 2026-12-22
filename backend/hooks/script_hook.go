@@ -202,7 +202,7 @@ func scriptHookPayload(h *HookSystem, event string) scriptHookInput {
 	}
 }
 
-// scriptToolPayload 填充一次工具调用的公共字段（同时保留新旧字段名）。
+// scriptToolPayload 填充一次工具调用的公共字段与主流产品字段别名。
 func scriptToolPayload(base scriptHookInput, tc *ToolCallCtx, cwd string) scriptHookInput {
 	base.Tool = tc.Name
 	base.ToolName = tc.Name

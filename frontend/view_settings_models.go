@@ -33,8 +33,47 @@ type modelDraftRow struct {
 	presencePenalty  string
 	seed             string
 	reasoningEffort  string
+	contextWindow    string
+	inputPrice       string
+	outputPrice      string
+	vision           bool
+	supportsTools    bool
+	preset           string
 	current          bool
 }
+
+// modelPreset 是常见 OpenAI 兼容服务的模型能力模板。
+type modelPreset struct {
+	ID            string
+	Label         string
+	BaseURL       string
+	ContextWindow int
+	Vision        bool
+	SupportsTools bool
+	InputPrice    float64
+	OutputPrice   float64
+}
+
+var modelPresets = []modelPreset{
+	{ID: "openai", Label: "OpenAI（GPT-4o / 兼容）", BaseURL: "https://api.openai.com/v1", ContextWindow: 128000, Vision: true, SupportsTools: true, InputPrice: 2.5, OutputPrice: 10},
+	{ID: "openai-o", Label: "OpenAI（o3 / 推理）", BaseURL: "https://api.openai.com/v1", ContextWindow: 200000, Vision: true, SupportsTools: true, InputPrice: 2, OutputPrice: 8},
+	{ID: "deepseek", Label: "DeepSeek", BaseURL: "https://api.deepseek.com/v1", ContextWindow: 64000, Vision: false, SupportsTools: true, InputPrice: 0.27, OutputPrice: 1.1},
+	{ID: "openrouter", Label: "OpenRouter", BaseURL: "https://openrouter.ai/api/v1", ContextWindow: 128000, Vision: true, SupportsTools: true},
+	{ID: "gemini", Label: "Google Gemini（OpenAI 兼容）", BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", ContextWindow: 1000000, Vision: true, SupportsTools: true, InputPrice: 0.15, OutputPrice: 0.6},
+	{ID: "qwen", Label: "通义千问（DashScope 兼容）", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", ContextWindow: 128000, Vision: false, SupportsTools: true},
+	{ID: "moonshot", Label: "Moonshot Kimi", BaseURL: "https://api.moonshot.cn/v1", ContextWindow: 128000, Vision: false, SupportsTools: true},
+	{ID: "siliconflow", Label: "SiliconFlow", BaseURL: "https://api.siliconflow.cn/v1", ContextWindow: 64000, Vision: false, SupportsTools: true},
+	{ID: "groq", Label: "Groq", BaseURL: "https://api.groq.com/openai/v1", ContextWindow: 128000, Vision: false, SupportsTools: true},
+	{ID: "ollama", Label: "Ollama（本地）", BaseURL: "http://localhost:11434/v1", ContextWindow: 8192, Vision: false, SupportsTools: true},
+}
+
+var modelPresetOptions = func() []components.NativeSelectOption[string] {
+	opts := []components.NativeSelectOption[string]{{Value: "", Label: "选择预设模板（可选）"}}
+	for _, p := range modelPresets {
+		opts = append(opts, components.NativeSelectOption[string]{Value: p.ID, Label: p.Label})
+	}
+	return opts
+}()
 
 // reasoningEffortOptions 是模型思考强度的下拉选项；值需与后端
 // config.ValidReasoningEffort 保持一致，留空表示不发送思考参数。
@@ -70,6 +109,36 @@ func formatOptionalSeed(v *int64) string {
 	return strconv.FormatInt(*v, 10)
 }
 
+func formatOptionalPositive(v int) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.Itoa(v)
+}
+
+func formatOptionalPrice(v float64) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func formatPriceValue(v float64) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func findModelPreset(id string) *modelPreset {
+	for i := range modelPresets {
+		if modelPresets[i].ID == id {
+			return &modelPresets[i]
+		}
+	}
+	return nil
+}
+
 func validReasoningEffortOption(v string) bool {
 	for _, o := range reasoningEffortOptions {
 		if o.Value == v {
@@ -94,11 +163,16 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			presencePenalty:  formatOptionalFloat(m.PresencePenalty),
 			seed:             formatOptionalSeed(m.Seed),
 			reasoningEffort:  m.ReasoningEffort,
+			contextWindow:    formatOptionalPositive(m.ContextWindow),
+			inputPrice:       formatOptionalPrice(m.InputPrice),
+			outputPrice:      formatOptionalPrice(m.OutputPrice),
+			vision:           m.Vision,
+			supportsTools:    m.SupportsTools == nil || *m.SupportsTools,
 			current:          m.Name == cfg.ActiveModel,
 		})
 	}
 	if len(rows) == 0 { // 防御：配置被手工改坏时至少给一行可编辑
-		rows = append(rows, modelDraftRow{name: cfg.ActiveModel, current: true})
+		rows = append(rows, modelDraftRow{name: cfg.ActiveModel, supportsTools: true, current: true})
 	}
 	if !hasCurrentRow(rows) {
 		rows[0].current = true
@@ -131,7 +205,7 @@ func (a *chatApp) currentDraftName() string {
 
 // addModelRow 追加一行空模型草稿（名称由用户填写）。
 func (a *chatApp) addModelRow() {
-	a.settings.draft.models = append(a.settings.draft.models, modelDraftRow{})
+	a.settings.draft.models = append(a.settings.draft.models, modelDraftRow{supportsTools: true})
 }
 
 // removeModelRow 删除一行；删掉当前行时把「当前」标记移到第一行。
@@ -175,6 +249,16 @@ func modelAdvancedSummary(r modelDraftRow) string {
 	add("种子", r.seed)
 	add("频率惩罚", r.frequencyPenalty)
 	add("存在惩罚", r.presencePenalty)
+	add("上下文窗口", r.contextWindow)
+	if r.vision {
+		parts = append(parts, "视觉")
+	}
+	if !r.supportsTools {
+		parts = append(parts, "不支持工具")
+	}
+	if strings.TrimSpace(r.inputPrice) != "" || strings.TrimSpace(r.outputPrice) != "" {
+		parts = append(parts, "单价 "+strings.TrimSpace(r.inputPrice)+"/"+strings.TrimSpace(r.outputPrice))
+	}
 	if effort := strings.ToLower(strings.TrimSpace(r.reasoningEffort)); effort != "" {
 		for _, o := range reasoningEffortOptions {
 			if o.Value == effort {
@@ -221,6 +305,28 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 			r := &a.settings.draft.models[i]
 			advancedOpen := a.settings.modelAdvanced[i]
 			ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).Border(1, t.Border).Gap(space6).Children(func() {
+				// 预设模板：一键填入常见服务地址与能力参数。
+				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+					components.Text(c, "预设").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
+					sel := components.NativeSelect(c, &r.preset, modelPresetOptions)
+					sel.Trigger.Label("模型预设 " + r.name).Width(260)
+					if r.preset != "" {
+						if mp := findModelPreset(r.preset); mp != nil {
+							if strings.TrimSpace(r.name) == "" {
+								r.name = mp.ID
+							}
+							r.baseURL = mp.BaseURL
+							if mp.ContextWindow > 0 {
+								r.contextWindow = strconv.Itoa(mp.ContextWindow)
+							}
+							r.vision = mp.Vision
+							r.supportsTools = mp.SupportsTools
+							r.inputPrice = formatPriceValue(mp.InputPrice)
+							r.outputPrice = formatPriceValue(mp.OutputPrice)
+						}
+						r.preset = ""
+					}
+				})
 				// 常显连接信息：名称 / 地址 / 密钥。
 				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 					components.Text(c, "名称").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
@@ -286,6 +392,25 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 						sel := components.NativeSelect(c, &r.reasoningEffort, reasoningEffortOptions)
 						sel.Trigger.Label("思考强度 " + r.name).Width(156)
 					})
+					// 能力声明与计价：上下文窗口、视觉、工具调用与每百万 token 单价。
+					ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+						components.Text(c, "上下文窗口").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.contextWindow, components.TextBoxOptions{}).
+							Placeholder("默认").Width(96)
+						components.Text(c, "输入单价").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.inputPrice, components.TextBoxOptions{}).
+							Placeholder("$/1M").Width(72)
+						components.Text(c, "输出单价").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.TextBox(c, &r.outputPrice, components.TextBoxOptions{}).
+							Placeholder("$/1M").Width(72)
+					})
+					ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+						components.Text(c, "能力").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+						components.Switch(c, &r.vision, "支持图片输入", components.SwitchOptions{HideLabel: true, Compact: true})
+						components.Text(c, "视觉输入").FontSize(fontCaption).TextColor(t.TextMuted)
+						components.Switch(c, &r.supportsTools, "支持工具调用", components.SwitchOptions{HideLabel: true, Compact: true})
+						components.Text(c, "工具调用").FontSize(fontCaption).TextColor(t.TextMuted)
+					})
 				}
 			})
 		}
@@ -341,6 +466,18 @@ func parseOptionalPositiveInt(raw, label string) (*int, string) {
 		return nil, label + " 必须是正整数"
 	}
 	return &v, ""
+}
+
+func parseOptionalNonNegative(raw, label string) (float64, string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, ""
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, label + " 必须是非负数字"
+	}
+	return v, ""
 }
 
 func parseOptionalSeed(raw, label string) (*int64, string) {
@@ -404,6 +541,27 @@ func (a *chatApp) buildModelEntries() ([]backend.ModelEntry, string) {
 		if !validReasoningEffortOption(effort) {
 			return nil, "模型 " + name + "：思考强度取值无效"
 		}
+		ctxWindow := 0
+		if raw := strings.TrimSpace(r.contextWindow); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v <= 0 {
+				return nil, "模型 " + name + "：上下文窗口必须是正整数"
+			}
+			ctxWindow = v
+		}
+		inPrice, msg := parseOptionalNonNegative(r.inputPrice, "输入单价")
+		if msg != "" {
+			return nil, "模型 " + name + "：" + msg
+		}
+		outPrice, msg := parseOptionalNonNegative(r.outputPrice, "输出单价")
+		if msg != "" {
+			return nil, "模型 " + name + "：" + msg
+		}
+		var supportsTools *bool
+		if !r.supportsTools {
+			f := false
+			supportsTools = &f
+		}
 		models = append(models, backend.ModelEntry{
 			Name:             name,
 			BaseURL:          r.baseURL,
@@ -415,6 +573,11 @@ func (a *chatApp) buildModelEntries() ([]backend.ModelEntry, string) {
 			PresencePenalty:  presencePenalty,
 			Seed:             seed,
 			ReasoningEffort:  effort,
+			ContextWindow:    ctxWindow,
+			Vision:           r.vision,
+			SupportsTools:    supportsTools,
+			InputPrice:       inPrice,
+			OutputPrice:      outPrice,
 		})
 	}
 	if !hasCurrentRow(rows) {
@@ -444,6 +607,12 @@ func optSeedEqual(a, b *int64) bool {
 	return *a == *b
 }
 
+func optBoolEqual(a, b *bool) bool {
+	av := a == nil || *a
+	bv := b == nil || *b
+	return av == bv
+}
+
 func sameModelEntry(a, b backend.ModelEntry) bool {
 	return a.Name == b.Name && a.BaseURL == b.BaseURL && a.APIKey == b.APIKey &&
 		optFloatEqual(a.Temperature, b.Temperature) &&
@@ -452,7 +621,10 @@ func sameModelEntry(a, b backend.ModelEntry) bool {
 		optFloatEqual(a.FrequencyPenalty, b.FrequencyPenalty) &&
 		optFloatEqual(a.PresencePenalty, b.PresencePenalty) &&
 		optSeedEqual(a.Seed, b.Seed) &&
-		a.ReasoningEffort == b.ReasoningEffort
+		a.ReasoningEffort == b.ReasoningEffort &&
+		a.ContextWindow == b.ContextWindow && a.Vision == b.Vision &&
+		optBoolEqual(a.SupportsTools, b.SupportsTools) &&
+		a.InputPrice == b.InputPrice && a.OutputPrice == b.OutputPrice
 }
 
 // saveConfig 提交模型列表，校验写盘错误并回读比对。

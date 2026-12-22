@@ -343,7 +343,7 @@ func TestPluginSlashCommandsAndMarketplaceFacade(t *testing.T) {
 	sys, _, _ := newPluginFacadeSys(t, dataDir)
 
 	market := t.TempDir()
-	writePluginFixtureFile(t, market, "marketplace.json", `{
+	writePluginFixtureFile(t, market, ".claude-plugin/marketplace.json", `{
 		"name": "facade-market",
 		"plugins": [{"name": "cmd-demo", "description": "带命令的插件", "version": "1.0.0", "source": "./plugins/cmd-demo"}]
 	}`)

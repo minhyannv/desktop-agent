@@ -9,6 +9,8 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 	shell "github.com/oneo-me/onevra/source/shells/sidebar"
+
+	"desktop-agent/backend"
 )
 
 // view 是 Shell 的内容区视图：MyGo 每帧在主线程调用。
@@ -34,6 +36,12 @@ func (a *chatApp) view(c *ui.Context) {
 			a.pluginsView(c)
 		case "memory":
 			a.memoryView(c)
+		case "jobs":
+			a.jobsView(c)
+		case "changes":
+			a.changesView(c)
+		case "commands":
+			a.commandsView(c)
 		default:
 			a.chatView(c)
 		}
@@ -43,6 +51,7 @@ func (a *chatApp) view(c *ui.Context) {
 	if !a.blockingModalOpen() {
 		a.renameSessionDialog(c)
 		a.skillDialog(c)
+		a.commandDialog(c)
 		a.memDialog(c)
 		a.subagentDialog(c)
 		a.marketAddDialog(c)
@@ -127,7 +136,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 	}
 	// item 构建并绑定导航项：点击切换到对应导航页。
 	item := func(id, label, tip string, icon *ui.SVG, count int) {
-		el := build(label, a.nav == id, icon, count)
+		el := build(a.tr(label), a.nav == id, icon, count)
 		if tip != "" {
 			el = el.Tooltip(tip)
 		}
@@ -153,22 +162,31 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				// 当前工作区入口：点击打开切换弹窗（仅改变工作区，会话/记忆共享）。
 				a.workspaceSwitcher(c)
 				components.Sidebar(c).Children(func() {
-					a.navSection(c, "协作", func() {
+					a.navSection(c, a.tr("协作"), func() {
 						item("chat", "对话", "Ctrl+N 新建对话", lucide.MessageCircle(), 0)
 						item("cron", "定时任务", "", lucide.AlarmClock(), len(a.cron.jobs))
+						runningJobs := 0
+						for _, j := range a.snapshots.jobs {
+							if j.Status == backend.JobStatusRunning {
+								runningJobs++
+							}
+						}
+						item("jobs", "后台任务", "", lucide.Terminal(), runningJobs)
+						item("changes", "文件变更", "", lucide.FileDiff(), len(a.snapshots.changes))
 					})
-					a.navSection(c, "能力", func() {
+					a.navSection(c, a.tr("能力"), func() {
 						item("tools", "工具", "", lucide.Wrench(), enabledTools)
 						item("skills", "技能", "", lucide.BookOpen(), enabledSkills)
 						item("subagents", "子代理", "", lucide.Bot(), 0)
 						item("plugins", "插件", "", lucide.Plug(), 0)
 						item("memory", "记忆", "", lucide.Brain(), 0)
+						item("commands", "命令", "", lucide.Command(), len(a.snapshots.userCommands))
 					})
 				})
 			})
 			// 底部：设置作为独立顶层入口，点击打开设置弹窗（不切换导航页）。
 			components.Sidebar(c).Children(func() {
-				el := build("设置", a.settings.open, lucide.Settings(), 0)
+				el := build(a.tr("设置"), a.settings.open, lucide.Settings(), 0)
 				el = el.Tooltip("Ctrl+, 打开设置")
 				el.OnClick(func() { a.openSettings() })
 			})

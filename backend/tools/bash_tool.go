@@ -30,11 +30,13 @@ const maxCombinedOutput = 2 << 20 // 2MB
 type BashTool struct {
 	timeout time.Duration      // 单次命令超时
 	workDir workspace.Provider // 当前工作区来源（命令 cwd）
+	jobs    *JobManager        // 后台任务管理器（background=true 时使用）
 }
 
 // bashParams 定义 bash 工具接收的参数。
 type bashParams struct {
-	Command string `json:"command"` // 待执行的 shell 命令
+	Command    string `json:"command"`              // 待执行的 shell 命令
+	Background bool   `json:"background,omitempty"` // true 时后台运行并返回任务 ID
 }
 
 // NewBashTool 创建默认配置的 BashTool。
@@ -42,11 +44,21 @@ func NewBashTool(workDir workspace.Provider) *BashTool {
 	return &BashTool{
 		timeout: 120 * time.Second,
 		workDir: workDir,
+		jobs:    NewJobManager(),
 	}
 }
 
+// NewBashToolWithJobs 创建共享后台任务管理器的 BashTool。
+func NewBashToolWithJobs(workDir workspace.Provider, jobs *JobManager) *BashTool {
+	b := NewBashTool(workDir)
+	if jobs != nil {
+		b.jobs = jobs
+	}
+	return b
+}
+
 // bashToolDescription 是 bash 工具的人类可读描述，Definition 与 Description 共用。
-const bashToolDescription = "Run a shell command in the workspace. Commands time out after 120 seconds; for very large output only the tail is kept."
+const bashToolDescription = "Run a shell command in the workspace. Commands time out after 120 seconds; for very large output only the tail is kept. Set background=true to keep a long-running command running and return a job ID."
 
 // Name 返回工具名称。
 func (b *BashTool) Name() string {
@@ -66,6 +78,10 @@ func (b *BashTool) Definition() openai.ChatCompletionToolUnionParam {
 			"command": map[string]any{
 				"type":        "string",
 				"description": "Shell command to execute in the current working directory.",
+			},
+			"background": map[string]any{
+				"type":        "boolean",
+				"description": "Run the command in the background and return a job ID instead of waiting for it to finish.",
 			},
 		},
 		"required": []string{"command"},
@@ -90,6 +106,16 @@ func (b *BashTool) ExecuteWithContext(ctx context.Context, args string) (string,
 	// 会以 "(no output)" 成功返回），必须显式报错让模型补参数。
 	if strings.TrimSpace(params.Command) == "" {
 		return "Error: 'command' is required", ToolStatusError
+	}
+	if params.Background {
+		if b.jobs == nil {
+			return "Error: background jobs are unavailable", ToolStatusError
+		}
+		id, err := b.jobs.Start(params.Command, jobWorkDir(b.workDir))
+		if err != nil {
+			return toolError(err)
+		}
+		return fmt.Sprintf("Started background job %s", id), ToolStatusSuccess
 	}
 	return b.run(ctx, params.Command)
 }

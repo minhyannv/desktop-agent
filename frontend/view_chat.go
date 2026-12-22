@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -61,6 +62,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
 		a.todoSection(c)
 		a.slashHint(c)
+		a.attachmentRow(c)
 		a.composer(c)
 		a.contextBar(c)
 	})
@@ -74,11 +76,11 @@ func (a *chatApp) welcome(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(space10).Children(func() {
 		components.Icon(c, lucide.Sparkles).Size(28, 28).TextColor(t.Accent)
-		components.Text(c, "有什么可以帮你？").FontSize(fontPage).Bold()
+		components.Text(c, a.tr("有什么可以帮你？")).FontSize(fontPage).Bold()
 		if len(a.model.models) == 0 {
-			components.Text(c, "尚未配置模型").FontSize(fontSmall).TextColor(t.TextMuted)
+			components.Text(c, a.tr("尚未配置模型")).FontSize(fontSmall).TextColor(t.TextMuted)
 			// 设置是全局弹窗，不占导航页：必须走 openSettings。
-			if btn := components.Button(c, "去设置", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, a.tr("去设置"), components.ButtonPrimary); btn.Clicked() {
 				a.openSettings()
 			}
 			return
@@ -86,7 +88,7 @@ func (a *chatApp) welcome(c *ui.Context) {
 		ui.Row(c).MaxWidth(560).Wrap().Justify(ui.Center).Gap(space8).Margin(space20, 0, 0, 0).Children(func() {
 			for _, s := range suggestions {
 				s := s
-				if components.Button(c, s, components.ButtonOutline).Clicked() {
+				if components.Button(c, a.tr(s), components.ButtonOutline).Clicked() {
 					a.draft = s
 					a.send()
 				}
@@ -221,7 +223,15 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 					renderTurnPrompt(c, prompt, tr.steers)
 				})
 			})
-			ui.Row(c).FillWidth().Justify(ui.End).Margin(space2, 0, t.Space(2), 0).Children(func() {
+			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(space4).Margin(space2, 0, t.Space(2), 0).Children(func() {
+				if tr.turnIndex >= 0 && !a.runningNow() {
+					if btn := components.Button(c, a.tr("编辑"), components.ButtonGhost); btn.Clicked() {
+						a.startEditTurn(tr)
+					}
+					if btn := components.Button(c, a.tr("分支"), components.ButtonGhost); btn.Clicked() {
+						a.branchFromTurn(tr.turnIndex)
+					}
+				}
 				if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
 					a.copyText(prompt, "已复制输入")
 				}
@@ -344,7 +354,7 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 	if a.runningNow() {
 		return
 	}
-	if btn := components.Button(c, "重试", components.ButtonGhost); btn.Clicked() {
+	if btn := components.Button(c, a.tr("重试"), components.ButtonGhost); btn.Clicked() {
 		a.draft = tr.prompt
 		a.send()
 	}
@@ -354,11 +364,21 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 // token 估算与百分比文字。接近阈值以警示色、压缩中以强调色提示。
 func (a *chatApp) contextBar(c *ui.Context) {
 	u := a.ctxUsage
-	if u.Tokens <= 0 {
+	usage := a.snapshots.usage
+	hasUsage := usage.Session.Calls > 0
+	if u.Tokens <= 0 && !hasUsage {
 		return
 	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
+		if hasUsage {
+			b := usage.Session
+			label := fmt.Sprintf("本会话 %d tokens · $%.4f", b.PromptTokens+b.CompletionTokens, b.CostUSD)
+			components.Text(c, label).FontSize(fontCaption).TextColor(t.TextMuted)
+		}
+		if u.Tokens <= 0 {
+			return
+		}
 		tokens := fmt.Sprintf("%d", u.Tokens)
 		if u.Tokens >= 1000 {
 			tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)
@@ -377,6 +397,100 @@ func (a *chatApp) contextBar(c *ui.Context) {
 			components.Progress(c, float64(u.Percent)/100)
 		})
 		components.Text(c, text).FontSize(fontCaption).TextColor(color)
+	})
+}
+
+// attachmentRow 渲染输入框上方的编辑提示、待发送附件与添加附件按钮。
+func (a *chatApp) attachmentRow(c *ui.Context) {
+	t := c.Theme()
+	if a.editingTurn < 0 && len(a.pendingFiles) == 0 {
+		// 仍展示添加入口，保持空会话也能发现附件能力。
+	}
+	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+		if a.editingTurn >= 0 {
+			components.Badge(c, fmt.Sprintf("正在编辑第 %d 回合消息", a.editingTurn+1), components.BadgeOptions{Tone: components.BadgeWarning})
+			if btn := components.Button(c, "取消编辑", components.ButtonGhost); btn.Clicked() {
+				a.editingTurn = -1
+			}
+		}
+		if !a.runningNow() && a.editingTurn < 0 {
+			if btn := components.Button(c, a.tr("添加附件"), components.ButtonGhost); btn.Clicked() {
+				a.pickAttachments()
+			}
+		}
+		for i, p := range a.pendingFiles {
+			i, p := i, p
+			name := filepath.Base(p)
+			ui.Row(c).Gap(space2).AlignItems(ui.Center).Padding(space2, space6).Radius(radiusSM).
+				Background(t.Background.Mix(t.Text, .05)).Children(func() {
+				components.Icon(c, lucide.Paperclip()).Size(12, 12).TextColor(t.TextMuted)
+				components.Text(c, name).FontSize(fontCaption).TextColor(t.TextMuted)
+				if btn := components.IconButton(c, lucide.X(), "移除附件", components.IconButtonPlain); btn.Clicked() {
+					a.pendingFiles = append(a.pendingFiles[:i], a.pendingFiles[i+1:]...)
+				}
+			})
+		}
+	})
+}
+
+// pickAttachments 打开多选文件框，把用户选择的本地文件加入待发送附件。
+func (a *chatApp) pickAttachments() {
+	chooseOpenPathsAsync(a, "ui.pickAttachments", mygo.OpenDialogOptions{
+		Title:    "添加附件",
+		Multiple: true,
+	}, func(paths []string, err error) {
+		if err != nil {
+			a.showNotice("打开文件选择框失败："+err.Error(), false)
+			return
+		}
+		for _, p := range paths {
+			if p == "" || len(a.pendingFiles) >= 8 {
+				continue
+			}
+			dup := false
+			for _, old := range a.pendingFiles {
+				if old == p {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				a.pendingFiles = append(a.pendingFiles, p)
+			}
+		}
+	})
+}
+
+// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。
+func (a *chatApp) startEditTurn(tr *turnRecord) {
+	if a.runningNow() || tr.turnIndex < 0 {
+		return
+	}
+	prompt := tr.prompt
+	if idx := strings.Index(prompt, "\n[附件:"); idx >= 0 {
+		prompt = prompt[:idx]
+	}
+	a.editingTurn = tr.turnIndex
+	a.pendingFiles = nil
+	a.draft = prompt
+}
+
+// branchFromTurn 从指定回合创建分支会话并切换过去。
+func (a *chatApp) branchFromTurn(idx int) {
+	if a.runningNow() || idx < 0 {
+		return
+	}
+	runAsync(a, "ui.branchSession", func() {
+		var err error
+		_, err = a.backend.BranchSession(idx)
+		if err != nil {
+			a.showNotice("创建分支失败："+err.Error(), false)
+			return
+		}
+	}, func() {
+		a.refreshSessions()
+		a.showNotice("已创建分支会话", true)
+		a.pollSnapshotsAsync()
 	})
 }
 
@@ -422,15 +536,15 @@ func (a *chatApp) selectModel(name string) {
 // Accessory 插槽放模型选择器（卡片底部左侧）；回合运行中显示 Stop，
 // 此时有草稿仍显示发送按钮（文案改为「插入」，语义是 steering 当前回合）。
 func (a *chatApp) composer(c *ui.Context) {
-	placeholder, sendLabel := "输入消息", "发送"
+	placeholder, sendLabel := a.tr("输入消息"), a.tr("发送")
 	if a.runningNow() {
-		placeholder, sendLabel = "输入补充指令，插入当前回合下一步生效", "插入"
+		placeholder, sendLabel = a.tr("输入补充指令，插入当前回合下一步生效"), a.tr("插入")
 	}
 	res := chat.Composer(c, &a.draft, chat.ComposerOptions{
 		Label:       "消息",
 		Placeholder: placeholder,
 		SendLabel:   sendLabel,
-		StopLabel:   "停止",
+		StopLabel:   a.tr("停止"),
 		Running:     a.runningNow(),
 		Accessory:   a.modelPickerView,
 	})
@@ -471,11 +585,25 @@ func (a *chatApp) submitTurn(text string) bool {
 	// 斜杠命令薄层：输入以 "/" 开头且命中已启用插件命令时，展开为提示词提交；
 	// 对话气泡仍展示用户原始输入。
 	submit := a.expandSlashInput(text)
-	if !a.backend.Submit(submit) {
+	files := append([]string(nil), a.pendingFiles...)
+	if len(files) > 0 {
+		if !a.backend.SubmitWithFiles(submit, files) {
+			return false
+		}
+		a.pendingFiles = nil
+	} else if !a.backend.Submit(submit) {
 		return false
 	}
 	a.session.historyExpanded = false
-	a.appendTurn(text, chat.Waiting)
+	display := text
+	if len(files) > 0 {
+		names := make([]string, 0, len(files))
+		for _, p := range files {
+			names = append(names, filepath.Base(p))
+		}
+		display += "\n[附件: " + strings.Join(names, ", ") + "]"
+	}
+	a.appendTurn(display, chat.Waiting)
 	return true
 }
 
@@ -522,9 +650,11 @@ func (a *chatApp) send() {
 	if text == "" {
 		return
 	}
-	// 回合进行中：把输入作为引导消息插入当前回合（steering），
-	// 由后端在下一个安全检查点注入；不可插入时保留草稿并给出原因。
 	if a.runningNow() {
+		if len(a.pendingFiles) > 0 {
+			a.showNotice("回合运行中不支持附件，请等待结束或移除附件", false)
+			return
+		}
 		if err := a.steerTurn(text); err != nil {
 			a.showNotice("插入当前回合失败："+err.Error(), false)
 			return
@@ -533,10 +663,38 @@ func (a *chatApp) send() {
 		a.showNotice("已插入当前回合，下一步生效", true)
 		return
 	}
+	if a.editingTurn >= 0 {
+		idx := a.editingTurn
+		a.truncateLocalFromTurn(idx)
+		if err := a.backend.EditAndResend(idx, a.expandSlashInput(text)); err != nil {
+			a.showNotice("编辑重发失败："+err.Error(), false)
+			a.rebuildChat()
+			return
+		}
+		a.editingTurn = -1
+		a.pendingFiles = nil
+		a.draft = ""
+		a.appendTurn(text, chat.Waiting)
+		a.session.historyExpanded = false
+		return
+	}
 	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入。
 	if !a.submitTurn(text) {
 		a.showNotice("上一回合尚未结束，请稍后再发送", false)
 		return
 	}
 	a.draft = ""
+}
+
+// truncateLocalFromTurn 删除本地对话流中指定回合下标及之后的条目（编辑重发前）。
+func (a *chatApp) truncateLocalFromTurn(idx int) {
+	cut := len(a.entries)
+	for i, e := range a.entries {
+		if e.turn != nil && e.turn.turnIndex >= idx {
+			cut = i
+			break
+		}
+	}
+	a.entries = a.entries[:cut]
+	a.currentTurn = nil
 }

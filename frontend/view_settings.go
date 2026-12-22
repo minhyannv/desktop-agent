@@ -161,7 +161,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			// 分组标签：点击切换只展示当前分组，避免所有配置一次平铺。
 			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				"模型", "助手", "服务", "审批与安全", "关于与诊断")
+				a.tr("模型"), a.tr("助手"), a.tr("服务"), a.tr("审批与安全"), a.tr("关于与诊断"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
@@ -176,6 +176,9 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
 				case 4:
 					a.envPanel(c, cfg)
+					a.usagePanel(c)
+					a.updatePanel(c)
+					a.backupPanel(c)
 					a.shortcutsPanel(c)
 				default:
 					a.modelsPanel(c)
@@ -216,6 +219,16 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	}
 	if want("timezone") {
 		a.settings.timezoneDraft = cfg.Timezone
+	}
+	if want("uiPrefs") {
+		a.settings.themeDraft = cfg.Theme
+		a.settings.langDraft = cfg.Language
+		a.settings.updateSourceDraft = cfg.UpdateSource
+		if len(panels) == 0 {
+			a.settings.uiStatus = ""
+			a.settings.updateStatus = ""
+			a.settings.backupStatus = ""
+		}
 	}
 	if want("hooks") {
 		a.settings.hooksDraft = a.backend.ScriptHooks()

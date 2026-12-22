@@ -34,6 +34,13 @@ const (
 // 关键契约：finishTurn 必须先于 EventTurnEnd，前端收到「回合结束」即可发起下一回合，此时会话须已落盘、悬挂 tool_use 已清理。
 // 模型与客户端在回合起点绑定为快照，中途切换模型只影响下一回合，不产生错配请求。
 func (a *Agent) Run(ctx context.Context, userInput string) {
+	a.RunWithAttachments(ctx, userInput, nil)
+}
+
+// RunWithAttachments 执行一个带附件的回合：atts 为已读取的附件
+// （图片 data URL 或文本内容），展示与落档 prompt 自动附带附件名。
+func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts []Attachment) {
+	display := attachmentDisplay(userInput, atts)
 	// 回合期间共享持有当前工作区：Root.Switch 以 TryLock 独占切换，运行中返回忙。
 	if a.workspace != nil {
 		_, release := a.workspace.Hold()
@@ -47,9 +54,9 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	st := &turnState{status: turnDone}
 	a.roundsSinceTodo.Store(0)
 
-	a.Emit(AgentEvent{Kind: EventTurnStart, Text: userInput})
+	a.Emit(AgentEvent{Kind: EventTurnStart, Text: display})
 	defer a.Emit(AgentEvent{Kind: EventTurnEnd})
-	defer a.finishTurn(ctx, st, userInput)
+	defer a.finishTurn(ctx, st, display)
 	// 引导接收窗口在回合起点打开；defer 注册在 finishTurn 之后，
 	// 因此会先于 finishTurn / EventTurnEnd 关闭，绝不接收收尾后的消息。
 	a.OpenSteering()
@@ -58,7 +65,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	if a.blockedPrompt(st, userInput) {
 		return
 	}
-	if !a.prepareTurn(ctx, st, userInput) {
+	if !a.prepareTurn(ctx, st, userInput, display, atts) {
 		return
 	}
 	defer a.resetTurnCtx()
@@ -93,18 +100,20 @@ func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
 
 // prepareTurn 完成回合起点的三件绑定：输入入史、模型快照、恢复态复位。
 // 返回 false 表示回合未真正开始（未配置模型），此时不注册清理用的 defer。
-func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput string) bool {
-	a.msgsAppend(openai.UserMessage(userInput))
-	// 入史后立即落盘，此后崩溃也能恢复用户输入。
-	a.persistTurnInput()
-
+func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, display string, atts []Attachment) bool {
 	llm := a.cfg.LLMInfo()
 	// 空地址会让客户端静默打到 api.openai.com 默认端点，白等连接超时才报英文网络错误。
 	if llm.Model == "" {
+		a.msgsAppend(openai.UserMessage(userInput))
+		a.persistTurnInput()
 		a.logger().Warn("turn: no model configured")
 		a.failTurn(st, "尚未配置模型，请在设置页添加")
 		return false
 	}
+	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision)
+	a.msgsAppend(userMsg)
+	// 入史后立即落盘，此后崩溃也能恢复用户输入。
+	a.persistTurnInput()
 	st.model = llm.Model
 	st.modelConfig = llm.Active
 	st.client = NewLLMClient(llm.BaseURL, llm.APIKey)

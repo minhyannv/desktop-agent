@@ -410,7 +410,7 @@ func scriptMatcherAllows(log *slog.Logger, pattern string, payload scriptHookInp
 	case ScriptEventSubagentStop:
 		target = payload.AgentType
 	default:
-		// UserPromptSubmit / Stop 没有可匹配字段：沿用旧语义忽略 matcher。
+		// UserPromptSubmit / Stop 没有可匹配字段：忽略 matcher。
 		return true
 	}
 	re, err := regexp.Compile(pattern)

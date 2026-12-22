@@ -433,10 +433,10 @@ func TestScriptHookJSONProtocolAndMatcher(t *testing.T) {
 		RegisterScriptHooks(h, func() []ScriptHookConfig {
 			return []ScriptHookConfig{helperHook(ScriptEventStop, 5, "stop-block")}
 		}, nil)
-		if got := h.TriggerStop("DONE"); got != "need more work" {
+		if got := h.TriggerStopWithStateContext(context.Background(), "DONE", false); got != "need more work" {
 			t.Fatalf("Stop hook 拦截原因 = %q", got)
 		}
-		if got := h.TriggerStop("正常完成"); got != "" {
+		if got := h.TriggerStopWithStateContext(context.Background(), "正常完成", false); got != "" {
 			t.Fatalf("Stop hook 放行结果 = %q", got)
 		}
 	})
@@ -481,7 +481,7 @@ func TestScriptHookPostObserverReceivesPayload(t *testing.T) {
 	RegisterScriptHooks(h, func() []ScriptHookConfig {
 		return []ScriptHookConfig{helperHook(ScriptEventPostToolUse, 5, "post-record", outPath)}
 	}, nil)
-	h.TriggerPostToolUse(tc, "file contents")
+	h.TriggerPostToolUseResult(tc, "file contents")
 
 	data, err := os.ReadFile(outPath)
 	if err != nil {

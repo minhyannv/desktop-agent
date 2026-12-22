@@ -41,6 +41,10 @@ type fileConfig struct {
 	PluginUserConfig map[string]map[string]any `json:"pluginUserConfig,omitempty"`
 	// Subagents 用户自定义具名子代理定义（按名称唯一）。
 	Subagents []SubagentDef `json:"subagents,omitempty"`
+	// Theme / Language / UpdateSource 界面偏好与更新源。
+	Theme        string `json:"theme,omitempty"`
+	Language     string `json:"language,omitempty"`
+	UpdateSource string `json:"updateSource,omitempty"`
 }
 
 // MarketplaceRecord 是一条已添加插件市场的持久化记录。
@@ -79,6 +83,9 @@ type Config struct {
 	marketplaces   map[string]string           // 已添加插件市场（名称 → 来源）
 	pluginConfigs  map[string]map[string]any   // 插件 userConfig 持久化值（插件名 → 键值）
 	subagents      map[string]SubagentDef      // 用户自定义具名子代理（名称 → 定义）
+	theme          string                      // 界面主题：system/light/dark
+	language       string                      // 界面语言：zh/en
+	updateSource   string                      // 更新检查源地址
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -181,6 +188,9 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			f.Marketplaces = disk.Marketplaces
 			f.PluginUserConfig = disk.PluginUserConfig
 			f.Subagents = disk.Subagents
+			f.Theme = disk.Theme
+			f.Language = disk.Language
+			f.UpdateSource = disk.UpdateSource
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -216,6 +226,9 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		marketplaces:   make(map[string]string, len(f.Marketplaces)),
 		pluginConfigs:  make(map[string]map[string]any, len(f.PluginUserConfig)),
 		subagents:      make(map[string]SubagentDef, len(f.Subagents)),
+		theme:          normalizeTheme(f.Theme),
+		language:       normalizeLanguage(f.Language),
+		updateSource:   strings.TrimSpace(f.UpdateSource),
 	}
 	for name, sc := range f.MCPServers {
 		copyCfg := sc
@@ -292,7 +305,14 @@ func (c *Config) save() error {
 	}
 	var f fileConfig
 	f.Model.Active = c.active
-	f.Model.Models = append([]ModelConfig(nil), c.models...)
+	f.Model.Models = make([]ModelConfig, len(c.models))
+	for i, m := range c.models {
+		mc := cloneModelConfig(m)
+		if mc.Keychain {
+			mc.APIKey = "" // 密钥由钥匙串持有，配置文件不落明文
+		}
+		f.Model.Models[i] = mc
+	}
 	f.MCPServers = make(map[string]MCPServerConfig, len(c.mcpServers))
 	for name, sc := range c.mcpServers {
 		f.MCPServers[name] = *sc
@@ -311,6 +331,9 @@ func (c *Config) save() error {
 	f.WebSearch = c.webSearch
 	f.Timezone = c.timezone
 	f.Hooks = copyScriptHooks(c.scriptHooks)
+	f.Theme = c.theme
+	f.Language = c.language
+	f.UpdateSource = c.updateSource
 	for n := range c.enabledPlugins {
 		f.EnabledPlugins = append(f.EnabledPlugins, n)
 	}

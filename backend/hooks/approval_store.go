@@ -11,6 +11,7 @@ import (
 // 不再反向引用事件总线 HookSystem。
 type ApprovalStore struct {
 	mu        sync.Mutex
+	askMu     sync.Mutex      // 串行化权限弹窗：并行工具调用时一次只弹一个确认
 	asker     PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
 	sessionID string          // 当前会话 ID（空 = 匿名桶）
 	allowed   map[string]map[string]bool
@@ -94,7 +95,10 @@ func (s *ApprovalStore) AskPermission(req PermissionRequest, sessionScopes []str
 		return PermissionDeny
 	}
 	req.SessionAllowed = len(sessionScopes) > 0
+	// 串行化 UI 弹窗：并行工具调用同时需要审批时排队，避免互相覆盖待确认请求。
+	s.askMu.Lock()
 	dec := fn(ctx, req)
+	s.askMu.Unlock()
 	// 用户可能已点 Stop 而弹窗仍返回了允许：以取消为准，绝不执行。
 	if ctx.Err() != nil && dec.Allowed() {
 		return PermissionDeny

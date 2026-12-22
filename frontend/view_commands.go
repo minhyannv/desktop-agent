@@ -1,0 +1,134 @@
+package frontend
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
+)
+
+// commandsView 渲染用户自定义斜杠命令面板：支持新建/编辑/删除，
+// 输入框以 / 开头时与插件命令一起展示建议。
+func (a *chatApp) commandsView(c *ui.Context) {
+	t := c.Theme()
+	cmds := a.snapshots.userCommands
+	pageLayout(c, func() {
+		pageHeader(c, a.tr("命令"), fmt.Sprintf("%d 个自定义命令", len(cmds)), func() {
+			if btn := components.Button(c, a.tr("新建命令"), components.ButtonPrimary); btn.Clicked() {
+				a.openCommandEdit(true, "")
+			}
+		})
+		components.Text(c, "在输入框输入 /命令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。").
+			FontSize(fontCaption).TextColor(t.TextMuted)
+		if len(cmds) == 0 {
+			emptyState(c, lucide.Command(), a.tr("暂无自定义命令"), "新建一个 /命令，把常用提示词固定下来。",
+				a.tr("新建命令"), func() { a.openCommandEdit(true, "") })
+			return
+		}
+		components.ScrollView(c, components.ScrollViewOptions{}).
+			FillWidth().Grow(1).Gap(space8).Children(func() {
+			for _, cmd := range cmds {
+				cmd := cmd
+				capabilityCard(c, "/"+cmd.Name, cmd.Description, false, func(c *ui.Context) {
+					cardMenuButton(c, func(m *ui.Menu) {
+						if m.Item("编辑").Chosen() {
+							a.openCommandEdit(false, cmd.Name)
+						}
+						if it := m.Item("删除").Danger(); it.Chosen() {
+							a.askConfirm("删除命令", "将永久删除 /"+cmd.Name+"，此操作不可撤销。", "删除", func() {
+								if err := a.backend.DeleteUserCommand(cmd.Name); err != nil {
+									a.showNotice("删除失败："+err.Error(), false)
+									return
+								}
+								a.pollSnapshotsAsync()
+							})
+						}
+					})
+				})
+				if cmd.ArgumentHint != "" {
+					components.Text(c, "参数提示："+cmd.ArgumentHint).FontSize(fontCaption).TextColor(t.TextMuted)
+				}
+			}
+		})
+	})
+}
+
+const commandTemplate = "---\nname: my-command\ndescription: 一句话说明这个命令做什么\nargument-hint: \"[参数]\"\n---\n\n请处理以下内容：$ARGUMENTS"
+
+func (a *chatApp) openCommandEdit(isNew bool, name string) {
+	if keep := a.commandEdit.body != "" && a.commandEdit.body != commandTemplate; keep &&
+		a.commandEdit.isNew == isNew && a.commandEdit.name == name {
+		a.commandEdit.open = true
+		return
+	}
+	a.commandEdit = skillEditState{open: true, isNew: isNew, name: name}
+	if isNew {
+		a.commandEdit.body = commandTemplate
+		return
+	}
+	var loaded backend.UserCommand
+	var ok bool
+	runAsync(a, "ui.commandLoad", func() {
+		loaded, ok = a.backend.GetUserCommand(name)
+	}, func() {
+		if !ok || a.commandEdit.isNew || a.commandEdit.name != name {
+			return
+		}
+		if a.commandEdit.body == "" {
+			a.commandEdit.body = loaded.Content
+		}
+	})
+}
+
+func (a *chatApp) saveCommand() {
+	if a.commandEdit.saving {
+		return
+	}
+	srcName := ""
+	if !a.commandEdit.isNew {
+		srcName = a.commandEdit.name
+	}
+	body := a.commandEdit.body
+	a.commandEdit.saving = true
+	var err error
+	runAsync(a, "ui.commandSave", func() {
+		err = a.backend.SaveUserCommand(srcName, body)
+	}, func() {
+		a.commandEdit.saving = false
+		if err != nil {
+			a.commandEdit.err = "保存失败：" + err.Error()
+			return
+		}
+		a.commandEdit.open = false
+		a.commandEdit.err = ""
+		a.commandEdit.body = ""
+		a.showNotice("命令已保存", true)
+		a.pollSnapshotsAsync()
+	})
+}
+
+func (a *chatApp) commandDialog(c *ui.Context) {
+	if !a.commandEdit.open {
+		return
+	}
+	title := a.tr("新建命令")
+	if !a.commandEdit.isNew {
+		title = a.tr("编辑命令")
+	}
+	a.formDialog(c, formDialogOptions{
+		open:            &a.commandEdit.open,
+		title:           title,
+		body:            &a.commandEdit.body,
+		bodyLabel:       a.tr("命令文件（Markdown + frontmatter）"),
+		bodyPlaceholder: "---\nname: my-command\ndescription: ...\n---\n\n提示词正文",
+		errMsg:          a.commandEdit.err,
+		saving:          a.commandEdit.saving,
+		onSave:          a.saveCommand,
+	})
+	_ = strings.TrimSpace
+}

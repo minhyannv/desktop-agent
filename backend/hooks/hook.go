@@ -220,11 +220,6 @@ func (h *HookSystem) IsSessionAllowed(scope string) bool { return h.approvals.Is
 // AllowSession 在当前会话记下已批准的审批对象。
 func (h *HookSystem) AllowSession(scopes ...string) { h.approvals.Allow(scopes...) }
 
-// askPermission 转发到共享审批存储（保留包内兼容入口）。
-func (h *HookSystem) askPermission(req PermissionRequest, sessionScopes []string) PermissionDecision {
-	return h.approvals.AskPermission(req, sessionScopes)
-}
-
 // appendHook 在锁内把回调追加到列表（Register* 共用样板）。
 func appendHook[T any](h *HookSystem, lst *[]T, cb T) {
 	h.mu.Lock()
@@ -362,11 +357,6 @@ func (h *HookSystem) TriggerPreToolUse(tc *ToolCallCtx) string {
 	return ""
 }
 
-// TriggerPostToolUse 触发工具执行后事件（兼容旧调用：忽略输出替换与反馈）。
-func (h *HookSystem) TriggerPostToolUse(tc *ToolCallCtx, output string) {
-	h.TriggerPostToolUseResult(tc, output)
-}
-
 // TriggerPostToolUseResult 触发工具执行后事件，按注册顺序合并输出替换、
 // 附加上下文与反馈；后续 hook 收到前面 hook 替换后的输出。
 func (h *HookSystem) TriggerPostToolUseResult(tc *ToolCallCtx, output string) PostToolUseResult {
@@ -383,16 +373,6 @@ func (h *HookSystem) TriggerPostToolUseResult(tc *ToolCallCtx, output string) Po
 		merged.Feedback = appendNonEmptyStrings(merged.Feedback, r.Feedback...)
 	}
 	return merged
-}
-
-// TriggerStop 触发回合结束前事件（stop_hook_active=false）。
-func (h *HookSystem) TriggerStop(lastAssistantMessage string) string {
-	return h.TriggerStopWithState(lastAssistantMessage, false)
-}
-
-// TriggerStopWithState 触发回合结束前事件（无取消上下文兼容入口），返回第一个非空反馈。
-func (h *HookSystem) TriggerStopWithState(lastAssistantMessage string, stopHookActive bool) string {
-	return h.TriggerStopWithStateContext(context.Background(), lastAssistantMessage, stopHookActive)
 }
 
 // TriggerStopWithStateContext 触发回合结束前事件；ctx 取消时脚本被中止且不再继续后续 hook。

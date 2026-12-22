@@ -54,7 +54,6 @@ CREATE TABLE IF NOT EXISTS postings (
 CREATE INDEX IF NOT EXISTS idx_postings_mem ON postings(title);`
 
 // openStore 打开记忆库并建表。目录不存在时先建（数据目录可能首次运行）。
-// 不处理旧版库结构：库文件的结构只认当前 schema。
 func openStore(dbPath string, loggers ...*slog.Logger) (*store, error) {
 	if err := mkdirParent(dbPath); err != nil {
 		return nil, err

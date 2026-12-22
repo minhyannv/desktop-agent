@@ -646,3 +646,27 @@ func (cs *CronScheduler) GetJob(id string) (CronJob, bool) {
 	j, ok := cs.jobs[id]
 	return j, ok
 }
+
+// Reload 重新读取持久化任务文件并全量重建内存任务与调度（备份恢复后使用）。
+// 读取/解析失败时保持现有内存状态不变并返回错误，不破坏当前调度。
+func (cs *CronScheduler) Reload() error {
+	data, err := os.ReadFile(cs.jobsPath)
+	if err != nil {
+		return err
+	}
+	var jobs []CronJob
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		return err
+	}
+	cs.lock.Lock()
+	defer cs.lock.Unlock()
+	if cs.loadDegraded {
+		return fmt.Errorf("任务文件处于降级状态，请先修复后重启")
+	}
+	missed := cs.installJobsLocked(jobs)
+	if missed > 0 {
+		cs.saveJobsLocked()
+	}
+	cs.logger().Info("cron: jobs reloaded", "total", len(jobs), "active", len(cs.gjobs))
+	return nil
+}

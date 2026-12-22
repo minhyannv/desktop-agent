@@ -28,7 +28,7 @@ func TestHistoryDrawerShowsSessionCardsAndActions(t *testing.T) {
 		c.SetTheme(contentTheme(c))
 		app.view(c)
 	}, 900, 700)
-	for _, want := range []string{"历史对话", "当前会话标题", "另一个会话", "未命名会话", "当前", "⋯", "搜索会话标题", "关闭"} {
+	for _, want := range []string{"历史对话", "当前会话标题", "另一个会话", "未命名会话", "当前", "⋯", "搜索会话", "关闭"} {
 		expectLabel(t, tt, want, true)
 	}
 	for _, gone := range []string{"导出会话", "重命名", "删除该会话"} {

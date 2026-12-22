@@ -34,7 +34,7 @@ func TestSetUserAskerReachesHookSystem(t *testing.T) {
 }
 
 // ask_user 不经过权限确认：弹窗已经是用户决策，不能问两次。
-// 即便配置里被改成 ask（旧配置或误配），策略层也要兜住。
+// 即便配置里被改成 ask（误配），策略层也要兜住。
 func TestAskUserNeverNeedsApproval(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	cfg := config.LoadConfigFrom(path)

@@ -51,14 +51,6 @@ func TestLoadMarketplaceManifest(t *testing.T) {
 		t.Errorf("beta 解析不符: %+v", m.Plugins[1])
 	}
 
-	// 根目录 marketplace.json 也可读取（兼容布局）。
-	dir2 := t.TempDir()
-	writeFile(t, dir2, "marketplace.json", `{"name":"root-market","plugins":[]}`)
-	m2, err := loadMarketplaceManifest(dir2)
-	if err != nil || m2.Name != "root-market" || len(m2.Plugins) != 0 {
-		t.Fatalf("根目录清单解析失败: m=%+v err=%v", m2, err)
-	}
-
 	// 异常清单。
 	bad := []struct {
 		name string
@@ -76,7 +68,7 @@ func TestLoadMarketplaceManifest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := t.TempDir()
 			if tc.body != "" {
-				writeFile(t, d, "marketplace.json", tc.body)
+				writeFile(t, d, ".claude-plugin/marketplace.json", tc.body)
 			}
 			_, err := loadMarketplaceManifest(d)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -278,7 +270,7 @@ func TestMarketplaceAddRefreshRemoveInstall(t *testing.T) {
 // 市场来源清单名与插件 manifest name 不一致时安装应拒绝。
 func TestMarketplaceInstallRejectsNameMismatchAndEscape(t *testing.T) {
 	src := t.TempDir()
-	writeFile(t, src, "marketplace.json", `{
+	writeFile(t, src, ".claude-plugin/marketplace.json", `{
 		"name": "mismatch-market",
 		"plugins": [
 			{"name": "expected", "source": "./plugins/wrong"},
@@ -516,7 +508,7 @@ func TestMarketplaceRecordValidationAndRemovalBoundary(t *testing.T) {
 
 	// 添加清单 name 越界的市场应在落位前拒绝。
 	badSrc := t.TempDir()
-	writeFile(t, badSrc, "marketplace.json", `{"name":"../escape","plugins":[]}`)
+	writeFile(t, badSrc, ".claude-plugin/marketplace.json", `{"name":"../escape","plugins":[]}`)
 	if _, err := m.AddMarketplace(badSrc); err == nil || !strings.Contains(err.Error(), "name 非法") {
 		t.Errorf("越界市场名应被拒绝: %v", err)
 	}

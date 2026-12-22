@@ -29,6 +29,7 @@ func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
 			}
 		})
 	})
+	a.uiPreferencesPanel(c, cfg)
 	a.hooksPanel(c)
 }
 

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"desktop-agent/backend/agent"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/safego"
@@ -59,6 +60,8 @@ type TurnEngine struct {
 
 	// runTurn 执行一个回合，默认调 Agent.Run；测试可经 TurnDeps.RunTurn 注入桩。
 	runTurn func(ctx context.Context, input string)
+	// runTurnAttachments 执行带附件的回合；Agent 实现对应方法时自动接线。
+	runTurnAttachments func(ctx context.Context, input string, atts []agent.Attachment)
 }
 
 // NewTurnEngine 按显式依赖创建回合引擎。
@@ -72,12 +75,19 @@ func NewTurnEngine(deps TurnDeps) *TurnEngine {
 	if runTurn == nil && deps.Agent != nil {
 		runTurn = deps.Agent.Run
 	}
+	var runAtts func(context.Context, string, []agent.Attachment)
+	if aa, ok := deps.Agent.(interface {
+		RunWithAttachments(context.Context, string, []agent.Attachment)
+	}); ok {
+		runAtts = aa.RunWithAttachments
+	}
 	return &TurnEngine{
-		ctx:     ctx,
-		agent:   deps.Agent,
-		todos:   deps.Todos,
-		logger:  log,
-		runTurn: runTurn,
+		ctx:                ctx,
+		agent:              deps.Agent,
+		todos:              deps.Todos,
+		logger:             log,
+		runTurn:            runTurn,
+		runTurnAttachments: runAtts,
 	}
 }
 
@@ -102,10 +112,15 @@ func (e *TurnEngine) Cancel() {
 
 // Submit 尝试提交一次用户输入并异步执行回合；上一回合进行中返回 false。
 func (e *TurnEngine) Submit(input string) bool {
+	return e.SubmitWithAttachments(input, nil)
+}
+
+// SubmitWithAttachments 提交带附件的回合；附件仅支持主 Agent（测试桩无附件能力时退回纯文本）。
+func (e *TurnEngine) SubmitWithAttachments(input string, atts []agent.Attachment) bool {
 	if !e.tryLockOpen() {
 		return false
 	}
-	if !e.dispatchLocked(input) {
+	if !e.dispatchLockedWith(input, atts) {
 		e.mu.Unlock()
 		return false
 	}
@@ -156,6 +171,10 @@ func (e *TurnEngine) BeginShutdown() {
 // dispatchLocked 派发一次异步回合（调用方已持有 mu）。
 // 返回 false 表示 Shutdown 已关门，未派发；此时 mu 仍由调用方持有并负责释放。
 func (e *TurnEngine) dispatchLocked(input string) bool {
+	return e.dispatchLockedWith(input, nil)
+}
+
+func (e *TurnEngine) dispatchLockedWith(input string, atts []agent.Attachment) bool {
 	e.gate.Lock()
 	if e.shuttingDown {
 		e.gate.Unlock()
@@ -181,7 +200,13 @@ func (e *TurnEngine) dispatchLocked(input string) bool {
 
 	ctx, cancel := context.WithCancel(e.ctx)
 	e.setCancel(cancel)
-	safego.Go("engine.turn", func() { e.runLocked(ctx, cancel, input) })
+	safego.Go("engine.turn", func() {
+		if len(atts) > 0 && e.runTurnAttachments != nil {
+			e.runLockedWith(ctx, cancel, input, func() { e.runTurnAttachments(ctx, input, atts) })
+			return
+		}
+		e.runLocked(ctx, cancel, input)
+	})
 	return true
 }
 
@@ -220,6 +245,10 @@ func (e *TurnEngine) Wait(timeout time.Duration) {
 
 // runLocked 执行一个回合；调用方必须已持有 mu。
 func (e *TurnEngine) runLocked(ctx context.Context, cancel context.CancelFunc, input string) {
+	e.runLockedWith(ctx, cancel, input, func() { e.runTurn(ctx, input) })
+}
+
+func (e *TurnEngine) runLockedWith(ctx context.Context, cancel context.CancelFunc, input string, run func()) {
 	defer e.inflight.Done()
 	defer e.mu.Unlock()
 	defer e.setCancel(nil)
@@ -227,7 +256,7 @@ func (e *TurnEngine) runLocked(ctx context.Context, cancel context.CancelFunc, i
 	// 节点，否则每次回合泄漏一个 cancelCtx 直到进程退出。
 	defer cancel()
 	defer e.logger.Info("turn finished")
-	if e.runTurn != nil {
-		e.runTurn(ctx, input)
+	if run != nil {
+		run()
 	}
 }

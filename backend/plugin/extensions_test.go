@@ -869,7 +869,7 @@ func TestSensitiveUserConfigRedactedInInfoAndErrors(t *testing.T) {
 // 新版本新增必填 userConfig：启用中拒绝更新并保留旧副本；停用后允许更新，启用前仍需补齐配置。
 func TestUpdateMarketplacePluginValidatesConfigCompatibility(t *testing.T) {
 	src := t.TempDir()
-	writeFile(t, src, "marketplace.json", `{"name":"cfg-market","plugins":[{"name":"cfg-plugin","version":"1.0.0","source":"./plugins/cfg-plugin"}]}`)
+	writeFile(t, src, ".claude-plugin/marketplace.json", `{"name":"cfg-market","plugins":[{"name":"cfg-plugin","version":"1.0.0","source":"./plugins/cfg-plugin"}]}`)
 	writeFile(t, src, "plugins/cfg-plugin/plugin.json", `{"name":"cfg-plugin","version":"1.0.0"}`)
 	dataDir := filepath.Join(t.TempDir(), "data")
 	state := newFullMemState()
@@ -885,7 +885,7 @@ func TestUpdateMarketplacePluginValidatesConfigCompatibility(t *testing.T) {
 	}
 	// 发布 v2：新增必填 apiKey。
 	writeFile(t, src, "plugins/cfg-plugin/plugin.json", `{"name":"cfg-plugin","version":"2.0.0","userConfig":{"apiKey":{"type":"string","required":true}}}`)
-	writeFile(t, src, "marketplace.json", `{"name":"cfg-market","plugins":[{"name":"cfg-plugin","version":"2.0.0","source":"./plugins/cfg-plugin"}]}`)
+	writeFile(t, src, ".claude-plugin/marketplace.json", `{"name":"cfg-market","plugins":[{"name":"cfg-plugin","version":"2.0.0","source":"./plugins/cfg-plugin"}]}`)
 	if err := m.RefreshMarketplace("cfg-market"); err != nil {
 		t.Fatal(err)
 	}

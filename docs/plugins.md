@@ -4,11 +4,10 @@
 
 ## 插件包布局
 
-兼容 Agent Plugins 可移植布局、Claude Code 与 Codex 布局，manifest 按优先级查找：
+兼容 Agent Plugins 可移植布局与 Claude Code 布局（Codex 使用 `plugin.json`），manifest 按优先级查找：
 
 1. `plugin.json`
 2. `.claude-plugin/plugin.json`
-3. `.codex-plugin/plugin.json`
 
 `plugin.json` 常用字段：
 
@@ -66,7 +65,7 @@
 
 ## 插件市场
 
-市场缓存目录：`plugins/marketplaces/<市场名>/`；清单优先 `.claude-plugin/marketplace.json`，其次 `marketplace.json`：
+市场缓存目录：`plugins/marketplaces/<市场名>/`；清单为 `.claude-plugin/marketplace.json`：
 
 ```json
 {
