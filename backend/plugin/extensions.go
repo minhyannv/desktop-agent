@@ -17,6 +17,9 @@ var (
 	configKeyRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 )
 
+// maxAgentDescriptionRunes 限制插件子代理描述长度，避免超长 frontmatter 进入系统提示。
+const maxAgentDescriptionRunes = 500
+
 // markdownFile 是插件内一个待解析的 Markdown 文件。
 type markdownFile struct {
 	stem string
@@ -25,23 +28,16 @@ type markdownFile struct {
 }
 
 // collectMarkdownFiles 收集默认目录（commands/ 或 agents/）与 manifest 声明路径中的 *.md 文件。
-// 名称按文件名去重（不含扩展名）；路径越界、链接与非法文件均报错。
+// 仅做路径与链接校验，不按文件名 stem 预去重：以 frontmatter.name 为准时，
+// 最终去重与合法性校验由 collectCommands / collectAgents 在解析后完成。
 func collectMarkdownFiles(root, defaultDir string, rawPaths json.RawMessage) ([]markdownFile, error) {
 	var out []markdownFile
-	seen := map[string]string{}
 
 	add := func(dir, path string) error {
 		if workspace.HasLinkComponent(root, path) {
 			return fmt.Errorf("文件 %q 不能是链接", filepath.ToSlash(path))
 		}
 		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		if !commandNameRe.MatchString(stem) {
-			return fmt.Errorf("文件 %q 的名称非法：仅允许小写字母、数字与连字符", filepath.Base(path))
-		}
-		if prev, dup := seen[stem]; dup {
-			return fmt.Errorf("名称 %q 重复（%s 与 %s）", stem, prev, filepath.Base(path))
-		}
-		seen[stem] = filepath.Base(path)
 		out = append(out, markdownFile{stem: stem, path: path, rel: filepath.Base(path)})
 		return nil
 	}
@@ -102,7 +98,12 @@ func collectMarkdownFiles(root, defaultDir string, rawPaths json.RawMessage) ([]
 			return nil, err
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].stem < out[j].stem })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].stem != out[j].stem {
+			return out[i].stem < out[j].stem
+		}
+		return out[i].path < out[j].path
+	})
 	return out, nil
 }
 
@@ -113,6 +114,7 @@ func collectCommands(root string, rawPaths json.RawMessage) ([]Command, error) {
 		return nil, err
 	}
 	out := make([]Command, 0, len(files))
+	seen := map[string]string{}
 	for _, f := range files {
 		doc, err := readMarkdownDoc(f.path)
 		if err != nil {
@@ -123,8 +125,12 @@ func collectCommands(root string, rawPaths json.RawMessage) ([]Command, error) {
 			name = f.stem
 		}
 		if !commandNameRe.MatchString(name) {
-			return nil, fmt.Errorf("命令 %s 的名称 %q 非法：仅允许小写字母、数字与连字符", f.rel, name)
+			return nil, fmt.Errorf("命令 %s 名称非法（%q）：仅允许小写字母、数字与连字符", f.rel, name)
 		}
+		if prev, dup := seen[name]; dup {
+			return nil, fmt.Errorf("命令名称 %q 重复（%s 与 %s）", name, prev, f.rel)
+		}
+		seen[name] = f.rel
 		if len(doc.body) > 64<<10 {
 			return nil, fmt.Errorf("命令 %s 正文超过 64KB 上限", f.rel)
 		}
@@ -146,6 +152,7 @@ func collectAgents(root string, rawPaths json.RawMessage) ([]AgentDef, error) {
 		return nil, err
 	}
 	out := make([]AgentDef, 0, len(files))
+	seen := map[string]string{}
 	for _, f := range files {
 		doc, err := readMarkdownDoc(f.path)
 		if err != nil {
@@ -156,14 +163,22 @@ func collectAgents(root string, rawPaths json.RawMessage) ([]AgentDef, error) {
 			name = f.stem
 		}
 		if !commandNameRe.MatchString(name) {
-			return nil, fmt.Errorf("子代理 %s 的名称 %q 非法：仅允许小写字母、数字与连字符", f.rel, name)
+			return nil, fmt.Errorf("子代理 %s 名称非法（%q）：仅允许小写字母、数字与连字符", f.rel, name)
 		}
+		if prev, dup := seen[name]; dup {
+			return nil, fmt.Errorf("子代理名称 %q 重复（%s 与 %s）", name, prev, f.rel)
+		}
+		seen[name] = f.rel
 		if len(doc.body) > 64<<10 {
 			return nil, fmt.Errorf("子代理 %s 提示正文超过 64KB 上限", f.rel)
 		}
+		desc := strings.TrimSpace(doc.frontmatter["description"])
+		if len([]rune(desc)) > maxAgentDescriptionRunes {
+			desc = string([]rune(desc)[:maxAgentDescriptionRunes])
+		}
 		out = append(out, AgentDef{
 			Name:        name,
-			Description: strings.TrimSpace(doc.frontmatter["description"]),
+			Description: desc,
 			Tools:       parseAgentTools(doc.frontmatter["tools"]),
 			Model:       strings.TrimSpace(doc.frontmatter["model"]),
 			Prompt:      doc.body,
@@ -292,8 +307,18 @@ func collectUserConfig(raw json.RawMessage) ([]UserConfigField, error) {
 	return out, nil
 }
 
+// validateSubagentAccessName 拒绝跨插件限定名（plugin__server / plugin:skill）：
+// subagentAccess 只能引用本插件自己的原始 MCP 服务器名或技能名。
+func validateSubagentAccessName(label, name string) error {
+	if strings.Contains(name, "__") || strings.Contains(name, ":") {
+		return fmt.Errorf("subagentAccess.%s 只能引用本插件的原始名称，不能包含跨插件限定符：%q", label, name)
+	}
+	return nil
+}
+
 // parseSubagentAccess 解析 manifest.subagentAccess：
 //   - mcpServers / skills 可为 true、false、"*"、字符串数组或单个字符串。
+//   - 条目只能是本插件的原始名称（拒绝跨插件限定名 __ / :）。
 //   - 未声明或 false 表示不对子代理开放。
 func parseSubagentAccess(raw json.RawMessage) (SubagentAccess, error) {
 	var out SubagentAccess
@@ -324,21 +349,34 @@ func parseSubagentAccess(raw json.RawMessage) (SubagentAccess, error) {
 			if one == "" {
 				return nil, false, nil
 			}
+			if err := validateSubagentAccessName(label, one); err != nil {
+				return nil, false, err
+			}
 			return []string{one}, false, nil
 		}
 		var arr []string
 		if err := json.Unmarshal(raw, &arr); err != nil {
 			return nil, false, fmt.Errorf("subagentAccess.%s 必须是布尔值、\"*\" 或字符串数组", label)
 		}
+		wildcard := false
 		for _, item := range arr {
 			item = strings.TrimSpace(item)
 			if item == "" {
 				continue
 			}
 			if item == "*" {
-				return nil, true, nil
+				wildcard = true
+				continue
 			}
-			list = append(list, item)
+			if err := validateSubagentAccessName(label, item); err != nil {
+				return nil, false, err
+			}
+			if !wildcard {
+				list = append(list, item)
+			}
+		}
+		if wildcard {
+			return nil, true, nil
 		}
 		return list, false, nil
 	}
@@ -439,6 +477,8 @@ func configValueEmpty(v any) bool {
 	case string:
 		return strings.TrimSpace(x) == ""
 	case []any:
+		return len(x) == 0
+	case []string:
 		return len(x) == 0
 	default:
 		return false

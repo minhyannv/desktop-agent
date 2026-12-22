@@ -190,3 +190,42 @@ func TestSetTitleRenamesPersistedSession(t *testing.T) {
 		t.Errorf("重命名应持久化: %+v", again)
 	}
 }
+
+// 会话 ID 必须是单一路径段：损坏索引里的 .. 等 ID 不能读写/删除数据目录之外的文件。
+func TestSessionIDPathTraversalRejected(t *testing.T) {
+	root := t.TempDir()
+	s := NewStore(filepath.Join(root, ".sessions"))
+	victim := filepath.Join(root, "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(victim, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"..", ".", "../victim", "a/b", `a\\b`, "x\x00y"} {
+		if err := s.Save(bad, nil, nil); err == nil {
+			t.Errorf("Save(%q) 应拒绝非法会话 ID", bad)
+		}
+		s.Remove(bad)
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("Remove(%q) 破坏了越界目录: %v", bad, err)
+		}
+		if err := s.RecoverSession(bad); err == nil {
+			t.Errorf("RecoverSession(%q) 应拒绝非法 ID", bad)
+		}
+	}
+	// 损坏索引中的非法 ID 在加载时过滤。
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	idx := `[{"id":"../victim","title":"evil","updatedAt":2},{"id":"s-good","title":"ok","updatedAt":1}]`
+	if err := os.WriteFile(filepath.Join(s.dir, "index.json"), []byte(idx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewStore(filepath.Join(root, ".sessions"))
+	metas := s2.LoadIndex()
+	if len(metas) != 1 || metas[0].ID != "s-good" {
+		t.Errorf("非法索引 ID 应被过滤: %+v", metas)
+	}
+}

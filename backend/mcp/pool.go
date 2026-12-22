@@ -5,20 +5,39 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
 
+// truncateMCPName 把工具名截到 max 字节（调用前已 normalize 为 ASCII 安全字符）。
+func truncateMCPName(name string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(name) <= max {
+		return name
+	}
+	return name[:max]
+}
+
 // uniqueToolName 在 taken 中为 base 登记唯一名：撞名时追加 -2/-3… 确定性
-// 序号后缀，保证工具名 → handler 映射单射且跨调用可复现。
+// 序号后缀，保证工具名 → handler 映射单射且跨调用可复现；总长度不超过
+// OpenAI function name 上限 mcpMaxToolNameLen。
 func uniqueToolName(base string, taken map[string]bool) string {
+	base = truncateMCPName(base, mcpMaxToolNameLen)
+	if base == "" {
+		base = "tool"
+	}
 	if !taken[base] {
 		taken[base] = true
 		return base
 	}
 	for i := 2; ; i++ {
-		candidate := fmt.Sprintf("%s-%d", base, i)
+		suffix := fmt.Sprintf("-%d", i)
+		prefix := truncateMCPName(base, mcpMaxToolNameLen-len(suffix))
+		candidate := prefix + suffix
 		if !taken[candidate] {
 			taken[candidate] = true
 			return candidate
@@ -73,8 +92,8 @@ func (m *MCPManager) poolToolsFiltered(reserved map[string]bool, allowServer fun
 		disabledTools := m.cfg.MCPServerDisabledTools(serverName)
 		safeServer := normalizeMCPName(serverName)
 		for _, toolDef := range mcpClient.Tools {
-			if disabledTools[toolDef.Name] {
-				continue // 该工具已被禁用
+			if strings.TrimSpace(toolDef.Name) == "" || disabledTools[toolDef.Name] {
+				continue // 空名或该工具已被禁用
 			}
 			prefixed := fmt.Sprintf("mcp__%s__%s", safeServer, normalizeMCPName(toolDef.Name))
 			// normalize 后撞名（跨服务器或同服务器重名工具）时追加确定性序号后缀，

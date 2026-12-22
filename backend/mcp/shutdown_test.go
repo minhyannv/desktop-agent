@@ -58,7 +58,7 @@ func startConnect(t *testing.T, m *MCPManager) <-chan string {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		m.mu.Lock()
-		inFlight := m.connecting["hang"]
+		inFlight := m.connecting["hang"] != nil
 		m.mu.Unlock()
 		if inFlight {
 			break
@@ -108,10 +108,47 @@ func TestConnectAbortedByRootCancel(t *testing.T) {
 		t.Errorf("CloseAll 后应拒绝新连接，got %q", msg)
 	}
 	m.mu.Lock()
-	connecting := m.connecting["hang"]
+	connecting := m.connecting["hang"] != nil
 	m.mu.Unlock()
 	if connecting {
 		t.Error("被拒绝的连接不应残留 connecting 标记")
+	}
+}
+
+// Disconnect 需取消正在进行的连接并立即可再次发起新连接，旧代际收尾不得删除新代际标记。
+func TestDisconnectCancelsInFlightConnect(t *testing.T) {
+	m := newHangManager(t, context.Background())
+	defer m.CloseAll()
+
+	done := startConnect(t, m)
+	start := time.Now()
+	if !m.Disconnect("hang") {
+		t.Fatal("存在在飞连接时 Disconnect 应返回 true")
+	}
+	select {
+	case msg := <-done:
+		if elapsed := time.Since(start); elapsed > abortBound {
+			t.Errorf("Disconnect 后握手应在 %v 内中止，实际 %v", abortBound, elapsed)
+		}
+		if !strings.Contains(msg, "hang") || strings.Contains(msg, "Discovered") {
+			t.Errorf("中止后应返回失败信息，got %q", msg)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Disconnect 后未中止在飞连接")
+	}
+	m.mu.Lock()
+	connecting := m.connecting["hang"] != nil
+	m.mu.Unlock()
+	if connecting {
+		t.Error("被取消的连接收尾后不应残留 connecting 标记")
+	}
+	for _, st := range m.ServerStatuses() {
+		if st.Name == "hang" && st.Connected {
+			t.Error("被取消的连接不应登记为已连接")
+		}
+	}
+	if m.Disconnect("hang") {
+		t.Error("已取消且无连接的服务器再次 Disconnect 应返回 false")
 	}
 }
 

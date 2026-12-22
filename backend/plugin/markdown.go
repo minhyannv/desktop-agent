@@ -1,8 +1,6 @@
 package plugin
 
 import (
-	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -16,12 +14,9 @@ type markdownDoc struct {
 // readMarkdownDoc 读取插件内 Markdown 文件并解析简易 YAML frontmatter。
 // 只支持单行 `key: value`（值为字符串，可带成对引号）；frontmatter 可省略。
 func readMarkdownDoc(path string) (markdownDoc, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFileLimited(path, maxPluginDocSize, filepath.Base(path))
 	if err != nil {
 		return markdownDoc{}, err
-	}
-	if len(data) > 1<<20 {
-		return markdownDoc{}, fmt.Errorf("%s 超过 1MB 上限", filepath.Base(path))
 	}
 	return parseMarkdownDoc(string(data)), nil
 }

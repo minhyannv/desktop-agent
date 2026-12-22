@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"desktop-agent/backend/config"
 )
 
@@ -79,11 +81,14 @@ func TestConnectValidationAndLastError(t *testing.T) {
 
 	// 手工标记 connecting：同服务器并发 Connect 应被串行化标记拦下。
 	m.mu.Lock()
-	m.connecting["off"] = true
+	m.connecting["off"] = &connectAttempt{}
 	m.mu.Unlock()
 	if msg := m.Connect("off"); !strings.Contains(msg, "already connecting") {
 		t.Errorf("连接中标记未生效: %q", msg)
 	}
+	m.mu.Lock()
+	delete(m.connecting, "off")
+	m.mu.Unlock()
 }
 
 func TestBuildTransportValidation(t *testing.T) {
@@ -135,4 +140,102 @@ func TestAvailableServersSorted(t *testing.T) {
 	if got, want := m.availableServers(), []string{"alpha", "mid", "zeta"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("availableServers = %v, want %v", got, want)
 	}
+}
+
+// newInMemorySession 建立一对内存 MCP 服务端/客户端会话，供 registerLocked 单测使用。
+func newInMemorySession(t *testing.T) *mcpsdk.ClientSession {
+	t.Helper()
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "test-server", Version: "1"}, nil)
+	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
+	ctx := context.Background()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test-client", Version: "1"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		_ = serverSession.Close()
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = session.Close()
+		_ = serverSession.Close()
+	})
+	return session
+}
+
+// registerLocked 必须拒绝已被 Disconnect/新连接取代的旧代际，以及登记前被禁用/移除的服务器；
+// 当前代际且仍启用的连接正常登记。
+func TestRegisterLockedValidatesGenerationAndEnabled(t *testing.T) {
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := cfg.SetMCPServer("srv", config.MCPServerConfig{Transport: config.TransportHTTP, URL: "http://example.test/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMCPManager(cfg, context.Background())
+	defer m.CloseAll()
+
+	// 禁用后登记：关闭 session 且不进入 clients。
+	_, attempt1, msg := m.beginConnect("srv")
+	if msg != "" {
+		t.Fatalf("beginConnect: %s", msg)
+	}
+	if err := cfg.SetMCPServerEnabled("srv", false); err != nil {
+		t.Fatal(err)
+	}
+	session1 := newInMemorySession(t)
+	if msg := m.registerLocked("srv", attempt1, &mcpClient{Name: "srv", session: session1}, session1); !strings.Contains(msg, "no longer configured or enabled") {
+		t.Errorf("禁用服务器登记应被拒绝，got %q", msg)
+	}
+	if len(m.clients) != 0 {
+		t.Errorf("禁用服务器不应被登记: %+v", m.clients)
+	}
+	m.mu.Lock()
+	m.discardAttemptLocked("srv", attempt1)
+	m.mu.Unlock()
+	m.connWg.Done()
+
+	// 旧代际：Disconnect 后重新 beginConnect，新代际存在时旧代际登记必须被丢弃。
+	if err := cfg.SetMCPServerEnabled("srv", true); err != nil {
+		t.Fatal(err)
+	}
+	_, stale, msg := m.beginConnect("srv")
+	if msg != "" {
+		t.Fatalf("beginConnect stale: %s", msg)
+	}
+	if !m.Disconnect("srv") {
+		t.Fatal("取消在飞连接时 Disconnect 应返回 true")
+	}
+	m.connWg.Done() // stale 没有对应 Connect goroutine，手动配对 beginConnect 的 Add
+	_, current, msg := m.beginConnect("srv")
+	if msg != "" {
+		t.Fatalf("新代际 beginConnect: %s", msg)
+	}
+	sessionStale := newInMemorySession(t)
+	if msg := m.registerLocked("srv", stale, &mcpClient{Name: "srv", session: sessionStale}, sessionStale); !strings.Contains(msg, "cancelled") {
+		t.Errorf("旧代际登记应被拒绝，got %q", msg)
+	}
+	m.mu.Lock()
+	stillCurrent := m.connecting["srv"] == current
+	connected := len(m.clients)
+	m.mu.Unlock()
+	if !stillCurrent {
+		t.Error("旧代际清理不应删除新代际标记")
+	}
+	if connected != 0 {
+		t.Errorf("旧代际不应被登记: %+v", m.clients)
+	}
+
+	sessionCurrent := newInMemorySession(t)
+	if msg := m.registerLocked("srv", current, &mcpClient{Name: "srv", session: sessionCurrent}, sessionCurrent); msg != "" {
+		t.Errorf("当前代际登记应成功，got %q", msg)
+	}
+	if got := m.ConnectedServers(); !reflect.DeepEqual(got, []string{"srv"}) {
+		t.Errorf("ConnectedServers = %v, want [srv]", got)
+	}
+	m.mu.Lock()
+	m.discardAttemptLocked("srv", current)
+	m.mu.Unlock()
+	m.connWg.Done()
+	m.Disconnect("srv")
 }

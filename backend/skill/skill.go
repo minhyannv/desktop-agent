@@ -173,7 +173,21 @@ func (c *SkillCatalog) scan() {
 
 // readSkillDir 读取并严格解析一个技能目录的 SKILL.md。
 func readSkillDir(dirPath string) (Skill, error) {
-	data, err := os.ReadFile(filepath.Join(dirPath, "SKILL.md"))
+	if st, err := os.Lstat(dirPath); err != nil {
+		return Skill{}, err
+	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return Skill{}, fmt.Errorf("技能目录不能是链接或非目录")
+	}
+	mdPath := filepath.Join(dirPath, "SKILL.md")
+	if st, err := os.Lstat(mdPath); err != nil {
+		return Skill{}, err
+	} else if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return Skill{}, fmt.Errorf("SKILL.md 不能是链接或非常规文件")
+	}
+	if workspace.HasLinkComponent(dirPath, mdPath) {
+		return Skill{}, fmt.Errorf("SKILL.md 不能经过链接")
+	}
+	data, err := os.ReadFile(mdPath)
 	if err != nil {
 		return Skill{}, err
 	}
@@ -349,10 +363,28 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 		return fmt.Errorf("已存在同名技能：%s", target)
 	}
 	dirPath := filepath.Join(c.skillsDir, target)
+	if workspace.HasLinkComponent(c.skillsDir, dirPath) {
+		return fmt.Errorf("技能目录不能经过链接：%s", target)
+	}
+	if st, err := os.Lstat(dirPath); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return fmt.Errorf("技能路径不能是链接或非目录：%s", target)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if err := fileutil.MkdirAll(dirPath); err != nil {
 		return err
 	}
-	if err := fileutil.WriteFile(filepath.Join(dirPath, "SKILL.md"), []byte(strings.TrimRight(content, "\n")+"\n")); err != nil {
+	mdPath := filepath.Join(dirPath, "SKILL.md")
+	if st, err := os.Lstat(mdPath); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return fmt.Errorf("SKILL.md 不能是链接或非常规文件：%s", target)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := fileutil.WriteFile(mdPath, []byte(strings.TrimRight(content, "\n")+"\n")); err != nil {
 		return err
 	}
 	// 编辑改名：新内容已落盘，再删旧目录（失败只警告，不回滚新技能）。

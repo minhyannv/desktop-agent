@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"strings"
+
 	"desktop-agent/backend/compact"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/plan"
@@ -64,8 +66,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			}
 			in := a.msgsSnapshot()
 			ok := a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
-				client, model := a.llm.Snapshot()
-				return compact.CompactPrefix(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
+				return compact.CompactPrefix(a.auxCtx(), a.logger(), st.client, st.model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
 			})
 			if !ok {
 				// 摘要失败或没有可压缩前缀：如实告知模型历史未变，不谎报成功
@@ -92,6 +93,11 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 				finish(blocked, toolEndDenied, blocked)
 				continue
 			}
+		}
+		// hook 执行期间可能被 Stop/Shutdown 取消：不再执行不接收 ctx 的工具。
+		if ctx.Err() != nil {
+			finish("Error: turn cancelled before tool execution", toolEndCancelled, "回合已取消")
+			return results, true
 		}
 		argsJSON := tc.Function.Arguments
 		if tcc.InputUpdated {
@@ -124,6 +130,17 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 	return results, false
 }
 
+// mcpOutputStatus 依据 MCP 客户端约定的错误前缀判定调用状态；
+// MCP handler 端口历史上只回传文本，错误文本不得被记为成功。
+func mcpOutputStatus(out string) tools.ToolStatus {
+	if strings.HasPrefix(out, "MCP error calling ") ||
+		strings.HasPrefix(out, "MCP tool ") && strings.Contains(out, " returned error: ") ||
+		strings.HasPrefix(out, "MCP server '") && strings.Contains(out, " is disconnected") {
+		return tools.ToolStatusError
+	}
+	return tools.ToolStatusSuccess
+}
+
 // runForegroundTool 同步执行单个工具调用：builtin 注册表 → MCP handler → Unknown。
 // todo_write 已在 bindAgentTools 中绑定到本 Agent 的存储，分发层无需特判。
 func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, argsJSON string,
@@ -136,8 +153,9 @@ func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, a
 		return tools.ExecuteTool(ctx, tool, argsJSON, tcc.OutsideApproved)
 	}
 	if h, ok := mcpHandlers[tcc.Name]; ok {
-		// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用
-		return h(ctx, args), tools.ToolStatusSuccess
+		// MCP 工具分发：回合 ctx 传入，Stop/超时即时中断调用；错误结果映射为 error 状态。
+		out := h(ctx, args)
+		return out, mcpOutputStatus(out)
 	}
 	return fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 }

@@ -175,3 +175,193 @@ func TestMCPCardPluginServerReadOnly(t *testing.T) {
 		t.Error("用户 MCP 服务器仍应渲染服务器级开关")
 	}
 }
+
+// 插件开关提交失败时回滚指针与已提交值，不谎报成功；成功时才更新已提交值。
+func TestPluginToggleCommitRollsBackOnFailure(t *testing.T) {
+	app, fake := newTestApp("plugins")
+	fake.plugins = []backend.PluginInfo{{Name: "demo"}}
+	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
+
+	p := app.toggles.pluginOn.ptr("demo", false)
+	if p == nil || *p {
+		t.Fatalf("初始开关应为 false: %v", p)
+	}
+	*p = true
+	fake.pluginErr = errors.New("磁盘只读")
+	changed, err := app.toggles.pluginOn.commit("demo", func(on bool) error {
+		return app.setPluginEnabledAsync("demo", on)
+	})
+	if !changed || err == nil {
+		t.Errorf("失败提交应返回 changed=true,err!=nil: changed=%v err=%v", changed, err)
+	}
+	if *p || app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("失败后开关指针/已提交值应回滚为 false: ptr=%v sent=%v", *p, app.toggles.pluginOn.sent["demo"])
+	}
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "插件开关保存失败：磁盘只读") {
+		t.Errorf("失败回执不符: ok=%v notice=%q", app.notice.noticeOK, app.notice.notice)
+	}
+
+	fake.pluginErr = nil
+	*p = true
+	changed, err = app.toggles.pluginOn.commit("demo", func(on bool) error {
+		return app.setPluginEnabledAsync("demo", on)
+	})
+	if !changed || err != nil {
+		t.Errorf("成功提交应返回 changed=true,err=nil: changed=%v err=%v", changed, err)
+	}
+	if !*p || !app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("成功后才更新已提交值: ptr=%v sent=%v", *p, app.toggles.pluginOn.sent["demo"])
+	}
+	if !app.notice.noticeOK || !strings.Contains(app.notice.notice, "已启用插件：demo") {
+		t.Errorf("成功回执不符: ok=%v notice=%q", app.notice.noticeOK, app.notice.notice)
+	}
+}
+
+// 插件快照内容未变但开关图偏离快照时原地校正值并保持 *bool 指针稳定。
+func TestPluginsSnapshotReconcilesTogglePointer(t *testing.T) {
+	app, _ := newTestApp("plugins")
+	list := []backend.PluginInfo{{Name: "demo", Enabled: false}}
+	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: list})
+	p := app.toggles.pluginOn.on["demo"]
+	if p == nil || *p {
+		t.Fatalf("初始开关图不符: %+v", app.toggles.pluginOn)
+	}
+	*p = true
+	app.toggles.pluginOn.sent["demo"] = true
+	app.applyStateSnapshots(stateSnapshots{seq: 2, plugins: append([]backend.PluginInfo(nil), list...)})
+	if got := app.toggles.pluginOn.on["demo"]; got != p {
+		t.Error("校正开关值时应保持指针稳定")
+	}
+	if *p || app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("开关图应校正回快照值 false: ptr=%v sent=%v", *p, app.toggles.pluginOn.sent["demo"])
+	}
+}
+
+// 插件开关失败时回滚到提交前的已提交值，而不是简单取反目标值。
+func TestPluginToggleFailureRestoresCommittedValue(t *testing.T) {
+	app, fake := newTestApp("plugins")
+	fake.plugins = []backend.PluginInfo{{Name: "demo", Enabled: false}}
+	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
+
+	p := app.toggles.pluginOn.ptr("demo", false)
+	fake.pluginErr = errors.New("保存失败")
+	if err := app.setPluginEnabledAsync("demo", false); err == nil {
+		t.Fatal("后端失败应返回错误")
+	}
+	if *p || app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("失败后应保持已提交的 false: ptr=%v sent=%v", *p, app.toggles.pluginOn.sent["demo"])
+	}
+}
+
+// 启用插件先弹确认并展示 hooks/MCP 命令；取消回滚开关且不调用后端，确认后才启用。
+func TestPluginEnableRequiresConfirm(t *testing.T) {
+	app, fake := newTestApp("plugins")
+	p := backend.PluginInfo{
+		Name:              "demo",
+		HookCommands:      []string{"PreToolUse: ./guard.sh"},
+		MCPServerCommands: []string{"fetch: echo hi"},
+	}
+	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: []backend.PluginInfo{p}})
+	ptr := app.toggles.pluginOn.ptr("demo", false)
+	commitEnable := func() (bool, error) {
+		*ptr = true
+		return app.toggles.pluginOn.commit("demo", func(on bool) error {
+			if !on {
+				return app.setPluginEnabledAsync("demo", false)
+			}
+			return app.requestPluginEnable(p)
+		})
+	}
+
+	changed, err := commitEnable()
+	if !changed || err != nil {
+		t.Fatalf("启用提交状态不符: changed=%v err=%v", changed, err)
+	}
+	if app.confirm.pending == nil || !app.confirm.open {
+		t.Fatal("启用插件应弹出确认弹窗")
+	}
+	for _, want := range []string{"启用插件 demo", "PreToolUse: ./guard.sh", "fetch: echo hi", "外部进程"} {
+		if !strings.Contains(app.confirm.pending.title+"\n"+app.confirm.pending.body, want) {
+			t.Errorf("确认弹窗缺少 %q: %+v", want, app.confirm.pending)
+		}
+	}
+	if len(fake.pluginSet) != 0 {
+		t.Errorf("确认前不应调用后端: %+v", fake.pluginSet)
+	}
+	if !app.pluginBusy {
+		t.Error("确认期间应保持 pluginBusy")
+	}
+
+	// 取消：指针/已提交值回滚为 false，不调用后端。
+	app.resolveConfirm(false)
+	if app.confirm.pending != nil || app.pluginBusy {
+		t.Errorf("取消后状态未复位: confirm=%+v busy=%v", app.confirm.pending, app.pluginBusy)
+	}
+	if *ptr || app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("取消后开关应回滚 false: ptr=%v sent=%v", *ptr, app.toggles.pluginOn.sent["demo"])
+	}
+	if len(fake.pluginSet) != 0 {
+		t.Errorf("取消不应调用 SetPluginEnabled: %+v", fake.pluginSet)
+	}
+
+	// 再次启用并确认：后端收到 true，成功后回执并复位 busy。
+	if _, err := commitEnable(); err != nil {
+		t.Fatalf("再次提交失败: %v", err)
+	}
+	app.resolveConfirm(true)
+	if len(fake.pluginSet) != 1 || fake.pluginSet[0] != (fakePluginSet{name: "demo", enabled: true}) {
+		t.Fatalf("确认后 SetPluginEnabled 调用 = %+v", fake.pluginSet)
+	}
+	if *ptr != true || !app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("启用成功后开关应保持 true: ptr=%v sent=%v", *ptr, app.toggles.pluginOn.sent["demo"])
+	}
+	if app.pluginBusy || !app.notice.noticeOK || !strings.Contains(app.notice.notice, "已启用插件：demo") {
+		t.Errorf("启用回执不符: busy=%v ok=%v notice=%q", app.pluginBusy, app.notice.noticeOK, app.notice.notice)
+	}
+}
+
+// 本地插件变更后，发起于变更前的在途旧快照不得把开关/插件列表打回旧值。
+func TestStalePluginSnapshotIgnoredAfterLocalMutation(t *testing.T) {
+	app, _ := newTestApp("plugins")
+	oldList := []backend.PluginInfo{{Name: "demo", Enabled: false}}
+	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: oldList, pluginsEpoch: 1})
+	ptr := app.toggles.pluginOn.ptr("demo", false)
+	*ptr = true
+	app.toggles.pluginOn.sent["demo"] = true
+	app.pluginsEpoch++ // 模拟本地启停/安装/市场操作推进代际
+	app.applyStateSnapshots(stateSnapshots{
+		seq: 2, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: 1,
+	})
+	if !*ptr || !app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("旧插件快照不应回滚本地开关: ptr=%v sent=%v", *ptr, app.toggles.pluginOn.sent["demo"])
+	}
+	// 新代际快照应正常应用。
+	app.applyStateSnapshots(stateSnapshots{
+		seq: 3, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: app.pluginsEpoch,
+	})
+	if *ptr {
+		t.Error("新代际快照应把开关校正为后端状态")
+	}
+}
+
+// 旧子代理/旧会话快照不得覆盖本地保存或新建会话后的状态。
+func TestStaleSubagentAndSessionSnapshotsIgnored(t *testing.T) {
+	app, _ := newTestApp("subagents")
+	app.applyStateSnapshots(stateSnapshots{seq: 1, subagents: []backend.SubagentDef{{Name: "old"}}, subagentsEpoch: 1})
+	app.subagentsEpoch++
+	app.snapshots.subagents = []backend.SubagentDef{{Name: "new"}}
+	app.applyStateSnapshots(stateSnapshots{seq: 2, subagents: []backend.SubagentDef{{Name: "old"}}, subagentsEpoch: 1})
+	if len(app.snapshots.subagents) != 1 || app.snapshots.subagents[0].Name != "new" {
+		t.Errorf("旧子代理快照不应覆盖本地保存: %+v", app.snapshots.subagents)
+	}
+
+	app.session.sessionID = "s2"
+	app.session.sessions = []backend.SessionMeta{{ID: "s2"}}
+	app.sessionEpoch++
+	app.applyStateSnapshots(stateSnapshots{
+		seq: 3, sessions: []backend.SessionMeta{{ID: "s1"}}, sessionID: "s1", sessionEpoch: 1,
+	})
+	if app.session.sessionID != "s2" || len(app.session.sessions) != 1 || app.session.sessions[0].ID != "s2" {
+		t.Errorf("旧会话快照不应切回旧会话: id=%q sessions=%+v", app.session.sessionID, app.session.sessions)
+	}
+}

@@ -36,12 +36,13 @@ func (s *subagentSkills) LoadResource(name, resourcePath string) ([]byte, error)
 	return s.catalog.LoadResource(name, resourcePath)
 }
 
-// subagentAccess 返回插件向子代理开放的能力集合（未接入插件来源时为空）。
-func (a *Agent) subagentAccess() SubagentAccess {
-	if a.subagents == nil {
+// subagentAccess 返回指定具名子代理所属插件向它开放的能力集合；
+// 默认子代理（def == nil）不授予任何插件能力。
+func (a *Agent) subagentAccess(def *SubagentDef) SubagentAccess {
+	if a.subagents == nil || def == nil {
 		return SubagentAccess{}
 	}
-	return a.subagents.SubagentAccess()
+	return a.subagents.SubagentAccess(def)
 }
 
 // toolAllowed 判断工具是否在具名子代理的 tools 白名单内：
@@ -70,7 +71,7 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
 ) {
 	reg = a.subTools.Clone()
-	access := a.subagentAccess()
+	access := a.subagentAccess(def)
 	allow := func(name string) bool { return access.AllSkills || access.Skills[name] }
 
 	if tree, ok := a.catalog.(SkillTreeCatalog); ok {
@@ -136,11 +137,17 @@ func (a *Agent) subagentSystemPromptFor(def *SubagentDef) string {
 	if def != nil && strings.TrimSpace(def.Prompt) != "" {
 		base = strings.TrimSpace(def.Prompt) + "\n\n" + base
 	}
-	if a.subagentHasTimeTool() {
+	// 时间与技能说明仅在对应工具对本次子代理可用时注入（具名子代理 tools 白名单
+	// 可能排除 get_current_time / load_skill，不能向模型下达无法执行的工具指令）。
+	allowTools := []string(nil)
+	if def != nil {
+		allowTools = def.Tools
+	}
+	if a.subagentHasTimeTool() && toolAllowed(allowTools, "get_current_time") {
 		base += "\n\n" + timeSection
 	}
-	access := a.subagentAccess()
-	if tree, ok := a.catalog.(SkillTreeCatalog); ok {
+	access := a.subagentAccess(def)
+	if tree, ok := a.catalog.(SkillTreeCatalog); ok && toolAllowed(allowTools, "load_skill") {
 		xml := tree.ListXMLFiltered(func(name string) bool {
 			return access.AllSkills || access.Skills[name]
 		})

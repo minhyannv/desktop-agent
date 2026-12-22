@@ -162,7 +162,7 @@ func (c *SkillCatalog) installSkillDir(tmp, skillName string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	target := filepath.Join(c.skillsDir, skillName)
-	if _, err := os.Stat(target); err == nil {
+	if _, err := os.Lstat(target); err == nil {
 		return fmt.Errorf("已存在同名技能：%s", skillName)
 	}
 	if err := fileutil.MkdirAll(c.skillsDir); err != nil {

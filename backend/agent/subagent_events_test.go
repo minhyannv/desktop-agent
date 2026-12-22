@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -207,5 +208,41 @@ func TestSpawnSubagentReportsMaxTurns(t *testing.T) {
 	}
 	if end == nil || end.Status != "max_turns" {
 		t.Errorf("sub_end 应为 max_turns, got %+v", end)
+	}
+}
+
+// 具名子代理的 Model 覆盖当前主模型：每轮请求都使用 def.Model；为空时沿用主模型。
+func TestSubagentModelOverride(t *testing.T) {
+	var models []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		models = append(models, body.Model)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}],"usage":{}}`)
+	}))
+	defer srv.Close()
+
+	client := openai.NewClient(
+		option.WithBaseURL(srv.URL),
+		option.WithAPIKey("test"),
+		option.WithUnsafeAllowHTTP(),
+	)
+	ag := &Agent{
+		llm:      ModelSelector{client: client, model: "main-model"},
+		hooks:    hooks.NewHookSystem(),
+		subTools: tools.NewToolRegistry(),
+	}
+	def := &SubagentDef{Type: "demo:reviewer", Model: "  override-model  ", Prompt: "你是审查者。"}
+	if got := ag.spawnSubagentWithDef(context.Background(), def, "hi"); got != "done" {
+		t.Fatalf("具名子代理结果 = %q, want done", got)
+	}
+	if got := ag.spawnSubagentWithDef(context.Background(), &SubagentDef{Type: "demo:plain"}, "hi"); got != "done" {
+		t.Fatalf("空模型子代理结果 = %q, want done", got)
+	}
+	if len(models) != 2 || models[0] != "override-model" || models[1] != "main-model" {
+		t.Errorf("请求模型 = %v, want [override-model main-model]", models)
 	}
 }

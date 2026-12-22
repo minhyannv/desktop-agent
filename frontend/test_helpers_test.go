@@ -36,11 +36,12 @@ type fakeBackend struct {
 	hooks         []backend.ScriptHookConfig   // ScriptHooks 当前快照
 	hookSet       [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
 
-	tools          []backend.ToolInfo       // 内置工具快照（开关指针稳定性测试用）
-	saveModelsErr  error                    // SaveModels 固定错误（写盘失败测试用）
-	existingSkills map[string]backend.Skill // GetSkill 背景数据（技能改名测试用）
-	skillCalls     []string                 // WriteSkill/DeleteSkill 调用顺序
-	writeSkillErr  error                    // WriteSkill 固定错误
+	tools          []backend.ToolInfo        // 内置工具快照（开关指针稳定性测试用）
+	mcps           []backend.MCPServerStatus // MCP 快照（子代理权限提示测试用）
+	saveModelsErr  error                     // SaveModels 固定错误（写盘失败测试用）
+	existingSkills map[string]backend.Skill  // GetSkill 背景数据（技能改名测试用）
+	skillCalls     []string                  // WriteSkill/DeleteSkill 调用顺序
+	writeSkillErr  error                     // WriteSkill 固定错误
 
 	plugins          []backend.PluginInfo                // ListPlugins 背景数据
 	pluginListCalls  int                                 // ListPlugins 调用计数（页面裁剪测试用）
@@ -60,7 +61,13 @@ type fakeBackend struct {
 	marketRemoved    []string                            // RemoveMarketplace 调用记录
 	marketRefreshed  []string                            // RefreshMarketplace 调用记录
 	marketInstalled  [][2]string                         // InstallMarketplacePlugin 调用记录（market, plugin）
+	marketUpdated    [][2]string                         // UpdateMarketplacePlugin 调用记录（market, plugin）
 	marketErr        error                               // 市场操作固定错误
+	subagents        []backend.SubagentDef               // ListSubagents 背景数据
+	subagentListCall int                                 // ListSubagents 调用计数
+	subagentSaves    []backend.SubagentDef               // SaveSubagent 调用记录
+	subagentDeletes  []string                            // DeleteSubagent 调用记录
+	subagentErr      error                               // 子代理保存/删除固定错误
 
 	perm      backend.PermissionSettings // 工具审批配置快照
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
@@ -205,7 +212,7 @@ func (f *fakeBackend) CancelCronRun(jobID string) bool { return true }
 
 func (f *fakeBackend) ListMCPServers() []backend.MCPServerStatus {
 	f.mcpListCalls++
-	return nil
+	return append([]backend.MCPServerStatus(nil), f.mcps...)
 }
 
 func (f *fakeBackend) ListSkills() []backend.SkillEntry { return nil }
@@ -551,6 +558,51 @@ func (f *fakeBackend) SetPluginConfig(name string, values map[string]any) error 
 	return nil
 }
 
+func (f *fakeBackend) ListSubagents() []backend.SubagentDef {
+	f.subagentListCall++
+	out := make([]backend.SubagentDef, len(f.subagents))
+	for i, d := range f.subagents {
+		d.Tools = append([]string(nil), d.Tools...)
+		d.MCPServers = append([]string(nil), d.MCPServers...)
+		d.Skills = append([]string(nil), d.Skills...)
+		out[i] = d
+	}
+	return out
+}
+
+func (f *fakeBackend) SaveSubagent(def backend.SubagentDef) error {
+	copied := def
+	copied.Tools = append([]string(nil), def.Tools...)
+	copied.MCPServers = append([]string(nil), def.MCPServers...)
+	copied.Skills = append([]string(nil), def.Skills...)
+	f.subagentSaves = append(f.subagentSaves, copied)
+	if f.subagentErr != nil {
+		return f.subagentErr
+	}
+	for i := range f.subagents {
+		if f.subagents[i].Name == def.Name {
+			f.subagents[i] = copied
+			return nil
+		}
+	}
+	f.subagents = append(f.subagents, copied)
+	return nil
+}
+
+func (f *fakeBackend) DeleteSubagent(name string) error {
+	f.subagentDeletes = append(f.subagentDeletes, name)
+	if f.subagentErr != nil {
+		return f.subagentErr
+	}
+	for i := range f.subagents {
+		if f.subagents[i].Name == name {
+			f.subagents = append(f.subagents[:i], f.subagents[i+1:]...)
+			return nil
+		}
+	}
+	return fmt.Errorf("子代理不存在：%s", name)
+}
+
 func (f *fakeBackend) ListMarketplaces() []backend.MarketplaceInfo {
 	out := make([]backend.MarketplaceInfo, len(f.marketplaces))
 	for i, mk := range f.marketplaces {
@@ -598,6 +650,14 @@ func (f *fakeBackend) RefreshMarketplace(name string) error {
 
 func (f *fakeBackend) InstallMarketplacePlugin(market, pluginName string) (string, error) {
 	f.marketInstalled = append(f.marketInstalled, [2]string{market, pluginName})
+	if f.marketErr != nil {
+		return "", f.marketErr
+	}
+	return pluginName, nil
+}
+
+func (f *fakeBackend) UpdateMarketplacePlugin(market, pluginName string) (string, error) {
+	f.marketUpdated = append(f.marketUpdated, [2]string{market, pluginName})
 	if f.marketErr != nil {
 		return "", f.marketErr
 	}

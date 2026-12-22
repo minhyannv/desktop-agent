@@ -1,0 +1,99 @@
+package agent
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"desktop-agent/backend/config"
+)
+
+// 具名子代理目录注入系统提示：只有 spawn_subagent 可用时才展示名称与描述，
+// 让模型能按真实名称调用；禁用该工具后对应段落消失。
+func TestSystemPromptListsAvailableSubagents(t *testing.T) {
+	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{})
+	ctx := ag.updateContext()
+	list, _ := ctx["subagents"].(string)
+	if !strings.Contains(list, "demo:reviewer") || !strings.Contains(list, "代码审查子代理") {
+		t.Fatalf("updateContext subagents 列表缺少名称/描述: %q", list)
+	}
+	ag.RefreshContext()
+	prompt := ag.systemPrompt()
+	for _, want := range []string{
+		"Named subagents available via spawn_subagent",
+		"demo:reviewer: 代码审查子代理",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("系统提示缺少 %q:\n%s", want, prompt)
+		}
+	}
+
+	// 设置页禁用 spawn_subagent：提示不再列出子代理。
+	if err := ag.cfg.(*config.Config).SetToolEnabled("spawn_subagent", false); err != nil {
+		t.Fatalf("SetToolEnabled: %v", err)
+	}
+	ag.RefreshContext()
+	prompt = ag.systemPrompt()
+	if strings.Contains(prompt, "Named subagents available via spawn_subagent") ||
+		strings.Contains(prompt, "demo:reviewer") {
+		t.Errorf("禁用 spawn_subagent 后不应列出子代理:\n%s", prompt)
+	}
+}
+
+// 子代理显式 model 按名称解析到配置中该模型的独立连接参数与采样参数；
+// 未知模型直接报错而不是拿当前端点硬发。
+func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := cfg.SetModels([]config.ModelConfig{
+		{Name: "alpha", BaseURL: "https://alpha.example/v1", APIKey: "key-alpha"},
+		{Name: "beta", BaseURL: "https://beta.example/v1", APIKey: "key-beta"},
+	}, "alpha"); err != nil {
+		t.Fatalf("SetModels: %v", err)
+	}
+	ag := NewAgent(Params{Cfg: cfg})
+
+	_, model, modelCfg, err := ag.resolveSubagentLLM(&SubagentDef{Model: " beta "})
+	if err != nil {
+		t.Fatalf("resolveSubagentLLM(beta): %v", err)
+	}
+	if model != "beta" || modelCfg == nil || modelCfg.BaseURL != "https://beta.example/v1" ||
+		modelCfg.APIKey != "key-beta" {
+		t.Errorf("beta 解析不符: model=%q cfg=%+v", model, modelCfg)
+	}
+
+	// 空 model 沿用当前主模型（不额外解析配置项）。
+	_, model, modelCfg, err = ag.resolveSubagentLLM(&SubagentDef{})
+	if err != nil || model != "alpha" || modelCfg != nil {
+		t.Errorf("默认模型解析不符: model=%q cfg=%+v err=%v", model, modelCfg, err)
+	}
+
+	// 未知模型报错并列出已配置名称。
+	_, _, _, err = ag.resolveSubagentLLM(&SubagentDef{Model: "missing"})
+	if err == nil || !strings.Contains(err.Error(), "unknown model") ||
+		!strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
+		t.Errorf("未知模型应报错并列出配置: %v", err)
+	}
+}
+
+// 具名子代理 tools 白名单排除 get_current_time / load_skill 时，
+// 系统提示不得注入对应工具说明（否则模型被要求调用不可用工具）。
+func TestSubagentPromptHonorsToolWhitelist(t *testing.T) {
+	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
+		MCPServers: map[string]bool{},
+		Skills:     map[string]bool{"demo:hello": true},
+	})
+	def := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}}
+	prompt := ag.subagentSystemPromptFor(def)
+	if strings.Contains(prompt, timeSection) {
+		t.Errorf("白名单未包含 get_current_time 时不应注入时间说明:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "load_skill") || strings.Contains(prompt, "demo:hello") {
+		t.Errorf("白名单未包含 load_skill 时不应注入技能说明/目录:\n%s", prompt)
+	}
+	// 白名单包含时仍正常注入。
+	full := &SubagentDef{Type: "demo:reviewer", Tools: []string{"read_file", "get_current_time", "load_skill"}}
+	prompt = ag.subagentSystemPromptFor(full)
+	if !strings.Contains(prompt, timeSection) || !strings.Contains(prompt, "demo:hello") {
+		t.Errorf("白名单允许时应注入时间与技能说明:\n%s", prompt)
+	}
+}

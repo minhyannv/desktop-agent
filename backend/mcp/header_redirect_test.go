@@ -3,6 +3,7 @@ package mcp
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
 
@@ -107,3 +108,53 @@ func TestHTTPClientWithHeadersReturnsNilForEmptyHeaders(t *testing.T) {
 		t.Errorf("空 map 应返回 nil, got %#v", c)
 	}
 }
+
+// HTTPS 降级到同主机明文 HTTP 时必须剥离自定义头，避免凭据明文发送。
+func TestHeaderRoundTripperDropsHeadersOnHTTPSDowngrade(t *testing.T) {
+	var got []string
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		got = append(got, req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	tr := &headerRoundTripper{base: base, headers: map[string]string{"Authorization": "Bearer SECRET"}}
+	makeReq := func(raw string) *http.Request {
+		u, _ := url.Parse(raw)
+		return &http.Request{URL: u, Header: make(http.Header)}
+	}
+	if _, err := tr.RoundTrip(makeReq("https://example.com/start")); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟重定向客户端已预置/复制的头。
+	req := makeReq("http://example.com/downgrade")
+	req.Header.Set("Authorization", "Bearer SECRET")
+	if _, err := tr.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "Bearer SECRET" || got[1] != "" {
+		t.Errorf("HTTPS 降级应剥离自定义头: %v", got)
+	}
+	// 同主机同协议保留头。
+	req3 := makeReq("https://example.com/upgrade")
+	req3.Header.Set("Authorization", "stale")
+	if _, err := tr.RoundTrip(req3); err != nil {
+		t.Fatal(err)
+	}
+	if got[len(got)-1] != "Bearer SECRET" {
+		t.Errorf("同主机同协议应重新注入配置头: %v", got)
+	}
+	// http→https 升级同样保留头。
+	up := &headerRoundTripper{base: base, headers: map[string]string{"Authorization": "Bearer SECRET"}}
+	if _, err := up.RoundTrip(makeReq("http://example.com/http")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := up.RoundTrip(makeReq("https://example.com/upgrade")); err != nil {
+		t.Fatal(err)
+	}
+	if got[len(got)-1] != "Bearer SECRET" {
+		t.Errorf("http→https 升级应保留头: %v", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

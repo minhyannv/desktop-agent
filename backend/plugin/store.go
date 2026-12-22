@@ -78,6 +78,16 @@ func copyDirTree(src, dst string) error {
 	})
 }
 
+// pathContains 报告 parent 是否等于 child 或为 child 的祖先目录（纯词法、基于绝对路径）。
+// 用于拒绝本地安装/市场来源包含应用数据写入目标，避免复制时递归自我复制。
+func pathContains(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
 // zipEntry 是通过路径与体积预检的 zip 条目，name 为清洗后的 slash 路径。
 type zipEntry struct {
 	name string
@@ -102,6 +112,9 @@ func extractZipTo(zipPath, dst string) error {
 		clean := cleanZipPath(f.Name)
 		if clean == "" {
 			return fmt.Errorf("压缩包含非法路径: %q", f.Name)
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("压缩包包含链接 %q，已拒绝", f.Name)
 		}
 		if len(entries) >= maxPluginFiles {
 			return fmt.Errorf("压缩包文件数超过上限 %d", maxPluginFiles)

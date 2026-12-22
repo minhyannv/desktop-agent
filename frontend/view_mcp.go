@@ -114,7 +114,9 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 							"删除", func() {
 								if err := a.backend.RemoveMCPServer(name); err != nil {
 									a.showNotice("删除失败："+err.Error(), false)
+									return
 								}
+								a.invalidateMCPConnect(name)
 								if a.toolPanel.editing == name {
 									a.cancelMCPEdit()
 								}
@@ -138,6 +140,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				if s.Connected {
 					if btn := components.Button(c, "断开", components.ButtonGhost); btn.Clicked() {
 						name := s.Name
+						a.invalidateMCPConnect(name)
 						runAsync(a, "ui.mcpDisconnect", func() {
 							a.backend.DisconnectMCPServer(name)
 						}, func() {
@@ -183,16 +186,21 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					components.Switch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool,
 						components.SwitchOptions{HideLabel: true, Compact: true})
 				})
-				a.toggles.mcpToolOn.commit(key, func(on bool) {
+				a.toggles.mcpToolOn.commit(key, func(on bool) error {
 					if err := a.backend.SetMCPToolEnabled(s.Name, tool, on); err != nil {
 						a.showNotice("MCP 工具开关保存失败："+err.Error(), false)
+						return err
 					}
+					return nil
 				})
 			}
-			a.toggles.mcpOn.commit(s.Name, func(on bool) {
+			a.toggles.mcpOn.commit(s.Name, func(on bool) error {
 				if err := a.backend.SetMCPServerEnabled(s.Name, on); err != nil {
 					a.showNotice("MCP 开关保存失败："+err.Error(), false)
-					return
+					return err
+				}
+				if !on {
+					a.invalidateMCPConnect(s.Name)
 				}
 				if a.runningNow() && !on {
 					// 断开立即生效，但当前回合已组装的 mcpHandlers 仍持有旧连接，
@@ -200,6 +208,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					a.showNotice("已断开 "+s.Name+"；当前回合仍持有旧工具池，下一次调用可能失败", false)
 				}
 				a.pollSnapshotsAsync() // 连接状态徽标即时跟上
+				return nil
 			})
 		}
 	})
@@ -358,10 +367,25 @@ func (a *chatApp) submitMCPAdd() {
 	a.pollSnapshotsAsync()
 }
 
+// invalidateMCPConnect 使指定服务器的在途连接请求代际失效并清理「连接中」态：
+// 断开/停用/删除/重连后旧请求回调不得再写回执或保留连接中状态。
+func (a *chatApp) invalidateMCPConnect(name string) {
+	if a.toolPanel.connectSeq == nil {
+		a.toolPanel.connectSeq = make(map[string]uint64)
+	}
+	a.toolPanel.connectSeq[name]++
+	delete(a.toolPanel.connecting, name)
+}
+
 // connectMCPServerAsync 后台连接一个 MCP 服务器：立即进入「连接中」态并重绘，
 // 连接（最长 30 秒）放后台；失败落全局提示并刷新快照（后端 LastError 让卡片
 // 显示「重试」入口）。disconnectFirst 为 true 时先断开旧连接（编辑保存后应用新配置）。
 func (a *chatApp) connectMCPServerAsync(name string, disconnectFirst bool, successNotice string) {
+	if a.toolPanel.connectSeq == nil {
+		a.toolPanel.connectSeq = make(map[string]uint64)
+	}
+	seq := a.toolPanel.connectSeq[name] + 1
+	a.toolPanel.connectSeq[name] = seq
 	a.toolPanel.connecting[name] = true // 立即进入「连接中」态并重绘
 	if a.win != nil {
 		a.win.Update(func() {})
@@ -373,11 +397,15 @@ func (a *chatApp) connectMCPServerAsync(name string, disconnectFirst bool, succe
 		}
 		result = a.backend.ConnectMCPServer(name)
 	}, func() {
-		delete(a.toolPanel.connecting, name)
-		if result != "" {
-			a.showNotice("MCP 连接失败："+clipText(result, 160), false)
-		} else if successNotice != "" {
-			a.showNotice(successNotice, true)
+		// 同一服务器可能因编辑保存重连而启动新请求：只清理/回执最新一次请求，
+		// 避免旧请求的完成回调提前把新请求的「连接中」态抹掉。
+		if a.toolPanel.connectSeq[name] == seq {
+			delete(a.toolPanel.connecting, name)
+			if result != "" {
+				a.showNotice("MCP 连接失败："+clipText(result, 160), false)
+			} else if successNotice != "" {
+				a.showNotice(successNotice, true)
+			}
 		}
 		a.pollSnapshotsAsync()
 	})

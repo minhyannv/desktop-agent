@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 
 	"desktop-agent/backend/config"
@@ -98,14 +100,15 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 // originHost 锁住首次请求主机：跨主机重定向不注入，并主动删除这些头。
 // 初始请求可能已由 SDK 或调用方带上同名头，Go 仅剥离少数敏感头，故主动删除才是确定的保证。
 type headerRoundTripper struct {
-	base       http.RoundTripper
-	headers    map[string]string
-	mu         sync.Mutex
-	originHost string
+	base         http.RoundTripper
+	headers      map[string]string
+	mu           sync.Mutex
+	originHost   string
+	originScheme string
 }
 
 func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.sameOrigin(req.URL.Host) {
+	if t.sameOrigin(req.URL) {
 		for k, v := range t.headers {
 			req.Header.Set(k, v)
 		}
@@ -117,15 +120,24 @@ func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return t.base.RoundTrip(req)
 }
 
-// sameOrigin 以首次请求的主机为准；同主机换路径（或 http→https 升级）的
-// 重定向仍属合法场景，自定义头必须保留。
-func (t *headerRoundTripper) sameOrigin(host string) bool {
+// sameOrigin 以首次请求的 scheme+host 为准：同主机换路径或 http→https 升级
+// 保留自定义头；跨主机或 https→http 降级（会把凭据发到明文连接）剥离全部自定义头。
+func (t *headerRoundTripper) sameOrigin(u *url.URL) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	scheme := strings.ToLower(u.Scheme)
 	if t.originHost == "" {
-		t.originHost = host
+		t.originHost = u.Host
+		t.originScheme = scheme
+		return true
 	}
-	return t.originHost == host
+	if t.originHost != u.Host {
+		return false
+	}
+	if t.originScheme == "https" && scheme == "http" {
+		return false
+	}
+	return true
 }
 
 // httpClientWithHeaders 返回附加自定义头的 HTTP 客户端；

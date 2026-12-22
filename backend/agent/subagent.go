@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 
+	"desktop-agent/backend/compact"
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
@@ -60,6 +63,35 @@ func (a *Agent) subagentSystemPrompt() string {
 // 工具已注册且未被设置页禁用。
 func (a *Agent) subagentHasTimeTool() bool {
 	return a.subTools != nil && a.subTools.Get("get_current_time") != nil && a.toolEnabled("get_current_time")
+}
+
+// resolveSubagentLLM 返回一轮子代理调用的 LLM 客户端、模型名与模型配置：
+//   - def.Model 非空：按名称在配置的模型列表中查找，使用该模型独立的 BaseURL/APIKey
+//     （未配置该名称时报错，而不是把名字硬塞给当前端点的 client）；
+//   - def.Model 为空：沿用当前主模型快照（modelCfg 为 nil，保持默认子代理轻量参数）。
+func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *config.ModelConfig, error) {
+	if def != nil && strings.TrimSpace(def.Model) != "" {
+		name := strings.TrimSpace(def.Model)
+		if a.cfg == nil {
+			// 无配置源（单测/零值 Agent）：保留旧行为，仅覆盖模型名。
+			client, _ := a.llm.Snapshot()
+			return client, name, nil, nil
+		}
+		info := a.cfg.LLMInfo()
+		for i := range info.Models {
+			if info.Models[i].Name == name {
+				m := info.Models[i]
+				return NewLLMClient(m.BaseURL, m.APIKey), m.Name, &m, nil
+			}
+		}
+		names := make([]string, 0, len(info.Models))
+		for _, m := range info.Models {
+			names = append(names, m.Name)
+		}
+		return openai.Client{}, "", nil, fmt.Errorf("unknown model %q (configured: %s)", name, strings.Join(names, ", "))
+	}
+	client, model := a.llm.Snapshot()
+	return client, model, nil, nil
 }
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
@@ -131,22 +163,44 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 
 	// 最多 30 轮；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
 	reachedLimit := true
+	escalated := false
+	maxTokens := int64(8000)
+	continuations := 0
 	for turn := 0; turn < 30; turn++ {
 		if cancelled() {
 			return "Subagent cancelled by user."
 		}
-		client, model := a.llm.Snapshot()
+		client, model, modelCfg, llmErr := a.resolveSubagentLLM(def)
+		if llmErr != nil {
+			a.logger().Warn("subagent: resolve model failed", "err", llmErr)
+			endStatus, endText = toolEndError, "子代理模型配置错误: "+llmErr.Error()
+			return "Subagent error: " + llmErr.Error()
+		}
+		if modelCfg != nil && maxTokens == 8000 {
+			if n := requestMaxTokens(*modelCfg, false); n > 0 {
+				maxTokens = n
+			}
+		}
 		params := openai.ChatCompletionNewParams{
 			Model:     openai.ChatModel(model),
 			Messages:  subMessages,
 			Tools:     toolDefs,
-			MaxTokens: openai.Int(8000),
+			MaxTokens: openai.Int(maxTokens),
+		}
+		reqOpts := reasoningSuppressOpts()
+		if modelCfg != nil {
+			// 具名子代理显式选择了已配置模型：使用该模型自己的地址/Key 与采样参数；
+			// 配置了思考强度时按其执行，否则保持子代理默认的抑制思考轻量请求。
+			applyModelParams(&params, *modelCfg)
+			if strings.TrimSpace(modelCfg.ReasoningEffort) != "" {
+				reqOpts = modelRequestOptions(*modelCfg)
+			}
 		}
 
 		subCtx := ctx
 		// 与主循环同款重试防护：429/5xx/超时需指数退避，单次瞬态错误不该失败整个子任务。
 		resp, err := recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
-			return client.Chat.Completions.New(subCtx, params, reasoningSuppressOpts()...)
+			return client.Chat.Completions.New(subCtx, params, reqOpts...)
 		})
 		if err != nil {
 			if cancelled() {
@@ -162,15 +216,45 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		}
 
 		msg := resp.Choices[0].Message
+		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID,
+			Text:   textutil.TruncateStr(msg.Content, 160),
+			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
+		if resp.Choices[0].FinishReason == "length" {
+			// 撞输出上限：先升级 max_tokens 重试原请求（不保留截断输出）；
+			// 升级后仍截断则保留可续写正文并注入续写提示（丢弃损坏的 tool_calls），
+			// 续写额度耗尽按明确失败结束，不把半截文本当最终结论。
+			if !escalated {
+				escalated = true
+				after := int64(recovery.EscalatedMaxTokens)
+				if modelCfg != nil {
+					after = requestMaxTokens(*modelCfg, true)
+				}
+				if after > maxTokens {
+					maxTokens = after
+					turn-- // 同请求重试，不消耗 30 轮额度
+					continue
+				}
+			}
+			if msg.Content != "" {
+				lastAssistantMessage = msg.Content
+				subMessages = append(subMessages, openai.AssistantMessage(msg.Content))
+			}
+			if msg.Content != "" && continuations < recovery.MaxRecoveryRetries {
+				appendSubagentContinuation(&subMessages)
+				continuations++
+				turn--
+				continue
+			}
+			a.logger().Warn("subagent: max_tokens recovery limit reached", "run", runID)
+			endStatus, endText = toolEndError, "子代理输出达到 max_tokens 上限"
+			return "Subagent error: max_tokens limit reached without final answer"
+		}
 		if msg.Content != "" {
 			lastAssistantMessage = msg.Content
 		}
 		if msg.Content != "" || len(msg.ToolCalls) > 0 {
 			subMessages = append(subMessages, msg.ToParam())
 		}
-		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID,
-			Text:   textutil.TruncateStr(msg.Content, 160),
-			Detail: fmt.Sprintf("第 %d/30 轮", turn+1)})
 
 		if len(msg.ToolCalls) == 0 {
 			// SubagentStop：可返回反馈要求子代理继续（带次数上限避免死循环）。
@@ -244,6 +328,28 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 	return result // 只返回摘要，整个子消息历史丢弃
 }
 
+// appendSubagentContinuation 追加 max_tokens 续写提示；若末尾已是 user 消息则合并，
+// 避免给部分兼容端点发送连续两条 user 消息。
+func appendSubagentContinuation(msgs *[]openai.ChatCompletionMessageParamUnion) {
+	if len(*msgs) > 0 {
+		last := (*msgs)[len(*msgs)-1]
+		if last.OfUser != nil {
+			orig := ""
+			if last.OfUser.Content.OfString.Valid() {
+				orig = last.OfUser.Content.OfString.Value
+			}
+			merged := strings.TrimSpace(orig)
+			if merged != "" {
+				merged += "\n\n"
+			}
+			merged += recovery.ContinuationPrompt
+			(*msgs)[len(*msgs)-1] = openai.UserMessage(merged)
+			return
+		}
+	}
+	*msgs = append(*msgs, openai.UserMessage(recovery.ContinuationPrompt))
+}
+
 // runSubagentToolCall 执行子代理的一次工具调用，返回要回填给模型的 tool 结果。
 // 任何 tool_call 都必须产生结果文本以保证协议配对（非 function 调用回填错误结果）。
 // subCtx 由调用方每轮取一次并传入，保证同一轮的 hook 与工具共用同一个 ctx。
@@ -276,6 +382,13 @@ func (a *Agent) runSubagentToolCall(
 	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name,
 			textutil.TruncateStr(textutil.RedactSecrets(tc.Function.Arguments), 160))})
+	// 工具白名单先于任何 hook 判定：白名单外调用直接拒绝，不弹审批、不执行脚本。
+	if !toolAllowed(allowTools, tcc.Name) {
+		msg := fmt.Sprintf("Error: tool %q is not available to this subagent", tcc.Name)
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+			Status: toolEndDenied, Text: msg})
+		return msg
+	}
 
 	if a.hooks != nil {
 		if blocked := a.hooks.TriggerPreToolUse(tcc); blocked != "" {
@@ -283,6 +396,12 @@ func (a *Agent) runSubagentToolCall(
 				Status: toolEndDenied, Text: blocked})
 			return blocked
 		}
+	}
+	if subCtx != nil && subCtx.Err() != nil {
+		msg := "Error: subagent cancelled before tool execution"
+		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
+			Status: toolEndCancelled, Text: msg})
+		return msg
 	}
 
 	argsJSON := tc.Function.Arguments
@@ -297,12 +416,6 @@ func (a *Agent) runSubagentToolCall(
 		argsJSON = string(encoded)
 		args = tcc.Input
 	}
-	if !toolAllowed(allowTools, tcc.Name) {
-		msg := fmt.Sprintf("Error: tool %q is not available to this subagent", tcc.Name)
-		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID,
-			Status: toolEndDenied, Text: msg})
-		return msg
-	}
 	tool := toolReg.Get(tcc.Name)
 	var status tools.ToolStatus
 	var output string
@@ -310,12 +423,16 @@ func (a *Agent) runSubagentToolCall(
 		// 状态码不丢弃：子代理工具失败必须与主循环同口径直达事件，不得伪装成功
 		output, status = tools.ExecuteTool(subCtx, tool, argsJSON, tcc.OutsideApproved)
 	} else if h, ok := mcpHandlers[tcc.Name]; ok {
-		output, status = h(subCtx, args), tools.ToolStatusSuccess
+		output = h(subCtx, args)
+		status = mcpOutputStatus(output)
 	} else {
 		output, status = fmt.Sprintf("Unknown: %s", tcc.Name), tools.ToolStatusError
 	}
 
 	output = a.applyPostToolUseHooks(tcc, output)
+	if a.toolResultsDir != "" {
+		output = compact.PersistLargeOutput(a.toolResultsDir, tc.ID, output, a.logger())
+	}
 
 	// 输出预览：日志与事件共用同一份脱敏+截断，避免 UI 与日志口径不一致。
 	preview := textutil.RedactSecrets(textutil.TruncateStr(output, 160))

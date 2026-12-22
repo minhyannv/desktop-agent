@@ -424,3 +424,22 @@ argument-hint: <env>
 		t.Error("从已移除市场安装应报错")
 	}
 }
+
+// MCP 操作代际序号：同一服务器每次启用/停用推进一代，旧代际的异步连接任务据此跳过。
+func TestSystemMCPOpGeneration(t *testing.T) {
+	var s System
+	first := s.beginMCPOp("srv")
+	if !s.mcpOpCurrent("srv", first) {
+		t.Fatal("最新代际应判定为当前")
+	}
+	second := s.beginMCPOp("srv")
+	if s.mcpOpCurrent("srv", first) {
+		t.Error("推进后旧代际不应再判定为当前")
+	}
+	if !s.mcpOpCurrent("srv", second) {
+		t.Error("新代际应判定为当前")
+	}
+	if other := s.beginMCPOp("other"); other != 1 || s.mcpOpCurrent("srv", other) {
+		t.Errorf("不同服务器代际应相互独立: other=%d", other)
+	}
+}

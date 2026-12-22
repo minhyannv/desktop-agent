@@ -20,9 +20,11 @@ import (
 )
 
 // fakeSubagentCatalog 为单测提供具名子代理定义与访问策略。
+// 默认子代理（def == nil）及非 demo:reviewer 定义不授予插件访问权限，用于验证按 def 隔离。
 type fakeSubagentCatalog struct {
-	defs   map[string]SubagentDef
-	access SubagentAccess
+	defs        map[string]SubagentDef
+	access      SubagentAccess
+	accessByKey map[string]SubagentAccess
 }
 
 func (f *fakeSubagentCatalog) ResolveSubagent(name string) (SubagentDef, bool) {
@@ -30,7 +32,26 @@ func (f *fakeSubagentCatalog) ResolveSubagent(name string) (SubagentDef, bool) {
 	return def, ok
 }
 
-func (f *fakeSubagentCatalog) SubagentAccess() SubagentAccess { return f.access }
+func (f *fakeSubagentCatalog) ListSubagents() []SubagentDef {
+	out := make([]SubagentDef, 0, len(f.defs))
+	for _, def := range f.defs {
+		out = append(out, def)
+	}
+	return out
+}
+
+func (f *fakeSubagentCatalog) SubagentAccess(def *SubagentDef) SubagentAccess {
+	if def == nil {
+		return SubagentAccess{}
+	}
+	if f.accessByKey != nil {
+		return f.accessByKey[def.Type]
+	}
+	if def.Type != "demo:reviewer" {
+		return SubagentAccess{}
+	}
+	return f.access
+}
 
 // fakeSubagentMCP 实现 Agent 的 MCPToolbox 与 SubagentMCPToolbox，记录子代理池组装参数。
 type fakeSubagentMCP struct {
@@ -161,14 +182,26 @@ func TestSubagentPromptFiltersSkillsByAccess(t *testing.T) {
 		t.Errorf("提示应包含时间说明:\n%s", prompt)
 	}
 
-	// 默认子代理（无访问策略，nil 名称）：仅用户技能可见。
-	strictAg, _, _ := newSubagentAccessFixture(t, SubagentAccess{})
+	// 默认子代理（nil 定义）即使目录声明了访问策略，也不可见任何插件技能；
+	// 非所属插件的 def 同样拿不到权限。
+	strictAg, _, _ := newSubagentAccessFixture(t, SubagentAccess{
+		MCPServers: map[string]bool{"demo__fetch": true},
+		Skills:     map[string]bool{"demo:hello": true},
+	})
 	strict := strictAg.subagentSystemPromptFor(nil)
 	if !strings.Contains(strict, "mine") {
 		t.Errorf("用户技能应始终可见:\n%s", strict)
 	}
 	if strings.Contains(strict, "demo:hello") || strings.Contains(strict, "demo:other") {
-		t.Errorf("无访问策略时插件技能不应可见:\n%s", strict)
+		t.Errorf("默认子代理不应可见插件技能:\n%s", strict)
+	}
+	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他插件"})
+	if strings.Contains(other, "demo:hello") {
+		t.Errorf("其他插件子代理不应拿到 demo 权限:\n%s", other)
+	}
+	_, _, defaultMCP := strictAg.subagentRuntime(nil)
+	if len(defaultMCP) != 0 {
+		t.Errorf("默认子代理不应组装 MCP handler: %+v", defaultMCP)
 	}
 }
 

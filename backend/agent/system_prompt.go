@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"desktop-agent/backend/textutil"
 )
 
 // identitySection 是代理身份与行为准则的静态提示词片段。
@@ -59,6 +61,40 @@ const memoryWriteSection = "When the user says 'remember', 'forget', or corrects
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call memory_write every turn."
 
+// subagentSection 在 spawn_subagent 可用且存在具名子代理时注入可用目录。
+// 名称与描述来自用户配置/已启用插件；模型必须看到名称才能把 subagent_type 用对。
+func subagentSection(list string) string {
+	return "Named subagents available via spawn_subagent (pass the name exactly as subagent_type):\n" + list
+}
+
+// formatSubagentList 把具名子代理目录渲染为紧凑列表：去重、压缩空白、
+// 单条描述截断到 200 字符，整块限制在约 8KB 内，避免插件清单撑爆系统提示。
+func formatSubagentList(defs []SubagentDef) string {
+	var lines []string
+	seen := make(map[string]bool, len(defs))
+	total := 0
+	for _, def := range defs {
+		name := strings.TrimSpace(def.Type)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		desc := strings.Join(strings.Fields(def.Description), " ")
+		desc = textutil.TruncateStr(desc, 200)
+		line := "- " + name
+		if desc != "" {
+			line += ": " + desc
+		}
+		if total+len(line)+1 > 8<<10 && len(lines) > 0 {
+			lines = append(lines, "- ...")
+			break
+		}
+		lines = append(lines, line)
+		total += len(line) + 1
+	}
+	return strings.Join(lines, "\n")
+}
+
 // assembleSystemPrompt 按 context 中的真实状态选择并拼接提示词片段。
 // 现场组装、无缓存：每个 Agent 用自己的 sysCtx 组装，避免跨 Agent 串号与数据竞争。
 func assembleSystemPrompt(ctx map[string]any) string {
@@ -68,13 +104,15 @@ func assembleSystemPrompt(ctx map[string]any) string {
 
 	// todo / 时间规范只在对应工具可用时注入，禁用了该工具就不告诉模型用它。
 	enabledTools, _ := ctx["enabled_tools"].([]string)
-	hasTodo, hasTime := false, false
+	hasTodo, hasTime, hasSpawn := false, false, false
 	for _, name := range enabledTools {
 		switch name {
 		case "todo_write":
 			hasTodo = true
 		case "get_current_time":
 			hasTime = true
+		case "spawn_subagent":
+			hasSpawn = true
 		}
 	}
 	if hasTodo {
@@ -86,6 +124,13 @@ func assembleSystemPrompt(ctx map[string]any) string {
 
 	sections = append(sections, fmt.Sprintf("Available tools: %s", strings.Join(enabledTools, ", ")))
 	sections = append(sections, "MCP tools are prefixed mcp__{server}__{tool}.")
+
+	// 具名子代理目录只在 spawn_subagent 可用时注入；子代理自身不可递归，不会看到。
+	if hasSpawn {
+		if list, _ := ctx["subagents"].(string); list != "" {
+			sections = append(sections, subagentSection(list))
+		}
+	}
 
 	// 技能段：有可用技能时注入使用规则 + available_skills XML（adk 风格）。
 	// 技能规则与工具规则同属能力说明，固定排在工作目录/记忆等动态信息之前。
@@ -146,6 +191,16 @@ func (a *Agent) updateContext() map[string]any {
 
 	if a.mcp != nil {
 		ctx["mcp_servers"] = a.mcp.ConnectedServers()
+	}
+	if a.subagents != nil {
+		for _, name := range enabledTools {
+			if name == "spawn_subagent" {
+				if list := formatSubagentList(a.subagents.ListSubagents()); list != "" {
+					ctx["subagents"] = list
+				}
+				break
+			}
+		}
 	}
 
 	return ctx

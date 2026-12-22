@@ -126,6 +126,32 @@ func Title(prompt string) string {
 	return string(r)
 }
 
+// validSessionID 校验会话 ID 是单一路径段：拒绝空值、分隔符、. / ..、盘符与 NUL，
+// 防止损坏/篡改的 index.json 借 ID 读写或删除数据目录之外的文件。
+func validSessionID(id string) bool {
+	if id == "" || id == "." || id == ".." || len(id) > 256 {
+		return false
+	}
+	if filepath.VolumeName(id) != "" || filepath.IsAbs(id) || strings.ContainsAny(id, "/\\") || strings.ContainsRune(id, 0) {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
+// filterValidSessionMetas 过滤非法/重复 ID 的索引条目（损坏索引不参与读写）。
+func filterValidSessionMetas(metas []SessionMeta) []SessionMeta {
+	out := make([]SessionMeta, 0, len(metas))
+	seen := make(map[string]bool, len(metas))
+	for _, m := range metas {
+		if !validSessionID(m.ID) || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out
+}
+
 // LoadIndex 读取会话索引（按更新时间倒序，文件缺失、损坏时返回空）。
 // 首次读取后走内存缓存，返回副本，调用方修改不会污染缓存。
 func (s *Store) LoadIndex() []SessionMeta {
@@ -158,6 +184,7 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 		s.logger().Error("session: index load degraded, refuse to overwrite", "error", uerr)
 		return nil
 	}
+	metas = filterValidSessionMetas(metas)
 	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
 	s.index = metas
 	return s.index
@@ -202,6 +229,9 @@ func (s *Store) updateMetaLocked(id string, fn func(*SessionMeta)) bool {
 // UpdateIndex 更新一个会话的标题、更新时间并落盘，索引缺失时补一条。
 // 标题只在为空时写入（保持首回合标题不变）。
 func (s *Store) UpdateIndex(id, title string) {
+	if !validSessionID(id) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
@@ -225,6 +255,9 @@ const maxSessionTitleRunes = 100
 // 超长截断到 maxSessionTitleRunes；会话不在索引中返回 false。
 // 只改索引元数据，不触碰会话内容，因此回合进行中也可调用。
 func (s *Store) SetTitle(id, title string) bool {
+	if !validSessionID(id) {
+		return false
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return false
@@ -239,6 +272,9 @@ func (s *Store) SetTitle(id, title string) bool {
 
 // DeleteIndex 从索引移除一个会话条目并落盘，返回是否找到该 id。
 func (s *Store) DeleteIndex(id string) bool {
+	if !validSessionID(id) {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	found := false
@@ -259,6 +295,9 @@ func (s *Store) DeleteIndex(id string) bool {
 // Load 从目录读取会话历史（消息 + 回合摘要）。
 // 只读整体快照 session.json，缺失、损坏时按空会话处理（不阻塞启动）。
 func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
+	if !validSessionID(id) {
+		return nil, nil
+	}
 	path := filepath.Join(s.dir, id, "session.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -282,6 +321,9 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 
 // Save 把会话历史整体写入目录（0600 + 原子替换）。
 func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []TurnSummary) error {
+	if !validSessionID(id) {
+		return fmt.Errorf("会话 ID 非法：%q", id)
+	}
 	if s.degradedSession(id) {
 		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
 	}
@@ -294,6 +336,9 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 
 // RecoverSession 在用户修复会话文件后校验并解除降级，文件仍不可读时保持降级，保证 Save 继续被拒绝。
 func (s *Store) RecoverSession(id string) error {
+	if !validSessionID(id) {
+		return fmt.Errorf("会话 ID 非法：%q", id)
+	}
 	data, err := os.ReadFile(filepath.Join(s.dir, id, "session.json"))
 	if err != nil {
 		return err
@@ -318,6 +363,7 @@ func (s *Store) RecoverIndex() error {
 	if err := json.Unmarshal(data, &metas); err != nil {
 		return err
 	}
+	metas = filterValidSessionMetas(metas)
 	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -329,6 +375,9 @@ func (s *Store) RecoverIndex() error {
 
 // Remove 删除一个会话目录。
 func (s *Store) Remove(id string) {
+	if !validSessionID(id) {
+		return
+	}
 	s.mu.Lock()
 	delete(s.sessionDegraded, id)
 	s.mu.Unlock()

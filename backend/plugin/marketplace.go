@@ -3,7 +3,6 @@ package plugin
 import (
 	"archive/tar"
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -21,6 +20,10 @@ import (
 	"time"
 
 	"desktop-agent/backend/fileutil"
+	"desktop-agent/backend/netguard"
+	"desktop-agent/backend/procutil"
+	"desktop-agent/backend/safeenv"
+	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/workspace"
 )
 
@@ -102,10 +105,14 @@ func loadMarketplaceManifest(dir string) (*marketplaceManifest, error) {
 	var manifestPath string
 	for _, rel := range []string{".claude-plugin/marketplace.json", "marketplace.json"} {
 		p := filepath.Join(dir, filepath.FromSlash(rel))
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			if workspace.HasLinkComponent(dir, p) {
-				return nil, fmt.Errorf("%s 不能是链接", rel)
-			}
+		st, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 || workspace.HasLinkComponent(dir, p) {
+			return nil, fmt.Errorf("%s 不能是链接", rel)
+		}
+		if st.Mode().IsRegular() {
 			manifestPath = p
 			break
 		}
@@ -113,12 +120,15 @@ func loadMarketplaceManifest(dir string) (*marketplaceManifest, error) {
 	if manifestPath == "" {
 		return nil, fmt.Errorf("目录不是插件市场：缺少 .claude-plugin/marketplace.json 或 marketplace.json")
 	}
-	data, err := os.ReadFile(manifestPath)
+	data, err := readFileLimited(manifestPath, maxPluginDocSize, "市场清单")
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("读取市场清单失败: %w", err)
+		}
+		if strings.Contains(err.Error(), "上限") {
+			return nil, err
+		}
 		return nil, fmt.Errorf("读取市场清单失败: %w", err)
-	}
-	if len(data) > 1<<20 {
-		return nil, fmt.Errorf("市场清单超过 1MB 上限")
 	}
 	var raw struct {
 		Name    string `json:"name"`
@@ -233,11 +243,21 @@ func parsePluginSourceObject(obj map[string]any) (pluginSource, error) {
 		if src.URL == "" {
 			return pluginSource{}, fmt.Errorf("git 来源缺少 url")
 		}
+		if err := validateGitURLSyntax(src.URL); err != nil {
+			return pluginSource{}, fmt.Errorf("git 来源 url 非法: %w", err)
+		}
 		src.Kind = "git"
 		return src, nil
 	case "url", "zip":
 		if src.URL == "" {
 			return pluginSource{}, fmt.Errorf("url 来源缺少 url")
+		}
+		u, err := url.Parse(src.URL)
+		if err != nil {
+			return pluginSource{}, fmt.Errorf("url 来源 url 非法: %w", err)
+		}
+		if err := netguard.ValidateURL(u); err != nil {
+			return pluginSource{}, fmt.Errorf("url 来源 url 非法: %w", err)
 		}
 		src.Kind = "url"
 		return src, nil
@@ -270,9 +290,14 @@ func isGitShorthand(source string) bool {
 }
 
 // githubRepoURL 把 owner/repo 或完整地址解析成可 clone 的 Git 地址。
+// 完整地址只允许公网 Git 协议形态（http/https/ssh/git 或 user@host:path），
+// 拒绝 file://、ext:: 与裸本地路径；实际 clone 前还会解析主机并拒绝非公网地址。
 func githubRepoURL(repo string) (string, error) {
 	repo = strings.TrimSpace(repo)
-	if strings.Contains(repo, "://") || strings.HasPrefix(repo, "git@") {
+	if strings.Contains(repo, "://") {
+		if err := validateGitURLSyntax(repo); err != nil {
+			return "", err
+		}
 		return repo, nil
 	}
 	if !githubRepoRe.MatchString(repo) {
@@ -281,11 +306,64 @@ func githubRepoURL(repo string) (string, error) {
 	return "https://github.com/" + repo + ".git", nil
 }
 
+// validateGitURLSyntax 校验 Git 地址语法并返回主机名（不做 DNS 解析）。
+// 允许 http/https/ssh/git 协议与 user@host:path 形态，拒绝本地路径与 ext:: 等辅助传输。
+func validateGitURLSyntax(raw string) error {
+	_, err := gitURLHost(raw)
+	return err
+}
+
+// gitURLHost 解析 Git 地址的主机名；仅接受 http/https 网络协议形态，
+// 不接受 ssh/git/本地路径或内嵌凭据（所有网络访问统一经受约束代理）。
+func gitURLHost(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("Git 地址为空")
+	}
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return "", fmt.Errorf("Git 地址包含非法控制字符")
+	}
+	if !strings.Contains(raw, "://") {
+		return "", fmt.Errorf("Git 地址非法（仅支持 http/https）：%q", raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("Git 地址解析失败: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return "", fmt.Errorf("Git 地址协议 %q 不允许（仅支持 http/https）", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return "", fmt.Errorf("Git 地址缺少主机名：%q", raw)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("Git 地址不允许内嵌用户名/密码凭据；请使用凭据助手或环境变量")
+	}
+	return u.Hostname(), nil
+}
+
 // marketplaceRoot 返回市场缓存根目录（dataDir/plugins/marketplaces）。
 func (m *Manager) marketplaceRoot() string { return filepath.Join(m.storeDir, "marketplaces") }
 
 // marketplaceDir 返回指定市场的缓存目录。
 func (m *Manager) marketplaceDir(name string) string { return filepath.Join(m.marketplaceRoot(), name) }
+
+// resolveMarketplaceDir 校验市场名并确保缓存目录严格位于 marketplaceRoot 之下。
+// 任何来自持久化记录或 UI 的名称都必须先经过这里，禁止路径分隔符/.. 越界。
+func (m *Manager) resolveMarketplaceDir(name string) (string, error) {
+	if err := validatePluginName(name); err != nil {
+		return "", fmt.Errorf("插件市场名 %q 非法: %w", name, err)
+	}
+	root := m.marketplaceRoot()
+	dir := filepath.Join(root, name)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("插件市场名 %q 非法", name)
+	}
+	return dir, nil
+}
 
 // marketplaceStore 返回市场记录存储端口。
 func (m *Manager) marketplaceStore() (MarketplaceStore, error) {
@@ -310,9 +388,21 @@ func (m *Manager) Marketplaces() []MarketplaceInfo {
 	sort.Strings(names)
 	out := make([]MarketplaceInfo, 0, len(names))
 	for _, name := range names {
-		dir := m.marketplaceDir(name)
-		info := MarketplaceInfo{Name: name, Source: records[name], Dir: dir, Plugins: []MarketplacePluginInfo{}}
-		manifest, err := loadMarketplaceManifest(dir)
+		source := records[name]
+		info := MarketplaceInfo{Name: name, Source: source, Plugins: []MarketplacePluginInfo{}}
+		if dir, err := m.resolveMarketplaceDir(name); err != nil {
+			info.Error = err.Error()
+			out = append(out, info)
+			continue
+		} else {
+			info.Dir = dir
+		}
+		if strings.TrimSpace(source) == "" {
+			info.Error = "市场来源为空"
+			out = append(out, info)
+			continue
+		}
+		manifest, err := loadMarketplaceManifest(info.Dir)
 		if err != nil {
 			info.Error = err.Error()
 			out = append(out, info)
@@ -358,6 +448,9 @@ func (m *Manager) fetchMarketplaceSource(source, dest string) (string, error) {
 		abs, err := filepath.Abs(source)
 		if err != nil {
 			return "", fmt.Errorf("解析本地市场目录失败: %w", err)
+		}
+		if pathContains(abs, m.marketplaceRoot()) || pathContains(abs, m.storeDir) {
+			return "", fmt.Errorf("市场来源目录不能包含应用插件/数据目录: %s", source)
 		}
 		if err := fileutil.MkdirAll(dest); err != nil {
 			return "", err
@@ -407,12 +500,19 @@ func (m *Manager) AddMarketplace(source string) (string, error) {
 		return "", err
 	}
 	name := manifest.Name
-	target := m.marketplaceDir(name)
+	target, err := m.resolveMarketplaceDir(name)
+	if err != nil {
+		return "", err
+	}
 	if _, exists := ms.PluginMarketplaces()[name]; exists {
 		return "", fmt.Errorf("插件市场 %q 已添加，请先移除后再添加", name)
 	}
 	if _, err := os.Stat(target); err == nil {
-		return "", fmt.Errorf("插件市场 %q 缓存目录已存在，请先移除后再添加", name)
+		// 无记录的缓存目录属于上次落位后崩溃/写配置失败的孤儿：清理后继续添加，
+		// 否则该名称既不能添加（目录已存在）也不能移除（记录不存在）。
+		if err := os.RemoveAll(target); err != nil {
+			return "", fmt.Errorf("清理残留市场缓存失败: %w", err)
+		}
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		return "", fmt.Errorf("市场落位失败: %w", err)
@@ -421,7 +521,7 @@ func (m *Manager) AddMarketplace(source string) (string, error) {
 		_ = os.RemoveAll(target)
 		return "", err
 	}
-	m.logger().Info("plugin: marketplace added", "marketplace", name, "source", canonical)
+	m.logger().Info("plugin: marketplace added", "marketplace", name, "source", textutil.RedactSecrets(canonical))
 	return name, nil
 }
 
@@ -432,15 +532,19 @@ func (m *Manager) RemoveMarketplace(name string) error {
 		return err
 	}
 	if _, ok := ms.PluginMarketplaces()[name]; !ok {
-		if _, statErr := os.Stat(m.marketplaceDir(name)); statErr != nil {
-			return fmt.Errorf("插件市场不存在：%s", name)
-		}
+		return fmt.Errorf("插件市场不存在：%s", name)
+	}
+	dir, err := m.resolveMarketplaceDir(name)
+	if err != nil {
+		return err
+	}
+	// 先删缓存目录再删记录：删除缓存失败时记录仍在，用户可重试；
+	// 反过来先删记录会在缓存删不掉时留下无法经 UI 移除的孤儿目录。
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("删除市场缓存失败: %w", err)
 	}
 	if err := ms.RemovePluginMarketplace(name); err != nil && !strings.Contains(err.Error(), "不存在") {
 		return err
-	}
-	if err := os.RemoveAll(m.marketplaceDir(name)); err != nil {
-		return fmt.Errorf("删除市场缓存失败: %w", err)
 	}
 	m.logger().Info("plugin: marketplace removed", "marketplace", name)
 	return nil
@@ -455,6 +559,10 @@ func (m *Manager) RefreshMarketplace(name string) error {
 	source, ok := ms.PluginMarketplaces()[name]
 	if !ok {
 		return fmt.Errorf("插件市场不存在：%s", name)
+	}
+	target, err := m.resolveMarketplaceDir(name)
+	if err != nil {
+		return err
 	}
 	root := m.marketplaceRoot()
 	if err := fileutil.MkdirAll(root); err != nil {
@@ -475,7 +583,6 @@ func (m *Manager) RefreshMarketplace(name string) error {
 	if manifest.Name != name {
 		return fmt.Errorf("市场名称不一致：缓存名为 %q，远端清单为 %q", name, manifest.Name)
 	}
-	target := m.marketplaceDir(name)
 	bak := target + ".bak"
 	_ = os.RemoveAll(bak)
 	hadOld := false
@@ -498,11 +605,23 @@ func (m *Manager) RefreshMarketplace(name string) error {
 	return nil
 }
 
-// InstallMarketplacePlugin 从已缓存市场安装指定插件（不自动启用）；返回插件名。
-func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, error) {
-	manifest, err := loadMarketplaceManifest(m.marketplaceDir(market))
+// resolveMarketplacePlugin 解析市场与条目并准备本地插件来源目录（返回清理函数）。
+func (m *Manager) resolveMarketplacePlugin(market, pluginName string) (base string, cleanup func(), err error) {
+	noop := func() {}
+	ms, err := m.marketplaceStore()
 	if err != nil {
-		return "", fmt.Errorf("读取插件市场 %q 失败：%w", market, err)
+		return "", noop, fmt.Errorf("读取插件市场 %q 失败：%w", market, err)
+	}
+	if _, ok := ms.PluginMarketplaces()[market]; !ok {
+		return "", noop, fmt.Errorf("读取插件市场 %q 失败：插件市场不存在", market)
+	}
+	marketDir, err := m.resolveMarketplaceDir(market)
+	if err != nil {
+		return "", noop, fmt.Errorf("读取插件市场 %q 失败：%w", market, err)
+	}
+	manifest, err := loadMarketplaceManifest(marketDir)
+	if err != nil {
+		return "", noop, fmt.Errorf("读取插件市场 %q 失败：%w", market, err)
 	}
 	var entry *marketplacePlugin
 	for i := range manifest.Plugins {
@@ -512,25 +631,89 @@ func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, e
 		}
 	}
 	if entry == nil {
-		return "", fmt.Errorf("插件市场 %q 中没有插件 %q", market, pluginName)
+		return "", noop, fmt.Errorf("插件市场 %q 中没有插件 %q", market, pluginName)
 	}
-	base, cleanup, err := m.fetchPluginSource(m.marketplaceDir(market), entry.Source)
+	base, cleanup, err = m.fetchPluginSource(marketDir, entry.Source)
+	if err != nil {
+		return "", noop, err
+	}
+	probe, err := LoadBundle(base, filepath.Join(m.pluginsData, "_probe"))
+	if err != nil {
+		cleanup()
+		return "", noop, fmt.Errorf("插件校验失败: %w", err)
+	}
+	if probe.Name != entry.Name {
+		cleanup()
+		return "", noop, fmt.Errorf("插件 manifest name（%s）与市场条目名（%s）不一致", probe.Name, entry.Name)
+	}
+	return base, cleanup, nil
+}
+
+// InstallMarketplacePlugin 从已缓存市场安装指定插件（不自动启用）；返回插件名。
+func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, error) {
+	base, cleanup, err := m.resolveMarketplacePlugin(market, pluginName)
 	if err != nil {
 		return "", err
 	}
 	defer cleanup()
-	probe, err := LoadBundle(base, filepath.Join(m.pluginsData, "_probe"))
-	if err != nil {
-		return "", fmt.Errorf("插件校验失败: %w", err)
-	}
-	if probe.Name != entry.Name {
-		return "", fmt.Errorf("插件 manifest name（%s）与市场条目名（%s）不一致", probe.Name, entry.Name)
-	}
 	name, err := m.InstallDir(base)
 	if err != nil {
 		return "", err
 	}
 	m.logger().Info("plugin: installed from marketplace", "plugin", name, "marketplace", market)
+	return name, nil
+}
+
+// UpdateMarketplacePlugin 从已缓存市场更新已安装插件：用已保存的 userConfig 校验新版本
+// （新增必填项且插件启用中时拒绝，避免替换成损坏配置），原子替换安装副本并保留
+// plugins/data/<name> 与启用状态；返回插件名。
+func (m *Manager) UpdateMarketplacePlugin(market, pluginName string) (string, error) {
+	base, cleanup, err := m.resolveMarketplacePlugin(market, pluginName)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	var stored map[string]any
+	if us, ok := m.state.(UserConfigStore); ok && us != nil {
+		stored = us.PluginUserConfig(pluginName)
+	}
+	dataDir := m.pluginDataDir(pluginName)
+	probe, err := LoadBundleWithConfig(base, dataDir, stored)
+	if err != nil {
+		return "", fmt.Errorf("插件校验失败（请检查现有插件配置是否兼容新版本）: %w", err)
+	}
+	name := probe.Name
+	target, err := m.installedPluginDir(name)
+	if err != nil {
+		return "", err
+	}
+	if st, err := os.Lstat(target); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("插件 %q 未安装，请先安装", name)
+	}
+	if missing := MissingUserConfig(probe.UserConfig, stored); len(missing) > 0 {
+		if m.state != nil && m.state.PluginEnabled(name) {
+			return "", fmt.Errorf("新版本新增必填配置项（%s）：请先停用插件后再更新并配置", strings.Join(missing, "、"))
+		}
+	}
+	if err := fileutil.MkdirAll(m.installedDir); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(m.installedDir, ".tmp-update-*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时目录失败: %w", err)
+	}
+	defer os.RemoveAll(tmp)
+	if err := copyDirTree(base, tmp); err != nil {
+		return "", err
+	}
+	if _, err := LoadBundleWithConfig(tmp, dataDir, stored); err != nil {
+		return "", fmt.Errorf("插件校验失败（请检查现有插件配置是否兼容新版本）: %w", err)
+	}
+	if err := m.replaceInstalled(name, tmp); err != nil {
+		return "", err
+	}
+	m.Reload()
+	m.logger().Info("plugin: updated from marketplace", "plugin", name, "marketplace", market)
 	return name, nil
 }
 
@@ -598,8 +781,11 @@ func (m *Manager) fetchPluginSource(marketCache string, src pluginSource) (strin
 		return base, cleanup, nil
 	case "url":
 		u, err := url.Parse(src.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil {
 			return "", noop, fmt.Errorf("插件来源 URL 非法: %s", src.URL)
+		}
+		if err := netguard.ValidateURL(u); err != nil {
+			return "", noop, fmt.Errorf("插件来源 URL 非法: %w", err)
 		}
 		root, err := os.MkdirTemp("", "desktop-agent-plugin-src-*")
 		if err != nil {
@@ -669,19 +855,52 @@ func pluginSubdir(root, rel string) (string, error) {
 // ---- 远程拉取辅助 ----
 
 // gitCloneTo 浅克隆一个 Git 仓库到空目录 dest（可指定分支/标签 ref）。
+// 启动前校验协议与主机公网可达性，避免市场清单用 Git 地址探测内网/元数据；
+// 子进程环境经 safeenv 过滤，不继承宿主凭据类变量。
 func gitCloneTo(ctx context.Context, repoURL, ref, dest string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	host, err := gitURLHost(repoURL)
+	if err != nil {
+		return err
+	}
+	if err := netguard.ValidateHost(ctx, host); err != nil {
+		return fmt.Errorf("Git 仓库地址不允许: %w", err)
+	}
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\r\n\x00") {
+		return fmt.Errorf("Git ref 非法：%q", ref)
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return fmt.Errorf("未找到 git 命令：请安装 Git 或改用本地目录 / 导入 zip 安装插件")
 	}
 	if err := fileutil.MkdirAll(dest); err != nil {
 		return err
 	}
-	args := []string{"clone", "--depth", "1"}
+	proxy, err := startGitProxy()
+	if err != nil {
+		return err
+	}
+	defer proxy.Close()
+	args := []string{
+		"-c", "http.followRedirects=false",
+		"-c", "http.proxy=" + proxy.proxyURL,
+		"-c", "https.proxy=" + proxy.proxyURL,
+		"clone", "--depth", "1",
+	}
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
 	args = append(args, "--", repoURL, dest)
-	if _, err := runExec(ctx, "", "git", args...); err != nil {
+	gitEnv := []string{
+		"GIT_TERMINAL_PROMPT=0",
+		"HTTP_PROXY=" + proxy.proxyURL, "http_proxy=" + proxy.proxyURL,
+		"HTTPS_PROXY=" + proxy.proxyURL, "https_proxy=" + proxy.proxyURL,
+		"ALL_PROXY=" + proxy.proxyURL, "all_proxy=" + proxy.proxyURL,
+		"NO_PROXY=", "no_proxy=",
+	}
+	if _, err := runExecEnv(ctx, "", gitEnv, "git", args...); err != nil {
 		return fmt.Errorf("克隆 Git 仓库失败: %w", err)
 	}
 	return nil
@@ -704,7 +923,7 @@ func npmPackTo(ctx context.Context, spec, dest string) error {
 		return fmt.Errorf("创建临时目录失败: %w", err)
 	}
 	defer os.RemoveAll(packDir)
-	if _, err := runExec(ctx, packDir, "npm", "pack", spec, "--pack-destination", packDir); err != nil {
+	if _, err := runExecEnv(ctx, packDir, []string{"npm_config_update_notifier=false"}, "npm", "pack", spec, "--ignore-scripts", "--pack-destination", packDir); err != nil {
 		return fmt.Errorf("拉取 npm 包失败: %w", err)
 	}
 	entries, err := os.ReadDir(packDir)
@@ -721,6 +940,11 @@ func npmPackTo(ctx context.Context, spec, dest string) error {
 	if tgz == "" {
 		return fmt.Errorf("npm pack 未产出 .tgz 包")
 	}
+	if st, err := os.Stat(tgz); err != nil {
+		return fmt.Errorf("读取 npm 包产物失败: %w", err)
+	} else if st.Size() > maxPluginTotalSize {
+		return fmt.Errorf("npm 包产物超过 %dMB 上限", maxPluginTotalSize>>20)
+	}
 	if err := extractTarGzTo(tgz, dest); err != nil {
 		return fmt.Errorf("解压 npm 包失败: %w", err)
 	}
@@ -728,12 +952,21 @@ func npmPackTo(ctx context.Context, spec, dest string) error {
 }
 
 // downloadTo 下载 http/https 资源到文件，限制大小并检查状态码。
+// 与 web_fetch 共用 netguard 外发约束：仅公网 http/https、禁止代理、逐跳重定向校验。
 func downloadTo(ctx context.Context, rawURL, dest string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("解析下载地址失败: %w", err)
+	}
+	if err := netguard.ValidateURL(u); err != nil {
+		return fmt.Errorf("下载地址非法: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return fmt.Errorf("构造下载请求失败: %w", err)
 	}
-	client := &http.Client{Timeout: marketplaceFetchTimeout}
+	req.Header.Set("User-Agent", "desktop-agent/1.0")
+	client := netguard.NewClient(marketplaceFetchTimeout, netguard.DefaultMaxRedirects)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载失败: %w", err)
@@ -755,32 +988,99 @@ func downloadTo(ctx context.Context, rawURL, dest string) error {
 	return nil
 }
 
-// runExec 执行外部命令并收集输出；带超时与退出码错误包装。
+// mergeEnvOverrides 用 extra 覆盖 base 中同名环境变量（Windows 大小写不敏感），
+// 避免宿主已有 HTTP(S)_PROXY / NO_PROXY 等配置与显式覆盖值重复导致行为不确定。
+func mergeEnvOverrides(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	override := make(map[string]bool, len(extra))
+	for _, e := range extra {
+		if k, _, ok := strings.Cut(e, "="); ok {
+			override[strings.ToLower(k)] = true
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, e := range base {
+		if k, _, ok := strings.Cut(e, "="); ok && override[strings.ToLower(k)] {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, extra...)
+}
+
+// execTailBuffer 是有界输出缓冲：只保留尾部 max 字节，避免恶意/失控子进程输出耗尽内存。
+type execTailBuffer struct {
+	buf []byte
+	max int
+}
+
+func (b *execTailBuffer) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > b.max {
+		b.buf = append(b.buf[:0], b.buf[len(b.buf)-b.max:]...)
+	}
+	return len(p), nil
+}
+
+func (b *execTailBuffer) String() string { return string(b.buf) }
+
+const maxExecCaptureBytes = 256 << 10
+
+// runExec 执行外部命令并收集有界输出；带超时、进程树回收与退出码错误包装。
 func runExec(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	return runExecEnv(ctx, dir, nil, name, args...)
+}
+
+func runExecEnv(ctx context.Context, dir string, extraEnv []string, name string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	// 与 bash/MCP/hooks 子进程同一边界：过滤宿主凭据类环境变量后再继承。
+	// 即使过滤后为空也必须显式赋值非 nil 切片，否则 os/exec 会回退继承完整宿主环境。
+	env, _ := safeenv.Filter(os.Environ())
+	if env == nil {
+		env = []string{}
+	}
+	cmd.Env = mergeEnvOverrides(env, extraEnv)
+	stdout := &execTailBuffer{max: maxExecCaptureBytes}
+	stderr := &execTailBuffer{max: maxExecCaptureBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cleanup, startErr := procutil.StartTree(cmd)
+	if startErr != nil {
+		return nil, fmt.Errorf("%s 启动失败: %v", name, textutil.RedactSecrets(startErr.Error()))
+	}
+	defer cleanup()
+	runErr := cmd.Wait()
+	if runErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
-			msg = err.Error()
+			msg = runErr.Error()
 		}
+		// 错误会展示到界面/日志：脱敏并截断，且不回显完整参数（可能含凭据 URL）。
+		msg = textutil.RedactSecrets(msg)
 		if len(msg) > 300 {
-			msg = msg[:300]
+			msg = textutil.TruncateStr(msg, 300)
 		}
-		return stdout.Bytes(), fmt.Errorf("%s %s 执行失败: %s", name, strings.Join(args, " "), msg)
+		return []byte(stdout.String()), fmt.Errorf("%s 执行失败: %s", name, msg)
 	}
-	return stdout.Bytes(), nil
+	return []byte(stdout.String()), nil
 }
 
 // extractTarGzTo 安全解压 tar.gz 到目录 dst（拒绝绝对路径、.. 越界、链接与超限）。
 func extractTarGzTo(tgzPath, dst string) error {
+	st, err := os.Stat(tgzPath)
+	if err != nil {
+		return err
+	}
+	if st.Size() > maxPluginTotalSize {
+		return fmt.Errorf("压缩包超过 %dMB 上限", maxPluginTotalSize>>20)
+	}
 	f, err := os.Open(tgzPath)
 	if err != nil {
 		return err
@@ -793,7 +1093,7 @@ func extractTarGzTo(tgzPath, dst string) error {
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	files := 0
-	var total int64
+	remaining := int64(maxPluginTotalSize)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -802,8 +1102,14 @@ func extractTarGzTo(tgzPath, dst string) error {
 		if err != nil {
 			return err
 		}
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			return fmt.Errorf("压缩包包含链接 %q，已拒绝", hdr.Name)
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
-			continue // 忽略目录、链接与特殊文件
+			return fmt.Errorf("压缩包包含不支持的条目类型 %q，已拒绝: %q", hdr.Typeflag, hdr.Name)
 		}
 		clean := cleanZipPath(hdr.Name)
 		if clean == "" {
@@ -816,17 +1122,25 @@ func extractTarGzTo(tgzPath, dst string) error {
 		if hdr.Size < 0 || hdr.Size > maxPluginFileSize {
 			return fmt.Errorf("文件 %q 超过单文件上限 %dMB", hdr.Name, maxPluginFileSize>>20)
 		}
-		total += hdr.Size
-		if total > maxPluginTotalSize {
-			return fmt.Errorf("解压总量超过上限 %dMB", maxPluginTotalSize>>20)
+		// 按实际解出的字节计数并受共享总量上限约束，不信任 tar 头自报大小。
+		allowed := int64(maxPluginFileSize)
+		if remaining < allowed {
+			allowed = remaining
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, maxPluginFileSize+1))
+		if allowed < 0 {
+			allowed = 0
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, allowed+1))
 		if err != nil {
 			return err
 		}
-		if len(data) > maxPluginFileSize {
-			return fmt.Errorf("文件 %q 超过单文件上限", hdr.Name)
+		if int64(len(data)) > maxPluginFileSize {
+			return fmt.Errorf("文件 %q 超过单文件上限 %dMB", hdr.Name, maxPluginFileSize>>20)
 		}
+		if int64(len(data)) > remaining {
+			return fmt.Errorf("解压总量超过上限 %dMB", maxPluginTotalSize>>20)
+		}
+		remaining -= int64(len(data))
 		target := filepath.Join(dst, filepath.FromSlash(clean))
 		if err := fileutil.MkdirAll(filepath.Dir(target)); err != nil {
 			return err
@@ -853,7 +1167,7 @@ func extractZipGeneric(zipPath, dst string) error {
 	}
 	defer r.Close()
 	files := 0
-	var total uint64
+	remaining := int64(maxPluginTotalSize)
 	for _, f := range r.File {
 		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
 			continue
@@ -872,12 +1186,7 @@ func extractZipGeneric(zipPath, dst string) error {
 		if f.UncompressedSize64 > maxPluginFileSize {
 			return fmt.Errorf("文件 %q 超过单文件上限 %dMB", f.Name, maxPluginFileSize>>20)
 		}
-		total += f.UncompressedSize64
-		if total > maxPluginTotalSize {
-			return fmt.Errorf("解压总量超过上限 %dMB", maxPluginTotalSize>>20)
-		}
 		target := filepath.Join(dst, filepath.FromSlash(clean))
-		remaining := int64(maxPluginTotalSize)
 		if err := extractZipFile(f, target, &remaining); err != nil {
 			return fmt.Errorf("解压 %q 失败: %w", f.Name, err)
 		}
@@ -931,9 +1240,22 @@ func (m *Manager) CleanupMarketplaceTemps() {
 		return
 	}
 	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
 		n := e.Name()
-		if e.IsDir() && (strings.HasPrefix(n, ".tmp-") || strings.HasSuffix(n, ".bak")) {
+		switch {
+		case strings.HasPrefix(n, ".tmp-"):
 			_ = os.RemoveAll(filepath.Join(root, n))
+		case strings.HasSuffix(n, ".bak"):
+			bak := filepath.Join(root, n)
+			target := strings.TrimSuffix(bak, ".bak")
+			if _, statErr := os.Lstat(target); os.IsNotExist(statErr) {
+				if renameErr := os.Rename(bak, target); renameErr == nil {
+					continue
+				}
+			}
+			_ = os.RemoveAll(bak)
 		}
 	}
 }

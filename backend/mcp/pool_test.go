@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"desktop-agent/backend/config"
@@ -126,5 +127,34 @@ func TestAssembleSubagentToolPool(t *testing.T) {
 		map[string]bool{"alpha": true}, false)
 	if len(defs) != 1 || handlers["mcp__alpha__read-2"] == nil {
 		t.Errorf("reserved 冲突应追加后缀: handlers=%v", handlers)
+	}
+}
+
+// 工具名超长时截断到 64 字节且冲突后缀总长度不超限；空名不进入工具池。
+func TestToolPoolTruncatesLongNames(t *testing.T) {
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := cfg.SetMCPServer("srv", config.MCPServerConfig{
+		Transport: config.TransportStdio, Command: "x",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	longA := strings.Repeat("a", 90)
+	longB := strings.Repeat("a", 91)
+	m := NewMCPManager(cfg, context.Background())
+	defer m.CloseAll()
+	m.clients["srv"] = &mcpClient{Name: "srv", Tools: []mcpToolDef{
+		{Name: ""}, {Name: "  "}, {Name: longA}, {Name: longB},
+	}}
+	names := m.ToolPoolNames()
+	if len(names) != 2 {
+		t.Fatalf("空名应跳过且保留两个长名工具: %v", names)
+	}
+	if names[0] == names[1] {
+		t.Fatalf("长名截断后必须仍保持唯一: %v", names)
+	}
+	for _, n := range names {
+		if len(n) > mcpMaxToolNameLen {
+			t.Errorf("工具名超过 %d: len=%d %q", mcpMaxToolNameLen, len(n), n)
+		}
 	}
 }

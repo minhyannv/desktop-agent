@@ -88,12 +88,31 @@ func isEnvAssignment(tok string) bool {
 	return true
 }
 
+// cleanShellGrouping 去掉 shell 分组符（(、{、! 与 )}），但保留变量展开
+// ${HOME} / $(...) 的花括号/圆括号，避免把变量名截断。
+func cleanShellGrouping(tok string) string {
+	tok = strings.TrimLeft(tok, "({!")
+	if strings.Contains(tok, "${") || strings.HasPrefix(tok, "$(") {
+		return strings.TrimRight(tok, ")")
+	}
+	return strings.TrimRight(tok, ")}")
+}
+
 // unwrapCommand 剥掉命令列前导的环境变量赋值与包装命令，返回：
 // 依次遇到的包装命令名、实际启动的程序名、该命令的参数。
 // 返回空程序名表示整段只有包装命令/赋值（没有可执行目标）。
 func unwrapCommand(tokens []string) (wrappers []string, cmd string, args []string) {
+	// 去掉 shell 分组/保留字包装符（(rm ...)、{ rm ...; }、! rm ...）与子句尾部右括号，
+	// 否则命令名会变成 "(rm" / "{" / "rm)" 从而绕过命令位判定。
+	for i := range tokens {
+		tokens[i] = cleanShellGrouping(tokens[i])
+	}
 	for i := 0; i < len(tokens); {
 		tok := tokens[i]
+		if tok == "" || tok == "{" || tok == "}" || tok == "(" || tok == ")" || tok == "!" {
+			i++
+			continue
+		}
 		if isEnvAssignment(tok) {
 			i++
 			continue
@@ -177,6 +196,19 @@ func deniedCommand(name string) string {
 	return ""
 }
 
+// interpreterInlineFlag 报告选项 token 是否为解释器的内联代码选项。
+// shell 解释器支持组合短选项（bash -lc、sh -ec：同时含 -c 与 -l/-e）；
+// 其余代码解释器按精确 -c 判定，避免误伤普通参数。
+func interpreterInlineFlag(name, tok string) bool {
+	if tok == "-c" {
+		return true
+	}
+	if !shellInterpreters[name] || !strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "--") || len(tok) < 2 {
+		return false
+	}
+	return strings.ContainsRune(tok[1:], 'c')
+}
+
 // bashSegments 把命令展开为需要逐段检查的子命令：
 // 除 ; | & 换行切分外，还递归展开 $(...) / 反引号，以及 sh -c / python -c
 // 等内联命令，避免 $() 与解释器内联绕过硬拒绝。
@@ -194,7 +226,7 @@ func bashSegments(cmd string) []string {
 		}
 		_, name, _ := unwrapCommand(tokens)
 		for i, tok := range tokens {
-			if tok != "-c" || i+1 >= len(tokens) {
+			if !interpreterInlineFlag(name, tok) || i+1 >= len(tokens) {
 				continue
 			}
 			switch {
@@ -359,6 +391,30 @@ func codeQuotedStrings(src string) []string {
 	return out
 }
 
+// expandHomeEnv 展开 $HOME 与 ${HOME}（后接变量字符时不替换，避免误改 $HOMELESS）。
+func expandHomeEnv(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	p = strings.ReplaceAll(p, "${HOME}", home)
+	for {
+		idx := strings.Index(p, "$HOME")
+		if idx < 0 {
+			break
+		}
+		end := idx + len("$HOME")
+		if end < len(p) {
+			c := p[end]
+			if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+				break // 变量名尚未结束（$HOME_DIR 等）
+			}
+		}
+		p = p[:idx] + home + p[end:]
+	}
+	return p
+}
+
 // expandHome 展开 ~ 前缀路径为绝对路径（展开失败时原样返回）。
 func expandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
@@ -396,11 +452,12 @@ func msysToWindows(p string) string {
 // 盘符根与 Windows 下 Git Bash 的 /c/... 写法。
 // 命中即置 rootTarget，配合递归与强制标志直接硬拒绝。
 func isRootOrHomeTarget(f string) bool {
-	switch f {
+	p := expandHomeEnv(f)
+	switch p {
 	case "~", "~/", `~\`, "~/*", `~\*`:
 		return true
 	}
-	p := msysToWindows(expandHome(f))
+	p = msysToWindows(expandHome(p))
 	if driveRootRe.MatchString(p) {
 		return true
 	}
@@ -432,7 +489,7 @@ func outOfWorkspace(base, p string) bool {
 	if p == "" {
 		return false
 	}
-	p = msysToWindows(expandHome(p))
+	p = msysToWindows(expandHome(expandHomeEnv(p)))
 	if !filepath.IsAbs(p) {
 		return false
 	}
@@ -533,14 +590,7 @@ func bashOutsideTargets(cmd, base string) []string {
 				}
 			}
 		}
-		for i, f := range fields {
-			target, ok := redirectTarget(f)
-			if !ok {
-				continue
-			}
-			if target == "" && i+1 < len(fields) {
-				target = fields[i+1]
-			}
+		for _, target := range redirectTargetsInSegment(seg) {
 			if target == "" || target == "/dev/null" || target == "NUL" ||
 				target == "&1" || target == "&2" {
 				continue // 常用无害目标
@@ -549,6 +599,109 @@ func bashOutsideTargets(cmd, base string) []string {
 		}
 	}
 	return out
+}
+
+// redirectTargetsInSegment 从原始命令段中提取全部输出重定向目标，支持无空格写法
+// （hi>/etc/passwd、2>/tmp/x）并跳过引号/转义内的 >；保留带引号目标的完整路径。
+func redirectTargetsInSegment(seg string) []string {
+	var out []string
+	var quote byte
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(seg) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\\' {
+			i++
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			continue
+		}
+		if c != '>' {
+			continue
+		}
+		j := i + 1
+		if j < len(seg) && (seg[j] == '>' || seg[j] == '|') {
+			j++
+		}
+		for j < len(seg) && (seg[j] == ' ' || seg[j] == '\t') {
+			j++
+		}
+		if j >= len(seg) {
+			out = append(out, "")
+			break
+		}
+		if seg[j] == '&' {
+			if j+1 < len(seg) && (seg[j+1] >= '0' && seg[j+1] <= '9' || seg[j+1] == '-') {
+				// fd 复制（>&1 / >&2 / >&-）不是文件路径。
+				j += 2
+				for j < len(seg) && !isShellWordEnd(seg[j]) {
+					j++
+				}
+				i = j - 1
+				continue
+			}
+			j++ // >&file：去掉 & 后取文件路径
+		}
+		target, next := readRedirectWord(seg, j)
+		out = append(out, target)
+		i = next - 1
+	}
+	return out
+}
+
+func isShellWordEnd(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '<', '>':
+		return true
+	}
+	return false
+}
+
+// readRedirectWord 读取重定向目标词（支持引号包裹空格），返回去引号后的目标与下一位置。
+func readRedirectWord(s string, start int) (string, int) {
+	var b strings.Builder
+	var quote byte
+	i := start
+	for ; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+				continue
+			}
+			if c == quote {
+				quote = 0
+				continue
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '\\' && i+1 < len(s) {
+			i++
+			b.WriteByte(s[i])
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			continue
+		}
+		if isShellWordEnd(c) {
+			break
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), i
 }
 
 // redirectTarget 解析输出重定向 token（>、>>、2>、1>、&>、>&、>|），返回目标路径。

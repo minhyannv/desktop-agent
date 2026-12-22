@@ -337,3 +337,89 @@ func TestManagerInstallZipLayoutAndSlip(t *testing.T) {
 		t.Fatalf("zip slip 应被拒绝, err=%v", err)
 	}
 }
+
+// manifest 文件或父目录是链接时拒绝加载，防止借插件根内的 manifest 链接读取根外内容。
+func TestLoadBundleRejectsLinkedManifest(t *testing.T) {
+	outside := t.TempDir()
+	writeFile(t, outside, "plugin.json", `{"name":"outside"}`)
+
+	root := t.TempDir()
+	if err := os.Symlink(filepath.Join(outside, "plugin.json"), filepath.Join(root, "plugin.json")); err != nil {
+		t.Skipf("当前环境无法创建符号链接：%v", err)
+	}
+	if _, err := LoadBundle(root, filepath.Join(root, "data")); err == nil || !strings.Contains(err.Error(), "不能是链接") {
+		t.Fatalf("manifest 文件链接应被拒绝，err=%v", err)
+	}
+
+	rootDirLink := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(rootDirLink, ".claude-plugin")); err != nil {
+		t.Skipf("当前环境无法创建符号链接：%v", err)
+	}
+	if _, err := LoadBundle(rootDirLink, filepath.Join(rootDirLink, "data")); err == nil || !strings.Contains(err.Error(), "不能是链接") {
+		t.Fatalf("manifest 目录链接应被拒绝，err=%v", err)
+	}
+
+	// 默认 skills 目录若为指向插件根外的链接也必须拒绝。
+	skillsRoot := t.TempDir()
+	writeFile(t, skillsRoot, "plugin.json", `{"name":"linked-skills"}`)
+	outsideSkills := t.TempDir()
+	writeFile(t, outsideSkills, "SKILL.md", strings.Replace(validSkillMD, "%s", "skills", 1))
+	if err := os.Symlink(outsideSkills, filepath.Join(skillsRoot, "skills")); err != nil {
+		t.Skipf("当前环境无法创建符号链接：%v", err)
+	}
+	if _, err := LoadBundle(skillsRoot, filepath.Join(skillsRoot, "data")); err == nil || !strings.Contains(err.Error(), "不能是链接") {
+		t.Fatalf("skills 目录链接应被拒绝，err=%v", err)
+	}
+}
+
+// Remove 只允许删除 installedDir 下的单级插件目录，路径分隔符/.. 不得逃逸删除其他目录。
+func TestManagerRemoveRejectsPathTraversal(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	victim := filepath.Join(dataDir, "plugins", "victim")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(victim, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(dataDir, newMemState())
+	for _, name := range []string{"", ".", "..", "../victim", `..\victim`, filepath.Join(t.TempDir(), "abs")} {
+		if err := m.Remove(name); err == nil || !strings.Contains(err.Error(), "非法") {
+			t.Errorf("Remove(%q) err = %v, want 非法", name, err)
+		}
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("路径遍历不得删除目标目录内容: %v", err)
+	}
+}
+
+// 模拟插件目录被外部删除后重装同名插件：残留的启用状态必须清除，
+// 不能未经确认直接以启用态恢复（否则重启后会执行插件 hooks/MCP）。
+func TestManagerReinstallClearsStaleEnabledState(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, src, "plugin.json", `{"name":"stale-demo","version":"1.0.0"}`)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newMemState()
+	m := NewManager(dataDir, state)
+	if _, err := m.InstallDir(src); err != nil {
+		t.Fatalf("InstallDir: %v", err)
+	}
+	if err := m.SetEnabled("stale-demo", true); err != nil {
+		t.Fatalf("SetEnabled: %v", err)
+	}
+	// 外部删除安装目录但配置里 enabledPlugins 仍残留。
+	if err := os.RemoveAll(filepath.Join(m.installedDir, "stale-demo")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.InstallDir(src); err != nil {
+		t.Fatalf("reinstall: %v", err)
+	}
+	info, ok := m.Get("stale-demo")
+	if !ok || info.Enabled {
+		t.Fatalf("重装后应默认停用: info=%+v ok=%v", info, ok)
+	}
+	if state.PluginEnabled("stale-demo") {
+		t.Errorf("残留启用状态未清除: %+v", state.enabled)
+	}
+}

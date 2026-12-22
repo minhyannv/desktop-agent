@@ -22,7 +22,7 @@
 ### 对话与界面
 
 - **原生 UI 流式对话** — 纯 Go 绘制（`mygo` + `onevra`，无 WebView、无 cgo）。模型输出逐块实时渲染，工具调用之间的多段文本全部保留；流式失败自动重试且不留半截文本，端点不支持流式时自动降级为普通请求。
-- **会话与导航** — 侧栏「协作」分组包含对话与定时任务，「能力」分组包含工具、技能、记忆，设置固定为底部独立入口。支持新建会话、历史对话抽屉（按标题搜索、重命名、切换与删除会话）、导出当前会话为 Markdown 以及复制单条助手回复；对话页展示工具步骤、子代理进度、思考过程、运行中引导与 todo 计划，支持随时 Stop。对话历史（含失败/取消回合、工具步骤、系统提示行、计划快照、思考与引导）整体落盘，重启自动恢复最近会话。
+- **会话与导航** — 侧栏「协作」分组包含对话与定时任务，「能力」分组包含工具、技能、子代理、插件、记忆，设置固定为底部独立入口。支持新建会话、历史对话抽屉（按标题搜索、重命名、切换与删除会话）、导出当前会话为 Markdown 以及复制单条助手回复；对话页展示工具步骤、子代理进度、思考过程、运行中引导与 todo 计划，支持随时 Stop。对话历史（含失败/取消回合、工具步骤、系统提示行、计划快照、思考与引导）整体落盘，重启自动恢复最近会话。
 - **可切换工作目录** — 侧栏显示当前工作区，可打开弹窗选择文件夹或点最近目录一键切换。切换仅改变文件工具根目录、bash 当前目录、系统提示工作目录与越界审批边界；会话、历史、记忆、技能与定时任务始终全局共享。目标必须是已存在目录，且不能位于数据目录内或包含数据目录（含符号链接/junction 解析）；回合或定时任务运行中拒绝切换。当前目录与最近目录（合计上限 8 项）持久化到 `workspace.json`，重启自动恢复有效目录。
 - **桌面集成** — 单实例锁防止重复启动，二次启动唤起已有主窗口（隐藏到托盘时同样生效）；系统托盘常驻（打开主窗口、快速提问、设置、开机自启、退出）；全局快捷键 `CmdOrCtrl+Shift+Space`（不可用时回退 `CmdOrCtrl+Alt+Space`）唤起快速提问面板（Esc/失焦隐藏），空闲时新开回合并切到对话页，运行中则插入当前回合。应用快捷键：`Ctrl/Cmd+N` 新建会话、`Ctrl/Cmd+,` 打开设置。关闭主窗口默认隐藏到托盘/后台，退出走托盘菜单或系统退出。系统通知覆盖后台回合完成/失败、权限确认与模型提问（点击通知打开对应页面）；通知能力不可用时静默降级。
 
@@ -36,6 +36,13 @@
 - **Skill 系统** — 严格按 agentskills.io 规范解析 SKILL.md frontmatter（`name` 与目录名一致，未知字段报错），支持 references/、assets/、scripts/ 资源目录与 zip 导入（限制文件数、单文件与解压总量）；技能支持启用开关、新建、编辑、改名、删除与搜索。不合规的技能目录扫描时跳过，被禁用的技能不进入提示词且无法加载。
 - **MCP 插件** — 支持 stdio / sse / http 服务器新增与编辑；启用即连接、启动自动重连，连接超时 30s、单次工具调用超时 120s；服务器与服务器内单个工具均可开关，连接错误就地展示；外部工具返回的文本、描述与 schema 有大小上限，标准错误输出保留尾部用于排障。
 
+### 插件与子代理
+
+- **插件系统** — 支持本地目录安装与 zip 导入插件包（兼容 Agent Plugins / Claude Code / Codex 布局），安装后默认停用；启用前弹出确认并列出将执行的 hooks 与 MCP 命令。插件可提供技能（`插件名:技能名` 只读接入）、MCP 服务器（`插件名__服务器名` 命名空间）、hooks、斜杠命令、具名子代理与 `userConfig` 表单配置；启用/停用即时热挂载或卸载，移除时同时清理安装副本、数据目录与敏感 `pluginUserConfig`。详见 [docs/plugins.md](docs/plugins.md)。
+- **插件市场** — 支持添加官方市场（`anthropics/claude-plugins-official`）或自定义市场：本地目录、GitHub `owner/repo`、Git 地址、`npm:包名` 与 zip URL；支持刷新缓存、安装插件、以及与已安装版本对比后一键更新（原子替换安装副本，保留 `plugins/data/<name>` 与启用状态，失败恢复旧版本）。市场下载与子进程执行受统一外发约束（公网 http/https、拒绝回环/私网/云元数据、逐跳重定向校验、Git 协议白名单与 `safeenv` 环境过滤）。
+- **斜杠命令** — 插件 `commands/*.md` 声明命令，输入 `/` 前缀时在输入框上方展示匹配建议，点击填入；提交或运行中作为引导插入前展开 `$ARGUMENTS` / `${ARGUMENTS}` / `$1..$N` 与插件路径/userConfig 变量，对话气泡与引导记录仍展示用户原始输入。
+- **具名子代理** — 用户可在「子代理」页新建/编辑/搜索/删除自定义子代理，插件可在 `agents/*.md` 随包提供子代理；`spawn_subagent` 支持 `subagent_type`，系统提示动态列出全部可用名称与描述。支持工具白名单（含 `*` 后缀通配）、按已配置模型名解析独立端点/密钥的模型覆盖、MCP/插件技能访问策略（用户自定义同名优先，插件限定名 `plugin:agent` 始终可用，插件短名仅跨插件唯一时接受）；插件 `subagentAccess` 只开放本插件自身组件。
+
 ### 网络、时间与通知
 
 - **联网抓页** — `web_fetch` 把公开网页转成可读文本，零配置、不需要搜索服务或 API Key。仅允许 http/https 的 80/443；DNS 解析后拒绝回环、私网与云元数据地址，重定向最多 5 跳且每跳重新校验，响应上限 512KB、正文上限约 2 万字符。
@@ -46,7 +53,7 @@
 ### 调度、安全与配置
 
 - **定时任务** — 周期任务（5 字段 cron 表达式，按本地时区）与一次性任务（指定绝对时刻）两类，状态机 active / paused / completed / missed。到点先申请执行准入，被拒绝（关机 / 重入）时定义原样保留、下次到点重试；一次性任务触发后转 completed，错过时刻转 missed、不补跑，定义均保留供查看。默认单次超时 600s，重叠触发自动跳过，运行历史环形保留（每任务 20 条），结果在任务卡历史记录中查看，不自动发系统通知或邮件；需要邮件时由任务内容让 Agent 调用 `send_email`。无人值守执行中，需审批的工具自动拒绝（可在设置页改为「无需审批」放行）。面板支持新建、编辑、搜索、停用/启用、立即运行、停止与删除。
-- **权限控制** — 所有工具调用统一审批：硬拒绝（`sudo`、`shutdown`、`reboot`、`dd`、`fdisk`、根/家目录 `rm -rf` 等，不可配置）+ 工具审批（默认模式与按工具覆盖，支持「每次审批 / 本会话审批 / 无需审批」）+ 越过工作区独立审批。同一调用的多道待确认闸门合并一次弹窗；定时任务和子代理无人值守，需审批即安全拒绝。
+- **权限控制** — 所有工具调用统一审批：硬拒绝（`sudo`、`shutdown`、`reboot`、`dd`、`fdisk`、根/家目录 `rm -rf` 等，不可配置）+ 工具审批（默认模式与按工具覆盖，支持「每次审批 / 本会话审批 / 无需审批」）+ 越过工作区独立审批。同一调用的多道待确认闸门合并一次弹窗；定时任务及其派生的子代理无人值守，需审批即安全拒绝（主对话派生的子代理仍走主界面确认）。
 - **Hook 系统** — 内置安全/观察 hook（权限硬拒绝与审批、敏感词拦截、调用日志、大输出告警）固定注册且不可绕过；可在设置页「助手 → 脚本 Hooks」或 `config.json` 的 `hooks` 列表追加用户脚本 hook，覆盖 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`，经 stdin JSON 接收载荷，支持 matcher、超时控制、shell 模式、附加上下文注入、工具输出替换与拦截/观察语义。
 - **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
 - **多模型与生成参数** — 设置页维护模型列表，每个模型有独立的 API 地址与 Key（Key 必填、互不继承，地址留空默认 OpenAI 官方地址）；每个模型可单独填写可选生成参数：温度（0–2）、Top P（0–1）、最大 tokens（正整数）、频率/存在惩罚（-2~2）、随机种子与思考强度（留空使用端点默认值；思考强度可选 none/minimal/low/medium/high/xhigh/max，选择后同时发送 `reasoning_effort` 与 `chat_template_kwargs.enable_thinking` 兼容 Ollama/vLLM/llama.cpp）。输入框旁点选即切换并落盘，主 Agent 与记忆链路同步热切换。
@@ -410,6 +417,17 @@ mygo vet .
 
 `disabledTools` 与 `disabledSkills` 为被禁用名称列表，其余默认启用。
 
+### 插件与自定义子代理
+
+插件包 manifest、市场清单、`userConfig`、`subagentAccess`、斜杠命令占位符与完整配置字段见 [docs/plugins.md](docs/plugins.md)。
+
+`config.json` 新增字段：
+
+- `enabledPlugins`：已启用插件名列表（插件默认停用，需用户确认后启用）。
+- `marketplaces`：已添加插件市场记录（`name` + 原始来源）。
+- `pluginUserConfig`：插件 `userConfig` 值（敏感值随 config.json 0600 落盘；移除插件时自动清理）。
+- `subagents`：用户自定义具名子代理数组（`name` / `description` / `model` / `tools` / `prompt` / `mcpServers` / `skills` / `allMcpServers` / `allSkills`）。
+
 ---
 
 ## 内置工具
@@ -427,7 +445,7 @@ mygo vet .
 | 网络 | `web_fetch` / `web_search` / `send_email` | 抓取公开网页 / 联网搜索 / 经已配置 SMTP 发信 |
 | 定时任务 | `create_schedule_task` / `list_schedule_tasks` / `delete_schedule_task` | 创建、列出、删除周期或一次性定时任务 |
 
-工具可用范围：主 Agent 拥有全部 21 个工具，其中 `memory_write`、`memory_read`、`ask_user` 仅主 Agent 可用；定时任务 Agent 使用共享工具表（含工作区、技能、待办、压缩、时间、网络、邮件、定时任务工具与 `spawn_subagent`，不含 `memory_write`、`memory_read`、`ask_user`）；子代理仅拥有工作区工具、`get_current_time` 与 `send_email`，不递归、不访问技能/记忆/定时任务。设置页关闭某个工具后，它会从提示词和工具池中移除。
+工具可用范围：主 Agent 拥有全部 21 个工具，其中 `memory_write`、`memory_read`、`ask_user` 仅主 Agent 可用；定时任务 Agent 使用共享工具表（含工作区、技能、待办、压缩、时间、网络、邮件、定时任务工具与 `spawn_subagent`，不含 `memory_write`、`memory_read`、`ask_user`）；子代理始终不递归、不访问记忆/定时任务，基础工具为工作区工具、`get_current_time`、`send_email`，技能工具与 MCP 工具按访问策略（用户自定义子代理配置 / 插件 `subagentAccess`）开放。设置页关闭某个工具后，它会从提示词和工具池中移除。
 
 ---
 
@@ -445,6 +463,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
    │                        ├ cron    调度域 + 执行域（端口：JobExecutor / EventSink）
    │                        ├ tools   全部内置工具（Tool 接口 + ToolRegistry）
    │                        ├ mcp     MCP 客户端（官方 SDK）
+   │                        ├ plugin  插件包解析、启停、市场分发、斜杠命令与插件 hooks
    │                        ├ memory  跨会话记忆（SQLite + BM25）
    │                        ├ skill   SKILL.md 加载、校验与 zip 导入
    │                        ├ session 会话持久化
@@ -459,7 +478,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
    │
 基础层                      fileutil（0700/0600 原子写）· textutil（文本工具，零业务依赖）
                              safeenv（子进程环境过滤）· safego（后台 goroutine 兜底）
-                             workspace（工作区路径校验与切换锁）
+                             netguard（受约束公网 HTTP 客户端）· workspace（工作区路径校验与切换锁）
 ```
 
 关键设计：
@@ -482,6 +501,8 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 21 个内置工具；`web_http.go` 统一受约束 HTTP 客户端 |
 | `backend/config/` | 配置域：模型 / MCP / SMTP / 权限 / 联网搜索 / 时区 / 脚本 hooks / 开关与加载保护 |
 | `backend/mcp/` | MCP 插件系统（stdio / sse / http，官方 SDK，工具池与重连） |
+| `backend/plugin/` | 插件包领域：manifest/扩展解析校验、本地/zip 启停与更新、市场缓存分发、斜杠命令展开、插件 userConfig 与 hooks 解析 |
+| `backend/netguard/` | 受约束公网 HTTP 客户端：拨号层 IP 校验（拒绝回环/私网/云元数据/保留网段）、80/443 端口限制、逐跳重定向校验（web_fetch / web_search / 插件市场共用） |
 | `backend/memory/` | 跨会话记忆：纯 Go SQLite 存储 + 倒排索引 BM25 检索 |
 | `backend/skill/` | SKILL.md frontmatter 解析校验、资源访问与 zip 导入 |
 | `backend/session/` | 会话持久化：Store + 回合摘要类型（含降级保护） |
@@ -497,8 +518,8 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/safego/` | 后台 goroutine 统一启动器：panic 捕获 + 任务名/调用栈日志，避免单任务崩溃拖垮进程 |
 | `backend/workspace/` | 工作区路径校验：词法 + 物理双重检查、链接/junction 拦截、可切换工作区根与运行期切换锁 |
 | `backend/textutil/` | 共享文本工具（slug/截断/脱敏/编码处理），零业务依赖 |
-| `frontend/` | 原生 UI：侧栏导航、对话流、会话抽屉、定时任务、工具/MCP、技能、记忆、设置、工作区切换、桌面集成 |
-| `docs/` | 专题文档（`hooks.md`：脚本 hook 配置与输入输出协议） |
+| `frontend/` | 原生 UI：侧栏导航、对话流、会话抽屉、定时任务、工具/MCP、技能、子代理、插件/插件市场、记忆、设置、工作区切换、桌面集成 |
+| `docs/` | 专题文档（`hooks.md`：脚本 hook 配置与输入输出协议；`plugins.md`：插件包/市场/斜杠命令/具名子代理与配置） |
 | `resources/` | 应用图标 `icon.png` |
 | `.agents/skills/` | MyGo 维护与原生模块技能说明（供 AI 编码代理使用） |
 
@@ -510,12 +531,15 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 
 | 路径 | 内容 |
 |------|------|
-| `config.json` | 配置：模型列表 / MCP 服务器 / 工具与技能开关 / 审批策略 / SMTP / 联网搜索 / 敏感词 / 时区 / 脚本 hooks（0600，含明文 Key） |
+| `config.json` | 配置：模型列表 / MCP 服务器 / 工具与技能开关 / 审批策略 / SMTP / 联网搜索 / 敏感词 / 时区 / 脚本 hooks / 已启用插件 / 插件市场 / 插件 userConfig / 自定义子代理（0600，含明文 Key） |
 | `workspace.json` | 当前工作区目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
 | `.sessions/` | 主会话整体快照与索引（重启恢复的权威数据源） |
 | `.cron-sessions/` | 定时任务会话库（与主会话分库，互不串会话） |
 | `.memory/` | 跨会话记忆库 `memory.db`（纯 Go SQLite，WAL 模式） |
 | `skills/` | 技能目录（SKILL.md + references/ 等资源） |
+| `plugins/installed/` | 已安装插件副本（`<name>/`，只读缓存；安装/更新失败清理 `.tmp-*`，崩溃残留 `.bak-update-*` 自动恢复或清理） |
+| `plugins/marketplaces/` | 插件市场缓存（`<market>/`，含市场清单与插件来源目录） |
+| `plugins/data/` | 插件持久数据（`<name>/`；停用/更新保留，移除插件时删除） |
 | `sensitive-words.txt` | 自定义敏感词词库（一行一词，# 注释，热加载） |
 | `.scheduled_tasks.json` | 定时任务定义（含一次性任务已触发的保留记录） |
 | `cron-runs/` | 定时任务运行历史（每任务环形 20 条，损坏行写入时自动剔除） |
@@ -529,11 +553,12 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 - 配置加载有保护：解析失败先备份原文为 `config.json.corrupt` 再以默认值运行；读取失败（占用/权限）或解析失败时当前进程禁止一切保存并提示修复后重启；权限等非法取值回退最严格模式。
 - 数据目录隔离：`~/.desktop-agent` 若落在工作区内，启动时迁到系统临时目录；工作区切换也拒绝位于数据目录内或包含数据目录的路径（含符号链接/junction 重叠），防止文件工具读到配置中的 API Key、会话与记忆。
 - 文件工具经 `safePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks` + 逐段 `Readlink`（junction 同样拦截），确认真实路径仍在工作区内，阻止链接逃逸；`read_file` 只 Open 一次，Stat 与读取走同一 fd，读取上限 +1 字节兜底防止内容暴涨撑爆内存；glob 与技能资源读取另有上限。
-- 子进程环境（bash、MCP stdio、脚本 hook）经 `safeenv` 过滤：凭据类变量（secret/token/password/api_key 等）与带凭据的代理配置不继承到子进程，用户显式为 MCP 服务器配置的环境变量除外。
+- 子进程环境（bash、MCP stdio、脚本 hook、市场拉取使用的 git/npm）经 `safeenv` 过滤：凭据类变量（secret/token/password/api_key 等）与带凭据的代理配置不继承到子进程，用户显式为 MCP 服务器配置的环境变量除外。
 - 工作区切换不走 `os.Chdir`：共享工作区容器为并发回合与定时任务提供一致的目录快照，运行期间持有共享锁、切换取独占锁，因此回合或 cron 执行中不能切换；目标目录经 `filepath.Abs` + `filepath.EvalSymlinks` 规范化并要求真实存在且为目录，持久化失败时内存状态保持不变。
 - 权限模型三层：bash 硬拒绝与 `rm -rf` 根/家目录检查不可配置；工具审批与越界审批按配置逐闸门判定，越界检测覆盖文件工具路径与 bash 的 `cp`/`mv`/重定向目标。bash 越界为静态检查而非沙箱，`cd` 后相对写入与解释器内联代码属已知边界。
-- 脚本 hook 隔离：内置安全 hook 始终先执行；脚本改写工具参数后强制重跑内置权限/硬拒绝检查；`cmd.exe` 调用禁用 AutoRun 与延迟展开并对参数做双层转义，`%`/换行等无法安全承载的输入在配置校验期即拒绝；输出与捕获有界，超时/取消默认 fail-closed。
-- 网络外发统一受约束：`web_fetch` / `web_search` 经同一 HTTP 客户端，仅允许公网 http/https，按 IP 拒绝回环、私网与云元数据地址，重定向逐跳校验；MCP 外部返回内容有文本/描述/schema 上限。
+- 脚本 hook 隔离：内置安全 hook 始终先执行；脚本改写工具参数后强制重跑内置权限/硬拒绝检查；`cmd.exe` 调用禁用 AutoRun 与延迟展开并对参数做双层转义，`%`/换行等无法安全承载的输入在配置校验期即拒绝；插件 hooks 与配置页 hooks 共用同一校验/规范化入口（含 Windows shell 参数检查）。输出与捕获有界，超时/取消默认 fail-closed。
+- 网络外发统一受约束：`web_fetch` / `web_search` 与插件市场下载共用 `backend/netguard` 客户端，仅允许公网 http/https 与 80/443，禁止代理与连接复用，拨号层按解析 IP 拒绝回环、私网、链路本地（含云元数据）与保留网段，重定向逐跳校验；插件市场 Git 来源只接受 http/https（拒绝 ssh/git/scp、`file://`/`ext::`、内嵌凭据），clone 前解析主机并拒绝非公网地址，Git 子进程经本地受约束代理拨号（复用 netguard 固定公网 IP 并关闭 HTTP 重定向）；MCP 外部返回内容有文本/描述/schema 与工具数量上限。
+- 插件边界：安装/更新校验 manifest 与资源大小（文件数/单文件/总量/文档上限），拒绝链接、越界路径与压缩包 slip；插件启用前确认 hooks 与 MCP 命令；移除插件清理其 `pluginUserConfig`（可能含敏感凭据）与数据目录；更新原子替换并保留插件数据，崩溃残留自动恢复或清理。
 - 来自 LLM 输出的文件名（记忆、工具结果落盘、transcript 等）一律白名单规整（仅字母/数字/下划线/连字符），杜绝 `..\..\evil` 任意路径写。
 - 工具参数与日志做敏感信息脱敏（API Key、Bearer、token 等形态遮蔽），日志 handler 在唯一写入口对 Message 与属性兜底脱敏；记忆保存前同样遮蔽凭据。
 - 全部后台 goroutine（回合、cron、MCP 连接与重连、UI 异步回调、关闭收尾）经 `backend/safego` 启动：单个任务的 panic 被记录为含任务名与调用栈的 error 日志后结束该任务，不会拖垮整个进程；任务内部的清理 defer 照常执行。

@@ -28,6 +28,7 @@ func (a *chatApp) pluginsView(c *ui.Context) {
 			strings.Join(p.HookCommands, " "),
 			strings.Join(p.Commands, " "),
 			strings.Join(p.Agents, " "),
+			strings.Join(agentDescriptions(p), " "),
 			strings.Join(p.ConfigFields, " "),
 		}, " ")
 	})
@@ -86,15 +87,17 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 			}
 			ui.Box(c).Grow(1)
 			if p.Error == "" {
-				components.Switch(c, a.toggles.pluginOn.ptr(p.Name, p.Enabled), "启用 "+p.Name,
-					components.SwitchOptions{HideLabel: true, Compact: true})
+				ui.Box(c).Disabled(a.pluginBusy).Children(func() {
+					components.Switch(c, a.toggles.pluginOn.ptr(p.Name, p.Enabled), "启用 "+p.Name,
+						components.SwitchOptions{HideLabel: true, Compact: true})
+				})
 				cardMenuButton(c, func(m *ui.Menu) {
 					if len(p.ConfigFields) > 0 {
-						if m.Item("配置").Chosen() {
+						if m.Item("配置").Disabled(a.pluginBusy).Chosen() {
 							a.openPluginConfig(p.Name)
 						}
 					}
-					if it := m.Item("移除").Danger(); it.Chosen() {
+					if it := m.Item("移除").Disabled(a.pluginBusy).Danger(); it.Chosen() {
 						name := p.Name
 						a.askConfirm("移除插件",
 							"将移除「"+name+"」的安装副本与持久数据（plugins/data/"+name+"），其技能、MCP 与 hooks 随之下线，此操作不可撤销。",
@@ -103,8 +106,11 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 				})
 			}
 		})
-		a.toggles.pluginOn.commit(p.Name, func(on bool) {
-			a.setPluginEnabledAsync(p.Name, on)
+		a.toggles.pluginOn.commit(p.Name, func(on bool) error {
+			if !on {
+				return a.setPluginEnabledAsync(p.Name, false)
+			}
+			return a.requestPluginEnable(p)
 		})
 		if p.Description != "" {
 			components.Text(c, p.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
@@ -133,7 +139,11 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 			if len(p.Agents) > 0 {
 				agents := make([]string, len(p.Agents))
 				for i, ag := range p.Agents {
-					agents[i] = p.Name + ":" + ag
+					label := p.Name + ":" + ag
+					if desc := strings.TrimSpace(p.AgentDescriptions[ag]); desc != "" {
+						label += " · " + clipText(desc, 120)
+					}
+					agents[i] = label
 				}
 				pluginDetailLine(c, "子代理", strings.Join(agents, "、"))
 			}
@@ -151,6 +161,20 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 	})
 }
 
+// agentDescriptions 返回插件子代理的描述列表（搜索匹配用）。
+func agentDescriptions(p backend.PluginInfo) []string {
+	if len(p.AgentDescriptions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(p.AgentDescriptions))
+	for _, name := range p.Agents {
+		if desc := strings.TrimSpace(p.AgentDescriptions[name]); desc != "" {
+			out = append(out, desc)
+		}
+	}
+	return out
+}
+
 // pluginDetailLine 渲染插件组件摘要的一行（标签加粗弱化、内容可选）。
 func pluginDetailLine(c *ui.Context, label, value string) {
 	t := c.Theme()
@@ -164,6 +188,7 @@ func (a *chatApp) installPluginDirAsync() {
 		return
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	chooseOpenPathAsync(a, "ui.pluginInstall", mygo.OpenDialogOptions{
 		Title:     "选择插件目录",
 		Directory: true,
@@ -199,6 +224,7 @@ func (a *chatApp) importPluginZipAsync() {
 		return
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	chooseOpenPathAsync(a, "ui.pluginImport", mygo.OpenDialogOptions{
 		Title:   "导入插件压缩包",
 		Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
@@ -228,18 +254,86 @@ func (a *chatApp) importPluginZipAsync() {
 	})
 }
 
-// setPluginEnabledAsync 后台启用/停用一个插件：技能、MCP 与 hooks 随状态热挂载/卸载。
-func (a *chatApp) setPluginEnabledAsync(name string, enabled bool) {
+// requestPluginEnable 启用前弹出确认，明确展示将立即执行的 hooks/MCP 外部进程与接入能力；
+// 取消时回滚开关指针；确认后调用后端，失败由 setPluginEnabledAsync 回滚/提示。
+func (a *chatApp) requestPluginEnable(p backend.PluginInfo) error {
 	if a.pluginBusy {
-		return
+		return fmt.Errorf("插件操作进行中")
+	}
+	name := p.Name
+	a.pluginBusy = true
+	a.pluginsEpoch++
+	a.askConfirmWithCancel("启用插件 "+name, pluginEnableConfirmBody(p), "启用", func() {
+		a.pluginBusy = false
+		// 开关已由 commit 置为 true；显式传回滚基准 false，避免确认延迟期间 sent 已被 commit 更新。
+		_ = a.setPluginEnabledAsyncWithPrev(name, true, false)
+	}, func() {
+		a.pluginBusy = false
+		a.toggles.pluginOn.rollback(name, false)
+	})
+	return nil
+}
+
+// pluginEnableConfirmBody 组装启用确认正文：逐项列出 hooks、MCP 服务器命令与其他接入能力。
+func pluginEnableConfirmBody(p backend.PluginInfo) string {
+	var sections []string
+	if len(p.HookCommands) > 0 {
+		sections = append(sections, "Hooks（将执行外部命令）：\n- "+strings.Join(clipLines(p.HookCommands, 160), "\n- "))
+	}
+	if len(p.MCPServerCommands) > 0 {
+		sections = append(sections, "MCP 服务器（将启动/连接外部进程）：\n- "+strings.Join(clipLines(p.MCPServerCommands, 160), "\n- "))
+	}
+	if len(p.Commands) > 0 {
+		sections = append(sections, "斜杠命令："+strings.Join(p.Commands, "、"))
+	}
+	if len(p.Agents) > 0 {
+		sections = append(sections, "具名子代理："+strings.Join(p.Agents, "、"))
+	}
+	if len(p.Skills) > 0 {
+		sections = append(sections, "技能："+strings.Join(p.Skills, "、"))
+	}
+	if len(sections) == 0 {
+		return "该插件未声明 hooks 或 MCP 服务器；启用后其技能、命令与子代理将接入当前会话。"
+	}
+	body := "启用「" + p.Name + "」后将立即生效以下外部进程/能力：\n\n" + strings.Join(sections, "\n\n")
+	return clipText(body, 1600)
+}
+
+// clipLines 对每行做截断，避免单条超长命令撑爆确认弹窗。
+func clipLines(items []string, n int) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = clipText(item, n)
+	}
+	return out
+}
+
+// setPluginEnabledAsync 后台启用/停用一个插件：技能、MCP 与 hooks 随状态热挂载/卸载。
+// 失败时回滚开关指针与已提交值，避免界面停留在未生效的状态；
+// 窗口未就绪（测试路径）同步执行并返回真实错误。
+func (a *chatApp) setPluginEnabledAsync(name string, enabled bool) error {
+	prev := !enabled
+	if sent, ok := a.toggles.pluginOn.sent[name]; ok {
+		prev = sent
+	}
+	return a.setPluginEnabledAsyncWithPrev(name, enabled, prev)
+}
+
+// setPluginEnabledAsyncWithPrev 同 setPluginEnabledAsync，并显式指定失败回滚时的已提交值
+// （确认弹窗延迟提交时 sent 已被 commit 更新，不能直接沿用）。
+func (a *chatApp) setPluginEnabledAsyncWithPrev(name string, enabled, prev bool) error {
+	if a.pluginBusy {
+		return fmt.Errorf("插件操作进行中")
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	var err error
 	runAsync(a, "ui.pluginToggle", func() {
 		err = a.backend.SetPluginEnabled(name, enabled)
 	}, func() {
 		a.pluginBusy = false
 		if err != nil {
+			a.toggles.pluginOn.rollback(name, prev)
 			a.showNotice("插件开关保存失败："+err.Error(), false)
 		} else if enabled {
 			a.showNotice("已启用插件："+name, true)
@@ -248,6 +342,7 @@ func (a *chatApp) setPluginEnabledAsync(name string, enabled bool) {
 		}
 		a.pollSnapshotsAsync()
 	})
+	return err
 }
 
 // removePluginAsync 后台移除一个插件（启用中的由后端先停用），成功后刷新快照。
@@ -256,6 +351,7 @@ func (a *chatApp) removePluginAsync(name string) {
 		return
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	var err error
 	runAsync(a, "ui.pluginRemove", func() {
 		err = a.backend.RemovePlugin(name)
@@ -343,6 +439,11 @@ func (a *chatApp) marketplaceCard(c *ui.Context, mk backend.MarketplaceInfo) {
 					ui.Box(c).Grow(1)
 					if plugin.Installed {
 						components.Badge(c, "已安装", components.BadgeOptions{Tone: components.BadgeNeutral})
+						if a.pluginHasUpdate(plugin) {
+							if btn := components.Button(c, "更新", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+								a.updateMarketplacePluginAsync(market, plugin.Name)
+							}
+						}
 					} else if btn := components.Button(c, "安装", components.ButtonSecondary).Disabled(a.pluginBusy); btn.Clicked() {
 						a.installMarketplacePluginAsync(market, plugin.Name)
 					}
@@ -366,6 +467,7 @@ func (a *chatApp) addMarketplaceAsync(source string) {
 	if a.pluginBusy {
 		return
 	}
+	a.pluginsEpoch++
 	source = strings.TrimSpace(source)
 	if source == "" {
 		a.marketAdd.err = "请输入市场来源"
@@ -400,6 +502,7 @@ func (a *chatApp) removeMarketplaceAsync(name string) {
 		return
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	var err error
 	runAsync(a, "ui.marketRemove", func() {
 		err = a.backend.RemoveMarketplace(name)
@@ -420,6 +523,7 @@ func (a *chatApp) refreshMarketplaceAsync(name string) {
 		return
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	var err error
 	runAsync(a, "ui.marketRefresh", func() {
 		err = a.backend.RefreshMarketplace(name)
@@ -440,6 +544,7 @@ func (a *chatApp) installMarketplacePluginAsync(market, pluginName string) {
 		return
 	}
 	a.pluginBusy = true
+	a.pluginsEpoch++
 	var name string
 	var err error
 	runAsync(a, "ui.marketInstall", func() {
@@ -451,6 +556,41 @@ func (a *chatApp) installMarketplacePluginAsync(market, pluginName string) {
 			return
 		}
 		a.showNotice("已安装插件："+name+"（默认停用，启用前请确认其权限）", true)
+		a.pollSnapshotsAsync()
+	})
+}
+
+// pluginHasUpdate 判断市场条目版本是否高于/不同于本机已安装版本（本机未安装或版本未知时不提示）。
+func (a *chatApp) pluginHasUpdate(plugin backend.MarketplacePluginInfo) bool {
+	if plugin.Version == "" {
+		return false
+	}
+	for _, p := range a.snapshots.plugins {
+		if p.Name == plugin.Name && p.Error == "" && p.Version != "" && p.Version != plugin.Version {
+			return true
+		}
+	}
+	return false
+}
+
+// updateMarketplacePluginAsync 后台从市场更新已安装插件（保留数据目录与启用状态）。
+func (a *chatApp) updateMarketplacePluginAsync(market, pluginName string) {
+	if a.pluginBusy {
+		return
+	}
+	a.pluginBusy = true
+	a.pluginsEpoch++
+	var name string
+	var err error
+	runAsync(a, "ui.marketUpdate", func() {
+		name, err = a.backend.UpdateMarketplacePlugin(market, pluginName)
+	}, func() {
+		a.pluginBusy = false
+		if err != nil {
+			a.showNotice("更新插件失败："+err.Error(), false)
+			return
+		}
+		a.showNotice("已更新插件："+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -483,13 +623,14 @@ func (a *chatApp) marketAddDialog(c *ui.Context) {
 
 // openPluginConfig 打开插件配置对话框：后台读取字段声明与当前值。
 func (a *chatApp) openPluginConfig(name string) {
-	a.pluginConfig = pluginConfigState{open: true, plugin: name, loading: true}
+	gen := a.pluginConfig.gen + 1
+	a.pluginConfig = pluginConfigState{open: true, plugin: name, loading: true, gen: gen}
 	var info backend.PluginConfigInfo
 	var err error
 	runAsync(a, "ui.pluginConfigLoad", func() {
 		info, err = a.backend.GetPluginConfig(name)
 	}, func() {
-		if a.pluginConfig.plugin != name {
+		if a.pluginConfig.gen != gen || a.pluginConfig.plugin != name {
 			return
 		}
 		a.pluginConfig.loading = false
@@ -500,8 +641,46 @@ func (a *chatApp) openPluginConfig(name string) {
 		a.pluginConfig.fields = info.Fields
 		a.pluginConfig.values = map[string]*string{}
 		a.pluginConfig.bools = map[string]*bool{}
+		a.pluginConfig.multi = map[string]map[string]*bool{}
 		for _, f := range info.Fields {
 			field := f
+			if field.Multiple {
+				if len(field.Options) > 0 {
+					chosen := map[string]bool{}
+					// 敏感多选不回显已保存值，也不把默认值预勾选成用户输入，
+					// 否则直接保存会用默认值覆盖已有敏感配置。
+					if !field.Sensitive {
+						var raw any
+						if v, ok := info.Values[field.Key]; ok {
+							raw = v
+						} else if field.Default != nil {
+							raw = field.Default
+						}
+						for _, item := range configListItems(raw) {
+							chosen[formatConfigValue(item)] = true
+						}
+					}
+					opts := make(map[string]*bool, len(field.Options))
+					for _, opt := range field.Options {
+						b := chosen[opt]
+						val := b
+						opts[opt] = &val
+					}
+					a.pluginConfig.multi[field.Key] = opts
+					continue
+				}
+				s := ""
+				if !field.Sensitive {
+					if v, ok := info.Values[field.Key]; ok {
+						s = formatConfigList(v)
+					} else if field.Default != nil {
+						s = formatConfigList(field.Default)
+					}
+				}
+				val := s
+				a.pluginConfig.values[field.Key] = &val
+				continue
+			}
 			if field.Type == "boolean" {
 				b := false
 				if v, ok := info.Values[field.Key].(bool); ok {
@@ -527,6 +706,34 @@ func (a *chatApp) openPluginConfig(name string) {
 	})
 }
 
+// configListItems 把 multiple 配置值归一为列表项。
+func configListItems(v any) []any {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case []any:
+		return x
+	case []string:
+		out := make([]any, len(x))
+		for i, s := range x {
+			out[i] = s
+		}
+		return out
+	default:
+		return []any{v}
+	}
+}
+
+// formatConfigList 把 multiple 配置值渲染为每行一个值的文本。
+func formatConfigList(v any) string {
+	items := configListItems(v)
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		parts = append(parts, formatConfigValue(item))
+	}
+	return strings.Join(parts, "\n")
+}
+
 // formatConfigValue 把配置值渲染到输入框文本。
 func formatConfigValue(v any) string {
 	switch x := v.(type) {
@@ -545,8 +752,30 @@ func formatConfigValue(v any) string {
 			parts = append(parts, formatConfigValue(item))
 		}
 		return strings.Join(parts, ", ")
+	case []string:
+		return strings.Join(x, ", ")
 	default:
 		return fmt.Sprintf("%v", v)
+	}
+}
+
+// parsePluginConfigScalar 把表单文本转换为字段类型对应的配置标量。
+func parsePluginConfigScalar(typ, raw string) (any, error) {
+	switch typ {
+	case "number":
+		n, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil {
+			return nil, fmt.Errorf("需要数字")
+		}
+		return n, nil
+	case "boolean":
+		b, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("需要布尔值")
+		}
+		return b, nil
+	default:
+		return raw, nil
 	}
 }
 
@@ -556,9 +785,59 @@ func (a *chatApp) savePluginConfig() {
 	if st.saving || st.loading {
 		return
 	}
+	if a.pluginBusy {
+		st.err = "插件操作进行中，请稍后再保存"
+		return
+	}
 	values := map[string]any{}
 	for _, f := range st.fields {
 		field := f
+		if field.Multiple {
+			if len(field.Options) > 0 {
+				opts := st.multi[field.Key]
+				arr := make([]any, 0, len(field.Options))
+				for _, opt := range field.Options {
+					p := opts[opt]
+					if p == nil || !*p {
+						continue
+					}
+					val, err := parsePluginConfigScalar(field.Type, opt)
+					if err != nil {
+						st.err = "配置项「" + field.Title + "」" + err.Error()
+						return
+					}
+					arr = append(arr, val)
+				}
+				if field.Sensitive && len(arr) == 0 {
+					continue // 敏感多选全空：保持已保存值不变
+				}
+				values[field.Key] = arr
+				continue
+			}
+			p := st.values[field.Key]
+			if p == nil {
+				continue
+			}
+			raw := *p
+			if field.Sensitive && strings.TrimSpace(raw) == "" {
+				continue // 敏感值留空：保持已保存值不变
+			}
+			arr := make([]any, 0)
+			for _, line := range strings.Split(raw, "\n") {
+				item := strings.TrimSpace(line)
+				if item == "" {
+					continue
+				}
+				val, err := parsePluginConfigScalar(field.Type, item)
+				if err != nil {
+					st.err = "配置项「" + field.Title + "」" + err.Error()
+					return
+				}
+				arr = append(arr, val)
+			}
+			values[field.Key] = arr
+			continue
+		}
 		if field.Type == "boolean" {
 			b := false
 			if p := st.bools[field.Key]; p != nil {
@@ -591,19 +870,33 @@ func (a *chatApp) savePluginConfig() {
 		values[field.Key] = raw
 	}
 	name := st.plugin
+	gen := st.gen
+	saveSeq := st.saveSeq + 1
+	st.saveSeq = saveSeq
 	st.saving = true
 	st.err = ""
+	a.pluginBusy = true // 与插件启停/移除互斥，避免并发写配置与重载
 	var err error
 	runAsync(a, "ui.pluginConfigSave", func() {
 		err = a.backend.SetPluginConfig(name, values)
 	}, func() {
-		st.saving = false
+		a.pluginBusy = false
+		baseMatch := a.pluginConfig.gen == gen && a.pluginConfig.plugin == name && a.pluginConfig.saveSeq == saveSeq
+		if baseMatch {
+			a.pluginConfig.saving = false
+		}
 		if err != nil {
-			st.err = "保存失败：" + err.Error()
+			if baseMatch && a.pluginConfig.open {
+				a.pluginConfig.err = "保存失败：" + err.Error()
+			} else {
+				a.showNotice("插件配置保存失败："+err.Error(), false)
+			}
 			return
 		}
-		st.open = false
-		st.err = ""
+		if baseMatch && a.pluginConfig.open {
+			a.pluginConfig.open = false
+			a.pluginConfig.err = ""
+		}
 		a.showNotice("已保存插件配置："+name, true)
 		a.pollSnapshotsAsync()
 	})
@@ -644,7 +937,42 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 					if field.Description != "" {
 						components.Text(c, field.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 					}
-					if field.Type == "boolean" {
+					if field.Multiple {
+						if len(field.Options) > 0 {
+							opts := st.multi[field.Key]
+							if opts == nil {
+								opts = map[string]*bool{}
+								st.multi[field.Key] = opts
+							}
+							for _, opt := range field.Options {
+								p := opts[opt]
+								if p == nil {
+									b := false
+									p = &b
+									opts[opt] = p
+								}
+								components.Checkbox(c, p, opt)
+							}
+							if field.Sensitive {
+								components.Text(c, "不勾选任何项将保持已保存值不变").
+									FontSize(fontCaption).TextColor(t.TextMuted)
+							}
+						} else {
+							if st.values[field.Key] == nil {
+								s := ""
+								st.values[field.Key] = &s
+							}
+							placeholder := "每行一个值"
+							if field.Sensitive {
+								placeholder = "留空保持不变，每行一个值"
+							}
+							box := components.TextBox(c, st.values[field.Key], components.TextBoxOptions{Multiline: true}).
+								Placeholder(placeholder).FillWidth()
+							if field.Sensitive {
+								box = box.Password()
+							}
+						}
+					} else if field.Type == "boolean" {
 						if st.bools[field.Key] == nil {
 							b := false
 							st.bools[field.Key] = &b
@@ -680,9 +1008,13 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 			if st.err != "" {
 				components.Text(c, st.err).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
+			saveLabel := "保存"
+			if st.saving {
+				saveLabel = "保存中…"
+			}
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() { st.open = false }},
-				dialogAction{label: "保存", variant: components.ButtonPrimary, disabled: st.saving,
+				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: st.saving, onClick: func() { st.open = false }},
+				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: st.saving || a.pluginBusy,
 					onClick: a.savePluginConfig},
 			)
 		})

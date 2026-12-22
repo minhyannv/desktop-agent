@@ -4,7 +4,11 @@ package hooks
 // 内置安全 hook（权限审批、硬拒绝、敏感词拦截）始终先于脚本运行且不可被脚本绕过；
 // 脚本只作为追加层：阻塞事件返回非空原因时短路，观察事件只记录结果。
 
-import "strings"
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
 
 // 脚本 hook 支持的事件名（与 HookSystem 的 Trigger 事件一一对应）。
 const (
@@ -114,6 +118,48 @@ func NormalizeScriptEvent(event string) string {
 	default:
 		return ""
 	}
+}
+
+// NormalizeScriptHookConfig 校验并规范化单条脚本 hook 配置（配置保存/加载与插件 hooks 共用）：
+// 事件名归一、命令非空、matcher 正则合法、失败策略合法、超时取默认/上限；
+// Shell=true 时额外执行平台相关的命令/参数安全校验（Windows cmd.exe 转义边界）。
+func NormalizeScriptHookConfig(cfg ScriptHookConfig) (ScriptHookConfig, error) {
+	rawEvent := cfg.Event
+	cfg.Event = NormalizeScriptEvent(cfg.Event)
+	if cfg.Event == "" {
+		return cfg, fmt.Errorf("未知事件 %q（支持 UserPromptSubmit / PreToolUse / PostToolUse / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop）", rawEvent)
+	}
+	cfg.Command = strings.TrimSpace(cfg.Command)
+	if cfg.Command == "" {
+		return cfg, fmt.Errorf("命令不能为空")
+	}
+	cfg.Matcher = strings.TrimSpace(cfg.Matcher)
+	if cfg.Matcher != "" && cfg.Matcher != "*" {
+		if _, err := regexp.Compile(cfg.Matcher); err != nil {
+			return cfg, fmt.Errorf("matcher 正则非法: %w", err)
+		}
+	}
+	rawFailure := cfg.OnFailure
+	cfg.OnFailure = NormalizeScriptFailurePolicy(cfg.OnFailure)
+	if cfg.OnFailure == "" {
+		return cfg, fmt.Errorf("未知失败策略 %q（支持 block / allow）", rawFailure)
+	}
+	if cfg.TimeoutSeconds < 0 {
+		return cfg, fmt.Errorf("超时秒数不能为负")
+	}
+	if cfg.TimeoutSeconds == 0 {
+		cfg.TimeoutSeconds = DefaultScriptTimeoutSeconds
+	}
+	if cfg.TimeoutSeconds > MaxScriptTimeoutSeconds {
+		cfg.TimeoutSeconds = MaxScriptTimeoutSeconds
+	}
+	cfg.Args = append([]string(nil), cfg.Args...)
+	if cfg.Shell {
+		if err := ValidateShellHook(cfg.Command, cfg.Args); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
 }
 
 // ScriptHookProvider 返回当前生效的脚本 hook 配置快照（调用方可在保存配置后热更新）。

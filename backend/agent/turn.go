@@ -45,6 +45,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	// 回合级状态（工具步骤、系统提示行、思考与引导）随 turnState 新建，
 	// 回合结束即整体丢弃；需要跨重启还原的部分在 saveSession 时落入回合摘要。
 	st := &turnState{status: turnDone}
+	a.roundsSinceTodo.Store(0)
 
 	a.Emit(AgentEvent{Kind: EventTurnStart, Text: userInput})
 	defer a.Emit(AgentEvent{Kind: EventTurnEnd})
@@ -210,8 +211,8 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	}
 	// Stop hook（主流产品同名机制）：模型给出最终答案后仍可反馈要求继续；
 	// 限制次数避免脚本异常导致回合无法结束。
-	if a.hooks != nil {
-		if reason := a.hooks.TriggerStopWithState(lastAssistantMessage, st.stopHookNags > 0); reason != "" {
+	if a.hooks != nil && ctx.Err() == nil {
+		if reason := a.hooks.TriggerStopWithStateContext(ctx, lastAssistantMessage, st.stopHookNags > 0); reason != "" {
 			if st.stopHookNags >= maxStopHookNags {
 				a.logger().Warn("turn: stop hook feedback limit reached",
 					"reason", textutil.TruncateStr(reason, 200))

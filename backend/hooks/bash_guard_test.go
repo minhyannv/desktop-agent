@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -84,5 +85,33 @@ func TestCheckBashCommandBlocksWrappersAndEscapes(t *testing.T) {
 				t.Errorf("%q 应被硬拒绝，实际放行", tc.cmd)
 			}
 		})
+	}
+}
+
+// 新增绕过回归：无空格重定向、$HOME、子 shell/花括号分组与组合 -c 参数。
+func TestBashGuardAdditionalBypassCases(t *testing.T) {
+	for _, cmd := range []string{
+		"rm -rf $HOME", "rm -rf ${HOME}", "(rm -rf /)", "{ rm -rf /; }",
+		"bash -lc 'rm -rf /'", "sh -ec 'sudo ls'", "! rm -rf /",
+	} {
+		if got := checkBashCommand(cmd); got == "" {
+			t.Errorf("checkBashCommand(%q) 应被硬拒绝", cmd)
+		}
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(filepath.Dir(dir), "x.txt")
+	for _, cmd := range []string{
+		"echo hi>" + outside,
+		"echo hi>>" + outside,
+		"echo hi 2>" + outside,
+		"echo hi >" + outside,
+		"echo hi > \"" + outside + "\"",
+	} {
+		if got := bashOutsideTargets(cmd, dir); len(got) == 0 {
+			t.Errorf("bashOutsideTargets(%q) 应识别越界重定向目标", cmd)
+		}
+	}
+	if got := bashOutsideTargets(`echo "x > `+outside+`"`, dir); len(got) != 0 {
+		t.Errorf("引号内 > 不应误判为重定向: %v", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/safego"
+	"desktop-agent/backend/textutil"
 )
 
 // Submit 尝试开始一个异步 agent 回合（见 TurnEngine.Submit）。
@@ -159,6 +160,48 @@ func (s *System) ListMCPServers() []MCPServerStatus {
 
 // ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
 func (s *System) ListSkills() []SkillEntry { return s.skills.Entries() }
+
+// ListSubagents 返回全部用户自定义具名子代理定义（按名称排序）。
+func (s *System) ListSubagents() []SubagentDef {
+	if s.cfg == nil {
+		return []SubagentDef{}
+	}
+	out := s.cfg.Subagents()
+	if out == nil {
+		return []SubagentDef{}
+	}
+	return out
+}
+
+// SaveSubagent 新增或按名称覆盖一条用户自定义子代理定义并落盘。
+func (s *System) SaveSubagent(def SubagentDef) error {
+	if s.cfg == nil {
+		return fmt.Errorf("配置未初始化")
+	}
+	if err := s.cfg.SaveSubagent(def); err != nil {
+		return err
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logConfigUpdated("saveSubagent", "subagent", def.Name)
+	return nil
+}
+
+// DeleteSubagent 删除一条用户自定义子代理定义并落盘。
+func (s *System) DeleteSubagent(name string) error {
+	if s.cfg == nil {
+		return fmt.Errorf("配置未初始化")
+	}
+	if err := s.cfg.DeleteSubagent(name); err != nil {
+		return err
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logConfigUpdated("deleteSubagent", "subagent", name)
+	return nil
+}
 
 // ListMemories 返回全部记忆的轻量摘要（最近更新在前；正文经 GetMemory 按需读取）。
 func (s *System) ListMemories() []MemorySummary { return s.memory.ListSummaries() }
@@ -421,12 +464,10 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 	}
 	if enabled {
 		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果。
-		safego.Go("mcp.enable", func() {
-			if msg := s.mcp.Connect(name); msg != "" {
-				s.logger().Warn("mcp: connect on enable failed", "server", name, "msg", msg)
-			}
-		})
+		seq := s.beginMCPOp(name)
+		s.connectMCPAsync("mcp.enable", name, seq, "mcp: connect on enable failed")
 	} else {
+		s.beginMCPOp(name)
 		s.mcp.Disconnect(name)
 	}
 	return nil
@@ -440,6 +481,7 @@ func (s *System) ConnectMCPServer(name string) string {
 
 // DisconnectMCPServer 断开一个 MCP 服务器连接（幂等，未连接时空操作）。
 func (s *System) DisconnectMCPServer(name string) {
+	s.beginMCPOp(name)
 	s.mcp.Disconnect(name)
 }
 
@@ -477,6 +519,7 @@ func (s *System) RemoveMCPServer(name string) error {
 	if err := s.cfg.RemoveMCPServer(name); err != nil {
 		return err
 	}
+	s.beginMCPOp(name)
 	s.mcp.Disconnect(name)
 	return nil
 }
@@ -548,15 +591,14 @@ func (s *System) SetPluginEnabled(name string, enabled bool) error {
 	if enabled {
 		for _, raw := range info.MCPServers {
 			serverID := plugin.ServerKey(name, raw)
-			safego.Go("plugin.mcpConnect", func() {
-				if msg := s.mcp.Connect(serverID); msg != "" {
-					s.logger().Warn("plugin: mcp connect on enable failed", "plugin", name, "server", serverID, "msg", msg)
-				}
-			})
+			seq := s.beginMCPOp(serverID)
+			s.connectMCPAsync("plugin.mcpConnect", serverID, seq, "plugin: mcp connect on enable failed")
 		}
 	} else {
 		for _, raw := range info.MCPServers {
-			s.mcp.Disconnect(plugin.ServerKey(name, raw))
+			serverID := plugin.ServerKey(name, raw)
+			s.beginMCPOp(serverID)
+			s.mcp.Disconnect(serverID)
 		}
 	}
 	if s.agent != nil {
@@ -627,19 +669,17 @@ func (s *System) SetPluginConfig(name string, values map[string]any) error {
 	if s.plugins == nil {
 		return fmt.Errorf("插件管理器未初始化")
 	}
-	info, _ := s.plugins.Get(name)
 	if err := s.plugins.SetUserConfig(name, values); err != nil {
 		return err
 	}
-	if info.Enabled && s.mcp != nil {
+	info, ok := s.plugins.Get(name)
+	if ok && info.Enabled && s.mcp != nil {
 		for _, raw := range info.MCPServers {
 			serverID := plugin.ServerKey(name, raw)
+			s.beginMCPOp(serverID)
 			s.mcp.Disconnect(serverID)
-			safego.Go("plugin.mcpReconnect", func() {
-				if msg := s.mcp.Connect(serverID); msg != "" {
-					s.logger().Warn("plugin: mcp reconnect after config change failed", "plugin", name, "server", serverID, "msg", msg)
-				}
-			})
+			seq := s.beginMCPOp(serverID)
+			s.connectMCPAsync("plugin.mcpReconnect", serverID, seq, "plugin: mcp reconnect after config change failed")
 		}
 	}
 	if s.agent != nil {
@@ -661,6 +701,48 @@ func (s *System) ListMarketplaces() []MarketplaceInfo {
 	return out
 }
 
+// UpdateMarketplacePlugin 从已缓存市场更新一个已安装插件（保留数据目录与启用状态）；
+// 启用中的插件会同步技能并重连其 MCP 服务器使新版本生效。
+func (s *System) UpdateMarketplacePlugin(market, pluginName string) (string, error) {
+	if s.plugins == nil {
+		return "", fmt.Errorf("插件管理器未初始化")
+	}
+	oldInfo, _ := s.plugins.Get(pluginName)
+	name, err := s.plugins.UpdateMarketplacePlugin(market, pluginName)
+	if err != nil {
+		return "", err
+	}
+	if s.skills != nil {
+		if err := syncPluginSkills(s.skills, s.plugins); err != nil {
+			s.logger().Warn("plugin: sync skills after update failed", "plugin", name, "error", err)
+		}
+	}
+	if oldInfo.Enabled && s.mcp != nil {
+		newInfo, _ := s.plugins.Get(name)
+		// 先断开新旧声明涉及的服务器，再连接新版本声明的服务器。
+		seen := map[string]bool{}
+		for _, raw := range append(append([]string(nil), oldInfo.MCPServers...), newInfo.MCPServers...) {
+			serverID := plugin.ServerKey(name, raw)
+			if seen[serverID] {
+				continue
+			}
+			seen[serverID] = true
+			s.beginMCPOp(serverID)
+			s.mcp.Disconnect(serverID)
+		}
+		for _, raw := range newInfo.MCPServers {
+			serverID := plugin.ServerKey(name, raw)
+			seq := s.beginMCPOp(serverID)
+			s.connectMCPAsync("plugin.mcpReconnect", serverID, seq, "plugin: mcp reconnect after update failed")
+		}
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logger().Info("plugin updated from marketplace", "plugin", name, "marketplace", market)
+	return name, nil
+}
+
 // AddMarketplace 拉取并添加一个插件市场（本地目录 / Git 仓库 / owner-repo / npm:包名）。
 func (s *System) AddMarketplace(source string) (string, error) {
 	if s.plugins == nil {
@@ -670,7 +752,7 @@ func (s *System) AddMarketplace(source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.logger().Info("plugin marketplace added", "marketplace", name, "source", source)
+	s.logger().Info("plugin marketplace added", "marketplace", name, "source", textutil.RedactSecrets(source))
 	return name, nil
 }
 

@@ -65,10 +65,12 @@ func (a *chatApp) skillsView(c *ui.Context) {
 					}
 				})
 			})
-			a.toggles.skillOn.commit(s.Name, func(on bool) {
+			a.toggles.skillOn.commit(s.Name, func(on bool) error {
 				if err := a.backend.SetSkillEnabled(s.Name, on); err != nil {
 					a.showNotice("技能开关保存失败："+err.Error(), false)
+					return err
 				}
+				return nil
 			})
 		}).Grow(1).Gap(space8)
 	})
@@ -80,13 +82,21 @@ func (a *chatApp) skillsView(c *ui.Context) {
 func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	if keep := a.skillEdit.body != "" && a.skillEdit.body != skillTemplate; keep &&
 		a.skillEdit.isNew == isNew && a.skillEdit.name == name {
+		if a.skillEdit.saving {
+			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新输入的草稿。
+			a.skillEdit.gen++
+			a.skillEdit.saving = false
+		}
 		a.skillEdit.open = true
 		return
 	}
+	a.skillEdit.gen++
+	gen := a.skillEdit.gen
 	a.skillEdit.isNew = isNew
 	a.skillEdit.name = name
 	a.skillEdit.body = ""
 	a.skillEdit.err = ""
+	a.skillEdit.saving = false
 	if isNew {
 		a.skillEdit.body = skillTemplate
 	} else {
@@ -97,7 +107,11 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 		runAsync(a, "ui.skillLoad", func() {
 			loaded, ok = a.backend.GetSkill(name)
 		}, func() {
-			if a.skillEdit.isNew || a.skillEdit.name != name || !ok {
+			if a.skillEdit.gen != gen || a.skillEdit.isNew || a.skillEdit.name != name || !ok {
+				return
+			}
+			// 加载窗口内用户已开始编辑：不覆盖草稿。
+			if a.skillEdit.body != "" {
 				return
 			}
 			a.skillEdit.body = loaded.Content
@@ -121,20 +135,30 @@ func (a *chatApp) saveSkill() {
 		srcName = a.skillEdit.name
 	}
 	body := a.skillEdit.body
+	gen := a.skillEdit.gen
 	a.skillEdit.saving = true
 	var err error
 	runAsync(a, "ui.skillSave", func() {
 		err = a.backend.WriteSkill(srcName, body)
 	}, func() {
-		a.skillEdit.saving = false
+		sameGen := a.skillEdit.gen == gen
+		if sameGen {
+			a.skillEdit.saving = false
+		}
 		if err != nil {
-			a.skillEdit.err = err.Error()
+			if sameGen && a.skillEdit.open {
+				a.skillEdit.err = err.Error()
+			} else {
+				a.showNotice("保存技能失败："+err.Error(), false)
+			}
 			return
 		}
-		a.skillEdit.open = false
-		a.skillEdit.err = ""
-		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
-		a.skillEdit.body = ""
+		if sameGen && a.skillEdit.open {
+			a.skillEdit.open = false
+			a.skillEdit.err = ""
+			// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
+			a.skillEdit.body = ""
+		}
 		a.pollSnapshotsAsync()
 	})
 }
@@ -192,6 +216,7 @@ func (a *chatApp) skillDialog(c *ui.Context) {
 		bodyLabel:       "SKILL.md",
 		bodyPlaceholder: "---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）",
 		errMsg:          a.skillEdit.err,
+		saving:          a.skillEdit.saving,
 		onSave:          a.saveSkill,
 	})
 }

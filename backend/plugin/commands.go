@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,36 +76,96 @@ func (m *Manager) ExpandSlashCommand(input string) (string, bool) {
 	args := splitCommandArgs(argText)
 	userVals := m.userConfigVars(target.Name, target.UserConfig)
 	v := varCtx{root: target.Root, dataDir: target.DataDir, user: userConfigLookup(target.UserConfig, userVals)}
-	body := v.expand(cmd.Body)
-	expanded := expandCommandTemplate(body, argText, args)
+	expanded := v.expandCommandTemplate(cmd.Body, argText, args)
 	return expanded, true
 }
 
-// expandCommandTemplate 替换 $ARGUMENTS / ${ARGUMENTS} / $1..$9；
+// expandCommandTemplate 单次扫描模板并替换 $ARGUMENTS / ${ARGUMENTS} / $1..$N；
 // 模板未包含占位符且带参数时把参数追加到末尾（对齐 Claude 命令语义）。
+// 单次扫描确保被替换进去的用户参数不会被再次当作占位符展开；
+// 参数编号按最长数字序列解析（如 $10 取第 10 个参数，而不是 $1 后跟字面量 0）。
 func expandCommandTemplate(body, argText string, args []string) string {
-	hadPlaceholder := false
-	out := body
-	if strings.Contains(out, "$ARGUMENTS") || strings.Contains(out, "${ARGUMENTS}") {
-		hadPlaceholder = true
-		out = strings.ReplaceAll(out, "${ARGUMENTS}", argText)
-		out = strings.ReplaceAll(out, "$ARGUMENTS", argText)
-	}
-	for i := 9; i >= 1; i-- {
-		placeholder := "$" + strconv.Itoa(i)
-		if strings.Contains(out, placeholder) {
-			hadPlaceholder = true
-			val := ""
-			if i <= len(args) {
-				val = args[i-1]
-			}
-			out = strings.ReplaceAll(out, placeholder, val)
+	return expandCommandPlaceholders(body, argText, args, nil)
+}
+
+// expandCommandTemplate 在展开命令占位符的同时展开插件变量（路径 / user_config），
+// 所有替换值都直接写入结果而不再回扫，避免用户参数或配置值中的 $1、${...} 被二次展开。
+func (v varCtx) expandCommandTemplate(body, argText string, args []string) string {
+	rootSlash := filepath.ToSlash(v.root)
+	dataSlash := filepath.ToSlash(v.dataDir)
+	return expandCommandPlaceholders(body, argText, args, func(name string) (string, bool) {
+		switch name {
+		case "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CODEX_PLUGIN_ROOT":
+			return rootSlash, true
+		case "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA":
+			return dataSlash, true
 		}
+		if strings.HasPrefix(name, "user_config.") {
+			val, ok := v.user[strings.TrimPrefix(name, "user_config.")]
+			return val, ok
+		}
+		return "", false
+	})
+}
+
+// expandCommandPlaceholders 是命令模板展开的单次扫描实现：
+// expandVar 为 nil 时只处理命令占位符；非 nil 时额外识别 ${NAME} 形式的插件变量。
+func expandCommandPlaceholders(body, argText string, args []string, expandVar func(string) (string, bool)) string {
+	hadPlaceholder := false
+	var sb strings.Builder
+	sb.Grow(len(body))
+	for i := 0; i < len(body); {
+		if body[i] != '$' {
+			sb.WriteByte(body[i])
+			i++
+			continue
+		}
+		if strings.HasPrefix(body[i:], "${") {
+			if end := strings.IndexByte(body[i+2:], '}'); end >= 0 {
+				token := body[i+2 : i+2+end]
+				if token == "ARGUMENTS" {
+					hadPlaceholder = true
+					sb.WriteString(argText)
+					i += len(token) + 3
+					continue
+				}
+				if expandVar != nil {
+					if val, ok := expandVar(token); ok {
+						sb.WriteString(val)
+						i += len(token) + 3
+						continue
+					}
+				}
+			}
+		}
+		if strings.HasPrefix(body[i:], "$ARGUMENTS") {
+			hadPlaceholder = true
+			sb.WriteString(argText)
+			i += len("$ARGUMENTS")
+			continue
+		}
+		j := i + 1
+		for j < len(body) && body[j] >= '0' && body[j] <= '9' {
+			j++
+		}
+		if j > i+1 {
+			idx, err := strconv.Atoi(body[i+1 : j])
+			if err == nil && idx >= 1 {
+				hadPlaceholder = true
+				if idx <= len(args) {
+					sb.WriteString(args[idx-1])
+				}
+				i = j
+				continue
+			}
+		}
+		sb.WriteByte(body[i])
+		i++
 	}
 	if !hadPlaceholder && argText != "" {
-		out = strings.TrimRight(out, "\n") + "\n\n" + argText
+		return strings.TrimRight(sb.String(), "\n") + "\n\n" + argText
 	}
-	return out
+	return sb.String()
 }
 
 // splitCommandArgs 按空白拆分参数，支持单/双引号包裹（引号内保留空白）。

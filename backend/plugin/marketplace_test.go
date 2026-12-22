@@ -3,9 +3,14 @@ package plugin
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -442,5 +447,336 @@ func TestPluginSubdirAndCleanupTemps(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(rootM, d)); !os.IsNotExist(err) {
 			t.Errorf("残留 %s 应被清理", d)
 		}
+	}
+}
+
+// 市场记录/名称均需校验：非法或越界名称不参与清单读取，更不能删除市场缓存根之外的目录。
+func TestMarketplaceRecordValidationAndRemovalBoundary(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newFullMemState()
+	m := NewManager(dataDir, state)
+
+	victim := filepath.Join(dataDir, "plugins", "victim")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(victim, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 持久化记录里出现越界名称：快照报错、刷新/安装/移除均拒绝，不动目标目录。
+	state.marketplaces["../victim"] = "/some/source"
+	if markets := m.Marketplaces(); len(markets) != 1 || markets[0].Error == "" || !strings.Contains(markets[0].Error, "非法") {
+		t.Errorf("非法市场记录应在快照中报错: %+v", markets)
+	}
+	if err := m.RemoveMarketplace("../victim"); err == nil || !strings.Contains(err.Error(), "非法") {
+		t.Errorf("非法市场名移除应报错: %v", err)
+	}
+	if err := m.RefreshMarketplace("../victim"); err == nil || !strings.Contains(err.Error(), "非法") {
+		t.Errorf("非法市场名刷新应报错: %v", err)
+	}
+	if _, err := m.InstallMarketplacePlugin("../victim", "x"); err == nil || !strings.Contains(err.Error(), "非法") {
+		t.Errorf("非法市场名安装应报错: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("非法名称不得删除越界目录内容: %v", err)
+	}
+
+	// 无记录时更不得 stat/删除任意路径（即使目标目录真实存在）。
+	delete(state.marketplaces, "../victim")
+	if err := m.RemoveMarketplace("../victim"); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("无记录移除应直接报不存在: %v", err)
+	}
+	if err := m.RefreshMarketplace("../victim"); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("无记录刷新应直接报不存在: %v", err)
+	}
+	if _, err := m.InstallMarketplacePlugin("../victim", "x"); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("无记录安装应直接报不存在: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("无记录移除不得删除任意目录内容: %v", err)
+	}
+
+	// 来源为空的市场记录应明确报错。
+	state.marketplaces["empty"] = ""
+	markets := m.Marketplaces()
+	found := false
+	for _, mk := range markets {
+		if mk.Name == "empty" {
+			found = true
+			if !strings.Contains(mk.Error, "市场来源为空") {
+				t.Errorf("空来源应报市场来源为空: %+v", mk)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("Marketplaces 应包含 empty 条目: %+v", markets)
+	}
+
+	// 添加清单 name 越界的市场应在落位前拒绝。
+	badSrc := t.TempDir()
+	writeFile(t, badSrc, "marketplace.json", `{"name":"../escape","plugins":[]}`)
+	if _, err := m.AddMarketplace(badSrc); err == nil || !strings.Contains(err.Error(), "name 非法") {
+		t.Errorf("越界市场名应被拒绝: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "plugins", "escape")); !os.IsNotExist(err) {
+		t.Errorf("越界市场名不应创建缓存目录: %v", err)
+	}
+}
+
+// 市场清单与解压受大小上限约束；解压按实际字节累计总量（共享剩余额度），不逐文件重置。
+func TestMarketplaceLimitsAndSharedRemaining(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, ".claude-plugin/marketplace.json", strings.Repeat("x", maxPluginDocSize+1))
+	if _, err := loadMarketplaceManifest(dir); err == nil || !strings.Contains(err.Error(), "市场清单 超过 1MB 上限") {
+		t.Errorf("超限市场清单应被拒绝: %v", err)
+	}
+
+	// 同一 remaining 指针跨文件共享：首文件扣减后，次文件实际字节超出剩余额度即失败。
+	zipPath := filepath.Join(t.TempDir(), "two.zip")
+	writeZip(t, zipPath, map[string]string{
+		"a.txt": "0123456789",
+		"b.txt": "abcdefghij",
+	})
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	defer r.Close()
+	if len(r.File) != 2 {
+		t.Fatalf("zip entries = %d, want 2", len(r.File))
+	}
+	remaining := int64(15)
+	out := t.TempDir()
+	for i, f := range r.File {
+		target := filepath.Join(out, f.Name)
+		err := extractZipFile(f, target, &remaining)
+		if i == 0 {
+			if err != nil {
+				t.Fatalf("首文件应成功: %v", err)
+			}
+			if remaining != 5 {
+				t.Fatalf("首文件后 remaining = %d, want 5", remaining)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "上限") {
+			t.Errorf("次文件超出共享剩余额度应报错: %v", err)
+		}
+		if remaining != 5 {
+			t.Errorf("失败不应改变 remaining: %d", remaining)
+		}
+		if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+			t.Errorf("超限文件不应落盘: %v", statErr)
+		}
+	}
+}
+
+// 压缩包中的链接条目必须直接拒绝（tar.gz 与 marketplace zip / 插件 zip 共口径）。
+func TestArchiveExtractionRejectsLinks(t *testing.T) {
+	dir := t.TempDir()
+	tgzPath := filepath.Join(dir, "link.tgz")
+	tf, err := os.Create(tgzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(tf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "package/link", Typeflag: tar.TypeSymlink, Linkname: "../outside",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	_ = tf.Close()
+	if err := extractTarGzTo(tgzPath, filepath.Join(dir, "tar-out")); err == nil || !strings.Contains(err.Error(), "链接") {
+		t.Errorf("tar.gz 链接条目应被拒绝: %v", err)
+	}
+
+	zipPath := filepath.Join(dir, "link.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	hdr := &zip.FileHeader{Name: "plugin.json"}
+	hdr.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("/etc/passwd")); err != nil {
+		t.Fatal(err)
+	}
+	_ = zw.Close()
+	_ = zf.Close()
+	for _, run := range []struct {
+		name string
+		fn   func(string, string) error
+	}{
+		{"extractZipGeneric", extractZipGeneric},
+		{"extractZipTo", extractZipTo},
+	} {
+		if err := run.fn(zipPath, filepath.Join(dir, run.name)); err == nil || !strings.Contains(err.Error(), "链接") {
+			t.Errorf("%s 链接条目应被拒绝: %v", run.name, err)
+		}
+	}
+}
+
+// 插件市场网络边界：下载地址与 Git 地址拒绝内网/本地协议；子进程环境经 safeenv 过滤。
+func TestMarketplaceNetworkAndEnvBoundaries(t *testing.T) {
+	if _, err := githubRepoURL("file:///etc/passwd"); err == nil {
+		t.Error("github 来源不应接受 file:// 地址")
+	}
+	if _, err := githubRepoURL("ext::sh -c id"); err == nil {
+		t.Error("github 来源不应接受 ext:: 辅助传输")
+	}
+	if _, err := githubRepoURL("http://127.0.0.1:8080/repo.git"); err != nil {
+		// 语法层允许 http，但 clone 前的公网解析必须拒绝回环地址。
+		t.Fatalf("http 语法应通过（实际可达性在 clone 前校验）: %v", err)
+	}
+	if err := gitCloneTo(context.Background(), "http://127.0.0.1:8080/repo.git", "", filepath.Join(t.TempDir(), "dst")); err == nil ||
+		!strings.Contains(err.Error(), "不允许") {
+		t.Errorf("回环地址 clone 应被拒绝: %v", err)
+	}
+	if err := gitCloneTo(context.Background(), "file:///tmp/repo", "", filepath.Join(t.TempDir(), "dst")); err == nil {
+		t.Error("file:// clone 应被拒绝")
+	}
+
+	// 本地 HTTP 服务位于回环地址：downloadTo 使用 netguard 拨号层必须拒绝。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("payload"))
+	}))
+	defer srv.Close()
+	dst := filepath.Join(t.TempDir(), "download.zip")
+	if err := downloadTo(context.Background(), srv.URL+"/plugin.zip", dst); err == nil {
+		t.Error("回环地址下载应被拒绝")
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Errorf("被拒绝的下载不应落盘: %v", err)
+	}
+
+	// 子进程不继承敏感环境变量（仅 Unix 验证 shell 可读性）。
+	if runtime.GOOS != "windows" {
+		t.Setenv("MARKET_TEST_API_KEY", "secret-value")
+		out, err := runExec(context.Background(), t.TempDir(), "sh", "-c", `printf %s "$MARKET_TEST_API_KEY"`)
+		if err != nil {
+			t.Fatalf("runExec: %v", err)
+		}
+		if len(bytes.TrimSpace(out)) != 0 {
+			t.Errorf("子进程不应继承敏感环境变量，got %q", out)
+		}
+	}
+}
+
+// 市场更新插件：替换安装副本并保留插件数据目录与启用状态；未安装时拒绝。
+func TestUpdateMarketplacePluginPreservesDataAndState(t *testing.T) {
+	src := t.TempDir()
+	writeMarketFixture(t, src)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newFullMemState()
+	m := NewManager(dataDir, state)
+	if _, err := m.AddMarketplace(src); err != nil {
+		t.Fatalf("AddMarketplace: %v", err)
+	}
+	if _, err := m.UpdateMarketplacePlugin("test-market", "alpha"); err == nil || !strings.Contains(err.Error(), "未安装") {
+		t.Fatalf("未安装时更新应报错: %v", err)
+	}
+	if _, err := m.InstallMarketplacePlugin("test-market", "alpha"); err != nil {
+		t.Fatalf("InstallMarketplacePlugin: %v", err)
+	}
+	if err := m.SetEnabled("alpha", true); err != nil {
+		t.Fatal(err)
+	}
+	dataFile := filepath.Join(m.pluginDataDir("alpha"), "state.txt")
+	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 源市场发布 v2：换插件版本与技能集合，刷新缓存后执行更新。
+	writeFile(t, src, "plugins/alpha/plugin.json", `{"name":"alpha","version":"2.0.0","description":"Alpha v2"}`)
+	if err := os.RemoveAll(filepath.Join(src, "plugins/alpha/skills/hello")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, src, "plugins/alpha/skills/world/SKILL.md", strings.Replace(validSkillMD, "%s", "world", 1))
+	if err := m.RefreshMarketplace("test-market"); err != nil {
+		t.Fatalf("RefreshMarketplace: %v", err)
+	}
+	name, err := m.UpdateMarketplacePlugin("test-market", "alpha")
+	if err != nil || name != "alpha" {
+		t.Fatalf("UpdateMarketplacePlugin = %q, %v", name, err)
+	}
+	info, ok := m.Get("alpha")
+	if !ok || info.Version != "2.0.0" || info.Description != "Alpha v2" {
+		t.Errorf("更新后插件信息不符: %+v ok=%v", info, ok)
+	}
+	if len(info.Skills) != 1 || info.Skills[0] != "world" {
+		t.Errorf("更新后技能集应替换: %+v", info.Skills)
+	}
+	if !state.PluginEnabled("alpha") {
+		t.Error("更新不应改变启用状态")
+	}
+	raw, err := os.ReadFile(dataFile)
+	if err != nil || string(raw) != "keep" {
+		t.Errorf("更新不应删除插件数据目录: data=%q err=%v", raw, err)
+	}
+	// 失败恢复路径：临时/备份残留由 CleanTempDirs 清理；若正式目录缺失则恢复备份。
+	bak := filepath.Join(m.installedDir, ".bak-update-alpha")
+	if err := os.Rename(filepath.Join(m.installedDir, "alpha"), bak); err != nil {
+		t.Fatal(err)
+	}
+	m.CleanTempDirs()
+	if _, err := os.Stat(filepath.Join(m.installedDir, "alpha")); err != nil {
+		t.Errorf("崩溃残留的备份应恢复为正式目录: %v", err)
+	}
+	if _, err := os.Stat(bak); !os.IsNotExist(err) {
+		t.Errorf("恢复后不应保留备份目录: %v", err)
+	}
+}
+
+// 本地来源包含应用数据/缓存目录时必须拒绝，避免复制到缓存临时目录时递归自复制。
+func TestLocalSourcesRejectDataDirOverlap(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newFullMemState()
+	m := NewManager(dataDir, state)
+
+	// 把数据根伪装成含 manifest 的本地市场/插件目录：仍必须拒绝。
+	writeFile(t, dataDir, ".claude-plugin/marketplace.json", `{"name":"self-market","plugins":[]}`)
+	writeFile(t, dataDir, "plugin.json", `{"name":"self-plugin"}`)
+	if _, err := m.AddMarketplace(dataDir); err == nil || !strings.Contains(err.Error(), "不能包含") {
+		t.Errorf("包含数据目录的市场来源应被拒绝: %v", err)
+	}
+	if _, err := m.InstallDir(dataDir); err == nil || !strings.Contains(err.Error(), "不能包含") {
+		t.Errorf("包含安装目录的插件来源应被拒绝: %v", err)
+	}
+	if _, err := m.InstallDir(filepath.Dir(dataDir)); err == nil || !strings.Contains(err.Error(), "不能包含") {
+		t.Errorf("包含数据目录的祖先目录应被拒绝: %v", err)
+	}
+}
+
+// tar.gz 中非目录/普通文件的特殊条目必须直接拒绝（不能跳过并继续解压大量数据）。
+func TestExtractTarGzRejectsSpecialEntries(t *testing.T) {
+	dir := t.TempDir()
+	tgzPath := filepath.Join(dir, "special.tgz")
+	f, err := os.Create(tgzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "package/dev", Typeflag: tar.TypeChar, Mode: 0o600}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	_ = f.Close()
+	if err := extractTarGzTo(tgzPath, filepath.Join(dir, "out")); err == nil ||
+		!strings.Contains(err.Error(), "不支持的条目类型") {
+		t.Errorf("特殊 tar 条目应被拒绝: %v", err)
 	}
 }

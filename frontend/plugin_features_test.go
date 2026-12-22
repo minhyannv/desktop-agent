@@ -7,6 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/oneo-me/onevra/source/components/chat"
+
 	"desktop-agent/backend"
 )
 
@@ -108,7 +110,8 @@ func TestPluginsViewRendersMarketplaces(t *testing.T) {
 		seq: 1,
 		plugins: []backend.PluginInfo{
 			{Name: "alpha", Version: "1.0.0", Enabled: true, Commands: []string{"deploy"},
-				Agents: []string{"reviewer"}, ConfigFields: []string{"apiKey"}},
+				Agents: []string{"reviewer"}, AgentDescriptions: map[string]string{"reviewer": "审查代码"},
+				ConfigFields: []string{"apiKey"}},
 		},
 		marketplaces: []backend.MarketplaceInfo{
 			{
@@ -132,7 +135,7 @@ func TestPluginsViewRendersMarketplaces(t *testing.T) {
 		"alpha", "Alpha 插件", "local", "已安装",
 		"beta", "Beta 插件", "v0.2.0", "npm", "安装",
 		"broken-market", "清单异常", "读取失败：市场清单 JSON 解析失败",
-		"命令：/alpha:deploy", "子代理：alpha:reviewer", "配置项：apiKey",
+		"命令：/alpha:deploy", "子代理：alpha:reviewer · 审查代码", "配置项：apiKey",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("插件页缺少文本 %q; texts=%v", want, tt.Texts())
@@ -162,8 +165,9 @@ func TestMarketAddAndPluginConfigDialogsRender(t *testing.T) {
 				{Key: "limit", Type: "number", Title: "上限", Default: float64(3)},
 				{Key: "verbose", Type: "boolean", Title: "详细输出", Default: true},
 				{Key: "workdir", Type: "directory", Title: "工作目录"},
+				{Key: "modes", Type: "string", Title: "模式", Multiple: true, Options: []string{"快速模式", "详细模式"}},
 			},
-			Values: map[string]any{"limit": float64(5), "verbose": false},
+			Values: map[string]any{"limit": float64(5), "verbose": false, "modes": []any{"详细模式"}},
 		},
 	}
 
@@ -187,7 +191,7 @@ func TestMarketAddAndPluginConfigDialogsRender(t *testing.T) {
 	if !app.pluginConfig.open || app.pluginConfig.loading || app.pluginConfig.err != "" {
 		t.Fatalf("配置对话框状态不符: %+v", app.pluginConfig)
 	}
-	if len(app.pluginConfig.fields) != 4 {
+	if len(app.pluginConfig.fields) != 5 {
 		t.Fatalf("fields = %+v", app.pluginConfig.fields)
 	}
 	if got := *app.pluginConfig.values["limit"]; got != "5" {
@@ -202,11 +206,16 @@ func TestMarketAddAndPluginConfigDialogsRender(t *testing.T) {
 	if app.pluginConfig.bools["verbose"] == nil || *app.pluginConfig.bools["verbose"] {
 		t.Errorf("boolean 当前值应为 false: %+v", app.pluginConfig.bools)
 	}
+	modes := app.pluginConfig.multi["modes"]
+	if modes == nil || modes["快速模式"] == nil || *modes["快速模式"] ||
+		modes["详细模式"] == nil || !*modes["详细模式"] {
+		t.Errorf("multiple 选项初始勾选态不符: %+v", modes)
+	}
 
 	ct := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
 		"插件配置 · demo", "API Key", "服务密钥", "必填", "敏感",
-		"上限", "详细输出", "工作目录", "保存",
+		"上限", "详细输出", "工作目录", "模式", "快速模式", "详细模式", "保存",
 	} {
 		if !ct.HasText(want) {
 			t.Errorf("插件配置对话框缺少 %q; texts=%v", want, ct.Texts())
@@ -225,15 +234,28 @@ func TestPluginConfigSaveFlow(t *testing.T) {
 				{Key: "limit", Type: "number", Title: "上限"},
 				{Key: "verbose", Type: "boolean", Title: "详细输出", Default: true},
 				{Key: "workdir", Type: "directory", Title: "工作目录"},
+				{Key: "tags", Type: "string", Title: "标签", Multiple: true, Options: []string{"a", "b", "c"}},
+				{Key: "ports", Type: "number", Title: "端口", Multiple: true},
+				{Key: "secretList", Type: "string", Title: "密钥列表", Multiple: true, Sensitive: true},
+				{Key: "secretModes", Type: "string", Title: "密钥模式", Multiple: true, Sensitive: true, Default: []any{"s1"}, Options: []string{"s1", "s2"}},
 			},
 		},
 	}
 	app.openPluginConfig("demo")
+	if opts := app.pluginConfig.multi["secretModes"]; opts == nil || opts["s1"] == nil || *opts["s1"] ||
+		opts["s2"] == nil || *opts["s2"] {
+		t.Errorf("敏感 multiple 选项不应预勾选默认值（避免覆盖已保存配置）: %+v", opts)
+	}
 	app.pluginConfig.values["apiKey"] = strPtr("secret-key")
 	app.pluginConfig.values["limit"] = strPtr(" 7 ")
 	app.pluginConfig.values["workdir"] = strPtr(" /tmp/work ")
 	trueVal := true
 	app.pluginConfig.bools["verbose"] = &trueVal
+	tagA, tagC := true, true
+	app.pluginConfig.multi["tags"]["a"] = &tagA
+	app.pluginConfig.multi["tags"]["c"] = &tagC
+	app.pluginConfig.values["ports"] = strPtr("80\n 443 ")
+	app.pluginConfig.values["secretList"] = strPtr("")
 	app.savePluginConfig()
 
 	if len(fake.pluginConfigSet) != 1 {
@@ -246,6 +268,18 @@ func TestPluginConfigSaveFlow(t *testing.T) {
 	if call.values["apiKey"] != "secret-key" || call.values["limit"] != float64(7) ||
 		call.values["verbose"] != true || call.values["workdir"] != " /tmp/work " {
 		t.Errorf("保存值不符: %+v", call.values)
+	}
+	if tags, ok := call.values["tags"].([]any); !ok || len(tags) != 2 || tags[0] != "a" || tags[1] != "c" {
+		t.Errorf("multiple 选项保存值应为 []any{a,c}: %#v", call.values["tags"])
+	}
+	if ports, ok := call.values["ports"].([]any); !ok || len(ports) != 2 || ports[0] != float64(80) || ports[1] != float64(443) {
+		t.Errorf("multiple 数值保存值应为 []any{80,443}: %#v", call.values["ports"])
+	}
+	if _, ok := call.values["secretList"]; ok {
+		t.Errorf("敏感 multiple 留空不应提交: %+v", call.values)
+	}
+	if _, ok := call.values["secretModes"]; ok {
+		t.Errorf("敏感 multiple 选项全空不应提交: %+v", call.values)
 	}
 	if app.pluginConfig.open || app.pluginConfig.saving {
 		t.Errorf("保存成功后应关闭对话框并复位 saving: %+v", app.pluginConfig)
@@ -282,6 +316,20 @@ func TestPluginConfigSaveFlow(t *testing.T) {
 		t.Error("校验失败后不应卡在 saving")
 	}
 
+	// multiple 数值项逐行解析失败：本地拦截并保留对话框。
+	before = len(fake.pluginConfigSet)
+	app.openPluginConfig("demo")
+	tagB := true
+	app.pluginConfig.multi["tags"]["b"] = &tagB
+	app.pluginConfig.values["ports"] = strPtr("80\nabc")
+	app.savePluginConfig()
+	if len(fake.pluginConfigSet) != before {
+		t.Error("multiple 数值非法不应调用后端")
+	}
+	if !app.pluginConfig.open || !strings.Contains(app.pluginConfig.err, "需要数字") || app.pluginConfig.saving {
+		t.Errorf("multiple 数值非法应就地报错: %+v", app.pluginConfig)
+	}
+
 	// 读取配置失败：对话框保留并展示原因。
 	fake.pluginConfigErr = errors.New("插件不存在")
 	app.openPluginConfig("missing")
@@ -303,6 +351,17 @@ func TestPluginConfigSaveFlow(t *testing.T) {
 	}
 	if app.pluginConfig.saving {
 		t.Error("失败后应复位 saving")
+	}
+
+	// 其他插件操作进行中时拒绝并发保存配置，不调用后端。
+	fake.pluginConfigErr = nil
+	before = len(fake.pluginConfigSet)
+	app.pluginBusy = true
+	app.openPluginConfig("demo")
+	app.savePluginConfig()
+	app.pluginBusy = false
+	if len(fake.pluginConfigSet) != before || !strings.Contains(app.pluginConfig.err, "插件操作进行中") {
+		t.Errorf("插件忙碌时应拦截配置保存: calls=%d state=%+v", len(fake.pluginConfigSet), app.pluginConfig)
 	}
 }
 
@@ -400,6 +459,46 @@ func TestMarketplaceActionFlows(t *testing.T) {
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "从市场安装失败：下载失败") || app.pluginBusy {
 		t.Errorf("安装失败回执不符: ok=%v notice=%q busy=%v", app.notice.noticeOK, app.notice.notice, app.pluginBusy)
 	}
+
+	// 更新插件：成功回执与失败提示。
+	fake.marketErr = nil
+	app.updateMarketplacePluginAsync("official", "alpha")
+	if len(fake.marketUpdated) != 1 || fake.marketUpdated[0] != [2]string{"official", "alpha"} {
+		t.Errorf("UpdateMarketplacePlugin 调用 = %v", fake.marketUpdated)
+	}
+	if !app.notice.noticeOK || !strings.Contains(app.notice.notice, "已更新插件：alpha") || app.pluginBusy {
+		t.Errorf("更新成功回执不符: ok=%v notice=%q busy=%v", app.notice.noticeOK, app.notice.notice, app.pluginBusy)
+	}
+	fake.marketErr = errors.New("下载失败")
+	app.updateMarketplacePluginAsync("official", "alpha")
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "更新插件失败：下载失败") || app.pluginBusy {
+		t.Errorf("更新失败回执不符: ok=%v notice=%q busy=%v", app.notice.noticeOK, app.notice.notice, app.pluginBusy)
+	}
+}
+
+// 市场条目版本与本机已安装版本不同时展示「更新」按钮。
+func TestMarketplaceShowsUpdateButtonWhenVersionDiffers(t *testing.T) {
+	app, _ := newTestApp("plugins")
+	app.applyStateSnapshots(stateSnapshots{
+		seq: 1,
+		plugins: []backend.PluginInfo{
+			{Name: "alpha", Version: "1.0.0", Enabled: true},
+		},
+		marketplaces: []backend.MarketplaceInfo{{
+			Name: "official",
+			Plugins: []backend.MarketplacePluginInfo{
+				{Name: "alpha", Version: "1.1.0", SourceKind: "github", Installed: true},
+				{Name: "beta", Version: "1.0.0", SourceKind: "github"},
+			},
+		}},
+	})
+	tt := ui.NewTester(app.view, 1000, 900)
+	if !tt.HasText("更新") {
+		t.Errorf("版本不同应显示更新按钮; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("安装") {
+		t.Error("未安装的 beta 应仍显示安装按钮")
+	}
 }
 
 // 快照裁剪：对话页拉取斜杠命令不拉市场；插件页同时拉取插件、市场与斜杠命令；
@@ -443,3 +542,26 @@ func TestPluginFeatureSnapshotsScoped(t *testing.T) {
 
 // strPtr 返回字符串指针（测试构造输入值用）。
 func strPtr(s string) *string { return &s }
+
+// 回合运行中的引导消息同样展开斜杠命令；引导记录仍保存用户原始输入。
+func TestSlashCommandSteersExpandedPrompt(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.expandFunc = func(input string) (string, bool) {
+		if input == "/demo:review" {
+			return "展开后的引导指令", true
+		}
+		return "", false
+	}
+	tr := app.appendTurn("原始问题", chat.Running)
+	app.draft = "/demo:review"
+	app.send()
+	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "展开后的引导指令" {
+		t.Fatalf("Steer 应收到展开后的提示词: %+v", fake.steerCalls)
+	}
+	if len(tr.steers) != 1 || tr.steers[0] != "/demo:review" {
+		t.Errorf("引导记录应保留原始输入: %+v", tr.steers)
+	}
+	if app.draft != "" {
+		t.Errorf("插入后草稿应清空: %q", app.draft)
+	}
+}

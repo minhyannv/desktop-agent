@@ -71,6 +71,9 @@ type CapabilityAPI interface {
 	DeleteSkill(name string) error                      // 删除技能
 	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；返回结果/失败原因）
 	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
+	ListSubagents() []backend.SubagentDef               // 用户自定义具名子代理定义快照（按名称排序）
+	SaveSubagent(def backend.SubagentDef) error         // 新增/覆盖自定义具名子代理并落盘
+	DeleteSubagent(name string) error                   // 删除自定义具名子代理
 }
 
 type SettingsAPI interface {
@@ -118,6 +121,7 @@ type PluginAPI interface {
 	RemoveMarketplace(name string) error
 	RefreshMarketplace(name string) error
 	InstallMarketplacePlugin(market, pluginName string) (string, error)
+	UpdateMarketplacePlugin(market, pluginName string) (string, error)
 }
 
 // Backend 是 chatApp 依赖的完整后端能力组合。
@@ -225,14 +229,15 @@ type mcpServerDraft struct {
 
 // toolsPanelState：工具面板状态（子标签、MCP 连接态与新增/编辑服务器草稿）。
 type toolsPanelState struct {
-	tab        string          // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
-	connecting map[string]bool // 正在连接中的 MCP 服务器（key: 服务器名）
-	addOpen    bool            // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
-	draft      mcpServerDraft  // 新增表单草稿
-	draftErr   string          // 新增表单校验失败原因（成功后清空）
-	editing    string          // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
-	editDraft  mcpServerDraft  // 编辑表单草稿
-	editErr    string          // 编辑表单校验/保存失败原因（成功后清空）
+	tab        string            // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
+	connecting map[string]bool   // 正在连接中的 MCP 服务器（key: 服务器名）
+	connectSeq map[string]uint64 // 每个服务器最近一次连接请求的序号：旧请求完成后不清理新请求状态
+	addOpen    bool              // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
+	draft      mcpServerDraft    // 新增表单草稿
+	draftErr   string            // 新增表单校验失败原因（成功后清空）
+	editing    string            // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
+	editDraft  mcpServerDraft    // 编辑表单草稿
+	editErr    string            // 编辑表单校验/保存失败原因（成功后清空）
 }
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
@@ -291,6 +296,7 @@ type skillEditState struct {
 	body   string // 完整 SKILL.md 内容（含 frontmatter）
 	err    string // 校验错误/保存失败原因
 	saving bool   // 后台保存进行中（防重复提交）
+	gen    uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
 // memEditState：记忆新建/编辑对话框状态。
@@ -301,7 +307,8 @@ type memEditState struct {
 	title  string
 	body   string
 	err    string
-	saving bool // 后台保存进行中（防重复提交）
+	saving bool   // 后台保存进行中（防重复提交）
+	gen    uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
 // pluginConfigState：插件 userConfig 编辑对话框状态。
@@ -309,11 +316,34 @@ type pluginConfigState struct {
 	open    bool
 	plugin  string
 	fields  []backend.PluginConfigField
-	values  map[string]*string // 非布尔字段输入值（sensitive 初始为空 = 保持原值）
-	bools   map[string]*bool   // 布尔字段开关指针
+	values  map[string]*string          // 非布尔字段输入值（sensitive 初始为空 = 保持原值）
+	bools   map[string]*bool            // 布尔字段开关指针
+	multi   map[string]map[string]*bool // multiple+options 字段：选项 → 勾选指针
 	err     string
 	loading bool
 	saving  bool
+	gen     uint64 // 对话框会话代际：过期异步加载/保存回调不得改写新打开的配置窗口
+	saveSeq uint64 // 当前保存请求序号：同一窗口内也只采信最后一次保存的回包
+}
+
+// subagentEditState：自定义子代理新建/编辑对话框状态。
+type subagentEditState struct {
+	open         bool
+	isNew        bool
+	originalName string
+	name         string
+	description  string
+	model        string
+	tools        string // 逗号或换行分隔的工具白名单
+	mcpServers   string // 逗号或换行分隔的 MCP 服务器权限
+	skills       string // 逗号或换行分隔的插件技能权限
+	allMCP       bool
+	allSkills    bool
+	prompt       string
+	err          string
+	saving       bool
+	gen          uint64
+	saveSeq      uint64
 }
 
 // marketAddState：添加插件市场对话框状态。
@@ -364,24 +394,67 @@ func newToggleSet(on map[string]*bool) toggleSet {
 
 // ptr 返回名字对应的稳定开关指针（缺失时按默认值创建）。
 func (t *toggleSet) ptr(key string, def bool) *bool {
-	if p, ok := t.on[key]; ok && p != nil {
-		return p
-	}
-	// 零值 toggleSet 的 on 为 nil：写入前必须初始化，否则赋值触发 panic。
 	if t.on == nil {
 		t.on = make(map[string]*bool)
 	}
+	if t.sent == nil {
+		t.sent = make(map[string]bool)
+	}
+	if p, ok := t.on[key]; ok && p != nil {
+		return p
+	}
 	v := def
 	t.on[key] = &v
+	t.sent[key] = def
 	return &v
 }
 
-// commit 检测开关相对已提交值的变化并提交，成功后更新 sent。
-func (t *toggleSet) commit(key string, set func(bool)) {
-	if p, ok := t.on[key]; ok && p != nil && *p != t.sent[key] {
-		t.sent[key] = *p
-		set(*p)
+// commit 检测开关相对已提交值的变化并提交：先调用 set，成功后才更新 sent；
+// 同步失败时把指针回拨到已提交值（异步路径由调用方经 rollback 回滚）。
+func (t *toggleSet) commit(key string, set func(bool) error) (changed bool, err error) {
+	p, ok := t.on[key]
+	if !ok || p == nil {
+		return false, nil
 	}
+	if t.sent == nil {
+		t.sent = make(map[string]bool)
+	}
+	prev, hadSent := t.sent[key]
+	if !hadSent {
+		prev = false
+	}
+	next := *p
+	if next == prev {
+		return false, nil
+	}
+	if err := set(next); err != nil {
+		*p = prev
+		t.sent[key] = prev
+		return true, err
+	}
+	// set 可能在同步路径内已回滚（例如窗口未就绪时 runAsync 同步执行），
+	// 仅在指针仍停留在本次提交值时记录已提交状态。
+	if *p == next {
+		t.sent[key] = next
+	}
+	return true, nil
+}
+
+// rollback 把指定开关及其已提交值回滚到给定状态（异步提交失败时调用）。
+func (t *toggleSet) rollback(key string, value bool) {
+	if t.on == nil {
+		t.on = make(map[string]*bool)
+	}
+	if t.sent == nil {
+		t.sent = make(map[string]bool)
+	}
+	t.sent[key] = value
+	if p, ok := t.on[key]; ok && p != nil {
+		*p = value
+		return
+	}
+	v := value
+	t.on[key] = &v
 }
 
 // replace 用新快照整体替换开关图（on 重建、sent 同步）。
@@ -477,6 +550,7 @@ type snapshotsState struct {
 	plugins       []backend.PluginInfo       // 已安装插件快照（插件页）
 	marketplaces  []backend.MarketplaceInfo  // 插件市场快照（插件页）
 	slashCommands []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
+	subagents     []backend.SubagentDef      // 用户自定义具名子代理定义（子代理页）
 }
 
 // confirmState：危险操作二次确认对话框状态（全局浮层；askConfirm 置位、
@@ -489,19 +563,21 @@ type confirmState struct {
 // listStates：各面板列表的呈现状态（全部主线程读写）——ListState 承载
 // 滚动与虚拟化，搜索词驱动技能/记忆列表的过滤渲染。
 type listStates struct {
-	planList     components.ListState // 对话页待办条列表状态
-	cronList     components.ListState // 定时任务列表状态
-	cronSearch   string               // 定时任务页搜索词（按内容/调度/状态过滤）
-	toolList     components.ListState // 工具列表状态
-	mcpList      components.ListState // MCP 服务器列表状态（可滚动 + 虚拟化）
-	skillList    components.ListState // 技能列表状态
-	memList      components.ListState // 记忆列表状态
-	pluginList   components.ListState // 插件列表状态
-	skillSearch  string               // 技能页搜索词（按名称/描述过滤）
-	memSearch    string               // 记忆页搜索词（按标题过滤）
-	toolSearch   string               // 工具页内置工具搜索词（按名称/描述过滤）
-	mcpSearch    string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
-	pluginSearch string               // 插件页搜索词（按名称/描述/组件过滤）
+	planList       components.ListState // 对话页待办条列表状态
+	cronList       components.ListState // 定时任务列表状态
+	cronSearch     string               // 定时任务页搜索词（按内容/调度/状态过滤）
+	toolList       components.ListState // 工具列表状态
+	mcpList        components.ListState // MCP 服务器列表状态（可滚动 + 虚拟化）
+	subagentList   components.ListState // 子代理列表状态
+	subagentSearch string               // 子代理页搜索词
+	skillList      components.ListState // 技能列表状态
+	memList        components.ListState // 记忆列表状态
+	pluginList     components.ListState // 插件列表状态
+	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
+	memSearch      string               // 记忆页搜索词（按标题过滤）
+	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
+	mcpSearch      string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
+	pluginSearch   string               // 插件页搜索词（按名称/描述/组件过滤）
 }
 
 // chatApp 持有 UI 的全部状态，只在主线程（视图构建 / win.Update 回调）读写。
@@ -551,11 +627,17 @@ type chatApp struct {
 	settings     settingsState
 	skillEdit    skillEditState
 	memEdit      memEditState
+	subagentEdit subagentEditState
 	pluginConfig pluginConfigState
 	marketAdd    marketAddState
-	toggles      toggleState
-	desktop      desktopState    // 托盘、全局快捷键、快速提问窗口与通知
-	quick        quickInputState // 快速提问草稿与焦点状态
+	subagentBusy bool
+	// 本地 mutation 代际（主线程读写）：发起于变更前的在途快照不得覆盖本地状态。
+	pluginsEpoch   uint64
+	subagentsEpoch uint64
+	sessionEpoch   uint64
+	toggles        toggleState
+	desktop        desktopState    // 托盘、全局快捷键、快速提问窗口与通知
+	quick          quickInputState // 快速提问草稿与焦点状态
 }
 
 // logger 返回注入的日志器（未注入时回退进程默认日志器）。
@@ -634,8 +716,11 @@ func fmtRelative(t time.Time) string {
 // 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
 func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
-		backend: bk,
-		nav:     "chat",
+		backend:        bk,
+		nav:            "chat",
+		pluginsEpoch:   1,
+		subagentsEpoch: 1,
+		sessionEpoch:   1,
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{

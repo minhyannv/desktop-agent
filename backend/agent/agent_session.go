@@ -99,9 +99,13 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 	msgs := a.msgsSnapshot()
 	turns := a.turnsSnapshot()
 
+	final := ""
+	if st.finalized {
+		final = a.LastAssistantText()
+	}
 	t := session.TurnSummary{
 		Prompt:   userInput,
-		Final:    a.LastAssistantText(),
+		Final:    final,
 		Result:   st.status,
 		Error:    st.errText,
 		Thinking: strings.Join(st.thinking, "\n\n"),

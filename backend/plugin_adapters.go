@@ -2,8 +2,8 @@ package backend
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"desktop-agent/backend/agent"
@@ -109,19 +109,36 @@ func (c *pluginMCPCatalog) MCPServerOrigin(name string) string {
 	return ""
 }
 
-// pluginSubagentCatalog 把已启用插件的 agents/*.md 与 subagentAccess 声明
-// 适配成 Agent 的具名子代理 / 访问策略来源。
+// pluginSubagentCatalog 把用户自定义子代理、已启用插件的 agents/*.md 与
+// subagentAccess 声明适配成 Agent 的具名子代理 / 访问策略来源。
+// 解析优先级：用户自定义同名子代理 > 插件限定名 plugin:agent；插件短名仅在
+// 没有同名用户自定义子代理且跨插件唯一时接受。
 type pluginSubagentCatalog struct {
-	m *plugin.Manager
+	m   *plugin.Manager
+	cfg *config.Config
 }
 
-// ResolveSubagent 按限定名 plugin:agent 查找具名子代理；短名唯一时也接受。
+// ResolveSubagent 查找具名子代理：先匹配用户自定义名称，再匹配插件限定名或唯一短名。
 func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef, bool) {
-	if c == nil || c.m == nil {
+	if c == nil {
 		return agent.SubagentDef{}, false
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
+		return agent.SubagentDef{}, false
+	}
+	if c.cfg != nil {
+		if d, ok := c.cfg.Subagent(name); ok {
+			return agent.SubagentDef{
+				Type:        d.Name,
+				Description: d.Description,
+				Tools:       append([]string(nil), d.Tools...),
+				Model:       d.Model,
+				Prompt:      d.Prompt,
+			}, true
+		}
+	}
+	if c.m == nil {
 		return agent.SubagentDef{}, false
 	}
 	var bare *agent.SubagentDef
@@ -132,6 +149,7 @@ func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef,
 				Type:        b.Name + ":" + a.Name,
 				Description: a.Description,
 				Tools:       append([]string(nil), a.Tools...),
+				Model:       a.Model,
 				Prompt:      a.Prompt,
 			}
 			if name == def.Type {
@@ -152,39 +170,131 @@ func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef,
 	return agent.SubagentDef{}, false
 }
 
-// SubagentAccess 汇总所有已启用插件对子代理开放的能力：
-// 仅插件 manifest.subagentAccess 显式声明的 MCP 服务器 / 技能对子代理可见。
-func (c *pluginSubagentCatalog) SubagentAccess() agent.SubagentAccess {
+// ListSubagents 返回全部可选具名子代理（用户自定义 + 已启用插件），按限定名排序，
+// 供主 Agent 系统提示向模型展示可用名称与描述。
+func (c *pluginSubagentCatalog) ListSubagents() []agent.SubagentDef {
+	if c == nil {
+		return nil
+	}
+	var out []agent.SubagentDef
+	if c.cfg != nil {
+		for _, d := range c.cfg.Subagents() {
+			out = append(out, agent.SubagentDef{
+				Type:        d.Name,
+				Description: d.Description,
+				Tools:       append([]string(nil), d.Tools...),
+				Model:       d.Model,
+				Prompt:      d.Prompt,
+			})
+		}
+	}
+	if c.m != nil {
+		for _, b := range c.m.EnabledBundles() {
+			for _, a := range b.Agents {
+				out = append(out, agent.SubagentDef{
+					Type:        b.Name + ":" + a.Name,
+					Description: a.Description,
+					Tools:       append([]string(nil), a.Tools...),
+					Model:       a.Model,
+					Prompt:      a.Prompt,
+				})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })
+	return out
+}
+
+// SubagentAccess 返回指定具名子代理可访问的能力：
+//   - 用户自定义子代理（Type 为普通名称，无冒号）读取其自身配置的 MCP/技能权限；
+//   - 插件子代理仅开放所属插件 manifest.subagentAccess 声明的自身组件，不跨插件；
+//   - 默认子代理（def == nil）不获得任何插件能力。
+func (c *pluginSubagentCatalog) SubagentAccess(def *agent.SubagentDef) agent.SubagentAccess {
 	acc := agent.SubagentAccess{
 		MCPServers: map[string]bool{},
 		Skills:     map[string]bool{},
 	}
-	if c == nil || c.m == nil {
+	if c == nil || def == nil {
 		return acc
 	}
-	for _, b := range c.m.EnabledBundles() {
-		sa := b.SubagentAccess
-		if sa.AllMCPServers {
+	if !strings.Contains(def.Type, ":") {
+		if c.cfg == nil {
+			return acc
+		}
+		d, ok := c.cfg.Subagent(def.Type)
+		if !ok {
+			return acc
+		}
+		if d.AllMCPServers {
 			acc.AllMCPServers = true
 		} else {
-			for _, s := range sa.MCPServers {
-				if strings.Contains(s, "__") {
-					acc.MCPServers[s] = true
-				} else {
-					acc.MCPServers[b.QualifiedServer(s)] = true
+			for _, name := range d.MCPServers {
+				if name = strings.TrimSpace(name); name != "" {
+					acc.MCPServers[name] = true
 				}
 			}
 		}
-		if sa.AllSkills {
+		if d.AllSkills {
 			acc.AllSkills = true
 		} else {
-			for _, s := range sa.Skills {
-				if strings.Contains(s, ":") {
-					acc.Skills[s] = true
-				} else {
-					acc.Skills[b.QualifiedSkill(s)] = true
+			for _, name := range d.Skills {
+				if name = strings.TrimSpace(name); name != "" {
+					acc.Skills[name] = true
 				}
 			}
+		}
+		return acc
+	}
+	if c.m == nil {
+		return acc
+	}
+	pluginName, _, ok := strings.Cut(def.Type, ":")
+	if !ok || pluginName == "" {
+		return acc
+	}
+	var bundle *plugin.Bundle
+	for _, b := range c.m.EnabledBundles() {
+		if b.Name == pluginName {
+			bundle = b
+			break
+		}
+	}
+	if bundle == nil {
+		return acc
+	}
+	ownServers := make(map[string]bool, len(bundle.MCPServers))
+	for _, srv := range bundle.MCPServers {
+		ownServers[srv.Name] = true
+	}
+	ownSkills := make(map[string]bool, len(bundle.Skills))
+	for _, ref := range bundle.Skills {
+		ownSkills[ref.Name] = true
+	}
+	sa := bundle.SubagentAccess
+	if sa.AllMCPServers {
+		for name := range ownServers {
+			acc.MCPServers[bundle.QualifiedServer(name)] = true
+		}
+	} else {
+		for _, raw := range sa.MCPServers {
+			raw = strings.TrimSpace(raw)
+			if raw == "" || strings.Contains(raw, "__") || strings.Contains(raw, ":") || !ownServers[raw] {
+				continue
+			}
+			acc.MCPServers[bundle.QualifiedServer(raw)] = true
+		}
+	}
+	if sa.AllSkills {
+		for name := range ownSkills {
+			acc.Skills[bundle.QualifiedSkill(name)] = true
+		}
+	} else {
+		for _, raw := range sa.Skills {
+			raw = strings.TrimSpace(raw)
+			if raw == "" || strings.Contains(raw, "__") || strings.Contains(raw, ":") || !ownSkills[raw] {
+				continue
+			}
+			acc.Skills[bundle.QualifiedSkill(raw)] = true
 		}
 	}
 	return acc
@@ -200,7 +310,7 @@ func syncPluginSkills(catalog *skill.SkillCatalog, m *plugin.Manager) error {
 	if m != nil {
 		for _, b := range m.EnabledBundles() {
 			for _, ref := range b.Skills {
-				data, err := os.ReadFile(filepath.Join(ref.Dir, "SKILL.md"))
+				data, err := plugin.ReadPluginDoc(filepath.Join(ref.Dir, "SKILL.md"), "SKILL.md")
 				if err != nil {
 					return fmt.Errorf("读取插件技能 %q 失败: %w", ref.Name, err)
 				}

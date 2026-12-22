@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/workspace"
 )
@@ -56,7 +57,7 @@ type SkillRef struct {
 }
 
 // Command 是插件内 commands/*.md 声明的一条斜杠命令。
-// Body 为提示词模板，支持 $ARGUMENTS、$1..$9 与插件路径 / user_config 变量。
+// Body 为提示词模板，支持 $ARGUMENTS、$1..$N 与插件路径 / user_config 变量。
 type Command struct {
 	Name         string
 	Description  string
@@ -90,8 +91,8 @@ type UserConfigField struct {
 // SubagentAccess 是插件向子代理开放自身 MCP 服务器与技能的声明。
 // 默认全部关闭（子代理默认看不到插件 MCP 与插件技能）；All* 为 true 时开放该插件全部组件。
 type SubagentAccess struct {
-	MCPServers    []string // 允许的服务器原始名（或限定名）
-	Skills        []string // 允许的技能原始名（或限定名）
+	MCPServers    []string // 允许的本插件服务器原始名
+	Skills        []string // 允许的本插件技能原始名
 	AllMCPServers bool
 	AllSkills     bool
 }
@@ -208,12 +209,16 @@ func LoadBundleWithConfig(root, dataDir string, userValues map[string]any) (*Bun
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(manifestPath)
+	data, err := readFileLimited(manifestPath, maxPluginDocSize, "manifest")
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("读取 manifest 失败: %w", err)
+		}
+		// 已是带下限说明的错误（如超限），原样返回；打开/读取错误补上下文。
+		if strings.Contains(err.Error(), "上限") {
+			return nil, err
+		}
 		return nil, fmt.Errorf("读取 manifest 失败: %w", err)
-	}
-	if len(data) > 1<<20 {
-		return nil, fmt.Errorf("manifest 超过 1MB 上限")
 	}
 	var raw rawManifest
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -307,14 +312,31 @@ func scalarString(v any) string {
 }
 
 // findManifest 按优先级查找插件 manifest，不存在时报错。
+// 候选文件经过链接（含父目录链接）时直接拒绝，避免借 manifest 读取插件根之外的内容。
 func findManifest(root string) (string, error) {
 	for _, rel := range []string{manifestPortable, manifestClaude, manifestCodex} {
 		p := filepath.Join(root, filepath.FromSlash(rel))
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		st, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 || workspace.HasLinkComponent(root, p) {
+			return "", fmt.Errorf("%s 不能是链接", rel)
+		}
+		if st.Mode().IsRegular() {
 			return p, nil
 		}
 	}
 	return "", fmt.Errorf("插件缺少 manifest（需要 plugin.json、.claude-plugin/plugin.json 或 .codex-plugin/plugin.json）")
+}
+
+// validateServerName 校验 MCP 服务器名：只允许字母、数字、点、下划线与连字符，
+// 且禁止连续 "__"（与插件命名空间 ServerKey 的 plugin__server 分隔符冲突）。
+func validateServerName(name string) error {
+	if strings.Contains(name, "__") || !serverNameRe.MatchString(name) {
+		return fmt.Errorf("名称 %q 非法：仅允许字母、数字、点、下划线与连字符，且不能包含连续下划线 \"__\"", name)
+	}
+	return nil
 }
 
 // validatePluginName 校验插件标识：kebab-case，小写字母/数字/连字符，首尾非连字符。
@@ -400,9 +422,12 @@ func loadSkillDir(dir, expectedName string) (SkillRef, error) {
 	if workspace.HasLinkComponent(dir, md) {
 		return SkillRef{}, fmt.Errorf("SKILL.md 不能是链接")
 	}
-	data, err := os.ReadFile(md)
+	data, err := readFileLimited(md, maxPluginDocSize, "SKILL.md")
 	if err != nil {
-		return SkillRef{}, fmt.Errorf("缺少 SKILL.md: %w", err)
+		if os.IsNotExist(err) {
+			return SkillRef{}, fmt.Errorf("缺少 SKILL.md: %w", err)
+		}
+		return SkillRef{}, fmt.Errorf("读取 SKILL.md 失败: %w", err)
 	}
 	fm, _, err := skill.ParseSKILLMD(data)
 	if err != nil {
@@ -469,9 +494,14 @@ func collectSkills(root string, rawSkills json.RawMessage) ([]SkillRef, error) {
 	}
 
 	defaultDir := filepath.Join(root, "skills")
-	if st, err := os.Stat(defaultDir); err == nil && st.IsDir() {
-		if err := scanDir(defaultDir); err != nil {
-			return nil, err
+	if _, err := os.Lstat(defaultDir); err == nil {
+		if workspace.HasLinkComponent(root, defaultDir) {
+			return nil, fmt.Errorf("skills 目录不能是链接")
+		}
+		if st, err := os.Stat(defaultDir); err == nil && st.IsDir() {
+			if err := scanDir(defaultDir); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -522,7 +552,7 @@ func collectMCPServers(root, dataDir string, rawMCP json.RawMessage, v varCtx) (
 		if workspace.HasLinkComponent(root, p) {
 			return nil, fmt.Errorf("%s 不能是链接", rel)
 		}
-		file, err := os.ReadFile(p)
+		file, err := readFileLimited(p, maxPluginDocSize, rel)
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s 失败: %w", rel, err)
 		}
@@ -577,7 +607,7 @@ func loadMCPFileRef(root string, v varCtx, rel string, acc map[string]MCPServer)
 	if err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("MCP 配置文件不存在: %s", rel)
 	}
-	data, err := os.ReadFile(p)
+	data, err := readFileLimited(p, maxPluginDocSize, rel)
 	if err != nil {
 		return fmt.Errorf("读取 MCP 配置 %s 失败: %w", rel, err)
 	}
@@ -614,8 +644,8 @@ func decodeInlineMCP(raw json.RawMessage, v varCtx, acc map[string]MCPServer) er
 
 // parseMCPServer 把单个服务器配置归一化成 MCPServer，并做传输与必填校验。
 func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, error) {
-	if !serverNameRe.MatchString(name) {
-		return MCPServer{}, fmt.Errorf("MCP 服务器名 %q 非法：仅允许字母、数字、点、下划线与连字符", name)
+	if err := validateServerName(name); err != nil {
+		return MCPServer{}, fmt.Errorf("MCP 服务器%w", err)
 	}
 	var rs rawMCPServer
 	if err := json.Unmarshal(raw, &rs); err != nil {
@@ -668,7 +698,7 @@ func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, erro
 		if !strings.Contains(srv.URL, "${user_config.") {
 			u, err := url.Parse(srv.URL)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return MCPServer{}, fmt.Errorf("MCP 服务器 %q 的 url 非法：%s", name, srv.URL)
+				return MCPServer{}, fmt.Errorf("MCP 服务器 %q 的 url 非法（仅支持 http/https 且需包含主机名）", name)
 			}
 		}
 		for k, val := range rs.Headers {
@@ -687,7 +717,7 @@ func parseMCPEnv(raw json.RawMessage) ([]string, error) {
 	if err := json.Unmarshal(raw, &list); err == nil {
 		for _, item := range list {
 			if !strings.Contains(item, "=") {
-				return nil, fmt.Errorf("环境变量条目必须是 KEY=VALUE：%q", item)
+				return nil, fmt.Errorf("环境变量条目必须是 KEY=VALUE")
 			}
 		}
 		return list, nil
@@ -734,26 +764,46 @@ type varCtx struct {
 
 // expand 展开插件路径变量（${CLAUDE_PLUGIN_ROOT} / ${PLUGIN_ROOT} / ${CODEX_PLUGIN_ROOT} / data 变量）
 // 与 userConfig 变量（${user_config.KEY}）；未配置的 userConfig 占位符保留原样。
+// 单次扫描替换：替换进去的用户配置值不再被回扫，避免 `${user_config.*}` 相互注入。
 func (v varCtx) expand(s string) string {
 	if !strings.Contains(s, "${") {
 		return s
 	}
 	rootSlash := filepath.ToSlash(v.root)
 	dataSlash := filepath.ToSlash(v.dataDir)
-	r := strings.NewReplacer(
-		"${CLAUDE_PLUGIN_ROOT}", rootSlash,
-		"${PLUGIN_ROOT}", rootSlash,
-		"${CODEX_PLUGIN_ROOT}", rootSlash,
-		"${CLAUDE_PLUGIN_DATA}", dataSlash,
-		"${PLUGIN_DATA}", dataSlash,
-	)
-	s = r.Replace(s)
-	if strings.Contains(s, "${user_config.") {
-		for k, val := range v.user {
-			s = strings.ReplaceAll(s, "${user_config."+k+"}", val)
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '$' {
+			sb.WriteByte(s[i])
+			i++
+			continue
 		}
+		if strings.HasPrefix(s[i:], "${") {
+			if end := strings.IndexByte(s[i+2:], '}'); end >= 0 {
+				token := s[i+2 : i+2+end]
+				switch {
+				case token == "CLAUDE_PLUGIN_ROOT" || token == "PLUGIN_ROOT" || token == "CODEX_PLUGIN_ROOT":
+					sb.WriteString(rootSlash)
+					i += len(token) + 3
+					continue
+				case token == "CLAUDE_PLUGIN_DATA" || token == "PLUGIN_DATA":
+					sb.WriteString(dataSlash)
+					i += len(token) + 3
+					continue
+				case strings.HasPrefix(token, "user_config."):
+					if val, ok := v.user[strings.TrimPrefix(token, "user_config.")]; ok {
+						sb.WriteString(val)
+						i += len(token) + 3
+						continue
+					}
+				}
+			}
+		}
+		sb.WriteByte(s[i])
+		i++
 	}
-	return s
+	return sb.String()
 }
 
 func (v varCtx) expandSlice(in []string) []string {
@@ -765,6 +815,32 @@ func (v varCtx) expandSlice(in []string) []string {
 		out[i] = v.expand(s)
 	}
 	return out
+}
+
+// normalizePluginHook 复用用户脚本 hook 的统一校验/规范化（事件、matcher、失败策略、
+// 超时与 Windows shell 参数安全边界），保证插件 hooks 与配置页 hooks 同一口径。
+func normalizePluginHook(h Hook) (Hook, error) {
+	norm, err := hooks.NormalizeScriptHookConfig(hooks.ScriptHookConfig{
+		Event:          h.Event,
+		Command:        h.Command,
+		Args:           h.Args,
+		Matcher:        h.Matcher,
+		Shell:          h.Shell,
+		OnFailure:      h.OnFailure,
+		TimeoutSeconds: h.TimeoutSeconds,
+	})
+	if err != nil {
+		return Hook{}, err
+	}
+	return Hook{
+		Event:          norm.Event,
+		Command:        norm.Command,
+		Args:           norm.Args,
+		Matcher:        norm.Matcher,
+		Shell:          norm.Shell,
+		OnFailure:      norm.OnFailure,
+		TimeoutSeconds: norm.TimeoutSeconds,
+	}, nil
 }
 
 // collectHooks 汇总插件 hooks：默认 hooks/hooks.json + manifest hooks + extensions.com.openai.hooks。
@@ -787,7 +863,7 @@ func collectHooks(root, dataDir string, raw rawManifest, v varCtx, warn func(str
 		if workspace.HasLinkComponent(root, def) {
 			return nil, fmt.Errorf("hooks/hooks.json 不能是链接")
 		}
-		data, err := os.ReadFile(def)
+		data, err := readFileLimited(def, maxPluginDocSize, "hooks/hooks.json")
 		if err != nil {
 			return nil, fmt.Errorf("读取 hooks/hooks.json 失败: %w", err)
 		}
@@ -854,7 +930,7 @@ func decodeHookFileByRef(rel, label, root string, v varCtx, add func(Hook), warn
 	if err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("%s: hooks 文件不存在: %s", label, rel)
 	}
-	data, err := os.ReadFile(p)
+	data, err := readFileLimited(p, maxPluginDocSize, filepath.Base(p))
 	if err != nil {
 		return fmt.Errorf("%s: 读取 hooks 文件失败: %w", label, err)
 	}
@@ -919,10 +995,12 @@ func decodeHookObject(raw json.RawMessage, v varCtx, add func(Hook), warn func(s
 			}
 			for _, itemRaw := range items {
 				var item struct {
-					Type    string          `json:"type"`
-					Command string          `json:"command"`
-					Args    []string        `json:"args"`
-					Timeout json.RawMessage `json:"timeout"`
+					Type      string          `json:"type"`
+					Command   string          `json:"command"`
+					Args      []string        `json:"args"`
+					Timeout   json.RawMessage `json:"timeout"`
+					Shell     *bool           `json:"shell"`
+					OnFailure string          `json:"onFailure"`
 				}
 				if err := json.Unmarshal(itemRaw, &item); err != nil {
 					return fmt.Errorf("hook 事件 %s 的命令条目解析失败: %w", ev, err)
@@ -939,14 +1017,25 @@ func decodeHookObject(raw json.RawMessage, v varCtx, add func(Hook), warn func(s
 				if cmd == "" {
 					return fmt.Errorf("hook 事件 %s 的命令为空", ev)
 				}
-				h := Hook{
+				shell := true // 兼容 Claude/Codex 的 command 字符串默认经 shell 执行
+				if item.Shell != nil {
+					shell = *item.Shell
+				}
+				timeout, err := parseHookTimeout(item.Timeout)
+				if err != nil {
+					return fmt.Errorf("hook 事件 %s 配置非法: %w", ev, err)
+				}
+				h, err := normalizePluginHook(Hook{
 					Event:          canon,
 					Command:        v.expand(cmd),
 					Args:           v.expandSlice(item.Args),
 					Matcher:        matcher,
-					Shell:          true,
-					OnFailure:      "block",
-					TimeoutSeconds: parseHookTimeout(item.Timeout),
+					Shell:          shell,
+					OnFailure:      item.OnFailure,
+					TimeoutSeconds: timeout,
+				})
+				if err != nil {
+					return fmt.Errorf("hook 事件 %s 配置非法: %w", ev, err)
 				}
 				add(h)
 			}
@@ -955,32 +1044,39 @@ func decodeHookObject(raw json.RawMessage, v varCtx, add func(Hook), warn func(s
 	return nil
 }
 
-// parseHookTimeout 解析 timeout 秒数：缺省/非法取默认，超过上限收敛。
-func parseHookTimeout(raw json.RawMessage) int {
+// parseHookTimeout 解析 timeout 秒数：缺省/0/非法格式取默认，负数报错，
+// 超过上限收敛到 maxHookTimeoutSeconds（与配置页 hooks 校验口径一致）。
+func parseHookTimeout(raw json.RawMessage) (int, error) {
 	if !hasJSON(raw) {
-		return defaultHookTimeoutSeconds
+		return defaultHookTimeoutSeconds, nil
 	}
 	var n json.Number
 	if err := json.Unmarshal(raw, &n); err != nil {
-		return defaultHookTimeoutSeconds
+		return defaultHookTimeoutSeconds, nil
 	}
 	if v, err := n.Int64(); err == nil {
-		if v <= 0 {
-			return defaultHookTimeoutSeconds
+		if v < 0 {
+			return 0, fmt.Errorf("超时秒数不能为负")
+		}
+		if v == 0 {
+			return defaultHookTimeoutSeconds, nil
 		}
 		if v > maxHookTimeoutSeconds {
-			return maxHookTimeoutSeconds
+			return maxHookTimeoutSeconds, nil
 		}
-		return int(v)
+		return int(v), nil
 	}
 	if f, err := n.Float64(); err == nil {
-		if f <= 0 {
-			return defaultHookTimeoutSeconds
+		if f < 0 {
+			return 0, fmt.Errorf("超时秒数不能为负")
+		}
+		if f == 0 {
+			return defaultHookTimeoutSeconds, nil
 		}
 		if f > maxHookTimeoutSeconds {
-			return maxHookTimeoutSeconds
+			return maxHookTimeoutSeconds, nil
 		}
-		return int(f)
+		return int(f), nil
 	}
-	return defaultHookTimeoutSeconds
+	return defaultHookTimeoutSeconds, nil
 }

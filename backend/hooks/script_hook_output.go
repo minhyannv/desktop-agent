@@ -41,6 +41,10 @@ func evaluateScriptResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRunR
 			}
 			return fmt.Sprintf("blocked by hook script (exit 2, %s)", cfg.Event), nil
 		}
+		// 取消优先于 onFailure=allow：用户 Stop/退出中断脚本时绝不能放行被拦下的工具调用。
+		if res.cancelled {
+			return fmt.Sprintf("hook script cancelled (%s)", cfg.Event), nil
+		}
 		if cfg.OnFailure == ScriptFailureAllow {
 			log.Warn("hook: script failed (allowed by onFailure=allow)",
 				"event", cfg.Event,
@@ -50,9 +54,6 @@ func evaluateScriptResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRunR
 		}
 		if res.timedOut {
 			return fmt.Sprintf("hook script timed out after %ds (%s)", cfg.TimeoutSeconds, cfg.Event), nil
-		}
-		if res.cancelled {
-			return fmt.Sprintf("hook script cancelled (%s)", cfg.Event), nil
 		}
 		if isExit {
 			if reason, ok := scriptJSONBlockReason(res.stdout); ok {

@@ -39,6 +39,8 @@ type fileConfig struct {
 	Marketplaces []MarketplaceRecord `json:"marketplaces,omitempty"`
 	// PluginUserConfig 插件 userConfig 的已保存值（插件名 → 键值映射）。
 	PluginUserConfig map[string]map[string]any `json:"pluginUserConfig,omitempty"`
+	// Subagents 用户自定义具名子代理定义（按名称唯一）。
+	Subagents []SubagentDef `json:"subagents,omitempty"`
 }
 
 // MarketplaceRecord 是一条已添加插件市场的持久化记录。
@@ -76,6 +78,7 @@ type Config struct {
 	enabledPlugins map[string]bool             // 已启用插件名集合（读写走锁）
 	marketplaces   map[string]string           // 已添加插件市场（名称 → 来源）
 	pluginConfigs  map[string]map[string]any   // 插件 userConfig 持久化值（插件名 → 键值）
+	subagents      map[string]SubagentDef      // 用户自定义具名子代理（名称 → 定义）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -177,6 +180,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			f.EnabledPlugins = disk.EnabledPlugins
 			f.Marketplaces = disk.Marketplaces
 			f.PluginUserConfig = disk.PluginUserConfig
+			f.Subagents = disk.Subagents
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -211,6 +215,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		enabledPlugins: make(map[string]bool, len(f.EnabledPlugins)),
 		marketplaces:   make(map[string]string, len(f.Marketplaces)),
 		pluginConfigs:  make(map[string]map[string]any, len(f.PluginUserConfig)),
+		subagents:      make(map[string]SubagentDef, len(f.Subagents)),
 	}
 	for name, sc := range f.MCPServers {
 		copyCfg := sc
@@ -237,6 +242,14 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			continue
 		}
 		cfg.pluginConfigs[name] = copyAnyMap(vals)
+	}
+	for _, def := range f.Subagents {
+		norm, err := normalizeSubagentDef(def)
+		if err != nil {
+			log.Warn("config: skip invalid subagent definition", "name", def.Name, "error", err)
+			continue
+		}
+		cfg.subagents[norm.Name] = cloneSubagentDef(norm)
 	}
 	cfg.smtp = f.SMTP
 	cfg.smtp.Port = normalizeSMTPPort(cfg.smtp.Port) // 默认隐式 TLS 端口 465
@@ -313,6 +326,13 @@ func (c *Config) save() error {
 				f.PluginUserConfig[name] = copyAnyMap(vals)
 			}
 		}
+	}
+	if len(c.subagents) > 0 {
+		f.Subagents = make([]SubagentDef, 0, len(c.subagents))
+		for _, def := range c.subagents {
+			f.Subagents = append(f.Subagents, cloneSubagentDef(def))
+		}
+		sort.Slice(f.Subagents, func(i, j int) bool { return f.Subagents[i].Name < f.Subagents[j].Name })
 	}
 
 	buf, err := json.MarshalIndent(f, "", "  ")

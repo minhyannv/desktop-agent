@@ -63,6 +63,9 @@ type PluginConfigField = plugin.UserConfigField
 // SlashCommandInfo 是插件提供的斜杠命令快照。
 type SlashCommandInfo = plugin.SlashCommandInfo
 
+// SubagentDef 是用户自定义具名子代理定义（前端配置页读写）。
+type SubagentDef = config.SubagentDef
+
 // MarketplaceInfo 是已添加插件市场的只读快照。
 type MarketplaceInfo = plugin.MarketplaceInfo
 

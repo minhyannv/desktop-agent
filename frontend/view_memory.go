@@ -75,21 +75,33 @@ func (a *chatApp) memoryView(c *ui.Context) {
 func (a *chatApp) openMemEdit(isNew bool, target string) {
 	if keep := a.memEdit.title != "" || a.memEdit.body != ""; keep &&
 		a.memEdit.isNew == isNew && a.memEdit.target == target {
+		if a.memEdit.saving {
+			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新开的草稿。
+			a.memEdit.gen++
+			a.memEdit.saving = false
+		}
 		a.memEdit.open = true
 		return
 	}
+	a.memEdit.gen++
+	gen := a.memEdit.gen
 	a.memEdit.isNew = isNew
 	a.memEdit.target = target
 	a.memEdit.title = ""
 	a.memEdit.body = ""
 	a.memEdit.err = ""
+	a.memEdit.saving = false
 	if !isNew {
 		var loaded backend.MemoryEntry
 		var ok bool
 		runAsync(a, "ui.memoryLoad", func() {
 			loaded, ok = a.backend.GetMemory(target)
 		}, func() {
-			if a.memEdit.isNew || a.memEdit.target != target || !ok {
+			if a.memEdit.gen != gen || a.memEdit.isNew || a.memEdit.target != target || !ok {
+				return
+			}
+			// 加载窗口内用户已开始输入：不覆盖草稿。
+			if a.memEdit.title != "" || a.memEdit.body != "" {
 				return
 			}
 			a.memEdit.title = loaded.Title
@@ -109,20 +121,30 @@ func (a *chatApp) saveMemory() {
 		a.memEdit.err = "标题不能为空"
 		return
 	}
+	gen := a.memEdit.gen
 	a.memEdit.saving = true
 	var err error
 	runAsync(a, "ui.memorySave", func() {
 		err = a.backend.WriteMemory(title, body)
 	}, func() {
-		a.memEdit.saving = false
+		sameGen := a.memEdit.gen == gen
+		if sameGen {
+			a.memEdit.saving = false
+		}
 		if err != nil {
-			a.memEdit.err = "保存失败：" + err.Error()
+			if sameGen && a.memEdit.open {
+				a.memEdit.err = "保存失败：" + err.Error()
+			} else {
+				a.showNotice("保存记忆失败："+err.Error(), false)
+			}
 			return
 		}
-		a.memEdit.open = false
-		a.memEdit.err = ""
-		// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
-		a.memEdit.title, a.memEdit.body = "", ""
+		if sameGen && a.memEdit.open {
+			a.memEdit.open = false
+			a.memEdit.err = ""
+			// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
+			a.memEdit.title, a.memEdit.body = "", ""
+		}
 		a.pollSnapshotsAsync()
 	})
 }
@@ -152,6 +174,7 @@ func (a *chatApp) memDialog(c *ui.Context) {
 		bodyLabel:       "正文",
 		bodyPlaceholder: "记忆正文（markdown）",
 		errMsg:          a.memEdit.err,
+		saving:          a.memEdit.saving,
 		onSave:          a.saveMemory,
 	})
 }

@@ -143,15 +143,21 @@ type confirmRequest struct {
 	body      string
 	action    string
 	onConfirm func()
+	onCancel  func()
 }
 
 // askConfirm 弹出二次确认（主线程调用）。取消 / Esc / 遮罩点击均不执行操作。
 func (a *chatApp) askConfirm(title, body, action string, onConfirm func()) {
-	a.confirm.pending = &confirmRequest{title: title, body: body, action: action, onConfirm: onConfirm}
+	a.askConfirmWithCancel(title, body, action, onConfirm, nil)
+}
+
+// askConfirmWithCancel 同 askConfirm，并允许取消路径回滚暂态（如开关指针）。
+func (a *chatApp) askConfirmWithCancel(title, body, action string, onConfirm, onCancel func()) {
+	a.confirm.pending = &confirmRequest{title: title, body: body, action: action, onConfirm: onConfirm, onCancel: onCancel}
 	a.confirm.open = true
 }
 
-// resolveConfirm 结算一次确认（主线程）：清状态，approve 时才执行回调。
+// resolveConfirm 结算一次确认（主线程）：清状态，approve 时执行 onConfirm，否则执行 onCancel。
 func (a *chatApp) resolveConfirm(approve bool) {
 	req := a.confirm.pending
 	if req == nil {
@@ -159,8 +165,14 @@ func (a *chatApp) resolveConfirm(approve bool) {
 	}
 	a.confirm.pending = nil
 	a.confirm.open = false
-	if approve && req.onConfirm != nil {
-		req.onConfirm()
+	if approve {
+		if req.onConfirm != nil {
+			req.onConfirm()
+		}
+		return
+	}
+	if req.onCancel != nil {
+		req.onCancel()
 	}
 }
 
@@ -409,6 +421,7 @@ type formDialogOptions struct {
 	bodyLabel       string            // 正文区标签
 	bodyPlaceholder string            // 正文占位文案
 	errMsg          string            // 就地错误（空 = 不渲染）
+	saving          bool              // 保存进行中：禁用保存按钮并展示进行态
 	onSave          func()            // 「保存」回调
 }
 
@@ -420,7 +433,11 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 	frameDialog(c, opts.open, dialogLG, func() {
 		t := c.Theme()
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, opts.title, func() { *opts.open = false })
+			var close func()
+			if !opts.saving {
+				close = func() { *opts.open = false }
+			}
+			dialogHeader(c, opts.title, close)
 			if opts.renderFields != nil {
 				opts.renderFields(c)
 			}
@@ -430,11 +447,15 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 			if opts.errMsg != "" {
 				components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
+			saveLabel := "保存"
+			if opts.saving {
+				saveLabel = "保存中…"
+			}
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() {
+				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: opts.saving, onClick: func() {
 					*opts.open = false
 				}},
-				dialogAction{label: "保存", variant: components.ButtonPrimary, onClick: opts.onSave},
+				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: opts.saving, onClick: opts.onSave},
 			)
 		})
 	})

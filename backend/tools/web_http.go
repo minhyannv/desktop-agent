@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"desktop-agent/backend/netguard"
 	"desktop-agent/backend/textutil"
 
 	"golang.org/x/net/html"
@@ -24,120 +25,39 @@ const (
 	webFetchMaxText      = 20000     // 返回给模型的正文字符上限
 )
 
-// blockedNetworks 只补 IsGlobalUnicast 仍会放行的网段，避免和它重复。
-// IsGlobalUnicast 已排除未指定、回环、链路本地（含 169.254 云元数据）、
-// 组播；下面列的是它不管的：RFC1918 私网、运营商级 NAT、IPv6 ULA，
-// 以及若干保留与文档网段。这些都不是公网服务，却是 SSRF 的常见目标。
-var blockedNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("fc00::/7"),
-}
+// isBlockedIP 保留包内薄封装（测试直接校验 IP 判定口径），实现统一在 netguard。
+func isBlockedIP(ip netip.Addr) bool { return netguard.IsBlockedIP(ip) }
 
-// isBlockedIP 报告一个 IP 是否不可作为外发目标。
-// IPv4-mapped IPv6 先 Unmap 成 IPv4，否则 ::ffff:127.0.0.1 会绕过 IPv4 规则。
-func isBlockedIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || !ip.IsGlobalUnicast() {
-		return true // 未指定 / 组播 / 链路本地 / loopback
-	}
-	for _, p := range blockedNetworks {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// validateWebURL 只校验 URL 语法。目标地址是否可达公网由 webDialContext
-// 决定，不能在这里提前按 IP 判断：重定向、DNS 都会在拨号时重新解析。
+// validateWebURL 保留包内薄封装：仅校验 URL 语法，目标地址是否可达公网由拨号层决定。
 func validateWebURL(u *url.URL) error {
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("web_fetch: 仅支持 http/https，收到 %q", u.Scheme)
-	}
-	if u.User != nil {
-		return fmt.Errorf("web_fetch: URL 不允许带用户名密码")
-	}
-	if u.Hostname() == "" {
-		return fmt.Errorf("web_fetch: URL 缺少主机名")
+	if err := netguard.ValidateURL(u); err != nil {
+		return fmt.Errorf("web_fetch: %w", err)
 	}
 	return nil
 }
 
-// webDialContext 解析并校验目标，再用校验通过的 IP 建立连接。
-// 只允许 80/443：避免拿公网主机做任意端口探测。
+// webDialContext 保留包内薄封装：解析并校验目标后由 netguard 拨号。
 func webDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
+	conn, err := netguard.DialContext(ctx, network, addr)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("web_fetch: %w", err)
 	}
-	if port != "80" && port != "443" {
-		return nil, fmt.Errorf("web_fetch: 端口 %s 不允许", port)
-	}
-
-	ips, err := resolveWebHost(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	var chosen netip.Addr
-	for _, ip := range ips {
-		if !isBlockedIP(ip) {
-			chosen = ip
-			break
-		}
-	}
-	if !chosen.IsValid() {
-		return nil, fmt.Errorf("web_fetch: %q 解析到非公网地址，已拒绝", host)
-	}
-
-	// 连接用 IP，TLS 仍由 net/http 按原 URL 的主机名做 SNI 与证书校验。
-	d := net.Dialer{Timeout: 5 * time.Second}
-	return d.DialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
+	return conn, nil
 }
 
-// resolveWebHost 返回主机名对应的 IP；字面量 IP 不再查 DNS。
-func resolveWebHost(ctx context.Context, host string) ([]netip.Addr, error) {
-	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		return []netip.Addr{ip}, nil
-	}
-	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("web_fetch: 解析 %q 失败: %w", host, err)
-	}
-	ips := make([]netip.Addr, 0, len(resolved))
-	for _, a := range resolved {
-		if ip, ok := netip.AddrFromSlice(a.IP); ok {
-			ips = append(ips, ip.Unmap())
-		}
-	}
-	return ips, nil
-}
-
-// newWebFetchClient 构造带外发约束的 HTTP 客户端。
-// Proxy 必须为 nil：若走系统代理，DialContext 连的是代理而非目标主机，
-// 上面整套 IP 校验会被完全绕过。DisableKeepAlives 同理，保证每跳重新校验。
+// newWebFetchClient 构造带外发约束的 HTTP 客户端（与插件市场共用 netguard 实现，
+// 禁止代理与连接复用，重定向逐跳校验）；保留原 web_fetch 错误前缀。
 func newWebFetchClient() *http.Client {
-	transport := &http.Transport{
-		Proxy:               nil,
-		DialContext:         webDialContext,
-		TLSHandshakeTimeout: 5 * time.Second,
-		DisableKeepAlives:   true,
+	client := netguard.NewClient(webFetchTimeout, webFetchMaxRedirects)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.DialContext = webDialContext
 	}
-	client := &http.Client{Transport: transport, Timeout: webFetchTimeout}
+	innerRedirect := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= webFetchMaxRedirects {
-			return fmt.Errorf("web_fetch: 重定向超过 %d 跳", webFetchMaxRedirects)
+		if err := innerRedirect(req, via); err != nil {
+			return fmt.Errorf("web_fetch: %w", err)
 		}
-		return validateWebURL(req.URL)
+		return nil
 	}
 	return client
 }

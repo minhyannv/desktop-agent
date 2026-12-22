@@ -55,12 +55,12 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.OutputTruncated = truncated
 		return runPostToolScripts(log, ctx, provider, payload, output)
 	})
-	h.RegisterStopWithState(func(lastAssistantMessage string, stopHookActive bool) string {
+	h.RegisterStopWithState(func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
 		payload := scriptHookPayload(h, ScriptEventStop)
 		payload.Cwd = scriptWorkspaceDir(ws)
 		payload.LastAssistantMessage = lastAssistantMessage
 		payload.StopHookActive = stopHookActive
-		return runFeedbackScripts(log, context.Background(), provider, payload)
+		return runFeedbackScripts(log, contextOrBackground(ctx), provider, payload)
 	})
 	h.RegisterSessionStart(func(ev SessionStartEvent) string {
 		payload := scriptHookPayload(h, ScriptEventSessionStart)
@@ -68,7 +68,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.Cwd = firstNonEmpty(ev.Cwd, scriptWorkspaceDir(ws))
 		payload.Source = ev.Source
 		payload.Model = ev.Model
-		return strings.Join(runSessionStartScripts(log, context.Background(), provider, payload), "\n\n")
+		return strings.Join(runSessionStartScripts(log, contextOrBackground(ev.Ctx), provider, payload), "\n\n")
 	})
 	h.RegisterSessionEnd(func(ev SessionEndEvent) {
 		payload := scriptHookPayload(h, ScriptEventSessionEnd)
@@ -261,6 +261,9 @@ func evaluatePostToolResult(log *slog.Logger, cfg ScriptHookConfig, res scriptRu
 func runSessionStartScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) []string {
 	var contexts []string
 	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, res scriptRunResult) bool {
+		if ctx.Err() != nil || res.cancelled {
+			return true
+		}
 		if res.err != nil {
 			warnScript(log, "hook: session start script failed", payload.Event, cfg,
 				firstNonEmpty(strings.TrimSpace(res.stderr), strings.TrimSpace(res.stdout), res.err.Error()))
@@ -286,6 +289,9 @@ func runPreCompactScripts(log *slog.Logger, ctx context.Context, provider Script
 	var instructions []string
 	var blocked string
 	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, res scriptRunResult) bool {
+		if ctx.Err() != nil || res.cancelled {
+			return true // 回合取消/退出：不把脚本中止误报为压缩被 hook 阻止
+		}
 		if res.err != nil {
 			reason, _ := evaluateScriptResult(log, cfg, res)
 			if reason == "" {
@@ -321,8 +327,14 @@ func runPreCompactScripts(log *slog.Logger, ctx context.Context, provider Script
 // runFeedbackScripts 执行 Stop / SubagentStop 脚本并汇总要求继续的反馈：
 // 非零/block 的 reason 与 hookSpecificOutput.additionalContext 都送往模型。
 func runFeedbackScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) string {
+	if ctx.Err() != nil {
+		return ""
+	}
 	var feedback []string
 	eachScript(log, ctx, provider, payload, func(cfg ScriptHookConfig, res scriptRunResult) bool {
+		if ctx.Err() != nil || res.cancelled {
+			return true // 取消：停止等待后续脚本，且不把取消转为继续反馈
+		}
 		reason, out := evaluateScriptResult(log, cfg, res)
 		if reason != "" {
 			warnScript(log, "hook: script requested continuation", payload.Event, cfg, reason)

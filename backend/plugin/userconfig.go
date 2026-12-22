@@ -115,6 +115,73 @@ func (m *Manager) SetUserConfig(name string, values map[string]any) error {
 	return nil
 }
 
+// sensitiveConfigValues 收集插件敏感字段的有效值（已存值优先，其次默认值），
+// 用于展示摘要/错误文本脱敏，避免展开后的凭据回显到 UI、日志或错误信息。
+func sensitiveConfigValues(fields []UserConfigField, stored map[string]any) []string {
+	var out []string
+	for _, f := range fields {
+		if !f.Sensitive {
+			continue
+		}
+		var v any
+		if stored != nil {
+			if x, ok := stored[f.Key]; ok {
+				v = x
+			}
+		}
+		if v == nil {
+			v = f.Default
+		}
+		collectConfigValueStrings(v, &out)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(out))
+	uniq := out[:0]
+	for _, v := range out {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			uniq = append(uniq, v)
+		}
+	}
+	// 先替换更长的值，避免一个敏感值是另一个的子串时留下残片。
+	sort.Slice(uniq, func(i, j int) bool { return len(uniq[i]) > len(uniq[j]) })
+	return uniq
+}
+
+func collectConfigValueStrings(v any, out *[]string) {
+	switch x := v.(type) {
+	case nil:
+	case string:
+		if s := strings.TrimSpace(x); s != "" {
+			*out = append(*out, s)
+		}
+	case []string:
+		for _, item := range x {
+			collectConfigValueStrings(item, out)
+		}
+	case []any:
+		for _, item := range x {
+			collectConfigValueStrings(item, out)
+		}
+	default:
+		if s := strings.TrimSpace(scalarString(x)); s != "" {
+			*out = append(*out, s)
+		}
+	}
+}
+
+// redactConfigSecrets 把文本中出现的敏感配置值替换为占位符。
+func redactConfigSecrets(text string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "[REDACTED]")
+		}
+	}
+	return text
+}
+
 // userConfigVarsLocked 返回已启用插件当前生效的 userConfig 变量表（用于斜杠命令展开）。
 func (m *Manager) userConfigVars(name string, fields []UserConfigField) map[string]any {
 	if us, ok := m.state.(UserConfigStore); ok && us != nil {

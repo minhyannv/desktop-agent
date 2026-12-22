@@ -24,11 +24,17 @@ func (a *chatApp) pollSnapshotsAsync() {
 	if !a.snapshotFetching.CompareAndSwap(false, true) {
 		return
 	}
+	pluginsEpoch := a.pluginsEpoch
+	subagentsEpoch := a.subagentsEpoch
+	sessionEpoch := a.sessionEpoch
 	safego.Go("ui.snapshot", func() {
 		defer a.snapshotFetching.Store(false)
 		seq := a.snapshotSeq.Add(1)
 		sn := a.fetchStateSnapshots(a.currentNav())
 		sn.seq = seq
+		sn.pluginsEpoch = pluginsEpoch
+		sn.subagentsEpoch = subagentsEpoch
+		sn.sessionEpoch = sessionEpoch
 		win.Update(func() { a.applyStateSnapshots(sn) })
 	})
 }
@@ -76,23 +82,27 @@ func (a *chatApp) statePoller() {
 // 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
 // 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
 type stateSnapshots struct {
-	seq           uint64 // 发起序号：旧快照后到时不覆盖新快照
-	todos         []backend.Todo
-	jobs          []backend.CronJob
-	cronRuns      map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
-	cronRunning   map[string]bool
-	tools         []backend.ToolInfo
-	mcps          []backend.MCPServerStatus
-	skills        []backend.SkillEntry
-	plugins       []backend.PluginInfo
-	marketplaces  []backend.MarketplaceInfo
-	slashCommands []backend.SlashCommandInfo
-	memories      []backend.MemorySummary
-	ctxUsage      backend.ContextUsage
-	ctxUsageSet   bool
-	sessions      []backend.SessionMeta
-	sessionID     string
-	perm          backend.PermissionSettings // 工具审批配置
+	seq            uint64 // 发起序号：旧快照后到时不覆盖新快照
+	pluginsEpoch   uint64 // 发起时插件/市场本地变更代际
+	subagentsEpoch uint64 // 发起时子代理本地变更代际
+	sessionEpoch   uint64 // 发起时会话本地变更代际
+	todos          []backend.Todo
+	jobs           []backend.CronJob
+	cronRuns       map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
+	cronRunning    map[string]bool
+	tools          []backend.ToolInfo
+	mcps           []backend.MCPServerStatus
+	skills         []backend.SkillEntry
+	plugins        []backend.PluginInfo
+	marketplaces   []backend.MarketplaceInfo
+	slashCommands  []backend.SlashCommandInfo
+	subagents      []backend.SubagentDef
+	memories       []backend.MemorySummary
+	ctxUsage       backend.ContextUsage
+	ctxUsageSet    bool
+	sessions       []backend.SessionMeta
+	sessionID      string
+	perm           backend.PermissionSettings // 工具审批配置
 }
 
 // nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
@@ -134,6 +144,9 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		sn.plugins = nonNilSlice(a.backend.ListPlugins())
 		sn.marketplaces = nonNilSlice(a.backend.ListMarketplaces())
 		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
+	case "subagents":
+		sn.subagents = nonNilSlice(a.backend.ListSubagents())
+		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
 	case "memory":
 		sn.memories = nonNilSlice(a.backend.ListMemories())
 	}
@@ -156,7 +169,8 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		return
 	}
 	a.appliedSeq = sn.seq
-	if sn.todos != nil {
+	sessionFresh := sn.sessionEpoch == 0 || sn.sessionEpoch == a.sessionEpoch
+	if sn.todos != nil && sessionFresh {
 		a.snapshots.todos = sn.todos
 	}
 	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
@@ -190,30 +204,41 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		a.snapshots.skills = sn.skills
 		a.rebuildSkillToggles(sn.skills)
 	}
-	if sn.plugins != nil && !reflect.DeepEqual(a.snapshots.plugins, sn.plugins) {
-		a.snapshots.plugins = sn.plugins
-		a.rebuildPluginToggles(sn.plugins)
+	pluginSnapshotFresh := sn.pluginsEpoch == 0 || sn.pluginsEpoch == a.pluginsEpoch
+	if sn.plugins != nil && pluginSnapshotFresh {
+		if !reflect.DeepEqual(a.snapshots.plugins, sn.plugins) {
+			a.snapshots.plugins = sn.plugins
+			a.rebuildPluginToggles(sn.plugins)
+		} else if !a.pluginBusy && !a.pluginTogglesMatch(sn.plugins) {
+			// 快照内容未变但开关图因失败回滚/外部状态出现偏差时就地校正，保持指针稳定。
+			a.reconcilePluginToggles(sn.plugins)
+		}
 	}
-	if sn.marketplaces != nil {
+	if sn.marketplaces != nil && pluginSnapshotFresh {
 		a.snapshots.marketplaces = sn.marketplaces
 	}
-	if sn.slashCommands != nil {
+	if sn.slashCommands != nil && pluginSnapshotFresh {
 		a.snapshots.slashCommands = sn.slashCommands
+	}
+	if sn.subagents != nil && (sn.subagentsEpoch == 0 || sn.subagentsEpoch == a.subagentsEpoch) {
+		a.snapshots.subagents = sn.subagents
 	}
 	if sn.memories != nil {
 		a.snapshots.memories = sn.memories
 	}
-	if sn.ctxUsageSet {
+	if sn.ctxUsageSet && sessionFresh {
 		a.ctxUsage = sn.ctxUsage
 	}
 	if !reflect.DeepEqual(a.settings.perm, sn.perm) {
 		a.settings.perm = sn.perm
 		a.settings.permSel.replace(permSelectValues(sn.perm))
 	}
-	if sn.sessions != nil {
-		a.session.sessions = sn.sessions
+	if sessionFresh {
+		if sn.sessions != nil {
+			a.session.sessions = sn.sessions
+		}
+		a.syncSessionID(sn.sessionID)
 	}
-	a.syncSessionID(sn.sessionID)
 }
 
 // enabledToggleMap 把带名称/启用状态字段的快照条目构建为开关图。
@@ -252,4 +277,53 @@ func (a *chatApp) rebuildPluginToggles(list []backend.PluginInfo) {
 	a.toggles.pluginOn.replace(enabledToggleMap(list,
 		func(p backend.PluginInfo) string { return p.Name },
 		func(p backend.PluginInfo) bool { return p.Enabled }))
+}
+
+// pluginTogglesMatch 判断插件开关图（指针与已提交值）是否与快照一致。
+func (a *chatApp) pluginTogglesMatch(list []backend.PluginInfo) bool {
+	set := a.toggles.pluginOn
+	if len(set.on) != len(list) {
+		return false
+	}
+	for _, p := range list {
+		ptr, ok := set.on[p.Name]
+		if !ok || ptr == nil || *ptr != p.Enabled {
+			return false
+		}
+		if sent, ok := set.sent[p.Name]; !ok || sent != p.Enabled {
+			return false
+		}
+	}
+	return true
+}
+
+// reconcilePluginToggles 在 plugins 快照未变化时按快照校正已有开关指针与已提交值。
+// 已有键复用原 *bool 指针，避免破坏 Switch 绑定；新增/移除的键同步增删。
+func (a *chatApp) reconcilePluginToggles(list []backend.PluginInfo) {
+	expected := enabledToggleMap(list,
+		func(p backend.PluginInfo) string { return p.Name },
+		func(p backend.PluginInfo) bool { return p.Enabled })
+	set := &a.toggles.pluginOn
+	if set.on == nil {
+		set.on = make(map[string]*bool, len(expected))
+	}
+	if set.sent == nil {
+		set.sent = make(map[string]bool, len(expected))
+	}
+	for name, want := range expected {
+		if p, ok := set.on[name]; ok && p != nil {
+			*p = *want
+			set.sent[name] = *want
+			continue
+		}
+		v := *want
+		set.on[name] = &v
+		set.sent[name] = v
+	}
+	for name := range set.on {
+		if _, ok := expected[name]; !ok {
+			delete(set.on, name)
+			delete(set.sent, name)
+		}
+	}
 }

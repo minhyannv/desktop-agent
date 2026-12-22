@@ -15,7 +15,7 @@ type SubagentSpawner interface {
 	SpawnSubagent(ctx context.Context, description string) string
 }
 
-// NamedSubagentSpawner 是可选扩展：按具名子代理类型启动（插件提供的 agents/*.md）。
+// NamedSubagentSpawner 是可选扩展：按具名子代理类型启动（插件 agents/*.md 或用户配置）。
 type NamedSubagentSpawner interface {
 	SpawnNamedSubagent(ctx context.Context, agentType, description string) string
 }
@@ -36,7 +36,7 @@ func (t *SpawnSubagentTool) Name() string {
 }
 
 // spawnSubagentDescription 是 spawn_subagent 工具的人类可读描述，Definition 与 Description 共用。
-const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns. Set subagent_type to use a named subagent supplied by an enabled plugin."
+const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns. Set subagent_type to use a named subagent supplied by an enabled plugin or configured in the app."
 
 // Description 返回工具的人类可读描述。
 func (t *SpawnSubagentTool) Description() string {
@@ -54,7 +54,7 @@ func (t *SpawnSubagentTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"subagent_type": map[string]any{
 				"type":        "string",
-				"description": "Optional named subagent type provided by an enabled plugin (for example \"plugin-name:agent-name\"). Omit for the default general-purpose subagent.",
+				"description": "Optional named subagent type: a plugin-qualified name (for example \"plugin-name:agent-name\") or the name of a subagent configured in the app. Omit for the default general-purpose subagent.",
 			},
 		},
 		"required": []string{"description"},
@@ -90,7 +90,25 @@ func (t *SpawnSubagentTool) ExecuteWithContext(ctx context.Context, args string)
 		if !ok {
 			return "Error: subagent_type is not supported by this runner", ToolStatusError
 		}
-		return named.SpawnNamedSubagent(ctx, agentType, params.Description), ToolStatusSuccess
+		out := named.SpawnNamedSubagent(ctx, agentType, params.Description)
+		return out, subagentResultStatus(out)
 	}
-	return t.spawner.SpawnSubagent(ctx, params.Description), ToolStatusSuccess
+	out := t.spawner.SpawnSubagent(ctx, params.Description)
+	return out, subagentResultStatus(out)
+}
+
+// subagentResultStatus 把子代理启动器回传的失败/取消摘要映射为工具错误状态，
+// 避免取消、模型配置错误、撞顶/无结论被工具层伪装为 success。
+func subagentResultStatus(out string) ToolStatus {
+	trimmed := strings.TrimSpace(out)
+	for _, prefix := range []string{
+		"Error:", "Subagent error", "Subagent cancelled",
+		"Subagent stopped", "Subagent finished without a final answer",
+		"[Subagent hit the 30-turn limit",
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return ToolStatusError
+		}
+	}
+	return ToolStatusSuccess
 }

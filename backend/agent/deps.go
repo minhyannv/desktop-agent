@@ -32,6 +32,7 @@ type HookRunner interface {
 	TriggerPreCompact(ev hooks.PreCompactEvent) hooks.PreCompactResult
 	TriggerSubagentStop(ev hooks.SubagentStopEvent) string
 	TriggerStopWithState(lastAssistantMessage string, stopHookActive bool) string
+	TriggerStopWithStateContext(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
 }
 
 // MemoryReader 是 Agent 对记忆系统的只读面。
@@ -83,11 +84,12 @@ type SubagentMCPToolbox interface {
 	) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string)
 }
 
-// SubagentDef 是插件提供的具名子代理定义。
+// SubagentDef 是具名子代理定义（插件 agents/*.md 或用户自定义配置）。
 type SubagentDef struct {
 	Type        string // 限定名 plugin:agent
 	Description string
 	Tools       []string // 可选工具白名单（支持 * 后缀通配）
+	Model       string   // 可选模型覆盖；为空时沿用当前主模型
 	Prompt      string
 }
 
@@ -100,9 +102,11 @@ type SubagentAccess struct {
 }
 
 // SubagentCatalog 是具名子代理与子代理访问策略的来源（由插件适配器实现）。
+// SubagentAccess 按具名子代理隔离其所属插件的访问策略；默认子代理（nil）不授予插件能力。
 type SubagentCatalog interface {
 	ResolveSubagent(name string) (SubagentDef, bool)
-	SubagentAccess() SubagentAccess
+	ListSubagents() []SubagentDef
+	SubagentAccess(def *SubagentDef) SubagentAccess
 }
 
 // TodoStore 是本 Agent 的计划存储面。

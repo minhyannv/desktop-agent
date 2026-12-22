@@ -42,7 +42,7 @@ type Params struct {
 	SessionID    string
 	SessionTitle string
 
-	// Subagents 具名子代理定义与子代理访问策略来源（可选；nil 时仅默认子代理且无插件能力）。
+	// Subagents 具名子代理定义与子代理访问策略来源（插件/用户配置；可选；nil 时仅默认子代理）。
 	Subagents SubagentCatalog
 
 	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
@@ -64,7 +64,7 @@ type Agent struct {
 	subTools        *tools.ToolRegistry // 子代理工具注册表
 	hooks           HookRunner          // Hook 系统
 	catalog         SkillCatalog        // 技能目录
-	subagents       SubagentCatalog     // 具名子代理与子代理访问策略（插件提供）
+	subagents       SubagentCatalog     // 具名子代理与子代理访问策略（插件/用户配置）
 	memory          MemoryReader        // 记忆系统（只读面）
 	sessions        SessionStore        // 会话存储（快照/索引 IO + 跨 Agent 互斥）
 	mcp             MCPToolbox          // MCP 管理器工具面

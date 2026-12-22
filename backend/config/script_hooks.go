@@ -3,51 +3,14 @@ package config
 import (
 	"fmt"
 	"log/slog"
-	"regexp"
-	"strings"
 
 	"desktop-agent/backend/hooks"
 	logkit "desktop-agent/backend/logger"
 )
 
-// normalizeScriptHook 校验并规范化单条用户脚本 hook 配置。
+// normalizeScriptHook 校验并规范化单条用户脚本 hook 配置（实现委托 hooks 包，与插件 hooks 共用口径）。
 func normalizeScriptHook(cfg hooks.ScriptHookConfig) (hooks.ScriptHookConfig, error) {
-	rawEvent := cfg.Event
-	cfg.Event = hooks.NormalizeScriptEvent(cfg.Event)
-	if cfg.Event == "" {
-		return cfg, fmt.Errorf("未知事件 %q（支持 UserPromptSubmit / PreToolUse / PostToolUse / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop）", rawEvent)
-	}
-	cfg.Command = strings.TrimSpace(cfg.Command)
-	if cfg.Command == "" {
-		return cfg, fmt.Errorf("命令不能为空")
-	}
-	cfg.Matcher = strings.TrimSpace(cfg.Matcher)
-	if cfg.Matcher != "" && cfg.Matcher != "*" {
-		if _, err := regexp.Compile(cfg.Matcher); err != nil {
-			return cfg, fmt.Errorf("matcher 正则非法: %w", err)
-		}
-	}
-	rawFailure := cfg.OnFailure
-	cfg.OnFailure = hooks.NormalizeScriptFailurePolicy(cfg.OnFailure)
-	if cfg.OnFailure == "" {
-		return cfg, fmt.Errorf("未知失败策略 %q（支持 block / allow）", rawFailure)
-	}
-	if cfg.TimeoutSeconds < 0 {
-		return cfg, fmt.Errorf("超时秒数不能为负")
-	}
-	if cfg.TimeoutSeconds == 0 {
-		cfg.TimeoutSeconds = hooks.DefaultScriptTimeoutSeconds
-	}
-	if cfg.TimeoutSeconds > hooks.MaxScriptTimeoutSeconds {
-		cfg.TimeoutSeconds = hooks.MaxScriptTimeoutSeconds
-	}
-	cfg.Args = append([]string(nil), cfg.Args...)
-	if cfg.Shell {
-		if err := hooks.ValidateShellHook(cfg.Command, cfg.Args); err != nil {
-			return cfg, err
-		}
-	}
-	return cfg, nil
+	return hooks.NormalizeScriptHookConfig(cfg)
 }
 
 // normalizeScriptHooks 加载配置时的宽松规范化：非法条目跳过并告警，不影响启动。

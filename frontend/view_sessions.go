@@ -25,12 +25,12 @@ import (
 // 并重建对话流，再经快照通道补拉。
 // switchToChat 为 true 时先切回对话页（快捷键路径）。
 func (a *chatApp) newSessionAction(switchToChat bool) {
-	if switchToChat {
-		a.setNav("chat")
-	}
 	if a.backend.NewSession() == "" {
 		a.showNotice("新建对话失败：回合仍在进行", false)
 		return
+	}
+	if switchToChat {
+		a.setNav("chat")
 	}
 	a.session.historyExpanded = false
 	a.refreshSessions() // 同步新会话 ID 并重建对话流，不等轮询
@@ -379,6 +379,7 @@ func (a *chatApp) syncSessionID(id string) {
 
 // refreshSessions 立即刷新会话列表并同步当前会话（按钮回调路径，不等轮询）。
 func (a *chatApp) refreshSessions() {
+	a.sessionEpoch++
 	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
 }

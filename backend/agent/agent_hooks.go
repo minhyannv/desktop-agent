@@ -3,10 +3,15 @@ package agent
 import (
 	"context"
 	"strings"
+	"time"
 
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/textutil"
 )
+
+// sessionEndHookTimeout 是 SessionEnd 脚本的收尾预算：退出/切换会话收尾最多等这么久，
+// 不让长超时脚本拖住关闭或会话切换。
+const sessionEndHookTimeout = 5 * time.Second
 
 // maxSubagentStopNags 是 SubagentStop hook 要求子代理继续的次数上限，避免脚本异常导致死循环。
 const maxSubagentStopNags = 3
@@ -24,18 +29,23 @@ func (a *Agent) triggerSessionStart(source string) {
 		Cwd:       a.currentWorkDir(),
 		Model:     model,
 		SessionID: a.currentSessionID(),
+		Ctx:       a.auxCtx(),
 	})
 	a.session.SetContext(source, appendUniqueStrings(nil, contexts...))
 }
 
 // triggerSessionEnd 触发 SessionEnd（仅副作用，不影响会话切换/退出）。
+// 脚本在独立超时上下文内执行，避免长脚本拖住关闭/切会话。
 func (a *Agent) triggerSessionEnd(reason string) {
 	if a.hooks == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionEndHookTimeout)
+	defer cancel()
 	a.hooks.TriggerSessionEnd(hooks.SessionEndEvent{
 		Reason:    reason,
 		SessionID: a.currentSessionID(),
+		Ctx:       ctx,
 	})
 	a.session.ClearContexts()
 }

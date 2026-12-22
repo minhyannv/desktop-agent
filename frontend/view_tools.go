@@ -145,10 +145,12 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 			components.Switch(c, a.toggles.toolOn.ptr(tool.Name, tool.Enabled), "启用 "+tool.Name,
 				components.SwitchOptions{HideLabel: true, Compact: true})
 		})
-		a.toggles.toolOn.commit(tool.Name, func(on bool) {
+		a.toggles.toolOn.commit(tool.Name, func(on bool) error {
 			if err := a.backend.SetToolEnabled(tool.Name, on); err != nil {
 				a.showNotice("工具开关保存失败："+err.Error(), false)
+				return err
 			}
+			return nil
 		})
 	}).Grow(1).Gap(space8)
 }

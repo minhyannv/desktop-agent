@@ -445,7 +445,7 @@ func (a *chatApp) composer(c *ui.Context) {
 // steerTurn 把用户补充消息作为引导插入当前回合（steering）并更新本地展示；
 // 失败返回原因，由调用方保留草稿并提示。
 func (a *chatApp) steerTurn(text string) error {
-	if err := a.backend.Steer(text); err != nil {
+	if err := a.backend.Steer(a.expandSlashInput(text)); err != nil {
 		return err
 	}
 	if tr := a.liveTurn(); tr != nil {
@@ -454,17 +454,23 @@ func (a *chatApp) steerTurn(text string) error {
 	return nil
 }
 
+// expandSlashInput 把以 "/" 开头且命中已启用插件命令的输入展开为提示词提交；
+// 对话气泡/引导记录仍展示用户原始输入。用于提交新回合与运行中引导两条路径。
+func (a *chatApp) expandSlashInput(text string) string {
+	if strings.HasPrefix(text, "/") {
+		if expanded, ok := a.backend.ExpandSlashCommand(text); ok && strings.TrimSpace(expanded) != "" {
+			return expanded
+		}
+	}
+	return text
+}
+
 // submitTurn 提交一轮新的用户输入并追加本地 Waiting 回合卡。
 // 返回 false 表示引擎忙或已关闭，调用方负责提示并保留草稿。
 func (a *chatApp) submitTurn(text string) bool {
 	// 斜杠命令薄层：输入以 "/" 开头且命中已启用插件命令时，展开为提示词提交；
 	// 对话气泡仍展示用户原始输入。
-	submit := text
-	if strings.HasPrefix(text, "/") {
-		if expanded, ok := a.backend.ExpandSlashCommand(text); ok && strings.TrimSpace(expanded) != "" {
-			submit = expanded
-		}
-	}
+	submit := a.expandSlashInput(text)
 	if !a.backend.Submit(submit) {
 		return false
 	}

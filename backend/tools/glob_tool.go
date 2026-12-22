@@ -92,90 +92,75 @@ func (g *GlobTool) Execute(args string) (string, ToolStatus) {
 }
 
 // globWorkspace 在工作区内匹配 glob 模式，返回相对路径列表。
-// 含 ** 的模式用目录遍历实现（filepath.Glob 不支持 **，连续两个 *
-// 会静默退化成单层匹配）；普通模式保持 filepath.Glob 行为。
+// 所有模式共用有界 WalkDir：不跟随目录链接、匹配数/结果字节超限立即 SkipAll，
+// 避免超大工作区里先收集全部匹配再截断导致内存峰值（filepath.Glob 语义保留：
+// 非 ** 模式只匹配与模式段数相同的路径）。
 func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 	pattern = filepath.ToSlash(pattern)
-	if strings.Contains(pattern, "**") {
-		results, err := globRecursive(workDir, pattern)
-		if err != nil {
+	patSegs := splitPatternSegments(pattern)
+	recursive := false
+	for _, seg := range patSegs {
+		if seg == "**" {
+			recursive = true
+			continue
+		}
+		if _, err := filepath.Match(seg, ""); err != nil {
 			return nil, false, err
 		}
-		limited, truncated := limitGlobResults(results)
-		return limited, truncated, nil
 	}
-	matches, err := filepath.Glob(filepath.Join(workDir, filepath.FromSlash(pattern)))
-	if err != nil {
-		return nil, false, err
-	}
-	// 物理校验：filepath.Glob 遍历目录时会跟随目录链接（符号链接 / Windows junction），
-	// 工作区内一个指向外部目录的链接即可枚举外部目录的文件名；词法上的
-	// WorkspaceRel 看不出来，必须逐段检查父目录路径上是否有链接。链接条目本身不检查
-	// —— 与 ** 分支（WalkDir 报告链接条目但不跟随）的结果口径一致。
-	// 按父目录缓存：同一目录下的多处匹配只检查一次。
 	var results []string
-	dirInside := make(map[string]bool)
-	for _, m := range matches {
-		// 模式含 .. 等逃逸段时结果可能落在工作区外，统一按口径过滤。
-		// 不用 HasPrefix(rel, "..")，避免误杀 "..config" 这类合法文件名。
-		rel, ok := workspace.WorkspaceRel(workDir, m)
-		if !ok {
-			continue
-		}
-		parent := filepath.Dir(m)
-		inside, seen := dirInside[parent]
-		if !seen {
-			inside = !workspace.HasLinkComponent(workDir, parent)
-			dirInside[parent] = inside
-		}
-		if !inside {
-			continue
-		}
-		results = append(results, rel)
-	}
-	limited, truncated := limitGlobResults(results)
-	return limited, truncated, nil
-}
-
-// limitGlobResults 同时限制条数与拼接后的总字节数，返回是否发生截断。
-func limitGlobResults(results []string) ([]string, bool) {
 	truncated := false
-	if len(results) > globMaxResults {
-		results = results[:globMaxResults]
-		truncated = true
-	}
 	total := 0
-	for i, rel := range results {
-		total += len(rel) + 1 // 拼接时的换行
-		if total > globMaxOutputSize {
-			results = results[:i]
-			truncated = true
-			break
-		}
-	}
-	return results, truncated
-}
-
-// globRecursive 用 WalkDir 实现 ** 模式：** 匹配任意深度目录段，
-// 其余段语义与 filepath.Match 一致（* 不跨分隔符）。
-func globRecursive(workDir, pattern string) ([]string, error) {
-	patSegs := splitPatternSegments(pattern)
-	var results []string
-	err := filepath.WalkDir(workDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // 无法访问的子目录跳过，不影响其余结果
+	err := filepath.WalkDir(workDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		rel, rerr := filepath.Rel(workDir, p)
 		if rerr != nil || rel == "." {
 			return nil
 		}
-		if matchSegments(patSegs, strings.Split(filepath.ToSlash(rel), "/")) {
-			results = append(results, rel)
+		segs := strings.Split(filepath.ToSlash(rel), "/")
+		if !recursive {
+			if len(segs) > len(patSegs) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			for i, seg := range segs {
+				ok, merr := filepath.Match(patSegs[i], seg)
+				if merr != nil {
+					return merr
+				}
+				if !ok {
+					if d.IsDir() {
+						return fs.SkipDir
+					}
+					return nil
+				}
+			}
+			if len(segs) < len(patSegs) {
+				if !d.IsDir() {
+					return nil
+				}
+				return nil
+			}
+		} else if !matchSegments(patSegs, segs) {
+			return nil
 		}
+		if len(results) >= globMaxResults || total+len(rel)+1 > globMaxOutputSize {
+			truncated = true
+			return fs.SkipAll
+		}
+		results = append(results, rel)
+		total += len(rel) + 1
 		return nil
 	})
 	sort.Strings(results)
-	return results, err
+	return results, truncated, err
 }
 
 // splitPatternSegments 按分隔符切分模式并过滤 "." 与空段：

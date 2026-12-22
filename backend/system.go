@@ -49,9 +49,44 @@ type System struct {
 	cronR   *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
 	sw      *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
 
+	// mcpOpSeq 为每个 MCP 服务器记录最近一次连接/断开操作序号，避免快速切换时
+	// 旧的异步 Connect goroutine 覆盖新状态（零值可用，首次操作时懒初始化）。
+	mcpOpMu  sync.Mutex
+	mcpOpSeq map[string]uint64
+
 	// shutdownOnce 保证清理只执行一次：信号路径与窗口关闭路径可并发/重复
 	// 调用 Shutdown，后到者在首个清理完成后立即返回。
 	shutdownOnce sync.Once
+}
+
+// beginMCPOp 为指定服务器推进一代操作序号并返回新序号。
+func (s *System) beginMCPOp(serverID string) uint64 {
+	s.mcpOpMu.Lock()
+	defer s.mcpOpMu.Unlock()
+	if s.mcpOpSeq == nil {
+		s.mcpOpSeq = make(map[string]uint64)
+	}
+	s.mcpOpSeq[serverID]++
+	return s.mcpOpSeq[serverID]
+}
+
+// mcpOpCurrent 判断给定操作序号是否仍为该服务器的最新操作。
+func (s *System) mcpOpCurrent(serverID string, seq uint64) bool {
+	s.mcpOpMu.Lock()
+	defer s.mcpOpMu.Unlock()
+	return s.mcpOpSeq[serverID] == seq
+}
+
+// connectMCPAsync 在后台连接 MCP 服务器；若期间发生更新的连接/断开操作则跳过。
+func (s *System) connectMCPAsync(task, serverID string, seq uint64, logMsg string) {
+	safego.Go(task, func() {
+		if !s.mcpOpCurrent(serverID, seq) {
+			return
+		}
+		if msg := s.mcp.Connect(serverID); msg != "" && s.mcpOpCurrent(serverID, seq) {
+			s.logger().Warn(logMsg, "server", serverID, "msg", msg)
+		}
+	})
 }
 
 // logger 返回注入的日志器（未注入时回退进程默认日志器）。
@@ -132,7 +167,7 @@ func Setup(rootCtx context.Context) *System {
 	// 插件管理器先于依赖它的子系统装配：启动时重扫已安装插件并挂载已启用插件的外部技能。
 	pluginMgr := plugin.NewManager(dataDir, cfg, log)
 	pluginMgr.CleanTempDirs()
-	pluginSubagents := &pluginSubagentCatalog{m: pluginMgr}
+	pluginSubagents := &pluginSubagentCatalog{m: pluginMgr, cfg: cfg}
 	if err := syncPluginSkills(catalog, pluginMgr); err != nil {
 		log.Warn("plugin: sync skills on startup failed", "error", err)
 	}

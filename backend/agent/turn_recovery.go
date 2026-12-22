@@ -48,13 +48,13 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 		}
 		a.logger().Info("compact: auto compact triggered")
 		changed := a.emitCompactEvents(st, msgs, func() []openai.ChatCompletionMessageParamUnion {
-			client, model := a.llm.Snapshot()
-			return compact.CompactHistory(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
+			return compact.CompactHistory(a.auxCtx(), a.logger(), st.client, st.model, a.transcriptDir, pre.Instructions, msgs, reasoningSuppressOpts()...)
 		})
 		if !changed {
 			// 摘要失败或无可压缩前缀：本回合不再每轮重复调用摘要模型，
-			// 仍把 L1-L3 的裁剪结果保留在历史里。
+			// 仍把 L1-L3 的裁剪结果保留在历史里（不能退回未裁剪的旧历史）。
 			st.autoCompactPaused = true
+			a.msgsReplace(msgs)
 		}
 		return a.msgsSnapshot()
 	}
@@ -119,8 +119,7 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 		fallbackTrimmed := false
 		in := a.msgsSnapshot()
 		a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
-			client, model := a.llm.Snapshot()
-			out, trimmed := compact.ReactiveCompact(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
+			out, trimmed := compact.ReactiveCompact(a.auxCtx(), a.logger(), st.client, st.model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
 			fallbackTrimmed = trimmed
 			return out
 		})
@@ -163,7 +162,7 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 		a.msgsAppend(openai.AssistantMessage(msg.Content))
 	}
 	if a.recoveryState.RecoveryCount() < recovery.MaxRecoveryRetries {
-		a.msgsAppend(openai.UserMessage(recovery.ContinuationPrompt))
+		a.appendContinuationPrompt()
 		a.recoveryState.IncrRecoveryCount()
 		a.logger().Warn("max_tokens: continuation", "attempt", a.recoveryState.RecoveryCount(), "limit", recovery.MaxRecoveryRetries)
 		return false
@@ -173,6 +172,30 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 	st.status = turnMaxTokens
 	st.errText = "max_tokens: recovery limit reached"
 	return true
+}
+
+// appendContinuationPrompt 追加 max_tokens 续写提示；若历史末尾已是 user 消息
+// （空截断响应/连续续写），合并到最后一条 user 文本，避免给部分兼容端点发送连续 user 消息。
+func (a *Agent) appendContinuationPrompt() {
+	msgs := a.msgsSnapshot()
+	if len(msgs) > 0 {
+		last := msgs[len(msgs)-1]
+		if last.OfUser != nil {
+			orig := ""
+			if last.OfUser.Content.OfString.Valid() {
+				orig = last.OfUser.Content.OfString.Value
+			}
+			merged := strings.TrimSpace(orig)
+			if merged != "" {
+				merged += "\n\n"
+			}
+			merged += recovery.ContinuationPrompt
+			msgs[len(msgs)-1] = openai.UserMessage(merged)
+			a.msgsReplace(msgs)
+			return
+		}
+	}
+	a.msgsAppend(openai.UserMessage(recovery.ContinuationPrompt))
 }
 
 // terminateTooLong 落档「压缩耗尽仍超长」的截断终止：

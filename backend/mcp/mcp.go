@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -33,9 +34,12 @@ const (
 
 	// 外部 MCP 服务返回的工具结果/描述/参数结构都不可信，
 	// 全量透传会淹没 LLM 上下文并放大 API 费用。
-	mcpTextLimit       = 32 << 10 // 单次工具结果文本上限
-	mcpToolDescLimit   = 4 << 10  // 工具描述上限
-	mcpToolSchemaLimit = 16 << 10 // InputSchema JSON 序列化后的上限
+	mcpTextLimit          = 32 << 10  // 单次工具结果文本上限
+	mcpToolDescLimit      = 4 << 10   // 工具描述上限
+	mcpToolSchemaLimit    = 16 << 10  // InputSchema JSON 序列化后的上限
+	mcpMaxToolsPerServer  = 256       // 单服务器工具数量上限（防恶意/异常服务撑爆工具池与上下文）
+	mcpMaxToolNameLen     = 64        // OpenAI 兼容 function name 长度上限
+	mcpMaxToolsTotalBytes = 512 << 10 // 单服务器工具描述+schema 总量上限
 )
 
 // mcpClient 是通过官方 SDK 连接到 MCP 服务器的客户端。
@@ -44,7 +48,8 @@ type mcpClient struct {
 	session *mcp.ClientSession
 	Tools   []mcpToolDef // 在 Connect 时通过 ListTools 缓存
 
-	log *slog.Logger // 未注入时回退进程默认日志器
+	log    *slog.Logger       // 未注入时回退进程默认日志器
+	cancel context.CancelFunc // 连接会话生命周期 ctx（SSE 等长连接随 Close/Disconnect 取消）
 
 	mu     sync.Mutex // 保护 closed：Disconnect 后，回合已组装的 handler 闭包仍持有本 client
 	closed bool       // session 已关闭：后续调用直接返回友好错误，防 use-after-close
@@ -92,6 +97,10 @@ func (c *mcpClient) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
 	if c.session != nil {
 		return c.session.Close()
 	}
@@ -156,15 +165,22 @@ type serverOrigin interface {
 	MCPServerOrigin(name string) string
 }
 
+// connectAttempt 是一次在飞 Connect 的代际令牌：Disconnect/新连接可取消它，
+// 旧代际的失败/成功回写不得覆盖新代际状态。
+type connectAttempt struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 // MCPManager 管理所有已连接的 MCP 客户端。
 // 服务器配置来自 ServerCatalog（用户配置 + 插件提供的服务器，可热更新）。
 type MCPManager struct {
 	cfg        ServerCatalog
 	clients    map[string]*mcpClient
-	connecting map[string]bool   // 连接进行中的服务器：串行化同服务器的并发 Connect
-	lastErr    map[string]string // 每个服务器最近一次连接失败的错误（连接成功后清除）
-	closed     bool              // CloseAll 已执行：拒绝新连接、放弃后续连接登记
-	connWg     sync.WaitGroup    // 在飞的 Connect：CloseAll 等其收尾后 Shutdown 才返回
+	connecting map[string]*connectAttempt // 连接进行中的服务器：串行化并发 Connect、支持取消与代际校验
+	lastErr    map[string]string          // 每个服务器最近一次连接失败的错误（连接成功后清除）
+	closed     bool                       // CloseAll 已执行：拒绝新连接、放弃后续连接登记
+	connWg     sync.WaitGroup             // 在飞的 Connect：CloseAll 等其收尾后 Shutdown 才返回
 	mu         sync.Mutex
 
 	// root 是管理器的生命周期 ctx（由进程根 ctx 派生）：Connect 的握手 ctx 由它派生，
@@ -197,7 +213,7 @@ func NewMCPManager(cfg ServerCatalog, root context.Context, loggers ...*slog.Log
 		cfg:        cfg,
 		log:        logkit.Or(loggers...),
 		clients:    make(map[string]*mcpClient),
-		connecting: make(map[string]bool),
+		connecting: make(map[string]*connectAttempt),
 		lastErr:    make(map[string]string),
 		root:       root,
 		stop:       stop,
@@ -224,31 +240,35 @@ func (m *MCPManager) failLocked(name, msg string) string {
 
 // beginConnect 校验服务器可连性并标记 connecting（校验 + 标记一个临界区）：
 // 已连接/连接中/未知/禁用时返回非空结果文本（调用方直接返回该文本），
-// 校验通过返回 (服务器配置, 空文本)。
-func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, string) {
+// 校验通过返回 (服务器配置, 连接代际令牌, 空文本)。
+func (m *MCPManager) beginConnect(name string) (*config.MCPServerConfig, *connectAttempt, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		// 退出后拒绝新连接：自动重连循环等调用方据此逐个停下
-		return nil, fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
+		return nil, nil, fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
 	}
 	if _, ok := m.clients[name]; ok {
-		return nil, fmt.Sprintf("MCP server '%s' already connected", name)
+		return nil, nil, fmt.Sprintf("MCP server '%s' already connected", name)
 	}
-	if m.connecting[name] {
-		return nil, fmt.Sprintf("MCP server '%s' is already connecting", name)
+	if _, ok := m.connecting[name]; ok {
+		return nil, nil, fmt.Sprintf("MCP server '%s' is already connecting", name)
 	}
 	cfg, ok := m.cfg.MCPServerConfigs()[name]
 	if !ok {
 		available := m.availableServers()
-		return nil, m.failLocked(name, fmt.Sprintf("Unknown server '%s'. Available: %s", name, strings.Join(available, ", ")))
+		return nil, nil, m.failLocked(name, fmt.Sprintf("Unknown server '%s'. Available: %s", name, strings.Join(available, ", ")))
 	}
 	if !m.cfg.MCPServerEnabled(name) {
-		return nil, m.failLocked(name, fmt.Sprintf("MCP server '%s' is disabled. Enable it in the settings first.", name))
+		return nil, nil, m.failLocked(name, fmt.Sprintf("MCP server '%s' is disabled. Enable it in the settings first.", name))
 	}
-	m.connecting[name] = true
+	// 连接 ctx 从管理器生命周期 ctx 派生并可由 Disconnect 单独取消；
+	// 握手/工具发现由它派生超时，代际令牌用于清理与登记时校验本次连接仍有效。
+	ctx, cancel := context.WithCancel(m.root)
+	attempt := &connectAttempt{ctx: ctx, cancel: cancel}
+	m.connecting[name] = attempt
 	m.connWg.Add(1) // 计入在飞连接：CloseAll 等它收尾
-	return cfg, ""
+	return cfg, attempt, ""
 }
 
 // discoverTools 通过 ListTools 发现工具并缓存定义（锁外）。
@@ -265,42 +285,95 @@ func discoverTools(ctx context.Context, session *mcp.ClientSession, name string,
 		log:     log,
 	}
 	var toolNames []string
+	seen := make(map[string]bool, len(listResult.Tools))
+	totalBytes := 0
 	for _, tool := range listResult.Tools {
+		if len(mcpClient.Tools) >= mcpMaxToolsPerServer {
+			log.Warn("mcp: too many tools, extra tools ignored", "server", name, "limit", mcpMaxToolsPerServer)
+			break
+		}
+		toolName := strings.TrimSpace(tool.Name)
+		if toolName == "" || seen[toolName] {
+			log.Warn("mcp: skip invalid or duplicate tool name", "server", name, "tool", tool.Name)
+			continue
+		}
+		seen[toolName] = true
 		desc := tool.Description
 		if len(desc) > mcpToolDescLimit {
-			log.Warn("mcp: tool description truncated", "server", name, "tool", tool.Name)
+			log.Warn("mcp: tool description truncated", "server", name, "tool", toolName)
 			desc = truncateBytes(desc, mcpToolDescLimit)
 		}
 		def := mcpToolDef{
-			Name:        tool.Name,
+			Name:        toolName,
 			Description: desc,
 		}
 		schema, ok := tool.InputSchema.(map[string]any)
 		if !ok {
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
-		if buf, jerr := json.Marshal(schema); jerr == nil && len(buf) > mcpToolSchemaLimit {
-			log.Warn("mcp: tool input schema too large, using empty schema",
-				"server", name, "tool", tool.Name, "bytes", len(buf))
-			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		schemaBytes := 0
+		if buf, jerr := json.Marshal(schema); jerr == nil {
+			schemaBytes = len(buf)
+			if len(buf) > mcpToolSchemaLimit {
+				log.Warn("mcp: tool input schema too large, using empty schema",
+					"server", name, "tool", toolName, "bytes", len(buf))
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+				schemaBytes = 0
+			}
 		}
+		if totalBytes+len(desc)+schemaBytes > mcpMaxToolsTotalBytes {
+			log.Warn("mcp: tool metadata budget exceeded, extra tools ignored", "server", name, "limit_bytes", mcpMaxToolsTotalBytes)
+			break
+		}
+		totalBytes += len(desc) + schemaBytes
 		def.InputSchema = schema
 		mcpClient.Tools = append(mcpClient.Tools, def)
-		toolNames = append(toolNames, tool.Name)
+		toolNames = append(toolNames, toolName)
 	}
 	return mcpClient, toolNames, nil
 }
 
-// registerLocked 锁内登记连接结果；CloseAll 已在并发窗口执行时
-// 放弃本次连接。返回非空文本表示连接未被登记（调用方直接返回）。
-// 同服务器并发 Connect 已由 beginConnect 的 connecting 标记串行化，无需再查重。
-func (m *MCPManager) registerLocked(name string, mcpClient *mcpClient, session *mcp.ClientSession) string {
+// failAttemptLocked 记录一次连接失败：仅当前代际的尝试可写入 lastErr，
+// 已取消/已被新连接取代的旧代际失败不得覆盖最新状态。
+func (m *MCPManager) failAttemptLocked(name string, attempt *connectAttempt, msg string) string {
+	m.logger().Error("mcp connect failed", "server", name, "error", msg)
+	if attempt != nil && m.connecting[name] == attempt {
+		m.lastErr[name] = msg
+	}
+	return msg
+}
+
+// discardAttemptLocked 清理仍在 map 中的指定代际尝试并释放其 ctx。
+func (m *MCPManager) discardAttemptLocked(name string, attempt *connectAttempt) {
+	if attempt == nil {
+		return
+	}
+	if m.connecting[name] == attempt {
+		delete(m.connecting, name)
+	}
+	attempt.cancel()
+}
+
+// registerLocked 锁内登记连接结果：管理器已关闭、代际已被 Disconnect 作废、
+// 或服务器已从当前配置移除/禁用时，关闭 session 并放弃本次连接。
+// 返回非空文本表示连接未被登记（调用方直接返回）。
+func (m *MCPManager) registerLocked(name string, attempt *connectAttempt, mcpClient *mcpClient, session *mcp.ClientSession) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		_ = session.Close()
 		m.logger().Warn("mcp connect discarded: manager is shutting down", "server", name)
 		return fmt.Sprintf("Shutting down; connection to MCP server '%s' discarded", name)
+	}
+	if attempt == nil || m.connecting[name] != attempt {
+		_ = session.Close()
+		m.logger().Warn("mcp connect discarded: superseded by disconnect or newer attempt", "server", name)
+		return fmt.Sprintf("Connection to MCP server '%s' was cancelled", name)
+	}
+	if sc, ok := m.cfg.MCPServerConfigs()[name]; !ok || sc == nil || !m.cfg.MCPServerEnabled(name) {
+		_ = session.Close()
+		m.logger().Warn("mcp connect discarded: server no longer configured or enabled", "server", name)
+		return fmt.Sprintf("MCP server '%s' is no longer configured or enabled; connection discarded", name)
 	}
 	m.clients[name] = mcpClient
 	delete(m.lastErr, name) // 连接成功：清除历史错误
@@ -312,23 +385,29 @@ func (m *MCPManager) registerLocked(name string, mcpClient *mcpClient, session *
 // 同服务器并发 Connect 由 connecting 标记串行化。
 // 握手 ctx 由管理器生命周期派生、在飞连接计入 connWg，全部调用方都在 Shutdown 管控之内。
 func (m *MCPManager) Connect(name string) string {
-	cfg, msg := m.beginConnect(name)
+	cfg, attempt, msg := m.beginConnect(name)
 	if msg != "" {
 		return msg
 	}
 	// beginConnect 已在锁内把本次连接计入 connWg（与 closed 判定同处一个临界区）
 	defer m.connWg.Done()
+	registered := false
 	defer func() {
 		m.mu.Lock()
-		delete(m.connecting, name)
+		if m.connecting[name] == attempt {
+			delete(m.connecting, name)
+		}
+		if !registered {
+			attempt.cancel()
+		}
 		m.mu.Unlock()
 	}()
 
-	// 按传输类型构建 transport（锁外）
+	// 按传输类型构建 transport（锁外）；stdio 子进程挂在管理器生命周期 ctx 上。
 	transport, stderr, err := buildTransport(m.root, *cfg, name, m.logger())
 	if err != nil {
 		m.mu.Lock()
-		msg := m.failLocked(name, err.Error())
+		msg := m.failAttemptLocked(name, attempt, err.Error())
 		m.mu.Unlock()
 		return msg
 	}
@@ -339,33 +418,43 @@ func (m *MCPManager) Connect(name string) string {
 		Version: "v1.0.0",
 	}, nil)
 
-	// 握手与工具发现共用一个 ctx：由管理器生命周期 ctx 派生（CloseAll 可即时中止），
-	// 叠加 30s 超时兜底
-	ctx, cancel := context.WithTimeout(m.root, 30*time.Second)
-	defer cancel()
-
-	session, err := client.Connect(ctx, transport, nil)
+	// attempt.ctx 是整条连接的生命周期 ctx（Disconnect/CloseAll 取消）；SSE 等长连接会
+	// 持有 Connect 传入的 ctx，连接成功后不能在 Connect 返回时 cancel，否则长连接立即断开。
+	// 握手/发现工具各自叠加 30s 超时；超时通过定时器取消 attempt.ctx 兜底卡死握手。
+	var connected atomic.Bool
+	timer := time.AfterFunc(30*time.Second, func() {
+		if !connected.Load() {
+			attempt.cancel()
+		}
+	})
+	session, err := client.Connect(attempt.ctx, transport, nil)
+	connected.Store(true)
+	timer.Stop()
 	if err != nil {
 		m.mu.Lock()
-		msg := m.failLocked(name, failWithStderr(fmt.Sprintf("Failed to connect to MCP server '%s': %v", name, err), stderr))
+		msg := m.failAttemptLocked(name, attempt, failWithStderr(fmt.Sprintf("Failed to connect to MCP server '%s': %v", name, err), stderr))
 		m.mu.Unlock()
 		return msg
 	}
 
-	// 发现工具（锁外）
-	mcpClient, toolNames, err := discoverTools(ctx, session, name, m.logger())
+	// 发现工具（锁外）：独立 30s 超时，不让发现阶段卡死，也不影响连接生命周期。
+	discoverCtx, discoverCancel := context.WithTimeout(attempt.ctx, 30*time.Second)
+	mcpClient, toolNames, err := discoverTools(discoverCtx, session, name, m.logger())
+	discoverCancel()
 	if err != nil {
 		_ = session.Close()
 		m.mu.Lock()
-		msg := m.failLocked(name, failWithStderr(fmt.Sprintf("Failed to list tools from MCP server '%s': %v", name, err), stderr))
+		msg := m.failAttemptLocked(name, attempt, failWithStderr(fmt.Sprintf("Failed to list tools from MCP server '%s': %v", name, err), stderr))
 		m.mu.Unlock()
 		return msg
 	}
+	mcpClient.cancel = attempt.cancel
 
-	// 锁内登记结果；CloseAll 已在并发窗口执行时放弃本次连接
-	if msg := m.registerLocked(name, mcpClient, session); msg != "" {
+	// 锁内登记结果；关闭/代际失效/服务器已禁用时放弃本次连接
+	if msg := m.registerLocked(name, attempt, mcpClient, session); msg != "" {
 		return msg
 	}
+	registered = true
 
 	m.logger().Info("mcp connected", "server", name, "tools", strings.Join(toolNames, ","))
 	return fmt.Sprintf("Connected to MCP server '%s'. Discovered %d tools: %s",
@@ -432,21 +521,30 @@ func (m *MCPManager) ServerStatuses() []MCPServerStatus {
 	return statuses
 }
 
-// Disconnect 关闭一个已连接的 MCP 客户端；未连接返回 false。
+// Disconnect 关闭一个已连接的 MCP 客户端并取消其正在进行的连接尝试。
+// 未连接且无在飞连接时返回 false。
 // 关闭操作放到锁外：stdio 会话关闭可能需要数秒等待子进程退出，
 // 不能阻塞 ServerStatuses/Connect 等其他管理器操作。
 func (m *MCPManager) Disconnect(name string) bool {
 	m.mu.Lock()
-	client, ok := m.clients[name]
-	if ok {
+	client, connected := m.clients[name]
+	if connected {
 		delete(m.clients, name)
 	}
-	m.mu.Unlock()
-	if !ok {
-		return false
+	attempt, connecting := m.connecting[name]
+	if connecting {
+		// 先移出 connecting 并取消，使新连接可立即开始；
+		// 旧代际在 registerLocked/失败回写时均会因代际不匹配被丢弃。
+		delete(m.connecting, name)
+		if attempt != nil && attempt.cancel != nil {
+			attempt.cancel()
+		}
 	}
-	_ = client.Close()
-	return true
+	m.mu.Unlock()
+	if connected {
+		_ = client.Close()
+	}
+	return connected || connecting
 }
 
 // CloseAll 关闭所有已连接的 MCP 客户端，并收尾在飞的连接：

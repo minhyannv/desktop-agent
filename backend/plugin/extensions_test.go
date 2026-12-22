@@ -3,8 +3,11 @@ package plugin
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/hooks"
 )
 
 // fullMemState 在 memState 基础上实现 UserConfigStore 与 MarketplaceStore，
@@ -265,6 +268,52 @@ func TestLoadBundleExtensionsRejectsInvalid(t *testing.T) {
 			},
 			want: "subagentAccess",
 		},
+		{
+			name: "subagentAccess 跨插件 MCP 名",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"mcpServers":["other__fetch"]}}`)
+			},
+			want: "subagentAccess",
+		},
+		{
+			name: "subagentAccess 跨插件技能名",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"skills":["other:hello"]}}`)
+			},
+			want: "subagentAccess",
+		},
+		{
+			name: "subagentAccess 通配后仍校验非法条目",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"mcpServers":["*","other__fetch"]}}`)
+			},
+			want: "subagentAccess",
+		},
+		{
+			name: "MCP 服务器名含双下划线",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"bad-server","mcpServers":{"a__b":{"type":"http","url":"https://example.com/mcp"}}}`)
+			},
+			want: "不能包含连续下划线",
+		},
+		{
+			name: "命令最终名称重复",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"dup-final-cmd","commands":"./extra"}`)
+				writeFile(t, root, "commands/a.md", "---\nname: shared\n---\nbody a")
+				writeFile(t, root, "extra/b.md", "---\nname: shared\n---\nbody b")
+			},
+			want: "重复",
+		},
+		{
+			name: "子代理最终名称重复",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"dup-final-agent","agents":"./extra/b.md"}`)
+				writeFile(t, root, "agents/a.md", "---\nname: shared\n---\nbody a")
+				writeFile(t, root, "extra/b.md", "---\nname: shared\n---\nbody b")
+			},
+			want: "重复",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -522,5 +571,359 @@ func TestManagerUserConfigLifecycle(t *testing.T) {
 	}
 	if err := m.SetUserConfig("unknown", nil); err == nil || !strings.Contains(err.Error(), "不存在") {
 		t.Errorf("未知插件应报错: %v", err)
+	}
+}
+
+// 同 stem 不同最终 frontmatter.name 的命令/子代理都应保留：
+// 去重发生在解析出最终名称之后，而不是按文件名 stem 预去重。
+func TestExtensionsDeduplicateByFinalName(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "plugin.json", `{
+		"name": "same-stem",
+		"commands": "./extra-commands",
+		"agents": "./extra-agents"
+	}`)
+	writeFile(t, root, "commands/same.md", "---\nname: cmd-one\n---\nbody one")
+	writeFile(t, root, "extra-commands/same.md", "---\nname: cmd-two\n---\nbody two")
+	writeFile(t, root, "agents/same.md", "---\nname: agent-one\n---\nbody one")
+	writeFile(t, root, "extra-agents/same.md", "---\nname: agent-two\n---\nbody two")
+
+	b, err := LoadBundle(root, filepath.Join(root, "data"))
+	if err != nil {
+		t.Fatalf("LoadBundle: %v", err)
+	}
+	if len(b.Commands) != 2 || b.Commands[0].Name != "cmd-one" || b.Commands[1].Name != "cmd-two" {
+		t.Errorf("同 stem 不同最终名命令应全部保留: %+v", b.Commands)
+	}
+	if len(b.Agents) != 2 || b.Agents[0].Name != "agent-one" || b.Agents[1].Name != "agent-two" {
+		t.Errorf("同 stem 不同最终名子代理应全部保留: %+v", b.Agents)
+	}
+}
+
+// 命令模板单次扫描：$10 按完整数字取第 10 个参数，替换内容（用户参数）不再被当作占位符展开。
+func TestExpandCommandTemplateBoundaries(t *testing.T) {
+	args := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+	if got := expandCommandTemplate("[$10] [$2] [$11] [$0]", "raw", args); got != "[10] [2] [] [$0]" {
+		t.Errorf("数字占位符边界不符: %q", got)
+	}
+	if got := expandCommandTemplate("$1|$2", "raw", []string{"$2", "$1"}); got != "$2|$1" {
+		t.Errorf("用户参数不得被二次展开: %q", got)
+	}
+	if got := expandCommandTemplate("A=${ARGUMENTS}; B=$ARGUMENTS", "hello world", nil); got != "A=hello world; B=hello world" {
+		t.Errorf("ARGUMENTS 占位符展开不符: %q", got)
+	}
+	if got := expandCommandTemplate("body\n", "arg", nil); got != "body\n\narg" {
+		t.Errorf("无占位符应追加参数: %q", got)
+	}
+}
+
+// manifest / MCP / hooks / Markdown / SKILL.md 读取都有 1MB 上限，超限直接报错。
+func TestLoadBundleDocReadLimits(t *testing.T) {
+	oversize := strings.Repeat("x", maxPluginDocSize+1)
+	cases := []struct {
+		name string
+		set  func(root string)
+		want string
+	}{
+		{
+			name: "manifest 超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", oversize)
+			},
+			want: "manifest 超过 1MB 上限",
+		},
+		{
+			name: "命令 Markdown 超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-cmd"}`)
+				writeFile(t, root, "commands/big.md", oversize)
+			},
+			want: "上限",
+		},
+		{
+			name: "子代理 Markdown 超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-agent"}`)
+				writeFile(t, root, "agents/big.md", oversize)
+			},
+			want: "上限",
+		},
+		{
+			name: "SKILL.md 超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-skill"}`)
+				writeFile(t, root, "skills/big/SKILL.md", oversize)
+			},
+			want: "上限",
+		},
+		{
+			name: "mcp.json 超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-mcp"}`)
+				writeFile(t, root, "mcp.json", oversize)
+			},
+			want: "上限",
+		},
+		{
+			name: "manifest 引用的 MCP 文件超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-mcp-ref","mcpServers":"./big-mcp.json"}`)
+				writeFile(t, root, "big-mcp.json", oversize)
+			},
+			want: "上限",
+		},
+		{
+			name: "hooks/hooks.json 超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-hooks"}`)
+				writeFile(t, root, "hooks/hooks.json", oversize)
+			},
+			want: "上限",
+		},
+		{
+			name: "manifest 引用的 hooks 文件超限",
+			set: func(root string) {
+				writeFile(t, root, "plugin.json", `{"name":"big-hooks-ref","hooks":"./big-hooks.json"}`)
+				writeFile(t, root, "big-hooks.json", oversize)
+			},
+			want: "上限",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.set(root)
+			_, err := LoadBundle(root, filepath.Join(root, "data"))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want contains %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// 命令展开替换用户配置值与参数文本后不得再回扫其中的 $N / ${...} 占位符。
+func TestExpandSlashCommandDoesNotRescanVariables(t *testing.T) {
+	state := newFullMemState()
+	m := NewManager(filepath.Join(t.TempDir(), "data"), state)
+	src := t.TempDir()
+	writeFile(t, src, "plugin.json", `{"name":"var-demo","userConfig":{"secret":{"type":"string","sensitive":true}}}`)
+	writeFile(t, src, "commands/show.md", "---\ndescription: show\n---\nsecret=${user_config.secret}; arg=$1")
+	if _, err := m.InstallDir(src); err != nil {
+		t.Fatalf("InstallDir: %v", err)
+	}
+	if err := m.SetUserConfig("var-demo", map[string]any{"secret": "$1-${user_config.secret}"}); err != nil {
+		t.Fatalf("SetUserConfig: %v", err)
+	}
+	if err := m.SetEnabled("var-demo", true); err != nil {
+		t.Fatalf("SetEnabled: %v", err)
+	}
+	out, ok := m.ExpandSlashCommand("/var-demo:show ${user_config.secret}")
+	if !ok {
+		t.Fatal("命令应展开")
+	}
+	want := "secret=$1-${user_config.secret}; arg=${user_config.secret}"
+	if out != want {
+		t.Errorf("展开结果 = %q, want %q", out, want)
+	}
+}
+
+// varCtx.expand 单次替换：user_config 值中的占位符不再二次展开或跨配置注入。
+func TestVarCtxExpandSinglePass(t *testing.T) {
+	root := filepath.Join("tmp", "root")
+	v := varCtx{
+		root:    root,
+		dataDir: filepath.Join("tmp", "data"),
+		user: map[string]string{
+			"a": "$1-${user_config.b}-${CLAUDE_PLUGIN_ROOT}",
+			"b": "secret",
+		},
+	}
+	got := v.expand("${CLAUDE_PLUGIN_ROOT}|${user_config.a}|${user_config.b}|${user_config.missing}")
+	want := filepath.ToSlash(root) + "|$1-${user_config.b}-${CLAUDE_PLUGIN_ROOT}|secret|${user_config.missing}"
+	if got != want {
+		t.Errorf("expand = %q, want %q", got, want)
+	}
+}
+
+// 插件 hooks 与配置页 hooks 共用统一校验/规范化：onFailure/Shell/超时归一，
+// 非法策略与平台相关 shell 参数在加载期即拒绝（而不是运行时才失败）。
+func TestPluginHookNormalizationAndValidation(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "plugin.json", `{
+		"name": "hook-norm",
+		"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo", "args": ["ok"], "shell": false, "onFailure": " ALLOW ", "timeout": 999}]}]}
+	}`)
+	b, err := LoadBundle(root, filepath.Join(root, "data"))
+	if err != nil {
+		t.Fatalf("LoadBundle: %v", err)
+	}
+	if len(b.Hooks) != 1 {
+		t.Fatalf("Hooks = %+v", b.Hooks)
+	}
+	h := b.Hooks[0]
+	if h.OnFailure != hooks.ScriptFailureAllow || h.Shell || h.TimeoutSeconds != hooks.MaxScriptTimeoutSeconds ||
+		h.Event != hooks.ScriptEventStop {
+		t.Errorf("hook 规范化不符: %+v", h)
+	}
+
+	// 非法失败策略在加载期报错。
+	badPolicy := t.TempDir()
+	writeFile(t, badPolicy, "plugin.json", `{"name":"bad-policy","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo","onFailure":"maybe"}]}]}}`)
+	if _, err := LoadBundle(badPolicy, filepath.Join(badPolicy, "data")); err == nil || !strings.Contains(err.Error(), "失败策略") {
+		t.Errorf("非法 onFailure 应报错: %v", err)
+	}
+
+	// Windows shell:true 参数含 % 在加载期拒绝（与配置页 hooks 同一边界）。
+	if runtime.GOOS == "windows" {
+		badArg := t.TempDir()
+		writeFile(t, badArg, "plugin.json", `{"name":"bad-arg","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo","args":["%PATH%"]}]}]}}`)
+		if _, err := LoadBundle(badArg, filepath.Join(badArg, "data")); err == nil || !strings.Contains(err.Error(), "%") {
+			t.Errorf("Windows 下含 %% 的插件 shell 参数应在加载期拒绝: %v", err)
+		}
+	}
+}
+
+// 插件子代理描述进入 Info.AgentDescriptions 供 UI 展示；移除插件同时清除 userConfig（含敏感值）。
+func TestManagerRemoveClearsUserConfigAndExposesAgentDescriptions(t *testing.T) {
+	src := t.TempDir()
+	writePluginExtensionsFixture(t, src)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newFullMemState()
+	m := NewManager(dataDir, state)
+	if _, err := m.InstallDir(src); err != nil {
+		t.Fatalf("InstallDir: %v", err)
+	}
+	info, ok := m.Get("demo")
+	if !ok {
+		t.Fatal("应能读取已安装插件")
+	}
+	if info.AgentDescriptions["reviewer"] != "代码审查子代理" || info.AgentDescriptions["planner"] != "计划子代理" {
+		t.Errorf("AgentDescriptions = %+v", info.AgentDescriptions)
+	}
+	if err := m.SetUserConfig("demo", map[string]any{"apiKey": "secret-key"}); err != nil {
+		t.Fatalf("SetUserConfig: %v", err)
+	}
+	if got := state.PluginUserConfig("demo"); got["apiKey"] != "secret-key" {
+		t.Fatalf("userConfig 未保存: %+v", got)
+	}
+	if err := m.Remove("demo"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if got := state.PluginUserConfig("demo"); len(got) != 0 {
+		t.Errorf("移除插件应清除敏感 userConfig，仍残留: %+v", got)
+	}
+	if _, ok := state.userConfig["demo"]; ok {
+		t.Errorf("底层 state 仍保留插件配置")
+	}
+}
+
+// 敏感 userConfig 展开后的值不得出现在错误信息或插件快照展示的 hooks/MCP 命令中。
+func TestSensitiveUserConfigRedactedInInfoAndErrors(t *testing.T) {
+	root := t.TempDir()
+	const secret = "super-secret-token-123"
+	writeFile(t, root, "plugin.json", `{
+		"name": "secret-demo",
+		"mcpServers": {
+			"fetch": {"type": "http", "url": "https://example.com/${user_config.apiKey}"},
+			"args": {"type": "stdio", "command": "echo", "args": ["${user_config.apiKey}"]}
+		},
+		"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo ${user_config.apiKey}"}]}]},
+		"userConfig": {"apiKey": {"type": "string", "required": true, "sensitive": true}}
+	}`)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newFullMemState()
+	m := NewManager(dataDir, state)
+	if _, err := m.InstallDir(root); err != nil {
+		t.Fatalf("InstallDir: %v", err)
+	}
+	if err := m.SetUserConfig("secret-demo", map[string]any{"apiKey": secret}); err != nil {
+		t.Fatalf("SetUserConfig: %v", err)
+	}
+	info, ok := m.Get("secret-demo")
+	if !ok {
+		t.Fatal("插件应存在")
+	}
+	for _, field := range append(append([]string(nil), info.HookCommands...), info.MCPServerCommands...) {
+		if strings.Contains(field, secret) {
+			t.Errorf("插件快照泄露敏感配置: %q", field)
+		}
+		if !strings.Contains(field, "[REDACTED]") {
+			t.Errorf("含敏感变量的命令应显示脱敏占位: %q", field)
+		}
+	}
+
+	// 展开结果导致 URL 非法时，错误信息也不得回显敏感值。
+	bad := t.TempDir()
+	writeFile(t, bad, "plugin.json", `{
+		"name": "bad-secret",
+		"mcpServers": {"fetch": {"type": "http", "url": "${user_config.apiKey}"}},
+		"userConfig": {"apiKey": {"type": "string", "required": true, "sensitive": true}}
+	}`)
+	if _, err := LoadBundleWithConfig(bad, filepath.Join(bad, "data"), map[string]any{"apiKey": secret}); err == nil {
+		t.Fatal("非法 URL 应报错")
+	} else if strings.Contains(err.Error(), secret) {
+		t.Errorf("错误信息泄露敏感值: %v", err)
+	}
+}
+
+// 新版本新增必填 userConfig：启用中拒绝更新并保留旧副本；停用后允许更新，启用前仍需补齐配置。
+func TestUpdateMarketplacePluginValidatesConfigCompatibility(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, src, "marketplace.json", `{"name":"cfg-market","plugins":[{"name":"cfg-plugin","version":"1.0.0","source":"./plugins/cfg-plugin"}]}`)
+	writeFile(t, src, "plugins/cfg-plugin/plugin.json", `{"name":"cfg-plugin","version":"1.0.0"}`)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	state := newFullMemState()
+	m := NewManager(dataDir, state)
+	if _, err := m.AddMarketplace(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.InstallMarketplacePlugin("cfg-market", "cfg-plugin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetEnabled("cfg-plugin", true); err != nil {
+		t.Fatal(err)
+	}
+	// 发布 v2：新增必填 apiKey。
+	writeFile(t, src, "plugins/cfg-plugin/plugin.json", `{"name":"cfg-plugin","version":"2.0.0","userConfig":{"apiKey":{"type":"string","required":true}}}`)
+	writeFile(t, src, "marketplace.json", `{"name":"cfg-market","plugins":[{"name":"cfg-plugin","version":"2.0.0","source":"./plugins/cfg-plugin"}]}`)
+	if err := m.RefreshMarketplace("cfg-market"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateMarketplacePlugin("cfg-market", "cfg-plugin"); err == nil || !strings.Contains(err.Error(), "必填配置项") {
+		t.Fatalf("启用中新增必填项应拒绝更新: %v", err)
+	}
+	if info, _ := m.Get("cfg-plugin"); info.Version != "1.0.0" || !info.Enabled {
+		t.Errorf("拒绝更新后旧版本应保留: %+v", info)
+	}
+	if err := m.SetEnabled("cfg-plugin", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateMarketplacePlugin("cfg-market", "cfg-plugin"); err != nil {
+		t.Fatalf("停用后应允许更新: %v", err)
+	}
+	info, _ := m.Get("cfg-plugin")
+	if info.Version != "2.0.0" || info.Enabled {
+		t.Errorf("更新后版本/启用态不符: %+v", info)
+	}
+	cfgInfo, err := m.UserConfig("cfg-plugin")
+	if err != nil || len(cfgInfo.Missing) != 1 || cfgInfo.Missing[0] != "apiKey" {
+		t.Errorf("新版本缺少必填项应可查询: %+v err=%v", cfgInfo, err)
+	}
+}
+
+// 市场刷新备份目录在目标缺失时由启动清理恢复，正常目标存在时才删除备份。
+func TestCleanupMarketplaceTempsRestoresBackup(t *testing.T) {
+	m := NewManager(filepath.Join(t.TempDir(), "data"), newFullMemState())
+	root := m.marketplaceRoot()
+	writeFile(t, root, "market/.claude-plugin/marketplace.json", `{"name":"market","plugins":[]}`)
+	if err := os.Rename(filepath.Join(root, "market"), filepath.Join(root, "market.bak")); err != nil {
+		t.Fatal(err)
+	}
+	m.CleanupMarketplaceTemps()
+	if _, err := os.Stat(filepath.Join(root, "market", ".claude-plugin", "marketplace.json")); err != nil {
+		t.Errorf("目标缺失时应从 .bak 恢复市场缓存: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "market.bak")); !os.IsNotExist(err) {
+		t.Errorf("恢复后不应保留备份: %v", err)
 	}
 }

@@ -70,7 +70,8 @@ type PostToolUseResult struct {
 type PostToolUseResultHook func(tc *ToolCallCtx, output string) PostToolUseResult
 
 // StopWithStateHook 是带 stop_hook_active 状态的 Stop 回调。
-type StopWithStateHook func(lastAssistantMessage string, stopHookActive bool) string
+// ctx 为回合上下文：取消/关闭时中止脚本，不许阻塞收尾。
+type StopWithStateHook func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
 
 // SessionStartEvent 是会话开始（或恢复/清空/压缩后重启上下文）事件。
 type SessionStartEvent struct {
@@ -78,6 +79,7 @@ type SessionStartEvent struct {
 	Cwd       string
 	Model     string
 	SessionID string
+	Ctx       context.Context // 脚本执行上下文（回合内压缩等随回合取消，可选）
 }
 
 // SessionStartHook 会话开始回调；返回值非空时作为上下文注入模型。
@@ -270,7 +272,7 @@ func (h *HookSystem) RegisterPostToolUseResult(cb PostToolUseResultHook) {
 
 // RegisterStop 注册回合结束前 hook。
 func (h *HookSystem) RegisterStop(cb StopHook) {
-	h.RegisterStopWithState(func(msg string, _ bool) string { return cb(msg) })
+	h.RegisterStopWithState(func(_ context.Context, msg string, _ bool) string { return cb(msg) })
 }
 
 // RegisterStopWithState 注册带 stop_hook_active 状态的回合结束前 hook。
@@ -388,10 +390,21 @@ func (h *HookSystem) TriggerStop(lastAssistantMessage string) string {
 	return h.TriggerStopWithState(lastAssistantMessage, false)
 }
 
-// TriggerStopWithState 触发回合结束前事件，返回第一个非空反馈（要求模型继续本轮）。
+// TriggerStopWithState 触发回合结束前事件（无取消上下文兼容入口），返回第一个非空反馈。
 func (h *HookSystem) TriggerStopWithState(lastAssistantMessage string, stopHookActive bool) string {
+	return h.TriggerStopWithStateContext(context.Background(), lastAssistantMessage, stopHookActive)
+}
+
+// TriggerStopWithStateContext 触发回合结束前事件；ctx 取消时脚本被中止且不再继续后续 hook。
+func (h *HookSystem) TriggerStopWithStateContext(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for _, cb := range snapshotHooks(h, &h.hooks.stop) {
-		if result := cb(lastAssistantMessage, stopHookActive); result != "" {
+		if ctx.Err() != nil {
+			return ""
+		}
+		if result := cb(ctx, lastAssistantMessage, stopHookActive); result != "" {
 			return result
 		}
 	}
