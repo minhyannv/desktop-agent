@@ -174,6 +174,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 				case 3:
 					a.permissionsPanel(c)
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
+					a.memoryPanel(c)
 				case 4:
 					a.envPanel(c, cfg)
 					a.usagePanel(c)
@@ -212,6 +213,9 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	}
 	if want("sensitiveWord") {
 		a.settings.swDraft = cfg.SensitiveWordEnabled
+	}
+	if want("memory") {
+		a.settings.memEnabledDraft = cfg.MemoryEnabled
 	}
 	if want("webSearch") {
 		a.settings.webSearchDraft = cfg.WebSearch

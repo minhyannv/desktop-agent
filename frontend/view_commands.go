@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -130,5 +129,4 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 		saving:          a.commandEdit.saving,
 		onSave:          a.saveCommand,
 	})
-	_ = strings.TrimSpace
 }

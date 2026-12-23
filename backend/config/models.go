@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// DefaultModelTimeoutSeconds 是模型单次请求未配置超时（0）时的默认上限，避免端点挂起长期占用回合。
+const DefaultModelTimeoutSeconds = 300
+
 // ModelConfig 描述列表里的一个可切换模型。Name 既是显示名，也是发给 API 的
 // model 参数。BaseURL / APIKey 必填：每个模型独占自己的连接参数，
 // 同一个列表可以混用不同供应商的模型，互不共享。
@@ -22,7 +25,7 @@ type ModelConfig struct {
 	APIVersion     string            `json:"apiVersion,omitempty"`     // Azure OpenAI api-version
 	Headers        map[string]string `json:"headers,omitempty"`        // 自定义请求头
 	ExtraBody      map[string]any    `json:"extraBody,omitempty"`      // 额外 JSON 请求体字段
-	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"` // 单次请求超时（秒，0=默认）
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"` // 单次请求超时（秒，0=默认 300 秒）
 	ProxyURL       string            `json:"proxyUrl,omitempty"`       // HTTP/SOCKS5 代理
 	Stream         *bool             `json:"stream,omitempty"`         // 是否使用流式（nil=true）
 	MaxConcurrency int               `json:"maxConcurrency,omitempty"` // 每模型并发上限（0=不限）
@@ -36,9 +39,10 @@ type ModelConfig struct {
 	Seed             *int64   `json:"seed,omitempty"`             // 随机种子
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`  // 思考强度：留空不传，none/minimal/low/medium/high/xhigh/max
 
-	// 能力声明：上下文窗口、工具调用与视觉输入。
+	// 能力声明：上下文窗口、工具调用、视觉与音频输入。
 	ContextWindow int   `json:"contextWindow,omitempty"` // 0 = 使用内置默认值
 	Vision        bool  `json:"vision,omitempty"`        // 是否支持图片输入
+	Audio         bool  `json:"audio,omitempty"`         // 是否支持音频输入
 	SupportsTools *bool `json:"supportsTools,omitempty"` // nil = 支持工具调用
 	Keychain      bool  `json:"keychain,omitempty"`      // APIKey 存入系统钥匙串，config.json 不落明文
 

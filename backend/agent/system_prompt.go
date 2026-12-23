@@ -61,6 +61,12 @@ const memoryWriteSection = "When the user says 'remember', 'forget', or corrects
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call memory_write every turn."
 
+// memorySearchSection 只在 memory_search 工具可用时注入：系统提示索引只列最近 30 条，
+// 不在索引中的记忆需要按关键词搜索才能发现。
+const memorySearchSection = "The memory index lists only the most recently updated memories. " +
+	"When you need a memory that is not listed, search stored memories by keyword to find candidate titles and previews, " +
+	"then read the full content by title."
+
 // subagentSection 在 spawn_subagent 可用且存在具名子代理时注入可用目录。
 // 名称与描述来自用户配置/已启用插件；模型必须看到名称才能把 subagent_type 用对。
 func subagentSection(list string) string {
@@ -143,19 +149,24 @@ func assembleSystemPrompt(ctx map[string]any) string {
 	workspace, _ := ctx["workspace"].(string)
 	sections = append(sections, fmt.Sprintf("Working directory: %s", workspace))
 
-	memoryPrompt := memorySection
-	if memories, _ := ctx["memories"].(string); memories != "" {
-		memoryPrompt = "Memories available:\n" + memories + "\n\n" + memoryPrompt
-	}
-	// 写入规范只在工具可用时注入：不向没有 memory_write 的 Agent
-	// （cron / 子代理 / 用户在设置页禁用该工具）下达无法执行的指令。
-	for _, name := range enabledTools {
-		if name == "memory_write" {
-			memoryPrompt += "\n\n" + memoryWriteSection
-			break
+	// 记忆段：总开关关闭时整段省略，不向模型描述已停用的能力。
+	if disabled, _ := ctx["memory_disabled"].(bool); !disabled {
+		memoryPrompt := memorySection
+		if memories, _ := ctx["memories"].(string); memories != "" {
+			memoryPrompt = "Memories available:\n" + memories + "\n\n" + memoryPrompt
 		}
+		// 写入/搜索规范只在对应工具可用时注入：不向没有该工具的 Agent
+		// （cron 不写、子代理、用户在设置页禁用该工具）下达无法执行的指令。
+		for _, name := range enabledTools {
+			switch name {
+			case "memory_write":
+				memoryPrompt += "\n\n" + memoryWriteSection
+			case "memory_search":
+				memoryPrompt += "\n\n" + memorySearchSection
+			}
+		}
+		sections = append(sections, memoryPrompt)
 	}
-	sections = append(sections, memoryPrompt)
 
 	if mcpServers, _ := ctx["mcp_servers"].([]string); len(mcpServers) > 0 && len(enabledTools) > 0 {
 		sections = append(sections, fmt.Sprintf("Connected MCP servers: %s",
@@ -173,7 +184,7 @@ func (a *Agent) updateContext() map[string]any {
 	supportsTools := a.cfg == nil || a.currentLLMInfo().Active.SupportsToolCalls()
 	if supportsTools {
 		for _, name := range a.tools.Names() {
-			if a.cfg != nil && !a.cfg.IsToolEnabled(name) {
+			if !a.toolEnabled(name) {
 				continue
 			}
 			enabledTools = append(enabledTools, name)
@@ -181,9 +192,10 @@ func (a *Agent) updateContext() map[string]any {
 	}
 	sort.Strings(enabledTools)
 
-	// 记忆索引从实例读取，不使用全局路径。
+	// 记忆索引从实例读取，不使用全局路径；总开关关闭时不注入索引。
 	var memories string
-	if a.memory != nil {
+	memoryEnabled := a.memoryFeatureEnabled()
+	if a.memory != nil && memoryEnabled {
 		memories = a.memory.ReadIndex()
 	}
 
@@ -192,10 +204,11 @@ func (a *Agent) updateContext() map[string]any {
 		skillsXML = a.catalog.ListXML()
 	}
 	ctx := map[string]any{
-		"enabled_tools": enabledTools,
-		"workspace":     a.currentWorkDir(),
-		"memories":      memories,
-		"skills":        skillsXML,
+		"enabled_tools":   enabledTools,
+		"workspace":       a.currentWorkDir(),
+		"memories":        memories,
+		"memory_disabled": !memoryEnabled,
+		"skills":          skillsXML,
 	}
 
 	if a.mcp != nil {

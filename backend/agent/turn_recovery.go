@@ -63,9 +63,67 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 	return msgs
 }
 
+// prependUserMessageText 在 user 消息的文本部分前拼接 prefix，兼容纯文本与
+// 图片/音频 content parts：改写首个文本部分，不修改原消息的 parts 底层数组；
+// content parts 没有文本部分时在最前面插入一个文本部分承载注入内容。
+func prependUserMessageText(m openai.ChatCompletionMessageParamUnion, prefix string) (openai.ChatCompletionMessageParamUnion, bool) {
+	if m.OfUser == nil {
+		return m, false
+	}
+	if s := m.OfUser.Content.OfString; s.Valid() {
+		return openai.UserMessage(prefix + "\n\n" + s.Value), true
+	}
+	parts := m.OfUser.Content.OfArrayOfContentParts
+	if len(parts) == 0 {
+		return openai.UserMessage(prefix), true
+	}
+	copied := make([]openai.ChatCompletionContentPartUnionParam, len(parts))
+	copy(copied, parts)
+	for i := range copied {
+		if copied[i].OfText != nil {
+			copied[i] = openai.TextContentPart(prefix + "\n\n" + copied[i].OfText.Text)
+			return openai.UserMessage(copied), true
+		}
+	}
+	copied = append([]openai.ChatCompletionContentPartUnionParam{openai.TextContentPart(prefix)}, copied...)
+	return openai.UserMessage(copied), true
+}
+
+// appendUserMessageText 把 suffix 合并到 user 消息的文本部分（保留图片/音频 parts）。
+func appendUserMessageText(m openai.ChatCompletionMessageParamUnion, suffix string) (openai.ChatCompletionMessageParamUnion, bool) {
+	if m.OfUser == nil {
+		return m, false
+	}
+	merge := func(orig string) string {
+		merged := strings.TrimSpace(orig)
+		if merged != "" {
+			merged += "\n\n"
+		}
+		return merged + suffix
+	}
+	if s := m.OfUser.Content.OfString; s.Valid() {
+		return openai.UserMessage(merge(s.Value)), true
+	}
+	parts := m.OfUser.Content.OfArrayOfContentParts
+	if len(parts) == 0 {
+		return openai.UserMessage(suffix), true
+	}
+	copied := make([]openai.ChatCompletionContentPartUnionParam, len(parts))
+	copy(copied, parts)
+	for i := range copied {
+		if copied[i].OfText != nil {
+			copied[i] = openai.TextContentPart(merge(copied[i].OfText.Text))
+			return openai.UserMessage(copied), true
+		}
+	}
+	copied = append(copied, openai.TextContentPart(suffix))
+	return openai.UserMessage(copied), true
+}
+
 // buildRequestMessagesWithContext 构造本轮请求消息：把记忆内容与 hook 附加上下文
-// 注入到最后一条 user 消息。注入位置每轮动态定位（压缩流水线可能移动历史，
-// 固定索引会错位）；不写入持久化历史，不作为聊天消息展示。
+// 注入到最后一条 user 消息（纯文本或带图片/音频的 content parts）。注入位置每轮
+// 动态定位（压缩流水线可能移动历史，固定索引会错位）；不写入持久化历史，不作为
+// 聊天消息展示。
 func buildRequestMessagesWithContext(msgs []openai.ChatCompletionMessageParamUnion,
 	memoriesContent string, hookContexts ...string) []openai.ChatCompletionMessageParamUnion {
 	var parts []string
@@ -82,10 +140,11 @@ func buildRequestMessagesWithContext(msgs []openai.ChatCompletionMessageParamUni
 	requestMessages := make([]openai.ChatCompletionMessageParamUnion, len(msgs))
 	copy(requestMessages, msgs)
 	for i := len(requestMessages) - 1; i >= 0; i-- {
-		m := requestMessages[i]
-		if m.OfUser != nil && m.OfUser.Content.OfString.Valid() {
-			orig := m.OfUser.Content.OfString.Value
-			requestMessages[i] = openai.UserMessage(prefix + "\n\n" + orig)
+		if requestMessages[i].OfUser == nil {
+			continue
+		}
+		if updated, ok := prependUserMessageText(requestMessages[i], prefix); ok {
+			requestMessages[i] = updated
 			break
 		}
 	}
@@ -177,24 +236,18 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 }
 
 // appendContinuationPrompt 追加 max_tokens 续写提示；若历史末尾已是 user 消息
-// （空截断响应/连续续写），合并到最后一条 user 文本，避免给部分兼容端点发送连续 user 消息。
+// （空截断响应/连续续写），合并到最后一条 user 文本部分（兼容 content parts），
+// 避免给部分兼容端点发送连续 user 消息。
 func (a *Agent) appendContinuationPrompt() {
 	msgs := a.msgsSnapshot()
 	if len(msgs) > 0 {
 		last := msgs[len(msgs)-1]
 		if last.OfUser != nil {
-			orig := ""
-			if last.OfUser.Content.OfString.Valid() {
-				orig = last.OfUser.Content.OfString.Value
+			if merged, ok := appendUserMessageText(last, recovery.ContinuationPrompt); ok {
+				msgs[len(msgs)-1] = merged
+				a.msgsReplace(msgs)
+				return
 			}
-			merged := strings.TrimSpace(orig)
-			if merged != "" {
-				merged += "\n\n"
-			}
-			merged += recovery.ContinuationPrompt
-			msgs[len(msgs)-1] = openai.UserMessage(merged)
-			a.msgsReplace(msgs)
-			return
 		}
 	}
 	a.msgsAppend(openai.UserMessage(recovery.ContinuationPrompt))

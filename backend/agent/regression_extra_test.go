@@ -112,6 +112,29 @@ func TestAppendContinuationPromptMergesUser(t *testing.T) {
 	}
 }
 
+// 末尾多模态 user（图片/音频）续写时也应合并进文本部分，保留媒体 parts。
+func TestAppendContinuationPromptMergesMultimodalUser(t *testing.T) {
+	ag := &Agent{}
+	ag.bindSession(session.NewSessionID(), nil, nil)
+	mm, _ := buildUserMessage("看这张图", []Attachment{
+		{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA"},
+	}, true, false)
+	ag.msgsAppend(mm)
+	ag.appendContinuationPrompt()
+	msgs := ag.msgsSnapshot()
+	if len(msgs) != 1 || msgs[0].OfUser == nil {
+		t.Fatalf("应合并进已有 user 消息: %+v", msgs)
+	}
+	parts := msgs[0].OfUser.Content.OfArrayOfContentParts
+	if len(parts) != 2 || parts[1].OfImageURL == nil {
+		t.Fatalf("图片部分应保留: %+v", parts)
+	}
+	if parts[0].OfText == nil || !strings.Contains(parts[0].OfText.Text, "看这张图") ||
+		!strings.Contains(parts[0].OfText.Text, "cut off") {
+		t.Errorf("多模态文本部分合并结果不符: %+v", parts[0].OfText)
+	}
+}
+
 func newLiteralAgentForURL(t *testing.T, url string) *Agent {
 	t.Helper()
 	client := openai.NewClient(option.WithBaseURL(url), option.WithAPIKey("test"), option.WithUnsafeAllowHTTP())

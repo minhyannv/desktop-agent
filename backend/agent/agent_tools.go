@@ -158,7 +158,20 @@ func mcpOutputStatus(out string) tools.ToolStatus {
 // runForegroundTool 同步执行单个工具调用：builtin 注册表 → MCP handler → Unknown。
 // todo_write 已在 bindAgentTools 中绑定到本 Agent 的存储，分发层无需特判。
 func (a *Agent) runForegroundTool(ctx context.Context, tcc *hooks.ToolCallCtx, argsJSON string,
-	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (string, tools.ToolStatus) {
+	args map[string]any, mcpHandlers map[string]func(ctx context.Context, args map[string]any) string) (out string, status tools.ToolStatus) {
+	// 工具（含 MCP handler）panic 时转为错误结果返回：顺序路径不至于崩掉整个回合，
+	// 并行路径也能回填带 callID 的合法 ToolMessage。
+	defer func() {
+		if r := recover(); r != nil {
+			name := ""
+			if tcc != nil {
+				name = tcc.Name
+			}
+			a.logger().Error("tool: panic", "tool", name, "panic", fmt.Sprint(r))
+			out = fmt.Sprintf("Error: tool %q panicked: %v", name, r)
+			status = tools.ToolStatusError
+		}
+	}()
 	if !a.toolEnabled(tcc.Name) {
 		return disabledToolMessage(tcc.Name), tools.ToolStatusError
 	}
@@ -209,9 +222,21 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 }
 
 // toolEnabled 是工具开关的唯一执行层判定：配置中心未注入时默认放行（测试用）。
+// 记忆功能总开关关闭时，所有 memory_* 工具一并停用。
 func (a *Agent) toolEnabled(name string) bool {
+	if strings.HasPrefix(name, "memory_") && !a.memoryFeatureEnabled() {
+		return false
+	}
 	return a.cfg == nil || a.cfg.IsToolEnabled(name)
 }
+
+// memoryFeatureEnabled 报告记忆功能总开关是否开启（配置未注入时默认开启）。
+func (a *Agent) memoryFeatureEnabled() bool {
+	return a.cfg == nil || a.cfg.MemoryEnabled()
+}
+
+// ToolInfos 返回本 Agent 当前工具表的只读快照（含仅主 Agent 注册的工具）。
+func (a *Agent) ToolInfos() []tools.ToolInfo { return a.tools.Snapshot() }
 
 // disabledToolMessage 返回回填给模型的拒绝原因，明确提示去设置页开启。
 func disabledToolMessage(name string) string {

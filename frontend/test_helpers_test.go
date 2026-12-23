@@ -78,12 +78,22 @@ type fakeBackend struct {
 	mcpDisconnected   []string                           // DisconnectMCPServer 调用记录
 	mcpConnects       []string                           // ConnectMCPServer 调用记录
 	mcpConnectErr     string                             // ConnectMCPServer 固定失败原因
+	mcpToggles        []fakeMCPToggle                    // SetMCPServerEnabled 调用记录
+	mcpToggleErr      error                              // SetMCPServerEnabled 固定错误
+	mcpRemoved        []string                           // RemoveMCPServer 调用记录
+	mcpRemoveErr      error                              // RemoveMCPServer 固定错误
 	exportErr         error                              // ExportLogs 固定错误
 	exportLogPath     string                             // 最近一次 ExportLogs 目标路径
 	configCalls       int                                // Config() 调用计数（轮询不应触发）
 	todoCalls         int                                // ListTodos() 调用计数
 	mcpListCalls      int                                // ListMCPServers() 调用计数
 	memoryCalls       int                                // ListMemories() 调用计数
+	memories          []backend.MemorySummary            // ListMemories 返回值
+	memorySearchHits  []backend.MemorySummary            // SearchMemories 返回值
+	memorySearchQuery string                             // SearchMemories 最近一次查询
+	memDisabled       bool                               // 记忆功能总开关（true = 已关闭）
+	memSetErr         error                              // SetMemoryEnabled 固定错误（写盘失败测试用）
+	branchErr         error                              // BranchSession 固定错误
 	sessionCalls      int                                // ListSessions() 调用计数
 	sessions          []backend.SessionMeta              // ListSessions 返回值（重命名/搜索测试用）
 	exportSessionErr  error                              // ExportSession 固定错误
@@ -100,6 +110,12 @@ type fakeBackend struct {
 type fakeMCPSave struct {
 	name string
 	cfg  backend.MCPServerConfig
+}
+
+// fakeMCPToggle 记录一次 SetMCPServerEnabled 调用。
+type fakeMCPToggle struct {
+	name    string
+	enabled bool
 }
 
 // fakePluginSet 记录一次 SetPluginEnabled 调用。
@@ -224,7 +240,20 @@ func (f *fakeBackend) ListSkills() []backend.SkillEntry { return nil }
 
 func (f *fakeBackend) ListMemories() []backend.MemorySummary {
 	f.memoryCalls++
-	return nil
+	return f.memories
+}
+
+func (f *fakeBackend) SearchMemories(query string) []backend.MemorySummary {
+	f.memorySearchQuery = query
+	return f.memorySearchHits
+}
+
+func (f *fakeBackend) MemoryEnabled() bool { return !f.memDisabled }
+
+func (f *fakeBackend) SetMemoryEnabled(enabled bool) error {
+	f.memDisabled = !enabled
+	f.cfg.MemoryEnabled = enabled
+	return f.memSetErr
 }
 
 func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
@@ -437,7 +466,10 @@ func (f *fakeBackend) SetSkillEnabled(name string, enabled bool) error { return 
 
 func (f *fakeBackend) SetSensitiveWordEnabled(enabled bool) error { return nil }
 
-func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error { return nil }
+func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error {
+	f.mcpToggles = append(f.mcpToggles, fakeMCPToggle{name: name, enabled: enabled})
+	return f.mcpToggleErr
+}
 
 func (f *fakeBackend) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	return nil
@@ -709,7 +741,10 @@ func (f *fakeBackend) AddMCPServer(name, transport, url, command string, args, e
 	return nil
 }
 
-func (f *fakeBackend) RemoveMCPServer(name string) error { return nil }
+func (f *fakeBackend) RemoveMCPServer(name string) error {
+	f.mcpRemoved = append(f.mcpRemoved, name)
+	return f.mcpRemoveErr
+}
 
 // newTestApp 构造测试用 chatApp：状态初始化统一走 newChatApp
 // （与生产 Run 同一构造路径，保证「全部 map 已初始化」的防御只此一处）。
@@ -717,8 +752,9 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	fake := &fakeBackend{
 		pausedJobs: map[string]bool{},
 		cfg: backend.ConfigInfo{
-			Models:      []backend.ModelEntry{{Name: "m1"}},
-			ActiveModel: "m1",
+			Models:        []backend.ModelEntry{{Name: "m1"}},
+			ActiveModel:   "m1",
+			MemoryEnabled: true,
 		},
 	}
 	app := newChatApp(fake)
@@ -785,7 +821,12 @@ func (f *fakeBackend) EditAndResend(turnIndex int, input string) error {
 	return nil
 }
 
-func (f *fakeBackend) BranchSession(turnIndex int) (string, error) { return "branch-id", nil }
+func (f *fakeBackend) BranchSession(turnIndex int) (string, error) {
+	if f.branchErr != nil {
+		return "", f.branchErr
+	}
+	return "branch-id", nil
+}
 
 func (f *fakeBackend) ListJobs() []backend.JobInfo { return nil }
 func (f *fakeBackend) JobOutput(id string) (backend.JobInfo, bool) {

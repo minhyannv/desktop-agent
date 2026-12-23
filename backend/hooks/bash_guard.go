@@ -33,10 +33,13 @@ var (
 	}
 	// 这些解释器的 -c 参数按 shell 继续展开。
 	shellInterpreters = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true}
+	// Windows shell 解释器：cmd 用 /c、/k，PowerShell 用 -Command/-c 传入内联命令，
+	// 内联命令同样按 shell 语法继续检查（重定向目标、deny 命令等）。
+	windowsShellInterpreters = map[string]bool{"cmd": true, "powershell": true, "pwsh": true}
 	// 这些解释器的 -c 参数是代码，提取其中的引号字符串继续检查。
 	codeInterpreters = map[string]bool{
 		"python": true, "python3": true, "node": true, "perl": true,
-		"ruby": true, "php": true, "powershell": true, "pwsh": true, "cmd": true,
+		"ruby": true, "php": true,
 	}
 	// 包装命令不改变「实际被启动的程序」：剥掉它们才能拿到真正的命令名，
 	// 否则「timeout 1 sudo shutdown」之类可以绕过 deny list 与 rm 根目录保护。
@@ -198,8 +201,17 @@ func deniedCommand(name string) string {
 
 // interpreterInlineFlag 报告选项 token 是否为解释器的内联代码选项。
 // shell 解释器支持组合短选项（bash -lc、sh -ec：同时含 -c 与 -l/-e）；
+// cmd 支持 /c、/k，PowerShell 支持 -Command / -c（大小写不敏感）；
 // 其余代码解释器按精确 -c 判定，避免误伤普通参数。
 func interpreterInlineFlag(name, tok string) bool {
+	if windowsShellInterpreters[name] {
+		switch name {
+		case "cmd":
+			return strings.EqualFold(tok, "/c") || strings.EqualFold(tok, "/k")
+		default:
+			return strings.EqualFold(tok, "-command") || strings.EqualFold(tok, "-c")
+		}
+	}
 	if tok == "-c" {
 		return true
 	}
@@ -232,6 +244,10 @@ func bashSegments(cmd string) []string {
 			switch {
 			case shellInterpreters[name]:
 				segs = append(segs, bashSegments(tokens[i+1])...)
+			case windowsShellInterpreters[name]:
+				// cmd /c、powershell -Command 后接完整命令行：拼回后递归展开，
+				// 使其中内联的重定向目标、deny 命令同样进入静态检查。
+				segs = append(segs, bashSegments(strings.Join(tokens[i+1:], " "))...)
 			case codeInterpreters[name]:
 				// 代码里的引号串既逐个检查（单条 os.system('sudo ...')），
 				// 也拼成一行检查（subprocess.run(["rm", "-rf", "/"]) 的数组参数
@@ -602,24 +618,17 @@ func bashOutsideTargets(cmd, base string) []string {
 }
 
 // redirectTargetsInSegment 从原始命令段中提取全部输出重定向目标，支持无空格写法
-// （hi>/etc/passwd、2>/tmp/x）并跳过引号/转义内的 >；保留带引号目标的完整路径。
+// （hi>/etc/passwd、2>/tmp/x）并跳过引号内的 >；保留带引号目标的完整路径。
+// 反斜杠不做转义处理（与 shellTokens 口径一致），以保留 Windows 路径。
 func redirectTargetsInSegment(seg string) []string {
 	var out []string
 	var quote byte
 	for i := 0; i < len(seg); i++ {
 		c := seg[i]
 		if quote != 0 {
-			if c == '\\' && quote == '"' && i+1 < len(seg) {
-				i++
-				continue
-			}
 			if c == quote {
 				quote = 0
 			}
-			continue
-		}
-		if c == '\\' {
-			i++
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {
@@ -668,6 +677,8 @@ func isShellWordEnd(c byte) bool {
 }
 
 // readRedirectWord 读取重定向目标词（支持引号包裹空格），返回去引号后的目标与下一位置。
+// 反斜杠不做转义处理（与 shellTokens 口径一致）：Windows/Git Bash 路径里的 \ 必须保留，
+// 否则 "C:\Users\..." 会被吞成 "C:Users..."，IsAbs 判假后绕过越界检查。
 func readRedirectWord(s string, start int) (string, int) {
 	var b strings.Builder
 	var quote byte
@@ -675,21 +686,11 @@ func readRedirectWord(s string, start int) (string, int) {
 	for ; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == '\\' && quote == '"' && i+1 < len(s) {
-				i++
-				b.WriteByte(s[i])
-				continue
-			}
 			if c == quote {
 				quote = 0
 				continue
 			}
 			b.WriteByte(c)
-			continue
-		}
-		if c == '\\' && i+1 < len(s) {
-			i++
-			b.WriteByte(s[i])
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {

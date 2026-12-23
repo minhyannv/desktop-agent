@@ -355,7 +355,26 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 		return
 	}
 	if btn := components.Button(c, a.tr("重试"), components.ButtonGhost); btn.Clicked() {
-		a.draft = tr.prompt
+		if strings.TrimSpace(a.draft) != "" {
+			a.showNotice("输入框还有未发送内容，请先发送或清空后再重试", false)
+			return
+		}
+		input, hasAtt := splitAttachmentMarker(tr.prompt)
+		if len(tr.files) > 0 {
+			// 本进程内的回合保留了附件路径：一并恢复，避免把展示用标记当正文重发。
+			a.draft = input
+			a.pendingFiles = append([]string(nil), tr.files...)
+			a.warnAttachmentSupport()
+			a.send()
+			return
+		}
+		if hasAtt {
+			// 历史恢复的回合只有展示标记、没有附件路径：填回原始文本，提示重新添加附件。
+			a.draft = input
+			a.showNotice("该回合包含附件，已填回原始文本，请重新添加附件后发送", false)
+			return
+		}
+		a.draft = input
 		a.send()
 	}
 }
@@ -509,11 +528,12 @@ func (a *chatApp) warnAttachmentSupport() {
 	if len(a.pendingFiles) == 0 {
 		return
 	}
-	vision := false
+	vision, audio := false, false
 	apiKind := "chat"
 	for _, m := range a.model.models {
 		if m.Name == a.model.activeModel {
 			vision = m.Vision
+			audio = m.Audio
 			if m.APIKind != "" {
 				apiKind = m.APIKind
 			}
@@ -536,21 +556,31 @@ func (a *chatApp) warnAttachmentSupport() {
 	}
 	if hasAudio && (apiKind == "anthropic" || apiKind == "responses") {
 		warnings = append(warnings, "当前模型协议暂不支持音频输入，音频附件将不会被发送")
+	} else if hasAudio && !audio {
+		warnings = append(warnings, "当前模型未启用音频输入，音频附件将不会被发送")
 	}
 	if len(warnings) > 0 {
 		a.showNotice(strings.Join(warnings, "；"), false)
 	}
 }
 
-// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。
+// splitAttachmentMarker 拆分本地展示用 prompt 末尾的附件标记，返回原始输入与是否含附件。
+func splitAttachmentMarker(prompt string) (string, bool) {
+	if idx := strings.LastIndex(prompt, "\n[附件: "); idx >= 0 {
+		return prompt[:idx], true
+	}
+	if strings.HasPrefix(prompt, "[附件: ") {
+		return "", true
+	}
+	return prompt, false
+}
+
+// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。
 func (a *chatApp) startEditTurn(tr *turnRecord) {
 	if a.runningNow() || tr.turnIndex < 0 {
 		return
 	}
-	prompt := tr.prompt
-	if idx := strings.Index(prompt, "\n[附件:"); idx >= 0 {
-		prompt = prompt[:idx]
-	}
+	prompt, _ := splitAttachmentMarker(tr.prompt)
 	a.editingTurn = tr.turnIndex
 	a.pendingFiles = nil
 	a.draft = prompt
@@ -561,14 +591,14 @@ func (a *chatApp) branchFromTurn(idx int) {
 	if a.runningNow() || idx < 0 {
 		return
 	}
+	var branchErr error
 	runAsync(a, "ui.branchSession", func() {
-		var err error
-		_, err = a.backend.BranchSession(idx)
-		if err != nil {
-			a.showNotice("创建分支失败："+err.Error(), false)
+		_, branchErr = a.backend.BranchSession(idx)
+	}, func() {
+		if branchErr != nil {
+			a.showNotice("创建分支失败："+branchErr.Error(), false)
 			return
 		}
-	}, func() {
 		a.refreshSessions()
 		a.showNotice("已创建分支会话", true)
 		a.pollSnapshotsAsync()
@@ -737,7 +767,10 @@ func (a *chatApp) submitTurn(text string) bool {
 		}
 		display += "[附件: " + strings.Join(names, ", ") + "]"
 	}
-	a.appendTurn(display, chat.Waiting)
+	tr := a.appendTurn(display, chat.Waiting)
+	if len(files) > 0 {
+		tr.files = append([]string(nil), files...)
+	}
 	return true
 }
 

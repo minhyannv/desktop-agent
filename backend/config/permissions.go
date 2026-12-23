@@ -44,6 +44,7 @@ func defaultPermissions() PermissionsConfig {
 			"load_skill":          PermissionAllow,
 			"load_skill_resource": PermissionAllow,
 			"memory_read":         PermissionAllow, // 只读本用户自己的记忆库
+			"memory_search":       PermissionAllow, // 只读本用户自己的记忆库
 			"list_schedule_tasks": PermissionAllow,
 			"todo_write":          PermissionAllow,
 			"compact":             PermissionAllow,

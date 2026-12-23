@@ -42,6 +42,7 @@ type modelDraftRow struct {
 	reasoningEffort  string
 	contextWindow    string
 	vision           bool
+	audio            bool
 	supportsTools    bool
 	streamEnabled    bool
 	disabled         bool
@@ -193,6 +194,7 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			reasoningEffort:  m.ReasoningEffort,
 			contextWindow:    formatOptionalPositive(m.ContextWindow),
 			vision:           m.Vision,
+			audio:            m.Audio,
 			supportsTools:    m.SupportsTools == nil || *m.SupportsTools,
 			streamEnabled:    streamOn,
 			disabled:         m.Disabled,
@@ -498,6 +500,9 @@ func modelAdvancedSummary(r modelDraftRow) string {
 	if r.vision {
 		parts = append(parts, "视觉")
 	}
+	if r.audio {
+		parts = append(parts, "音频")
+	}
 	if !r.supportsTools {
 		parts = append(parts, "不支持工具")
 	}
@@ -716,6 +721,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 						components.Text(c, "能力").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
 						components.Switch(c, &r.vision, "支持图片输入", components.SwitchOptions{HideLabel: true, Compact: true})
 						components.Text(c, "视觉输入").FontSize(fontCaption).TextColor(t.TextMuted)
+						components.Switch(c, &r.audio, "支持音频输入", components.SwitchOptions{HideLabel: true, Compact: true})
+						components.Text(c, "音频输入").FontSize(fontCaption).TextColor(t.TextMuted)
 						components.Switch(c, &r.supportsTools, "支持工具调用", components.SwitchOptions{HideLabel: true, Compact: true})
 						components.Text(c, "工具调用").FontSize(fontCaption).TextColor(t.TextMuted)
 						components.Switch(c, &r.streamEnabled, "启用流式输出", components.SwitchOptions{HideLabel: true, Compact: true})
@@ -1031,6 +1038,7 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 		ReasoningEffort:  effort,
 		ContextWindow:    ctxWindow,
 		Vision:           r.vision,
+		Audio:            r.audio,
 		SupportsTools:    supportsTools,
 		APIKind:          apiKind,
 		APIVersion:       strings.TrimSpace(r.apiVersion),
@@ -1123,7 +1131,7 @@ func sameModelEntry(a, b backend.ModelEntry) bool {
 		optFloatEqual(a.PresencePenalty, b.PresencePenalty) &&
 		optSeedEqual(a.Seed, b.Seed) &&
 		a.ReasoningEffort == b.ReasoningEffort &&
-		a.ContextWindow == b.ContextWindow && a.Vision == b.Vision &&
+		a.ContextWindow == b.ContextWindow && a.Vision == b.Vision && a.Audio == b.Audio &&
 		optBoolEqual(a.SupportsTools, b.SupportsTools) &&
 		reflect.DeepEqual(a.Stop, b.Stop) && a.ResponseFormat == b.ResponseFormat &&
 		a.ToolChoice == b.ToolChoice && optIntEqual(a.ReasoningBudget, b.ReasoningBudget)

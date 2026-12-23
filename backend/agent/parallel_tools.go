@@ -65,6 +65,22 @@ func (a *Agent) dispatchToolCallsParallel(ctx context.Context, st *turnState,
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			// 工具执行 panic 不能吞掉协议回填：必须写入带 callID 的错误结果，
+			// 否则 outcomes[i] 保持零值会回填空 tool_call_id 的 ToolMessage 导致下一请求非法。
+			defer func() {
+				if r := recover(); r != nil {
+					name := tc.Function.Name
+					msg := fmt.Sprintf("Error: tool %q panicked: %v", name, r)
+					a.logger().Error("tool: panic", "tool", name, "panic", fmt.Sprint(r))
+					outcomes[i] = toolOutcome{
+						name: name, detail: textutil.RedactSecrets(textutil.TruncateStr(tc.Function.Arguments, 160)),
+						callID: tc.ID, started: true, result: msg,
+						status: tools.ToolStatusError, endStatus: toolEndError, endText: "工具执行异常",
+					}
+					a.Emit(AgentEvent{Kind: EventToolEnd, Tool: name, Status: toolEndError,
+						Text: "工具执行异常", Detail: msg, CallID: tc.ID})
+				}
+			}()
 			if ctx.Err() != nil {
 				outcomes[i] = toolOutcome{
 					callID: tc.ID, result: "Error: turn cancelled before tool execution",

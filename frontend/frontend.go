@@ -66,29 +66,30 @@ type CronAPI interface {
 }
 
 type CapabilityAPI interface {
-	ListTools() []backend.ToolInfo                      // 内置工具快照
-	ListMCPServers() []backend.MCPServerStatus          // MCP 服务器状态快照
-	ListSkills() []backend.SkillEntry                   // 技能快照
-	ListMemories() []backend.MemorySummary              // 记忆摘要快照（列表轻量加载，正文按需读取）
-	GetMemory(title string) (backend.MemoryEntry, bool) // 按标题读取单条记忆（编辑用）
-	WriteMemory(title, body string) error               // 新建/覆盖记忆（同标题原地覆盖）
-	DeleteMemory(title string) error                    // 按标题删除记忆
-	GetSkill(name string) (backend.Skill, bool)         // 读取单个技能完整内容（编辑用）
-	WriteSkill(srcName, content string) error           // 写入完整 SKILL.md（校验错误返回给 UI）
-	ImportSkillZip(zipPath string) (string, error)      // 从 zip 导入技能（返回技能名）
-	DeleteSkill(name string) error                      // 删除技能
-	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；返回结果/失败原因）
-	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
-	ListSubagents() []backend.SubagentDef               // 用户自定义具名子代理定义快照（按名称排序）
-	SaveSubagent(def backend.SubagentDef) error         // 新增/覆盖自定义具名子代理并落盘
-	DeleteSubagent(name string) error                   // 删除自定义具名子代理
-	ListJobs() []backend.JobInfo                        // 后台 shell 任务快照
-	JobOutput(id string) (backend.JobInfo, bool)        // 读取单个后台任务输出
-	KillJob(id string) bool                             // 终止后台任务
-	ListFileChanges() []backend.FileChange              // 工作区文件变更记录
-	RollbackFileChange(id string) error                 // 回滚一条文件变更
-	ClearFileChanges()                                  // 清空文件变更记录
-	ListUserCommands() []backend.UserCommandInfo        // 用户自定义斜杠命令
+	ListTools() []backend.ToolInfo                       // 内置工具快照
+	ListMCPServers() []backend.MCPServerStatus           // MCP 服务器状态快照
+	ListSkills() []backend.SkillEntry                    // 技能快照
+	ListMemories() []backend.MemorySummary               // 记忆摘要快照（列表轻量加载，正文按需读取）
+	SearchMemories(query string) []backend.MemorySummary // 按关键词全文搜索记忆（标题+正文）
+	GetMemory(title string) (backend.MemoryEntry, bool)  // 按标题读取单条记忆（编辑用）
+	WriteMemory(title, body string) error                // 新建/覆盖记忆（同标题原地覆盖）
+	DeleteMemory(title string) error                     // 按标题删除记忆
+	GetSkill(name string) (backend.Skill, bool)          // 读取单个技能完整内容（编辑用）
+	WriteSkill(srcName, content string) error            // 写入完整 SKILL.md（校验错误返回给 UI）
+	ImportSkillZip(zipPath string) (string, error)       // 从 zip 导入技能（返回技能名）
+	DeleteSkill(name string) error                       // 删除技能
+	ConnectMCPServer(name string) string                 // 连接一个 MCP 服务器（同步；空串=成功，非空=失败原因）
+	DisconnectMCPServer(name string)                     // 断开一个 MCP 服务器连接（幂等）
+	ListSubagents() []backend.SubagentDef                // 用户自定义具名子代理定义快照（按名称排序）
+	SaveSubagent(def backend.SubagentDef) error          // 新增/覆盖自定义具名子代理并落盘
+	DeleteSubagent(name string) error                    // 删除自定义具名子代理
+	ListJobs() []backend.JobInfo                         // 后台 shell 任务快照
+	JobOutput(id string) (backend.JobInfo, bool)         // 读取单个后台任务输出
+	KillJob(id string) bool                              // 终止后台任务
+	ListFileChanges() []backend.FileChange               // 工作区文件变更记录
+	RollbackFileChange(id string) error                  // 回滚一条文件变更
+	ClearFileChanges()                                   // 清空文件变更记录
+	ListUserCommands() []backend.UserCommandInfo         // 用户自定义斜杠命令
 	GetUserCommand(name string) (backend.UserCommand, bool)
 	SaveUserCommand(srcName, content string) error
 	DeleteUserCommand(name string) error
@@ -108,6 +109,8 @@ type SettingsAPI interface {
 	SetScriptHooks(list []backend.ScriptHookConfig) error                                                   // 整体替换用户脚本 hook 列表（下一次事件触发生效）
 	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
 	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
+	MemoryEnabled() bool                                                                                    // 记忆功能总开关当前状态
+	SetMemoryEnabled(enabled bool) error                                                                    // 更新记忆功能总开关并落盘
 	SetTimezone(name string) error                                                                          // 更新时区配置（空 = 跟随系统；get_current_time 使用）
 	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
 	Permissions() backend.PermissionSettings                                                                // 工具审批配置快照（默认/越过工作区/按工具）
@@ -211,6 +214,7 @@ type turnRecord struct {
 	steers            []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
 	state             chat.TurnState // 回合折叠状态，每回合独立保留
 	turnIndex         int            // 对应持久化回合下标（编辑/分支用；-1 表示未知）
+	files             []string       // 提交时携带的附件路径（仅本进程回合保留，重试时恢复附件）
 }
 
 // workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
@@ -263,6 +267,7 @@ type toolsPanelState struct {
 	tab        string            // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
 	connecting map[string]bool   // 正在连接中的 MCP 服务器（key: 服务器名）
 	connectSeq map[string]uint64 // 每个服务器最近一次连接请求的序号：旧请求完成后不清理新请求状态
+	toggleSeq  map[string]uint64 // 每个服务器最近一次开关请求的序号：旧请求完成后不回滚新状态
 	addOpen    bool              // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
 	draft      mcpServerDraft    // 新增表单草稿
 	draftErr   string            // 新增表单校验失败原因（成功后清空）
@@ -303,6 +308,9 @@ type settingsState struct {
 	exporting             bool     // 日志导出进行中（按钮禁用与「导出中…」态）
 	smtpDraft             backend.SMTPConfig
 	smtpPortDraft         string // 端口输入框绑定值（保存时校验并转 int）
+	memEnabledDraft       bool   // 记忆功能总开关草稿
+	memStatus             string // 记忆设置保存回执
+	memStatusOK           bool
 	smtpTestTo            string // 「发送测试邮件」的收件人
 	smtpTesting           bool   // 测试发信进行中（按钮禁用）
 	smtpStatus            string
@@ -360,6 +368,15 @@ type memEditState struct {
 	err    string
 	saving bool   // 后台保存进行中（防重复提交）
 	gen    uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
+}
+
+// memSearchState 是记忆页全文搜索的异步状态：query 对应的 hits 到达后展示，
+// seq 拦截乱序回包，避免旧关键词结果覆盖新关键词。
+type memSearchState struct {
+	query string
+	hits  []backend.MemorySummary
+	done  bool // 当前 query 的结果是否已到达（区分「搜索中」与「没有匹配」）
+	seq   uint64
 }
 
 // pluginConfigState：插件 userConfig 编辑对话框状态。
@@ -607,6 +624,7 @@ type snapshotsState struct {
 	mcps          []backend.MCPServerStatus  // MCP 服务器状态快照
 	skills        []backend.SkillEntry       // 技能快照
 	memories      []backend.MemorySummary    // 记忆摘要快照（正文经 GetMemory 按需读取）
+	memoryEnabled bool                       // 记忆功能总开关状态（记忆页拟停用提示）
 	plugins       []backend.PluginInfo       // 已安装插件快照（插件页）
 	marketplaces  []backend.MarketplaceInfo  // 插件市场快照（插件页）
 	slashCommands []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
@@ -634,7 +652,7 @@ type listStates struct {
 	memList        components.ListState // 记忆列表状态
 	pluginList     components.ListState // 插件列表状态
 	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
-	memSearch      string               // 记忆页搜索词（按标题过滤）
+	memSearch      string               // 记忆页搜索词（全文搜索标题与正文）
 	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
 	mcpSearch      string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
 	pluginSearch   string               // 插件页搜索词（按名称/描述/组件过滤）
@@ -694,6 +712,7 @@ type chatApp struct {
 	settings     settingsState
 	skillEdit    skillEditState
 	memEdit      memEditState
+	memSearch    memSearchState
 	subagentEdit subagentEditState
 	pluginConfig pluginConfigState
 	marketAdd    marketAddState
@@ -819,6 +838,8 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			mcpToolOn: newToggleSet(map[string]*bool{}),
 			pluginOn:  newToggleSet(map[string]*bool{}),
 		},
+		// 默认按开启展示，首次快照回来前不闪「记忆已关闭」提示。
+		snapshots: snapshotsState{memoryEnabled: true},
 	}
 	for _, l := range loggers {
 		if l != nil {

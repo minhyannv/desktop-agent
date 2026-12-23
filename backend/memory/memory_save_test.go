@@ -545,6 +545,27 @@ func TestLoadMemoriesInjectsMatches(t *testing.T) {
 	}
 }
 
+// 带图片/音频的多模态 user 消息也应从文本部分提取检索词并命中记忆。
+func TestLoadMemoriesQueriesMultimodalLatestInput(t *testing.T) {
+	ms := newTestMemory(t)
+	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
+		t.Fatal(err)
+	}
+	multimodal := openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
+		openai.TextContentPart("告诉我 zanzibar 的攻略"),
+		openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+			URL: "data:image/png;base64,AAAA",
+		}),
+	})
+	hit := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
+		openai.UserMessage("更早的消息"),
+		multimodal,
+	})
+	if !strings.Contains(hit, "<relevant_memories>") || !strings.Contains(hit, "桑给巴尔笔记") {
+		t.Errorf("多模态输入未命中记忆: %q", hit)
+	}
+}
+
 // 检索只看最新一条用户消息：更早输入能命中的记忆，
 // 当前输入查不到就不注入，不回看对话历史。
 func TestLoadMemoriesOnlyQueriesLatestInput(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/cron"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/session"
@@ -47,5 +48,48 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 	}
 	if toolReg.Get("ask_user") != nil {
 		t.Error("ask_user 泄漏进共享工具表，无人值守任务也会尝试弹窗")
+	}
+	// 主 Agent 能按关键词搜索记忆；记忆工具全部在克隆表里。
+	infos := make(map[string]bool)
+	for _, info := range ag.ToolInfos() {
+		infos[info.Name] = true
+	}
+	for _, name := range []string{"memory_write", "memory_read", "memory_search", "ask_user"} {
+		if !infos[name] {
+			t.Errorf("主 Agent 工具表缺少 %q", name)
+		}
+	}
+}
+
+// cron 执行器构造的定时任务 Agent 可只读记忆（memory_read / memory_search），
+// 但不注册 memory_write：定时任务不能改写长期记忆。
+func TestCronAgentGetsOnlyMemoryReadTools(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
+	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
+	t.Cleanup(memSys.Close)
+
+	e := newAgentCronExecutor(agent.Params{
+		Cfg:       cfg,
+		Tools:     tools.NewToolRegistry(),
+		Memory:    memSys,
+		Workspace: workspace.NewRoot(dir, workspace.Options{}),
+		DataDir:   dir,
+		Sessions:  session.NewStore(filepath.Join(dir, "cron-sessions")),
+	}, nil)
+	ag := e.newAgent(cron.CronJob{ID: "job-mem", Prompt: "检查一下"})
+	t.Cleanup(func() { ag.EndSession("test") })
+
+	infos := make(map[string]bool)
+	for _, info := range ag.ToolInfos() {
+		infos[info.Name] = true
+	}
+	for _, name := range []string{"memory_read", "memory_search"} {
+		if !infos[name] {
+			t.Errorf("cron Agent 缺少只读记忆工具 %q", name)
+		}
+	}
+	if infos["memory_write"] {
+		t.Error("cron Agent 不应拿到 memory_write")
 	}
 }

@@ -52,7 +52,15 @@ func (s *System) SessionID() string { return s.agent.SessionID() }
 
 // NewSession 新建一个空会话并切换过去（清空 agent 内存历史），返回新会话 ID。
 // 会话级审批记忆随之切到新会话名下（新会话没有任何已批准项）。
+// 回合进行中（含 Submit 已派发但 goroutine 尚未进入 Run 的窗口）返回空字符串。
 func (s *System) NewSession() string {
+	if s.engine != nil {
+		release, ok := s.engine.TryLockIdle()
+		if !ok {
+			return ""
+		}
+		defer release()
+	}
 	id := s.agent.NewSession()
 	if id != "" {
 		s.hooks.SetSession(id)
@@ -63,6 +71,13 @@ func (s *System) NewSession() string {
 // SwitchSession 切换当前会话：重置 agent 内部历史并加载目标会话；不存在返回 false。
 // 会话级审批记忆按会话隔离：目标会话此前批准过的对象仍然有效。
 func (s *System) SwitchSession(id string) bool {
+	if s.engine != nil {
+		release, ok := s.engine.TryLockIdle()
+		if !ok {
+			return false
+		}
+		defer release()
+	}
 	if !s.agent.SwitchSession(id) {
 		return false
 	}
@@ -73,6 +88,13 @@ func (s *System) SwitchSession(id string) bool {
 // DeleteSession 删除会话目录与索引记录；删除当前会话时自动切到最近会话。不存在返回 false。
 // 被删会话的审批记忆一并丢弃。
 func (s *System) DeleteSession(id string) bool {
+	if s.engine != nil {
+		release, ok := s.engine.TryLockIdle()
+		if !ok {
+			return false
+		}
+		defer release()
+	}
 	if !s.agent.DeleteSession(id) {
 		return false
 	}
@@ -212,12 +234,33 @@ func (s *System) CancelCronRun(jobID string) bool {
 }
 
 // ListTools 返回已注册工具的只读快照（名称 + 描述 + 启用状态，按名称排序）。
+// 合并共享工具表与仅主 Agent 注册的工具（memory_read/memory_write/ask_user 等），
+// 保证设置页能开关全部内置工具。
 func (s *System) ListTools() []ToolInfo {
-	infos := s.tools.Snapshot()
+	infos := s.allToolInfos()
 	for i := range infos {
 		infos[i].Enabled = s.cfg.IsToolEnabled(infos[i].Name)
 	}
 	return infos
+}
+
+// allToolInfos 合并共享工具表与主 Agent 工具表（去重，按名称排序）。
+func (s *System) allToolInfos() []ToolInfo {
+	byName := make(map[string]ToolInfo)
+	for _, info := range s.tools.Snapshot() {
+		byName[info.Name] = info
+	}
+	if s.agent != nil {
+		for _, info := range s.agent.ToolInfos() {
+			byName[info.Name] = info
+		}
+	}
+	out := make([]ToolInfo, 0, len(byName))
+	for _, info := range byName {
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // ListMCPServers 返回全部已配置 MCP 服务器的状态快照（按名称排序）。
@@ -278,6 +321,31 @@ func (s *System) GetMemory(title string) (MemoryEntry, bool) {
 	return s.memory.GetMemory(title)
 }
 
+// SearchMemories 按关键词全文搜索记忆（标题与正文，BM25 宽松模式，最多 50 条）。
+func (s *System) SearchMemories(query string) []MemorySummary {
+	return s.memory.SearchMemories(query, 50)
+}
+
+// MemoryEnabled 返回记忆功能总开关当前状态。
+func (s *System) MemoryEnabled() bool { return s.cfg.MemoryEnabled() }
+
+// SetMemoryEnabled 更新记忆功能总开关并落盘。
+// 先切内存（主代理与 cron 共享同一 MemorySystem，即时生效）再落盘：
+// 写盘失败时本进程内已生效，与 SetSensitiveWordEnabled 同口径。
+func (s *System) SetMemoryEnabled(enabled bool) error {
+	s.memory.SetEnabled(enabled)
+	err := s.cfg.SetMemoryEnabled(enabled)
+	// 写盘失败时内存开关也已生效，上下文必须同步刷新，避免系统提示残留旧索引/旧提示。
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	if err != nil {
+		return err
+	}
+	s.logConfigUpdated("setMemoryEnabled", "enabled", enabled)
+	return nil
+}
+
 // WriteMemory 新建或覆盖一条记忆（UI 编辑入口）。
 // 标题即标识：同标题原地覆盖，要换标题只能删旧建新。
 // 成功后刷新系统提示上下文：记忆索引变化即时反映到下一回合。
@@ -331,6 +399,7 @@ func (s *System) Config() ConfigInfo {
 		SensitiveWordPath:    sensitiveWordsPath(s.dataDir),
 		SMTP:                 s.cfg.SMTPInfo(),
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
+		MemoryEnabled:        s.cfg.MemoryEnabled(),
 		WebSearch:            s.cfg.WebSearchInfo(),
 		Timezone:             s.cfg.TimezoneInfo(),
 		TimezoneOptions:      config.TimezoneOptions(),
@@ -473,6 +542,13 @@ func (s *System) EditAndResend(turnIndex int, input string) error {
 func (s *System) BranchSession(turnIndex int) (string, error) {
 	if s.agent == nil {
 		return "", fmt.Errorf("代理未初始化")
+	}
+	if s.engine != nil {
+		release, ok := s.engine.TryLockIdle()
+		if !ok {
+			return "", fmt.Errorf("回合进行中，无法创建分支")
+		}
+		defer release()
 	}
 	id, err := s.agent.BranchSession(turnIndex)
 	if err != nil {
@@ -693,19 +769,25 @@ func (s *System) SetToolEnabled(name string, enabled bool) error {
 }
 
 // Permissions 返回工具审批配置快照：默认模式、越过工作区模式、按工具的显式配置，
-// 以及当前可单独配置审批的工具名（内置工具 + 工具池内的 MCP 工具，排序）。
+// 以及当前可单独配置审批的工具名（共享表 + 仅主 Agent 工具 + MCP 工具池，排序）。
 func (s *System) Permissions() PermissionSettings {
 	p := s.cfg.Permissions()
-	toolNames := s.tools.Names()
-	names := make([]string, 0, len(toolNames))
-	for _, name := range toolNames {
+	seen := make(map[string]bool)
+	names := make([]string, 0)
+	for _, info := range s.allToolInfos() {
 		// ask_user 的弹窗本身就是用户决策，策略层恒放行；不列为可配置项，
 		// 避免 UI 给出改了也不生效的审批选项（禁用请走工具开关）。
-		if name != "ask_user" {
+		if info.Name != "ask_user" && !seen[info.Name] {
+			seen[info.Name] = true
+			names = append(names, info.Name)
+		}
+	}
+	for _, name := range s.mcp.ToolPoolNames() {
+		if !seen[name] {
+			seen[name] = true
 			names = append(names, name)
 		}
 	}
-	names = append(names, s.mcp.ToolPoolNames()...)
 	sort.Strings(names)
 	return PermissionSettings{
 		Default:          p.Default,
@@ -816,8 +898,8 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 	return nil
 }
 
-// ConnectMCPServer 连接一个 MCP 服务器（同步，最长 30s），
-// 返回连接结果文本（失败原因会同时记录在状态快照 LastError 中）。
+// ConnectMCPServer 连接一个 MCP 服务器（同步，最长 30s）。
+// 成功返回空串，失败返回原因文本（同时记录在状态快照 LastError 中）。
 func (s *System) ConnectMCPServer(name string) string {
 	return s.mcp.Connect(name)
 }

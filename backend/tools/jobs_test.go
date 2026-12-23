@@ -42,7 +42,7 @@ func TestJobManagerRunsAndKills(t *testing.T) {
 		t.Errorf("List = %+v", list)
 	}
 
-	id2, err := m.Start(`sleep 5`, "")
+	id2, err := m.Start(`sleep 60`, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestJobManagerEvictsOldFinishedJobsOnly(t *testing.T) {
 		t.Skip("no bash")
 	}
 	m := NewJobManager()
-	running, err := m.Start(`sleep 5`, "")
+	running, err := m.Start(`sleep 60`, "")
 	if err != nil {
 		t.Fatal(err)
 	}

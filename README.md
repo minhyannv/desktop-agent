@@ -28,20 +28,20 @@
 
 ### 代理能力
 
-- **完整工具集** — 25 个内置工具，按文件执行、网络、定时任务、技能与记忆、协作与上下文分组；同一轮多个工具调用并发执行（`compact` 除外），结果按原顺序回填。MCP 工具动态注册并带 `mcp__{server}__{tool}` 前缀。
-- **附件与多模态** — 输入框左下角提供附件、图片、音频入口（最多 8 个，原始总大小 ≤20MB）：图片转为 data URL 发给支持视觉的模型，文本与 Word（.docx 自动提取正文）内嵌到消息中，音频（mp3/wav）作为 input_audio 发给 OpenAI 兼容协议；文本按当前模型上下文窗口的约 20% 分配总预算（4KB~128KB），超限自动截断并标注，避免单轮附件撑爆上下文；支持仅带附件不填文字直接发送；当前模型未启用视觉或协议不支持音频时会安全降级并提示。
+- **完整工具集** — 26 个内置工具，按文件执行、网络、定时任务、技能与记忆、协作与上下文分组；同一轮多个工具调用并发执行（`compact` 除外），结果按原顺序回填。MCP 工具动态注册并带 `mcp__{server}__{tool}` 前缀。
+- **附件与多模态** — 输入框左下角提供附件、图片、音频入口（最多 8 个，原始总大小 ≤20MB）：图片转为 data URL 发给支持视觉的模型，文本与 Word（.docx 自动提取正文）内嵌到消息中，音频（mp3/wav）作为 input_audio 发给 OpenAI 兼容协议；文本按当前模型上下文窗口的约 20% 分配总预算（4KB~128KB），超限自动截断并标注，避免单轮附件撑爆上下文；支持仅带附件不填文字直接发送；当前模型未启用视觉/音频输入或协议不支持音频时会安全降级并提示。
 - **会话全文搜索、编辑与分支** — 历史抽屉支持搜索会话标题与全部回合内容（含工具输出），展示命中片段并跳转；回合支持编辑重发与从任意回合创建分支会话。
 - **后台任务与终端** — `bash` 支持 `background=true` 后台运行并返回任务 ID，`bash_job` 可列出、读取输出与终止任务；侧栏「后台任务」面板实时展示运行状态与输出。
 - **Git 与文件变更审阅** — 内置只读 `git_status` / `git_diff` / `git_log` 工具；`write_file` / `edit_file` 的修改会记录 diff 与修改前备份，侧栏「文件变更」面板可展开 diff 并一键回滚。
 - **自定义斜杠命令** — 用户可在「命令」页新建/编辑/删除自定义 `/命令`（frontmatter + `$ARGUMENTS` / `$1..$N` 占位符），与插件命令一起出现在输入提示中。
 - **用量统计** — 记录每次成功 LLM 调用的输入/输出/缓存 token，展示本会话、今日、累计、按模型（今日/本会话/累计）与最近 30 天历史趋势；支持用量 JSON 导出。
 - **系统钥匙串与更新检查** — 模型 API Key 优先存入系统钥匙串（macOS `security` / Linux `secret-tool`，不可用时回退 0600 私有文件），`config.json` 不落明文；设置页支持配置更新源、检查更新并下载更新包（可选 SHA256 校验）。
-- **主题、语言与备份** — 支持跟随系统 / 浅色 / 深色主题与中英文界面切换；支持导出/导入配置与数据备份（自动剔除密钥，包含配置、技能、命令、记忆与定时任务）。
-- **模型能力声明与预设** — 每个模型可声明上下文窗口、是否支持视觉与工具调用，内置 OpenAI、DeepSeek、OpenRouter、Gemini、通义千问、Moonshot、SiliconFlow、Groq、Ollama 等预设模板。
+- **主题、语言与备份** — 支持跟随系统 / 浅色 / 深色主题与中英文界面切换；支持导出/导入配置与数据备份（自动剔除密钥，包含配置、技能、命令、记忆与定时任务；记忆导入为合并语义：同标题覆盖并保留备份中的更新时间，不删除库中已有但备份里没有的记忆）。
+- **模型能力声明与预设** — 每个模型可声明上下文窗口、是否支持视觉/音频输入与工具调用，内置 OpenAI、DeepSeek、OpenRouter、Gemini、通义千问、Moonshot、SiliconFlow、Groq、Ollama 等预设模板。
 - **模型征询** — 需要用户拍板或补充信息时，主 Agent 可调用 `ask_user` 弹出提问：可提供 0~4 个快捷选项，也可以不提供选项、只给一个自由文本输入框；有选项时用户既能点选也能自己输入。关闭弹窗、按 Stop 或无人值守执行都按「未作答」返回，模型会基于已有信息继续；定时任务与子代理拿不到这个工具。自由答复回传前截断到 2000 字符，避免撑爆上下文。
 - **思考过程展示** — 流式与非流式响应都会解析 `reasoning_content` / `reasoning` / `thinking` 等常见思考字段，在回合内以可折叠「思考过程」块实时展示（运行中提示「思考中…」），定稿后随回合摘要持久化，重启与切换会话后可继续查看。
 - **上下文压缩与错误恢复** — 逼近上下文上限时按四层流水线压缩历史：大工具结果落盘引用、裁剪中间消息、旧工具结果占位替换、最后经 LLM 摘要兜底并保存压缩前 transcript；遇到 `prompt_too_long` 时先做摘要式应急压缩，再做尾部裁剪。瞬时错误（429/5xx/529/超时）指数退避重试；输出撞 `max_tokens` 时先升级上限（8192 → 65536），仍截断则限次续写，恢复状态按回合复位。
-- **跨会话记忆** — 纯 Go SQLite（modernc.org/sqlite）+ 自建倒排索引 BM25 检索；`memory_write` 是模型侧唯一写入口，由模型决定何时写入，没有后台自动提取流水线（界面也可新建/编辑/删除）。每回合用当前用户输入检索并自动注入最多 5 条相关记忆（低于相关性下限的不注入；带更新时间，单条正文截断到 2KB，整块上限 8KB，边界标签转义防注入）；系统提示列出最近 30 条标题，未注入或被截断时模型用 `memory_read` 按标题读取全文。标题上限 100 字符、正文上限 32KB；记忆库不可用时优雅降级（写入报错、检索为空），不影响对话主流程。
+- **跨会话记忆** — 纯 Go SQLite（modernc.org/sqlite）+ 自建倒排索引 BM25 检索；`memory_write` 是模型侧唯一写入口，由模型决定何时写入，没有后台自动提取流水线（界面也可新建/编辑/删除；设置页「审批与安全」提供记忆功能总开关，关闭后读写、搜索与注入全部停用，已有记忆保留）。每回合用当前用户输入检索并自动注入最多 5 条相关记忆（低于相关性下限的不注入；带更新时间，单条正文截断到 2KB，整块上限 8KB，边界标签转义防注入）；系统提示列出最近 30 条标题，未注入或被截断时模型用 `memory_read` 按标题读取全文，索引未列出所需主题时用 `memory_search` 按关键词全文搜索（标题+正文，宽松 BM25，返回标题、摘要与更新时间）；记忆页支持按标题或正文全文搜索并展示更新时间。标题上限 100 字符、正文上限 32KB、总条数上限 500（覆盖已有标题不受限）；记忆库不可用时优雅降级（写入报错、检索为空），不影响对话主流程。
 - **Skill 系统** — 严格按 agentskills.io 规范解析 SKILL.md frontmatter（`name` 与目录名一致，未知字段报错），支持 references/、assets/、scripts/ 资源目录与 zip 导入（限制文件数、单文件与解压总量）；技能支持启用开关、新建、编辑、改名、删除与搜索。不合规的技能目录扫描时跳过，被禁用的技能不进入提示词且无法加载。
 - **MCP 插件** — 支持 stdio / sse / http 服务器新增与编辑；启用即连接、启动自动重连，连接超时 30s、单次工具调用超时 120s；服务器与服务器内单个工具均可开关，连接错误就地展示；外部工具返回的文本、描述与 schema 有大小上限，标准错误输出保留尾部用于排障。
 
@@ -65,7 +65,7 @@
 - **权限控制** — 所有工具调用统一审批：硬拒绝（`sudo`、`shutdown`、`reboot`、`dd`、`fdisk`、根/家目录 `rm -rf` 等，不可配置）+ 工具审批（默认模式与按工具覆盖，支持「每次审批 / 本会话审批 / 无需审批」）+ 越过工作区独立审批。同一调用的多道待确认闸门合并一次弹窗；定时任务及其派生的子代理无人值守，需审批即安全拒绝（主对话派生的子代理仍走主界面确认）。
 - **Hook 系统** — 内置安全/观察 hook（权限硬拒绝与审批、敏感词拦截、调用日志、大输出告警）固定注册且不可绕过；可在设置页「助手 → 脚本 Hooks」或 `config.json` 的 `hooks` 列表追加用户脚本 hook，覆盖 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`，经 stdin JSON 接收载荷，支持 matcher、超时控制、shell 模式、附加上下文注入、工具输出替换与拦截/观察语义。
 - **敏感词检测** — 内置约 1.6 万条分类敏感词（go-swd，AC 自动机），可开关：开启后用户输入命中即拦截（不发给模型、不落盘），拦截原因直接展示；支持自定义词库热加载。
-- **多模型与生成参数** — 设置页维护模型列表，每个模型有独立的显示名与 API 模型 ID、API 地址与 Key（Key 必填、互不继承，地址留空默认 OpenAI 官方地址）、API 协议（OpenAI Chat Completions / Responses API / Azure OpenAI / Anthropic 原生 Messages）、自定义请求头、额外请求体、超时、代理、并发上限、流式开关与可选生成参数（温度 0–2、Top P 0–1、最大 tokens、频率/存在惩罚 -2~2、随机种子、停止词、响应格式、工具选择、推理预算与思考强度）；支持模型连通性测试、拉取 `/models` 列表、复制/停用/排序、上下文窗口/视觉/工具能力声明及预设模板。支持会话级模型覆盖、默认子代理模型、辅助/压缩模型、失败回退链与模型冷却健康状态；输入框旁点选即切换并落盘，主 Agent、子代理、压缩与定时任务模型热生效。
+- **多模型与生成参数** — 设置页维护模型列表，每个模型有独立的显示名与 API 模型 ID、API 地址与 Key（Key 必填、互不继承，地址留空默认 OpenAI 官方地址）、API 协议（OpenAI Chat Completions / Responses API / Azure OpenAI / Anthropic 原生 Messages）、自定义请求头、额外请求体、超时、代理、并发上限、流式开关与可选生成参数（温度 0–2、Top P 0–1、最大 tokens、频率/存在惩罚 -2~2、随机种子、停止词、响应格式、工具选择、推理预算与思考强度）；支持模型连通性测试、拉取 `/models` 列表、复制/停用/排序、上下文窗口/视觉/音频/工具能力声明及预设模板。支持会话级模型覆盖、默认子代理模型、辅助/压缩模型、失败回退链与模型冷却健康状态；输入框旁点选即切换并落盘，主 Agent、子代理、压缩与定时任务模型热生效。
 - **配置保护与日志** — 配置读取/解析失败时保护原文件不被覆盖（解析失败先备份为 `config.json.corrupt`，当前进程禁止保存并提示修复后重启）；日志全局脱敏、按 10MB 滚动保留最多 7 份/7 天并压缩，可在设置页导出为 zip（经保存对话框自选路径，0600）。
 
 ---
@@ -322,7 +322,7 @@ mygo vet .
 }
 ```
 
-取值：`ask`（每次审批，仅「允许一次」）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。内置默认：`read_file`、`glob`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
+取值：`ask`（每次审批，仅「允许一次」）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。内置默认：`read_file`、`glob`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`memory_search`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
 
 ### 用户脚本 hooks
 
@@ -444,10 +444,11 @@ mygo vet .
 | 分组 | 工具 | 说明 |
 |------|------|------|
 | 文件与执行 | `bash` | 在工作区执行 shell 命令，单次超时 120s，超大输出只保留尾部 |
+| | `bash_job` | 列出、读取输出与终止后台 bash 任务（配合 `bash` 的 `background=true`） |
 | | `read_file` / `write_file` / `edit_file` / `glob` | 工作区文件读写与精确替换、glob 匹配（最多 2000 条，拒绝链接逃逸） |
 | | `git_status` / `git_diff` / `git_log` | 只读查看工作区 git 状态、未提交 diff 与最近提交历史 |
 | 技能与记忆 | `list_skills` / `load_skill` / `load_skill_resource` | 枚举、加载 SKILL.md 与技能资源文件（单资源上限 50MB） |
-| | `memory_write` / `memory_read` | 新建/覆盖/删除记忆与按标题读取全文（仅主 Agent） |
+| | `memory_write` / `memory_read` / `memory_search` | 新建/覆盖/删除记忆、按标题读取全文与按关键词搜索（写入仅主 Agent；读写搜索可在设置页按工具配置审批） |
 | 协作与上下文 | `todo_write` | 维护当前回合计划（整表替换），计划面板同步展示 |
 | | `spawn_subagent` | 启动子代理处理子任务，返回最终摘要；子代理最多 30 轮且不可递归 |
 | | `compact` | 主动压缩历史摘要以释放上下文 |
@@ -455,7 +456,7 @@ mygo vet .
 | 网络 | `web_fetch` / `web_search` / `send_email` | 抓取公开网页 / 联网搜索 / 经已配置 SMTP 发信 |
 | 定时任务 | `create_schedule_task` / `list_schedule_tasks` / `delete_schedule_task` | 创建、列出、删除周期或一次性定时任务 |
 
-工具可用范围：主 Agent 拥有全部 25 个工具，其中 `memory_write`、`memory_read`、`ask_user` 仅主 Agent 可用；定时任务 Agent 使用共享工具表（含工作区、技能、待办、压缩、时间、网络、邮件、定时任务工具与 `spawn_subagent`，不含 `memory_write`、`memory_read`、`ask_user`）；子代理始终不递归、不访问记忆/定时任务，基础工具为工作区工具、`get_current_time`、`send_email`，技能工具与 MCP 工具按访问策略（用户自定义子代理配置 / 插件 `subagentAccess`）开放。设置页关闭某个工具后，它会从提示词和工具池中移除。
+工具可用范围：主 Agent 拥有全部 26 个工具，其中 `memory_write`、`ask_user` 仅主 Agent 可用（`memory_read`、`memory_search` 只读工具同时供主 Agent 与定时任务使用）；定时任务 Agent 使用共享工具表 + 只读记忆工具（`memory_read`、`memory_search`，不含 `memory_write`、`ask_user`）；子代理始终不递归、不访问记忆/定时任务，基础工具为工作区工具、`get_current_time`、`send_email`，技能工具与 MCP 工具按访问策略（用户自定义子代理配置 / 插件 `subagentAccess`）开放。设置页关闭某个工具后，它会从提示词和工具池中移除（设置页工具列表覆盖全部内置工具，含主 Agent 专属工具）。
 
 ---
 
@@ -508,12 +509,12 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/` | 组装根：Setup、TurnEngine、System 门面、工作区切换、日志与会话导出、cron 端口适配、视图类型 |
 | `backend/agent/` | Agent 核心循环、系统提示词、工具分发、子代理、会话与压缩恢复、事件 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + 活跃调度）+ 执行器（到点准入 / 重叠 / 超时 / 运行历史） |
-| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 21 个内置工具；`web_http.go` 统一受约束 HTTP 客户端 |
+| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 26 个内置工具；`web_http.go` 统一受约束 HTTP 客户端 |
 | `backend/config/` | 配置域：模型 / MCP / SMTP / 权限 / 联网搜索 / 时区 / 脚本 hooks / 开关与加载保护 |
 | `backend/mcp/` | MCP 插件系统（stdio / sse / http，官方 SDK，工具池与重连） |
 | `backend/plugin/` | 插件包领域：manifest/扩展解析校验、本地/zip 启停与更新、市场缓存分发、斜杠命令展开、插件 userConfig 与 hooks 解析 |
 | `backend/netguard/` | 受约束公网 HTTP 客户端：拨号层 IP 校验（拒绝回环/私网/云元数据/保留网段）、80/443 端口限制、逐跳重定向校验（web_fetch / web_search / 插件市场共用） |
-| `backend/memory/` | 跨会话记忆：纯 Go SQLite 存储 + 倒排索引 BM25 检索 |
+| `backend/memory/` | 跨会话记忆：纯 Go SQLite 存储 + 倒排索引 BM25 检索（自动注入严格模式 / 显式搜索宽松模式 / 总开关 / 500 条上限） |
 | `backend/skill/` | SKILL.md frontmatter 解析校验、资源访问与 zip 导入 |
 | `backend/session/` | 会话持久化：Store + 回合摘要类型（含降级保护） |
 | `backend/plan/` | 待办计划存储 |

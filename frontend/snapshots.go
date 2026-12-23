@@ -82,33 +82,35 @@ func (a *chatApp) statePoller() {
 // 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
 // 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
 type stateSnapshots struct {
-	seq            uint64 // 发起序号：旧快照后到时不覆盖新快照
-	pluginsEpoch   uint64 // 发起时插件/市场本地变更代际
-	subagentsEpoch uint64 // 发起时子代理本地变更代际
-	sessionEpoch   uint64 // 发起时会话本地变更代际
-	todos          []backend.Todo
-	jobs           []backend.CronJob
-	cronRuns       map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
-	cronRunning    map[string]bool
-	tools          []backend.ToolInfo
-	mcps           []backend.MCPServerStatus
-	skills         []backend.SkillEntry
-	plugins        []backend.PluginInfo
-	marketplaces   []backend.MarketplaceInfo
-	slashCommands  []backend.SlashCommandInfo
-	subagents      []backend.SubagentDef
-	memories       []backend.MemorySummary
-	ctxUsage       backend.ContextUsage
-	ctxUsageSet    bool
-	sessions       []backend.SessionMeta
-	sessionID      string
-	perm           backend.PermissionSettings // 工具审批配置
-	usage          backend.UsageSnapshot
-	usageSet       bool
-	bgJobs         []backend.JobInfo
-	changes        []backend.FileChange
-	userCommands   []backend.UserCommandInfo
-	modelHealth    []backend.ModelHealthInfo
+	seq              uint64 // 发起序号：旧快照后到时不覆盖新快照
+	pluginsEpoch     uint64 // 发起时插件/市场本地变更代际
+	subagentsEpoch   uint64 // 发起时子代理本地变更代际
+	sessionEpoch     uint64 // 发起时会话本地变更代际
+	todos            []backend.Todo
+	jobs             []backend.CronJob
+	cronRuns         map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
+	cronRunning      map[string]bool
+	tools            []backend.ToolInfo
+	mcps             []backend.MCPServerStatus
+	skills           []backend.SkillEntry
+	plugins          []backend.PluginInfo
+	marketplaces     []backend.MarketplaceInfo
+	slashCommands    []backend.SlashCommandInfo
+	subagents        []backend.SubagentDef
+	memories         []backend.MemorySummary
+	memoryEnabled    bool
+	memoryEnabledSet bool
+	ctxUsage         backend.ContextUsage
+	ctxUsageSet      bool
+	sessions         []backend.SessionMeta
+	sessionID        string
+	perm             backend.PermissionSettings // 工具审批配置
+	usage            backend.UsageSnapshot
+	usageSet         bool
+	bgJobs           []backend.JobInfo
+	changes          []backend.FileChange
+	userCommands     []backend.UserCommandInfo
+	modelHealth      []backend.ModelHealthInfo
 }
 
 // nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
@@ -130,15 +132,17 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 	jobs := a.backend.ListCronJobs()
 	cronRunning := a.backend.CronRunning()
 	sn := stateSnapshots{
-		jobs:        nonNilSlice(jobs),
-		cronRunning: cronRunning,
-		tools:       nonNilSlice(a.backend.ListTools()),
-		skills:      nonNilSlice(a.backend.ListSkills()),
-		perm:        a.backend.Permissions(),
-		bgJobs:      nonNilSlice(a.backend.ListJobs()),
-		usage:       a.backend.UsageStats(),
-		usageSet:    true,
-		modelHealth: nonNilSlice(a.backend.ModelHealth()),
+		jobs:             nonNilSlice(jobs),
+		cronRunning:      cronRunning,
+		tools:            nonNilSlice(a.backend.ListTools()),
+		skills:           nonNilSlice(a.backend.ListSkills()),
+		perm:             a.backend.Permissions(),
+		bgJobs:           nonNilSlice(a.backend.ListJobs()),
+		usage:            a.backend.UsageStats(),
+		usageSet:         true,
+		modelHealth:      nonNilSlice(a.backend.ModelHealth()),
+		memoryEnabled:    a.backend.MemoryEnabled(),
+		memoryEnabledSet: true,
 	}
 	switch nav {
 	case "chat":
@@ -221,6 +225,9 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	}
 	if sn.modelHealth != nil {
 		a.snapshots.modelHealth = sn.modelHealth
+	}
+	if sn.memoryEnabledSet {
+		a.snapshots.memoryEnabled = sn.memoryEnabled
 	}
 	if sn.tools != nil && !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
 		a.snapshots.tools = sn.tools

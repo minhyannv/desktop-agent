@@ -10,6 +10,7 @@ import (
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/textutil"
+	"desktop-agent/backend/tools"
 )
 
 // agentCronExecutor 实现 cron.JobExecutor：每个任务在专属会话中执行，
@@ -67,6 +68,12 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 只有审批模式配置为「无需审批」的工具能在这里执行。
 	p.Hooks = newBaseHooksWithPlugins(e.params.Cfg, e.sw, e.params.Workspace, e.pluginHooks, e.params.Log)
 	ag := agent.NewAgent(p)
+	// 定时任务只读记忆：可补读索引/注入里截断或未列出的记忆，但不写记忆
+	// （memory_write 仍仅主 Agent 可用）。
+	if e.params.Memory != nil {
+		ag.RegisterTool(tools.NewMemoryReadTool(e.params.Memory))
+		ag.RegisterTool(tools.NewMemorySearchTool(e.params.Memory))
+	}
 	ag.Start()
 	return ag
 }

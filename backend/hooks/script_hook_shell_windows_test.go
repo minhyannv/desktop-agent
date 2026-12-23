@@ -47,7 +47,7 @@ func TestWindowsShellHookArgsRoundTrip(t *testing.T) {
 		Command:        cmdQuotedPath(exe),
 		Args:           args,
 		Shell:          true,
-		TimeoutSeconds: 10,
+		TimeoutSeconds: 60,
 	}
 	h := NewHookSystem()
 	RegisterScriptHooks(h, func() []ScriptHookConfig { return []ScriptHookConfig{cfg} }, nil)

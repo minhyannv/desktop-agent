@@ -108,20 +108,9 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 						a.toolPanel.editErr = ""
 					}
 					if it := m.Item("删除").Danger(); it.Chosen() {
-						name := s.Name
 						a.askConfirm("删除 MCP 服务器",
-							"移除「"+name+"」及其连接配置？相关 MCP 工具将失效，且不可撤销。",
-							"删除", func() {
-								if err := a.backend.RemoveMCPServer(name); err != nil {
-									a.showNotice("删除失败："+err.Error(), false)
-									return
-								}
-								a.invalidateMCPConnect(name)
-								if a.toolPanel.editing == name {
-									a.cancelMCPEdit()
-								}
-								a.pollSnapshotsAsync()
-							})
+							"移除「"+s.Name+"」及其连接配置？相关 MCP 工具将失效，且不可撤销。",
+							"删除", func() { a.deleteMCPServerAsync(s.Name) })
 					}
 				})
 			}
@@ -195,19 +184,9 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				})
 			}
 			a.toggles.mcpOn.commit(s.Name, func(on bool) error {
-				if err := a.backend.SetMCPServerEnabled(s.Name, on); err != nil {
-					a.showNotice("MCP 开关保存失败："+err.Error(), false)
-					return err
-				}
-				if !on {
-					a.invalidateMCPConnect(s.Name)
-				}
-				if a.runningNow() && !on {
-					// 断开立即生效，但当前回合已组装的 mcpHandlers 仍持有旧连接，
-					// 下一次工具调用才会报错 —— 必须提前告诉用户，而不是静默。
-					a.showNotice("已断开 "+s.Name+"；当前回合仍持有旧工具池，下一次调用可能失败", false)
-				}
-				a.pollSnapshotsAsync() // 连接状态徽标即时跟上
+				// 禁用会同步断开连接（可能等 stdio 子进程退出数秒），统一放后台执行；
+				// 同步提交开关值，失败在完成回调里回滚并提示。
+				a.toggleMCPServerAsync(s.Name, on)
 				return nil
 			})
 		}
@@ -375,6 +354,58 @@ func (a *chatApp) invalidateMCPConnect(name string) {
 	}
 	a.toolPanel.connectSeq[name]++
 	delete(a.toolPanel.connecting, name)
+}
+
+// deleteMCPServerAsync 后台删除一个 MCP 服务器。
+// 删除会同步断开连接（stdio 子进程退出可能数秒），放后台避免阻塞 UI 线程。
+func (a *chatApp) deleteMCPServerAsync(name string) {
+	var removeErr error
+	runAsync(a, "ui.mcpDelete", func() {
+		removeErr = a.backend.RemoveMCPServer(name)
+	}, func() {
+		if removeErr != nil {
+			a.showNotice("删除失败："+removeErr.Error(), false)
+			return
+		}
+		a.invalidateMCPConnect(name)
+		if a.toolPanel.editing == name {
+			a.cancelMCPEdit()
+		}
+		a.pollSnapshotsAsync()
+	})
+}
+
+// toggleMCPServerAsync 后台保存 MCP 服务器启用状态。
+// 禁用会同步断开连接（stdio 子进程退出可能数秒），不能阻塞 UI 线程；
+// 请求带代际序号：旧请求晚到时不回滚/提示，避免覆盖更新的开关操作。
+func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
+	if a.toolPanel.toggleSeq == nil {
+		a.toolPanel.toggleSeq = make(map[string]uint64)
+	}
+	seq := a.toolPanel.toggleSeq[name] + 1
+	a.toolPanel.toggleSeq[name] = seq
+	var toggleErr error
+	runAsync(a, "ui.mcpToggle", func() {
+		toggleErr = a.backend.SetMCPServerEnabled(name, on)
+	}, func() {
+		if a.toolPanel.toggleSeq[name] != seq {
+			return
+		}
+		if toggleErr != nil {
+			a.toggles.mcpOn.rollback(name, !on)
+			a.showNotice("MCP 开关保存失败："+toggleErr.Error(), false)
+			return
+		}
+		if !on {
+			a.invalidateMCPConnect(name)
+			if a.runningNow() {
+				// 断开立即生效，但当前回合已组装的 mcpHandlers 仍持有旧连接，
+				// 下一次工具调用才会报错 —— 必须提前告诉用户，而不是静默。
+				a.showNotice("已断开 "+name+"；当前回合仍持有旧工具池，下一次调用可能失败", false)
+			}
+		}
+		a.pollSnapshotsAsync() // 连接状态徽标即时跟上
+	})
 }
 
 // connectMCPServerAsync 后台连接一个 MCP 服务器：立即进入「连接中」态并重绘，

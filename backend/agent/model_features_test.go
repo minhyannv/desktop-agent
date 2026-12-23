@@ -298,6 +298,10 @@ func TestModelHTTPClientReusesTransportByProxy(t *testing.T) {
 	if c1.Timeout != 5*time.Second || c2.Timeout != 10*time.Second {
 		t.Errorf("Timeout = %v / %v", c1.Timeout, c2.Timeout)
 	}
+	def := NewModelHTTPClient(config.ModelConfig{})
+	if def.Timeout != config.DefaultModelTimeoutSeconds*time.Second {
+		t.Errorf("未配置超时应使用默认值 %d 秒，got %v", config.DefaultModelTimeoutSeconds, def.Timeout)
+	}
 	c3 := NewModelHTTPClient(config.ModelConfig{ProxyURL: "http://127.0.0.1:18081"})
 	if c3.Transport == c1.Transport {
 		t.Error("不同代理不应共享 Transport")

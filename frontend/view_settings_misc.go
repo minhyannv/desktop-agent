@@ -50,6 +50,46 @@ func (a *chatApp) saveSensitiveWord() {
 	setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "已保存（即时生效）", true)
 }
 
+// memoryPanel 渲染跨会话记忆总开关面板。
+func (a *chatApp) memoryPanel(c *ui.Context) {
+	t := c.Theme()
+	settingsCard(c, func() {
+		components.Text(c, "跨会话记忆").FontSize(fontBody).Bold()
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Switch(c, &a.settings.memEnabledDraft, "启用跨会话记忆",
+				components.SwitchOptions{HideLabel: true, Compact: true})
+		})
+		components.Text(c, "关闭后模型不再自动注入、搜索或读写记忆，已有记忆保留；重新启用即恢复。").
+			FontSize(fontCaption).TextColor(t.TextMuted)
+		settingsActionRow(c, a.settings.memStatus, a.settings.memStatusOK, func() {
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+				a.saveMemoryEnabled()
+			}
+		})
+	})
+}
+
+// saveMemoryEnabled 保存记忆功能总开关：后端先切内存（即时生效）并刷新提示上下文，再落盘。
+func (a *chatApp) saveMemoryEnabled() {
+	draft := a.settings.memEnabledDraft
+	if err := a.backend.SetMemoryEnabled(draft); err != nil {
+		// 写盘失败时内存开关已生效，同步缓存并说明「本次运行已生效」，与模型页同口径。
+		if a.settings.cfg != nil {
+			a.settings.cfg.MemoryEnabled = draft
+		}
+		setStatus(&a.settings.memStatus, &a.settings.memStatusOK,
+			"保存失败（本次运行内已生效）："+err.Error(), false)
+		a.pollSnapshotsAsync()
+		return
+	}
+	setStatus(&a.settings.memStatus, &a.settings.memStatusOK, "已保存（即时生效）", true)
+	if a.settings.cfg != nil {
+		a.settings.cfg.MemoryEnabled = draft
+	}
+	a.pollSnapshotsAsync()
+}
+
 // envPanel 渲染环境信息与日志导出面板。
 func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()

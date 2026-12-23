@@ -9,6 +9,7 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"desktop-agent/backend/fileutil"
@@ -28,6 +29,10 @@ type queryer interface {
 type store struct {
 	db  *sql.DB
 	log *slog.Logger
+	// writeMu 串行化进程内写事务：SQLite 的读事务升级为写事务时不会等待
+	// busy_timeout，并发 Save 先读后写会直接报 SQLITE_BUSY；串行化同时保证
+	// 条数上限判定与插入原子。读操作走 WAL 快照，不受此锁阻塞。
+	writeMu sync.Mutex
 }
 
 func (s *store) logger() *slog.Logger { return logkit.Or(s.log) }
@@ -71,20 +76,43 @@ func openStore(dbPath string, loggers ...*slog.Logger) (*store, error) {
 	return &store{db: db, log: logkit.Or(loggers...)}, nil
 }
 
-// Save upsert 一条记忆并重建其倒排索引，单事务保证本体与索引一致。
+// save upsert 一条记忆并重建其倒排索引，单事务保证本体与索引一致。
 // 同标题覆盖时保留 created_at，标题写法取最新一次（大小写差异也覆盖），保证本体与索引中的标题文本一致。
-func (s *store) Save(title, body string) error {
+// updatedAt<=0 时使用当前时间；maxEntries>0 时新建达到总条数上限返回 ErrLimitReached（覆盖不受限）。
+func (s *store) save(title, body string, updatedAt int64, maxEntries int) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	tokens := Tokenize(title + "\n" + body)
 	docLen := 0
 	for _, tf := range tokens {
 		docLen += tf
 	}
 	now := time.Now().Unix()
+	if updatedAt <= 0 {
+		updatedAt = now
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() // 已提交后是空操作。
+	if maxEntries > 0 {
+		// 在事务内判定是否新建：并发写不会一起越过上限。
+		var exists int
+		serr := tx.QueryRow(`SELECT 1 FROM memories WHERE title = ?`, title).Scan(&exists)
+		switch {
+		case errors.Is(serr, sql.ErrNoRows):
+			var count int
+			if cerr := tx.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&count); cerr != nil {
+				return cerr
+			}
+			if count >= maxEntries {
+				return ErrLimitReached
+			}
+		case serr != nil:
+			return serr
+		}
+	}
 	if _, err := tx.Exec(`INSERT INTO memories(title, body, doc_len, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(title) DO UPDATE SET
@@ -92,7 +120,7 @@ func (s *store) Save(title, body string) error {
 			body = excluded.body,
 			doc_len = excluded.doc_len,
 			updated_at = excluded.updated_at`,
-		title, body, docLen, now, now); err != nil {
+		title, body, docLen, now, updatedAt); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM postings WHERE title = ?`, title); err != nil {
@@ -113,6 +141,8 @@ func (s *store) Save(title, body string) error {
 
 // Delete 按标题删除一条记忆及其倒排项，返回是否确实删掉了条目。
 func (s *store) Delete(title string) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -160,7 +190,7 @@ const summaryChars = 200
 // ListSummaries 返回全部记忆的轻量摘要（最近更新在前）：SQL 侧截取正文开头，
 // 不把完整正文读进内存。
 func (s *store) ListSummaries() ([]MemorySummary, error) {
-	rows, err := s.db.Query(`SELECT title, substr(body, 1, ?) FROM memories
+	rows, err := s.db.Query(`SELECT title, substr(body, 1, ?), updated_at FROM memories
 		ORDER BY updated_at DESC, title`, summaryChars)
 	if err != nil {
 		return nil, err
@@ -169,7 +199,7 @@ func (s *store) ListSummaries() ([]MemorySummary, error) {
 	var out []MemorySummary
 	for rows.Next() {
 		var e MemorySummary
-		if err := rows.Scan(&e.Title, &e.Preview); err != nil {
+		if err := rows.Scan(&e.Title, &e.Preview, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -232,21 +262,12 @@ const (
 // 被挡掉的记忆仍列在系统提示索引中，模型可按标题读取。
 const minRelScore = 0.5
 
-// Search 用 BM25 对 terms 检索，按相关性降序返回最多 limit 条，低于下限的结果不返回。
-// 分数相同按标题升序保证稳定，无命中返回空。
+// rankedTitles 在只读事务内用 BM25 对 terms 检索并排序，返回最多 limit 个标题。
+// strict=true 时应用自动注入的相关性过滤（仅供 LoadMemories 使用）；
+// strict=false 用于显式搜索，不做门槛过滤，只按相关性降序返回。
 // SQLite 侧只按 term 查倒排项（df、tf）与文档长度 doc_len，打分在 Go 内完成：
 // idf = ln(1 + (N - df + 0.5) / (df + 0.5))，score = Σ idf · tf·(k1+1) / (tf + k1·(1 - b + b·dl/avgdl))。
-func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
-	if len(terms) == 0 || limit <= 0 {
-		return nil, nil
-	}
-	// 整个检索包在同一只读事务内：doc_len、postings 与最终正文读取共享同一快照，
-	// 并发 Save/Delete 不会让 BM25 打分与返回内容来自不同版本。
-	tx, err := s.db.BeginTx(context.Background(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() // 只读事务：回滚即释放快照。
+func (s *store) rankedTitles(tx *sql.Tx, terms []string, limit int, strict bool) ([]string, error) {
 	docs, err := s.docLengths(tx)
 	if err != nil {
 		return nil, err
@@ -308,16 +329,18 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 			singleTerm[p.title] = term // 命中数最终为 1 时，留下的是那唯一的词。
 		}
 	}
-	// 相关性下限过滤。
-	var maxScore float64
-	for _, sc := range scores {
-		if sc > maxScore {
-			maxScore = sc
+	if strict {
+		// 相关性下限过滤。
+		var maxScore float64
+		for _, sc := range scores {
+			if sc > maxScore {
+				maxScore = sc
+			}
 		}
-	}
-	for title, sc := range scores {
-		if sc < minRelScore*maxScore || !singleMatchRelevant(s, tx, title, matched[title], singleTerm[title]) {
-			delete(scores, title)
+		for title, sc := range scores {
+			if sc < minRelScore*maxScore || !singleMatchRelevant(s, tx, title, matched[title], singleTerm[title]) {
+				delete(scores, title)
+			}
 		}
 	}
 	if len(scores) == 0 {
@@ -336,11 +359,62 @@ func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
 	if len(titles) > limit {
 		titles = titles[:limit]
 	}
+	return titles, nil
+}
+
+// Search 用 BM25 对 terms 检索，按相关性降序返回最多 limit 条，低于下限的结果不返回。
+// 分数相同按标题升序保证稳定，无命中返回空。供每回合自动注入使用（严格模式）。
+func (s *store) Search(terms []string, limit int) ([]MemoryEntry, error) {
+	if len(terms) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	// 整个检索包在同一只读事务内：doc_len、postings 与最终正文读取共享同一快照，
+	// 并发 Save/Delete 不会让 BM25 打分与返回内容来自不同版本。
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() // 只读事务：回滚即释放快照。
+	titles, err := s.rankedTitles(tx, terms, limit, true)
+	if err != nil || len(titles) == 0 {
+		return nil, err
+	}
 	out := make([]MemoryEntry, 0, len(titles))
 	for _, title := range titles {
 		if e, ok := s.get(tx, title); ok {
 			out = append(out, e)
 		}
+	}
+	return out, nil
+}
+
+// SearchSummaries 用宽松模式（不做相关性门槛过滤）检索，返回按相关性降序的
+// 标题、正文摘要与更新时间，供 memory_search 工具与 UI 搜索使用。
+func (s *store) SearchSummaries(terms []string, limit int) ([]MemorySummary, error) {
+	if len(terms) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	titles, err := s.rankedTitles(tx, terms, limit, false)
+	if err != nil || len(titles) == 0 {
+		return nil, err
+	}
+	out := make([]MemorySummary, 0, len(titles))
+	for _, title := range titles {
+		var m MemorySummary
+		err := tx.QueryRow(`SELECT title, substr(body, 1, ?), updated_at FROM memories WHERE title = ?`,
+			summaryChars, title).Scan(&m.Title, &m.Preview, &m.UpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	}
 	return out, nil
 }

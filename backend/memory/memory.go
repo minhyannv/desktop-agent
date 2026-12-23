@@ -26,12 +26,22 @@ var ErrStoreUnavailable = errors.New("memory store unavailable")
 // ErrNotFound 按标题删除时记忆不存在。
 var ErrNotFound = errors.New("memory not found")
 
+// ErrDisabled 记忆功能被总开关关闭时，所有读写操作统一返回的错误。
+var ErrDisabled = errors.New("memory is disabled in Settings")
+
+// ErrLimitReached 新建记忆时记忆总条数已达上限；覆盖已有标题不受此限制。
+var ErrLimitReached = errors.New("memory limit reached")
+
 // 注入侧常量：当前输入的字节预算、每回合注入上限与系统提示索引上限。
 const (
 	queryBudget = 2000
 	maxInjected = 5  // 每回合最多注入 5 条，防长记忆挤爆上下文
 	maxIndex    = 30 // 系统提示索引最多列 30 条，防提示随记忆数线性膨胀
 )
+
+// maxEntries 是记忆总条数上限，防无限增长拖垮检索与备份。
+// 用变量而非常量仅为测试可收紧上限验证拒绝逻辑。
+var maxEntries = 500
 
 // 写入侧上限：超限一律拒绝而不是截断，截断会让调用方以为原样保存成功。
 // 标题进系统提示索引并作主键，按字符数计，正文按字节计。
@@ -69,18 +79,34 @@ type MemoryEntry struct {
 // MemorySummary 是记忆列表的轻量条目：只含标题与正文开头摘要，
 // 不把完整正文带进每 2 秒轮询快照；编辑时按标题经 GetMemory 读取正文。
 type MemorySummary struct {
-	Title   string // 标题，兼作记忆标识
-	Preview string // 正文开头摘要（约 200 字符）
+	Title     string // 标题，兼作记忆标识
+	Preview   string // 正文开头摘要（约 200 字符）
+	UpdatedAt int64  // 最近更新时间（Unix 秒），列表展示与排序依据
 }
 
 // MemorySystem 管理记忆库读写与每回合的自动注入。
 // st 为 nil 表示记忆库不可用（打开失败降级或 Close 之后）：写返回错误、检索返回空，进程不因记忆故障中断。
 // st 由 mu 保护：主回合、UI、Shutdown 来自不同 goroutine，裸读写是数据竞争。
-// 各读方法全程持读锁，Close 持写锁，关闭会等在途读写结束后生效。
+// 各读方法全程持读锁，Close 与 SetEnabled 持写锁，关闭/停用会等在途读写结束后生效。
 type MemorySystem struct {
-	mu  sync.RWMutex // 保护 st 及其在途的存储操作
-	st  *store       // 记忆库；nil 表示不可用
-	log *slog.Logger // 注入日志器
+	mu       sync.RWMutex // 保护 st、disabled 及其在途的存储操作
+	st       *store       // 记忆库；nil 表示不可用
+	disabled bool         // 总开关关闭标记（零值 = 启用）；关闭后读写与注入全部短路
+	log      *slog.Logger // 注入日志器
+}
+
+// SetEnabled 设置记忆功能总开关。关闭后写操作返回 ErrDisabled、读取与注入返回空值。
+func (ms *MemorySystem) SetEnabled(enabled bool) {
+	ms.mu.Lock()
+	ms.disabled = !enabled
+	ms.mu.Unlock()
+}
+
+// Enabled 报告记忆功能总开关是否开启。
+func (ms *MemorySystem) Enabled() bool {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
+	return !ms.disabled
 }
 
 // logger 返回注入的日志器；未注入（或降级实例）回退默认日志器。
@@ -119,8 +145,17 @@ func (ms *MemorySystem) Close() {
 // title/body 先遮蔽凭据再落库，凭据形态不得进入存储与倒排索引。
 // 标题超过 maxTitleRunes 个字符、正文超过 maxBodyBytes 字节时返回错误，不写入。
 func (ms *MemorySystem) SaveMemory(title, body string) error {
+	return ms.SaveMemoryAt(title, body, 0)
+}
+
+// SaveMemoryAt 与 SaveMemory 相同，但允许指定更新时间（Unix 秒；<=0 使用当前时间）。
+// 供备份恢复保留原始更新时间。
+func (ms *MemorySystem) SaveMemoryAt(title, body string, updatedAt int64) error {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
+	if ms.disabled {
+		return ErrDisabled
+	}
 	if ms.st == nil {
 		return ErrStoreUnavailable
 	}
@@ -139,7 +174,13 @@ func (ms *MemorySystem) SaveMemory(title, body string) error {
 	if n := len(body); n > maxBodyBytes {
 		return fmt.Errorf("记忆正文超过 %d KB（当前 %d KB）", maxBodyBytes/1024, (n+1023)/1024)
 	}
-	return ms.st.Save(title, body)
+	if err := ms.st.save(title, body, updatedAt, maxEntries); err != nil {
+		if errors.Is(err, ErrLimitReached) {
+			return fmt.Errorf("%w：记忆数量已达上限（%d 条），请先删除不需要的记忆", ErrLimitReached, maxEntries)
+		}
+		return err
+	}
+	return nil
 }
 
 // DeleteMemory 按标题删除一条记忆。标题不存在返回 ErrNotFound：
@@ -147,6 +188,9 @@ func (ms *MemorySystem) SaveMemory(title, body string) error {
 func (ms *MemorySystem) DeleteMemory(title string) error {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
+	if ms.disabled {
+		return ErrDisabled
+	}
 	if ms.st == nil {
 		return ErrStoreUnavailable
 	}
@@ -168,7 +212,7 @@ func (ms *MemorySystem) DeleteMemory(title string) error {
 func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
-	if ms.st == nil {
+	if ms.disabled || ms.st == nil {
 		return nil
 	}
 	entries, err := ms.st.List()
@@ -184,7 +228,7 @@ func (ms *MemorySystem) ListEntries() []MemoryEntry {
 func (ms *MemorySystem) ListSummaries() []MemorySummary {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
-	if ms.st == nil {
+	if ms.disabled || ms.st == nil {
 		return nil
 	}
 	entries, err := ms.st.ListSummaries()
@@ -193,6 +237,36 @@ func (ms *MemorySystem) ListSummaries() []MemorySummary {
 		return nil
 	}
 	return entries
+}
+
+// SearchMemories 按关键词全文搜索记忆（标题与正文，宽松 BM25，不做自动注入的
+// 相关性下限过滤），返回按相关性降序的标题、正文摘要与更新时间。
+// query 为空返回 nil；limit<=0 默认 10 条。供 memory_search 工具与 UI 搜索使用。
+func (ms *MemorySystem) SearchMemories(query string, limit int) []MemorySummary {
+	ms.mu.RLock()
+	defer ms.mu.RUnlock()
+	if ms.disabled || ms.st == nil {
+		return nil
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	tokens := Tokenize(query)
+	terms := make([]string, 0, len(tokens))
+	for term := range tokens {
+		terms = append(terms, term)
+	}
+	sort.Strings(terms)
+	hits, err := ms.st.SearchSummaries(terms, limit)
+	if err != nil {
+		ms.logger().Warn("memory: search failed", "error", err)
+		return nil
+	}
+	return hits
 }
 
 // LookupMemory 按标题返回记忆正文，供模型按需读取（memory_read 工具），标题不存在返回 false。
@@ -205,7 +279,7 @@ func (ms *MemorySystem) LookupMemory(title string) (string, bool) {
 func (ms *MemorySystem) GetMemory(title string) (MemoryEntry, bool) {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
-	if ms.st == nil {
+	if ms.disabled || ms.st == nil {
 		return MemoryEntry{}, false
 	}
 	return ms.st.Get(normTitle(title))
@@ -226,7 +300,7 @@ func (ms *MemorySystem) ReadIndex() string {
 func (ms *MemorySystem) listTitles(limit int) []string {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
-	if ms.st == nil {
+	if ms.disabled || ms.st == nil {
 		return nil
 	}
 	titles, err := ms.st.Titles(limit)
@@ -250,7 +324,7 @@ func normTitle(title string) string {
 func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessageParamUnion) string {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
-	if ms.st == nil {
+	if ms.disabled || ms.st == nil {
 		return ""
 	}
 	terms := searchTermsFromMessages(messages)
@@ -346,14 +420,22 @@ func searchTermsFromMessages(messages []openai.ChatCompletionMessageParamUnion) 
 	return terms
 }
 
-// messageText 只从用户消息提取文本（assistant/tool 内容不进检索词）。
+// messageText 只从用户消息提取文本（assistant/tool 内容不进检索词）；
+// 兼容纯文本与图片/音频 content parts 中的文本部分。
 func messageText(m openai.ChatCompletionMessageParamUnion) string {
-	if m.OfUser != nil {
-		if s := m.OfUser.Content.OfString; s.Valid() {
-			return s.Value
+	if m.OfUser == nil {
+		return ""
+	}
+	if s := m.OfUser.Content.OfString; s.Valid() {
+		return s.Value
+	}
+	var parts []string
+	for _, p := range m.OfUser.Content.OfArrayOfContentParts {
+		if p.OfText != nil && p.OfText.Text != "" {
+			parts = append(parts, p.OfText.Text)
 		}
 	}
-	return ""
+	return strings.Join(parts, "\n")
 }
 
 // Tokenize 把文本切成词频 map，索引与检索共用同一分词口径：ASCII 字母数字

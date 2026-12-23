@@ -95,7 +95,7 @@ func TestListSearchBoxesShareWidthAndPlacement(t *testing.T) {
 		{"skills", "skills", "搜索名称 / 描述", func(app *chatApp, _ *fakeBackend) {
 			app.snapshots.skills = []backend.SkillEntry{{Name: "s1", Description: "d", Enabled: true}}
 		}},
-		{"memory", "memory", "搜索标题", func(app *chatApp, _ *fakeBackend) {
+		{"memory", "memory", "搜索标题或正文", func(app *chatApp, _ *fakeBackend) {
 			app.snapshots.memories = []backend.MemorySummary{{Title: "m1", Preview: "p"}}
 		}},
 		{"mcp", "tools", "搜索名称 / 地址 / 工具", func(app *chatApp, _ *fakeBackend) {

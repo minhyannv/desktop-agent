@@ -45,6 +45,8 @@ type fileConfig struct {
 	Theme        string `json:"theme,omitempty"`
 	Language     string `json:"language,omitempty"`
 	UpdateSource string `json:"updateSource,omitempty"`
+	// MemoryEnabled 记忆功能总开关（缺省 = 开启；关闭后记忆读写与自动注入全部停用）。
+	MemoryEnabled *bool `json:"memoryEnabled,omitempty"`
 	// 模型路由。
 	UtilityModel   string            `json:"utilityModel,omitempty"`   // 辅助/压缩模型（空=当前模型）
 	SubagentModel  string            `json:"subagentModel,omitempty"`  // 默认子代理模型（空=当前模型）
@@ -91,6 +93,7 @@ type Config struct {
 	theme          string                      // 界面主题：system/light/dark
 	language       string                      // 界面语言：zh/en
 	updateSource   string                      // 更新检查源地址
+	memoryEnabled  bool                        // 记忆功能总开关（默认开启）
 	utilityModel   string                      // 辅助/压缩模型
 	subagentModel  string                      // 默认子代理模型
 	fallbackModels []string                    // 失败回退模型链
@@ -146,7 +149,8 @@ func ConfigPath(dataDir string) string {
 // 不预置任何 MCP 服务器：用户需要什么自己在面板里添加。
 // 工具审批配置取内置默认值（见 defaultPermissions）。
 func defaultFileConfig() fileConfig {
-	return fileConfig{Permissions: defaultPermissions(), WebSearch: defaultWebSearchConfig()}
+	memoryEnabled := true
+	return fileConfig{Permissions: defaultPermissions(), WebSearch: defaultWebSearchConfig(), MemoryEnabled: &memoryEnabled}
 }
 
 // LoadConfigFrom 加载配置：以 path 指向的文件为准（用户全部通过界面配置）。
@@ -192,6 +196,9 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			f.SMTP = disk.SMTP
 			f.SensitiveWord = disk.SensitiveWord
 			f.WebSearch = disk.WebSearch
+			if disk.MemoryEnabled != nil {
+				f.MemoryEnabled = disk.MemoryEnabled
+			}
 			f.Timezone = disk.Timezone
 			f.Hooks = disk.Hooks
 			f.EnabledPlugins = disk.EnabledPlugins
@@ -243,6 +250,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		theme:          normalizeTheme(f.Theme),
 		language:       normalizeLanguage(f.Language),
 		updateSource:   strings.TrimSpace(f.UpdateSource),
+		memoryEnabled:  f.MemoryEnabled == nil || *f.MemoryEnabled,
 		utilityModel:   strings.TrimSpace(f.UtilityModel),
 		subagentModel:  strings.TrimSpace(f.SubagentModel),
 		fallbackModels: append([]string(nil), f.FallbackModels...),
@@ -360,6 +368,8 @@ func (c *Config) save() error {
 	f.Theme = c.theme
 	f.Language = c.language
 	f.UpdateSource = c.updateSource
+	memoryEnabled := c.memoryEnabled
+	f.MemoryEnabled = &memoryEnabled
 	f.UtilityModel = c.utilityModel
 	f.SubagentModel = c.subagentModel
 	f.FallbackModels = append([]string(nil), c.fallbackModels...)
@@ -412,6 +422,21 @@ func (c *Config) SetSensitiveWordEnabled(enabled bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sensitiveWord.Enabled = enabled
+	return c.save()
+}
+
+// MemoryEnabled 返回记忆功能总开关（默认开启）。
+func (c *Config) MemoryEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.memoryEnabled
+}
+
+// SetMemoryEnabled 更新记忆功能总开关并落盘。
+func (c *Config) SetMemoryEnabled(enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.memoryEnabled = enabled
 	return c.save()
 }
 

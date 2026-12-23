@@ -19,6 +19,7 @@ import (
 type ConfigSource interface {
 	LLMInfo() config.LLMInfo
 	IsToolEnabled(name string) bool
+	MemoryEnabled() bool
 	ModelRoutingInfo() config.ModelRouting
 	SessionModel(sessionID string) string
 	IsModelUnavailable(name string) bool

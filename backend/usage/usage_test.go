@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,8 @@ func TestPersistenceReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows 不支持 POSIX 权限位，Chmod 后仍为 0666，仅在 POSIX 上断言。
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("文件权限 = %o, want 600", info.Mode().Perm())
 	}
 }

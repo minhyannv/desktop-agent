@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,11 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
+
+// maxTrackedBeforeBytes 是写入前旧文件做变更备份的内存上限。
+// 超过上限的旧文件不做整读备份与差异记录，避免超大文件耗尽内存/磁盘；
+// 跳过记录而不是截断备份，保证不会生成错误的回滚点。
+const maxTrackedBeforeBytes = 1 << 20 // 1 MiB
 
 // WriteFileTool 实现文件写入工具。
 type WriteFileTool struct {
@@ -95,8 +101,21 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 	}
 
 	before, beforeExists := []byte(nil), false
-	if data, rerr := os.ReadFile(abs); rerr == nil {
-		before, beforeExists = data, true
+	trackChange := true
+	if info, serr := os.Stat(abs); serr == nil {
+		switch {
+		case info.Size() > maxTrackedBeforeBytes:
+			trackChange = false // 旧文件过大：跳过备份记录，不整读入内存
+		default:
+			data, rerr := os.ReadFile(abs)
+			if rerr != nil {
+				trackChange = false // 读不到旧内容时不能记录为新建，否则回滚会误删
+			} else {
+				before, beforeExists = data, true
+			}
+		}
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		trackChange = false
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return toolError(err)
@@ -105,7 +124,7 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 	if err := writeFileAtomic(abs, []byte(content), 0o644); err != nil {
 		return toolError(err)
 	}
-	if w.tracker != nil {
+	if w.tracker != nil && trackChange {
 		rel := params.Path
 		if root := providerDir(w.workDir); root != "" {
 			if r, err := filepath.Rel(root, abs); err == nil {

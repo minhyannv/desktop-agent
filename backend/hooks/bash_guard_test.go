@@ -115,3 +115,40 @@ func TestBashGuardAdditionalBypassCases(t *testing.T) {
 		t.Errorf("引号内 > 不应误判为重定向: %v", got)
 	}
 }
+
+// cmd /c 与 powershell -Command 的内联命令也进入静态检查：越界重定向与硬拒绝都命中。
+func TestBashGuardWindowsShellInlineCommands(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(filepath.Dir(dir), "x.txt")
+	for _, cmd := range []string{
+		`cmd /c "echo hi > ` + outside + `"`,
+		`cmd /C "echo hi > ` + outside + `"`,
+		`cmd /k "echo hi >> ` + outside + `"`,
+		`powershell -Command "echo hi > ` + outside + `"`,
+		`powershell -c "echo hi > ` + outside + `"`,
+		`pwsh -Command "echo hi 2> ` + outside + `"`,
+	} {
+		if got := bashOutsideTargets(cmd, dir); len(got) == 0 {
+			t.Errorf("bashOutsideTargets(%q) 应识别内联命令的越界重定向目标", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		`cmd /c "shutdown -s"`,
+		`cmd /C "sudo ls"`,
+		`powershell -Command "shutdown /s"`,
+		`pwsh -c "dd if=/dev/zero of=/dev/sda"`,
+	} {
+		if got := checkBashCommand(cmd); got == "" {
+			t.Errorf("checkBashCommand(%q) 应命中 deny list", cmd)
+		}
+	}
+	// 普通内联命令不应被误判。
+	for _, cmd := range []string{
+		`cmd /c "dir"`,
+		`powershell -Command "Get-ChildItem"`,
+	} {
+		if got := checkBashCommand(cmd); got != "" {
+			t.Errorf("checkBashCommand(%q) 不应被硬拒绝: %s", cmd, got)
+		}
+	}
+}

@@ -27,7 +27,7 @@ go vet ./...
 - 依赖方向：`frontend` → `backend.Backend` 端口（定义在 `frontend/frontend.go`，消费方所有，不要拆成更细接口）→ `backend` 门面/组装根 → 领域包。领域包不得反向依赖 `backend`/`frontend`；跨领域适配只放 `backend/`（如 `engine.go`、`cron_adapters.go`、`plugin_adapters.go`）。扩展 `Backend` 时同步 `frontend/frontend_test.go` 与 `frontend/test_helpers_test.go` 的 `fakeBackend`。
 - `backend/` 是依赖注入的组装根；包级只放常量与纯函数，可变状态封装在结构体内。领域包保持独立，不要为了复用而跨领域借道。
 - `backend/view.go` 与领域类型形状一致时使用类型别名，镜像常量从领域常量派生；只有形状确实不同（`CronJob`、`JobSpec`、`AgentEvent`）才在 `backend/view_convert.go` 保留转换。不要重新引入重复的镜像 DTO。
-- 共享工具集（`setupTools`）同时供主 Agent、cron、子代理使用；`spawn_subagent`、`memory_write`、`memory_read`、`ask_user` 由 `registerMainOnlyTools` 在共享表克隆给 cron 之前只注册到主 Agent，不要放进共享表。
+- 共享工具集（`setupTools`）同时供主 Agent、cron、子代理使用；`spawn_subagent`、`memory_write`、`memory_read`、`memory_search`、`ask_user` 由 `registerMainOnlyTools` 在共享表克隆给 cron 之前只注册到主 Agent（其中 cron 执行器在构造专属 Agent 时自行补挂只读的 `memory_read` / `memory_search`，不挂 `memory_write`），不要放进共享表。
 - 内置工具一个工具一个文件，位于 `backend/tools/`；新增或修改工具需同步 `definition_golden_test.go` 的 golden map 与 `definitionTools()`（以及 `tools_safety_net_test.go` 的工具列表）。工具描述不得点名其他工具（有测试守护）。
 - 插件/子代理：插件包、市场、userConfig、hooks、斜杠命令与具名子代理规则见 `docs/plugins.md`；插件 hooks 必须经 `hooks.NormalizeScriptHookConfig` 统一校验；插件/子代理变更需同步 `backend/plugin`、`backend/plugin_adapters.go`、`frontend/view_plugins.go` / `view_subagents.go` 与文档；`SubagentCatalog` 接口改动需同步测试 fake。
 

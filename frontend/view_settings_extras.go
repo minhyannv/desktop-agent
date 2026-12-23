@@ -264,12 +264,13 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 			return
 		}
 		a.settings.updateDownloading = true
+		var downloadErr error
 		runAsync(a, "ui.updateDownload", func() {
-			err = a.backend.DownloadUpdate(info.URL, path, info.SHA256)
+			downloadErr = a.backend.DownloadUpdate(info.URL, path, info.SHA256)
 		}, func() {
 			a.settings.updateDownloading = false
-			if err != nil {
-				a.showNotice("下载失败："+err.Error(), false)
+			if downloadErr != nil {
+				a.showNotice("下载失败："+downloadErr.Error(), false)
 				return
 			}
 			a.showNotice("更新包已下载："+path, true)

@@ -83,6 +83,12 @@ func ValidateURL(u *url.URL) error {
 	return nil
 }
 
+// dialContext 是实际拨号函数，测试可替换为桩以避免发起真实网络连接。
+var dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	return d.DialContext(ctx, network, addr)
+}
+
 // DialContext 解析并校验目标，再用校验通过的 IP 建立连接；只允许 80/443，
 // 避免拿公网主机做任意端口探测。
 func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -108,8 +114,7 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 		return nil, fmt.Errorf("%q 解析到非公网地址，已拒绝", host)
 	}
 	// 连接用 IP，TLS 仍由 net/http 按原 URL 的主机名做 SNI 与证书校验。
-	d := net.Dialer{Timeout: 5 * time.Second}
-	return d.DialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
+	return dialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
 }
 
 // ValidateHost 解析主机名并确认其全部地址均为公网地址；

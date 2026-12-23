@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/openai/openai-go/v3"
 
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/workspace"
 )
 
@@ -75,4 +77,34 @@ func jsonToolArgs(t *testing.T, m map[string]any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// 覆盖写入超大旧文件时不整读做备份记录；小文件仍正常记录可回滚。
+func TestWriteFileSkipsBackupForOversizedExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	root := workspace.NewRoot(dir, workspace.Options{})
+	big := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("x"), maxTrackedBeforeBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr := changes.NewTracker(filepath.Join(t.TempDir(), "changes"))
+	wt := NewWriteFileTool(root)
+	wt.SetTracker(tr)
+	if out, st := wt.Execute(`{"path":"big.txt","content":"small"}`); st != ToolStatusSuccess {
+		t.Fatalf("写入大文件失败: (%s, %q)", st, out)
+	}
+	if records := tr.List(); len(records) != 0 {
+		t.Fatalf("超大旧文件不应记录变更备份: %+v", records)
+	}
+
+	if out, st := wt.Execute(`{"path":"small.txt","content":"one"}`); st != ToolStatusSuccess {
+		t.Fatalf("新建小文件失败: (%s, %q)", st, out)
+	}
+	if out, st := wt.Execute(`{"path":"small.txt","content":"two"}`); st != ToolStatusSuccess {
+		t.Fatalf("覆盖小文件失败: (%s, %q)", st, out)
+	}
+	records := tr.List()
+	if len(records) != 2 || !records[0].BeforeExists || records[0].Path != "small.txt" {
+		t.Fatalf("小文件覆盖应记录备份: %+v", records)
+	}
 }

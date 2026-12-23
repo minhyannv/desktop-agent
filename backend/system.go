@@ -186,6 +186,7 @@ func Setup(rootCtx context.Context) *System {
 		log.Warn("plugin: sync skills on startup failed", "error", err)
 	}
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), log)
+	memSys.SetEnabled(cfg.MemoryEnabled())
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
 	changeTracker := changes.NewTracker(dataDir, log)
@@ -297,15 +298,17 @@ func Setup(rootCtx context.Context) *System {
 
 // registerMainOnlyTools 注册只有主 Agent 可用的工具。
 // spawn_subagent 须在 mainAgent 创建之后、cron Agent 从共享表克隆之前注册，
-// 否则 cron 拿不到它。memory_write / memory_read 只挂主 Agent，不进共享 toolReg：
+// 否则 cron 拿不到它。memory_write / memory_read / memory_search 只挂主 Agent，不进共享 toolReg：
 // 记忆写入收口在 memory_write 单一显式通道，cron 与子代理都不写记忆；
-// memory_read 只服务主 Agent 的按需补读。ask_user 同理只挂主 Agent，只有它有 UI 通道。
+// 记忆只读面（memory_read / memory_search）由 cron 在构造专属 Agent 时自行补挂，子代理不读记忆。
+// ask_user 同理只挂主 Agent，只有它有 UI 通道。
 func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
 	subagentTool := tools.NewSpawnSubagentTool(mainAgent)
 	toolReg.Register(subagentTool)
 	mainAgent.RegisterTool(subagentTool)
 	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
 	mainAgent.RegisterTool(tools.NewMemoryReadTool(memSys))
+	mainAgent.RegisterTool(tools.NewMemorySearchTool(memSys))
 	mainAgent.RegisterTool(tools.NewAskUserTool(askUser))
 }
 

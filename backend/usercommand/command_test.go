@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -109,15 +110,18 @@ func TestSaveGetOverwriteRenameDelete(t *testing.T) {
 		t.Fatalf("Get after Save = %+v, ok=%v", cmd, ok)
 	}
 	path := filepath.Join(dir, "review.md")
-	if st, err := os.Stat(path); err != nil {
-		t.Fatal(err)
-	} else if st.Mode().Perm() != 0o600 {
-		t.Errorf("文件权限 = %o, want 600", st.Mode().Perm())
-	}
-	if st, err := os.Stat(dir); err != nil {
-		t.Fatal(err)
-	} else if st.Mode().Perm() != 0o700 {
-		t.Errorf("目录权限 = %o, want 700", st.Mode().Perm())
+	// Windows 不支持 POSIX 权限位（Chmod 后仍为 0666/0777），仅在 POSIX 上断言。
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		} else if st.Mode().Perm() != 0o600 {
+			t.Errorf("文件权限 = %o, want 600", st.Mode().Perm())
+		}
+		if st, err := os.Stat(dir); err != nil {
+			t.Fatal(err)
+		} else if st.Mode().Perm() != 0o700 {
+			t.Errorf("目录权限 = %o, want 700", st.Mode().Perm())
+		}
 	}
 
 	// 同名覆盖。

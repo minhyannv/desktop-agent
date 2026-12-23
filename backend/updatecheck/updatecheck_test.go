@@ -403,11 +403,12 @@ func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
 		t.Errorf("info = %+v", info)
 	}
 
+	assetName := fmt.Sprintf("desktop-agent-1.0.0-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{
 			"tag_name": "v1.0.0",
 			"html_url": "https://example.com/releases/v1.0.0",
-			"assets": [{"name": "desktop-agent-1.0.0-linux-amd64.tar.gz", "browser_download_url": "https://example.com/download/linux.tar.gz", "digest": "sha256:`+digest+`"}]
+			"assets": [{"name": "`+assetName+`", "browser_download_url": "https://example.com/download/asset.tar.gz", "digest": "sha256:`+digest+`"}]
 		}`)
 	}))
 	defer srv2.Close()
@@ -415,7 +416,7 @@ func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.URL != "https://example.com/download/linux.tar.gz" {
+	if info.URL != "https://example.com/download/asset.tar.gz" {
 		t.Errorf("应优先使用匹配平台资产的下载地址: %q", info.URL)
 	}
 	if !info.HasUpdate {

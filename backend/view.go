@@ -281,6 +281,7 @@ type ConfigInfo struct {
 	SensitiveWordPath    string          // 自定义敏感词库路径（真实绝对路径）
 	SMTP                 SMTPConfig      // send_email 工具使用的 SMTP 配置（密码原样回显供设置页编辑，界面掩码显示）
 	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
+	MemoryEnabled        bool            // 记忆功能总开关（关闭后读写与自动注入全部停用）
 	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
 	Timezone             string          // 时区配置（空 = 跟随系统本地时区）
 	TimezoneOptions      []string        // 常用 IANA 时区选项（不含「跟随系统」）

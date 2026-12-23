@@ -381,6 +381,7 @@ func (m *MCPManager) registerLocked(name string, attempt *connectAttempt, mcpCli
 }
 
 // Connect 连接一个 MCP 服务器并发现工具，支持 stdio / sse / http 三种传输。
+// 返回空串表示连接成功（工具列表记日志并经状态快照查询）；非空为失败原因。
 // 仅 beginConnect 校验标记与 registerLocked 登记两处短临界区持锁，网络与工具发现在锁外进行。
 // 同服务器并发 Connect 由 connecting 标记串行化。
 // 握手 ctx 由管理器生命周期派生、在飞连接计入 connWg，全部调用方都在 Shutdown 管控之内。
@@ -457,8 +458,7 @@ func (m *MCPManager) Connect(name string) string {
 	registered = true
 
 	m.logger().Info("mcp connected", "server", name, "tools", strings.Join(toolNames, ","))
-	return fmt.Sprintf("Connected to MCP server '%s'. Discovered %d tools: %s",
-		name, len(mcpClient.Tools), strings.Join(toolNames, ", "))
+	return ""
 }
 
 // ConnectedServers 返回已连接的 MCP 服务器名列表（排序）。

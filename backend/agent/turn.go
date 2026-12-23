@@ -73,7 +73,10 @@ func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts [
 	// 回合起点刷新系统提示上下文，再现场组装系统提示：
 	// 同一回合内保持不变，不破坏回合内提示词缓存。
 	a.setSysCtx()
-	memories := a.memory.LoadMemories(a.msgsSnapshot())
+	memories := ""
+	if a.memory != nil && a.memoryFeatureEnabled() {
+		memories = a.memory.LoadMemories(a.msgsSnapshot())
+	}
 	in := turnInputs{system: a.systemPrompt(), memories: memories}
 	in.toolDefs, in.mcpHandlers = a.assembleToolPool()
 
@@ -110,7 +113,7 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, displ
 		a.failTurn(st, "尚未配置模型，请在设置页添加")
 		return false
 	}
-	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision)
+	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision, llm.Active.Audio)
 	a.msgsAppend(userMsg)
 	// 入史后立即落盘，此后崩溃也能恢复用户输入。
 	a.persistTurnInput()

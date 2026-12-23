@@ -39,7 +39,7 @@ func attachmentDisplay(input string, atts []Attachment) string {
 	return display
 }
 
-func buildUserMessage(input string, atts []Attachment, vision bool) (openai.ChatCompletionMessageParamUnion, string) {
+func buildUserMessage(input string, atts []Attachment, vision, audio bool) (openai.ChatCompletionMessageParamUnion, string) {
 	display := attachmentDisplay(input, atts)
 	var text strings.Builder
 	text.WriteString(display)
@@ -57,6 +57,10 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 	if len(images) > 0 && !vision {
 		text.WriteString("\n\n[图片附件未发送：当前模型未启用视觉输入，可在设置页模型高级参数中开启]")
 		images = nil
+	}
+	if len(audios) > 0 && !audio {
+		text.WriteString("\n\n[音频附件未发送：当前模型未启用音频输入，可在设置页模型高级参数中开启]")
+		audios = nil
 	}
 	if len(images) == 0 && len(audios) == 0 {
 		return openai.UserMessage(text.String()), display

@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,60 +14,130 @@ import (
 )
 
 // memoryView 渲染记忆面板：全部跨会话记忆的列表，
-// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题过滤。
+// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题或正文全文搜索。
 func (a *chatApp) memoryView(c *ui.Context) {
-	// 搜索过滤：记忆条目多时快速定位。
-	memories := filterByKey(a.snapshots.memories, a.lists.memSearch, func(m backend.MemorySummary) string {
-		return m.Title
-	})
-	// Key 绑定过滤后的切片，与 skillsView 同理；标题即标识，直接作列表 Key。
+	t := c.Theme()
+	q := strings.TrimSpace(a.lists.memSearch)
+	a.ensureMemorySearch(q)
+	memories := a.snapshots.memories
+	searchReady := q != "" && a.memSearch.done && a.memSearch.query == q
+	if searchReady {
+		memories = a.memSearch.hits
+	}
+	// Key 绑定当前列表（过滤/搜索结果），标题即标识，直接作列表 Key。
 	a.lists.memList.Key = func(i int) any { return memories[i].Title }
 
+	countLabel := fmt.Sprintf("%d 条记忆", len(a.snapshots.memories))
+	if searchReady {
+		countLabel = fmt.Sprintf("%d 条匹配", len(memories))
+	}
 	pageLayout(c, func() {
-		pageHeader(c, "记忆", fmt.Sprintf("%d 条记忆", len(a.snapshots.memories)), func() {
+		pageHeader(c, "记忆", countLabel, func() {
 			if btn := components.Button(c, "新建记忆", components.ButtonPrimary); btn.Clicked() {
 				a.openMemEdit(true, "")
 			}
 		})
+		// 记忆总开关关闭时顶部提示当前状态与恢复入口。
+		if !a.snapshots.memoryEnabled {
+			ui.Box(c).FillWidth().Padding(space10, space12).Radius(cardRadius).
+				Background(t.Surface).Border(1, t.Warning).Children(func() {
+				components.Text(c, "记忆功能已关闭").FontSize(fontSmall).Bold().TextColor(t.Warning)
+				components.Text(c, "自动注入与记忆读写工具均已停用；可在「设置 → 审批与安全」中重新启用。").
+					FontSize(fontCaption).TextColor(t.TextMuted)
+			})
+		}
 
-		listSearch(c, &a.lists.memSearch, "搜索标题")
+		listSearch(c, &a.lists.memSearch, "搜索标题或正文")
 
-		if len(a.snapshots.memories) == 0 {
-			emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
-				"新建记忆", func() { a.openMemEdit(true, "") })
+		if q != "" && !searchReady {
+			components.Text(c, "搜索中…").FontSize(fontCaption).TextColor(t.TextMuted)
 			return
 		}
 		if len(memories) == 0 {
-			emptyState(c, lucide.Brain(), "没有匹配的记忆", "换个关键词试试。",
-				"清空搜索", func() { a.lists.memSearch = "" })
+			if q != "" {
+				emptyState(c, lucide.Brain(), "没有匹配的记忆", "换个关键词试试，或清空搜索。",
+					"清空搜索", func() { a.lists.memSearch = "" })
+			} else {
+				emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
+					"新建记忆", func() { a.openMemEdit(true, "") })
+			}
 			return
 		}
 
 		components.List(c, &a.lists.memList, len(memories), func(i int) {
-			m := memories[i]
-			// 列表只展示 3 行摘要（摘要来自轻量快照），完整正文在编辑弹窗按需读取。
-			summary := strings.TrimSpace(m.Preview)
-			if summary == "" {
-				summary = "（暂无正文）"
-			}
-			capabilityCardLines(c, m.Title, summary, false, 3, func(c *ui.Context) {
-				cardMenuButton(c, func(mn *ui.Menu) {
-					if mn.Item("编辑").Chosen() {
-						a.openMemEdit(false, m.Title)
-					}
-					if it := mn.Item("删除").Danger(); it.Chosen() {
-						a.askConfirm("删除记忆", "将永久删除「"+m.Title+"」这条记忆，此操作不可撤销。", "删除", func() {
-							if err := a.backend.DeleteMemory(m.Title); err != nil {
-								a.showNotice("删除失败："+err.Error(), false)
-								return
-							}
-							a.pollSnapshotsAsync()
-						})
-					}
-				})
-			})
+			a.memoryCard(c, memories[i])
 		}).Grow(1).Gap(space8)
 	})
+}
+
+// memoryCard 渲染一条记忆卡片：标题 + 更新时间 + 3 行摘要，菜单含编辑/删除。
+func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
+	t := c.Theme()
+	summary := strings.TrimSpace(m.Preview)
+	if summary == "" {
+		summary = "（暂无正文）"
+	}
+	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			components.Text(c, m.Title).FontSize(fontSmall).Bold().Grow(1).MinWidth(0)
+			if m.UpdatedAt > 0 {
+				components.Text(c, fmtRelative(time.Unix(m.UpdatedAt, 0))).
+					FontSize(fontCaption).TextColor(t.TextMuted)
+			}
+			cardMenuButton(c, func(mn *ui.Menu) {
+				if mn.Item("编辑").Chosen() {
+					a.openMemEdit(false, m.Title)
+				}
+				if it := mn.Item("删除").Danger(); it.Chosen() {
+					a.askConfirm("删除记忆", "将永久删除「"+m.Title+"」这条记忆，此操作不可撤销。", "删除", func() {
+						if err := a.backend.DeleteMemory(m.Title); err != nil {
+							a.showNotice("删除失败："+err.Error(), false)
+							return
+						}
+						a.resetMemorySearch()
+						a.pollSnapshotsAsync()
+					})
+				}
+			})
+		})
+		components.Text(c, summary).FontSize(fontCaption).TextColor(t.TextMuted).
+			Selectable().MaxLines(3).Ellipsis("…")
+	})
+}
+
+// ensureMemorySearch 在搜索词变化时异步执行全文搜索（窗口未就绪时同步）。
+// 结果带关键词与序号校验，过期回包直接丢弃。
+func (a *chatApp) ensureMemorySearch(q string) {
+	if q == a.memSearch.query {
+		return
+	}
+	a.memSearch.query = q
+	a.memSearch.done = false
+	a.memSearch.seq++
+	seq := a.memSearch.seq
+	if q == "" {
+		a.memSearch.hits = nil
+		a.memSearch.done = true
+		return
+	}
+	var hits []backend.MemorySummary
+	runAsync(a, "ui.memorySearch", func() {
+		hits = a.backend.SearchMemories(q)
+	}, func() {
+		if a.memSearch.seq != seq || a.memSearch.query != q {
+			return
+		}
+		a.memSearch.hits = hits
+		a.memSearch.done = true
+	})
+}
+
+// resetMemorySearch 作废进行中的搜索结果，让下一次渲染按当前搜索词重新查询。
+func (a *chatApp) resetMemorySearch() {
+	a.memSearch.query = ""
+	a.memSearch.hits = nil
+	a.memSearch.done = false
+	a.memSearch.seq++
 }
 
 // openMemEdit 打开记忆编辑器：新建时字段清空；编辑时从后端拉取既有内容。
@@ -145,6 +216,7 @@ func (a *chatApp) saveMemory() {
 			// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 			a.memEdit.title, a.memEdit.body = "", ""
 		}
+		a.resetMemorySearch()
 		a.pollSnapshotsAsync()
 	})
 }

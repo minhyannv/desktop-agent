@@ -26,8 +26,8 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	if err := sys.SaveUserCommand("", "---\nname: hello\ndescription: hi\n---\n\nHello $ARGUMENTS"); err != nil {
 		t.Fatalf("SaveUserCommand: %v", err)
 	}
-	if err := sys.WriteMemory("pref", "remember this"); err != nil {
-		t.Fatalf("WriteMemory: %v", err)
+	if err := sys.memory.SaveMemoryAt("pref", "remember this", 1600000000); err != nil {
+		t.Fatalf("SaveMemoryAt: %v", err)
 	}
 	skillMD := "---\nname: demo-skill\ndescription: demo\n---\n\nDo demo\n"
 	if err := sys.WriteSkill("", skillMD); err != nil {
@@ -70,6 +70,10 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	if err := sys.DeleteMemory("pref"); err != nil {
 		t.Fatal(err)
 	}
+	// 备份里没有的本地记忆：导入是合并语义，不应被删除。
+	if err := sys.WriteMemory("local-only", "keep me"); err != nil {
+		t.Fatal(err)
+	}
 	if err := sys.DeleteUserCommand("hello"); err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +89,11 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	if sys.cfg.LLMInfo().APIKey != "sk-super-secret" {
 		t.Errorf("API key not preserved: %q", sys.cfg.LLMInfo().APIKey)
 	}
-	if _, ok := sys.GetMemory("pref"); !ok {
-		t.Error("memory not restored")
+	if m, ok := sys.GetMemory("pref"); !ok || m.UpdatedAt != 1600000000 {
+		t.Errorf("memory not restored or UpdatedAt lost: %+v ok=%v", m, ok)
+	}
+	if _, ok := sys.GetMemory("local-only"); !ok {
+		t.Error("backup import should merge without deleting local-only memories")
 	}
 	if _, ok := sys.GetUserCommand("hello"); !ok {
 		t.Error("user command not restored")

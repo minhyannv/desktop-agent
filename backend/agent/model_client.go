@@ -76,12 +76,13 @@ func transportFor(proxyRaw string) *http.Transport {
 }
 
 // newHTTPClient 按模型配置构建 HTTP 客户端（共享代理 Transport，独立超时）。
+// 未配置超时（<=0）时使用默认上限，避免端点挂起让回合无限等待。
 func newHTTPClient(cfg config.ModelConfig) *http.Client {
-	hc := &http.Client{Transport: transportFor(cfg.ProxyURL)}
+	timeout := config.DefaultModelTimeoutSeconds * time.Second
 	if cfg.TimeoutSeconds > 0 {
-		hc.Timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
+		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
 	}
-	return hc
+	return &http.Client{Transport: transportFor(cfg.ProxyURL), Timeout: timeout}
 }
 
 // modelClientCacheKey 描述影响 OpenAI 兼容客户端连接行为的字段。

@@ -137,13 +137,14 @@ func (s *System) ExportBackup(path string) error {
 	}
 	// 记忆
 	type backupMemoryEntry struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		UpdatedAt int64  `json:"updatedAt,omitempty"`
 	}
 	entries := s.memory.ListEntries()
 	memEntries := make([]backupMemoryEntry, 0, len(entries))
 	for _, e := range entries {
-		memEntries = append(memEntries, backupMemoryEntry{Title: e.Title, Body: e.Body})
+		memEntries = append(memEntries, backupMemoryEntry{Title: e.Title, Body: e.Body, UpdatedAt: e.UpdatedAt})
 	}
 	memBytes, _ := json.MarshalIndent(memEntries, "", "  ")
 	if err := add("memory.json", memBytes); err != nil {
@@ -280,11 +281,13 @@ func (s *System) ImportBackup(path string) error {
 			s.agent.ApplyConfig()
 		}
 	}
-	// 2. 记忆
+	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆；
+	// 保留备份中的更新时间，旧格式缺该字段时按当前时间写入）
 	if memRaw, ok := files["memory.json"]; ok {
 		var entries []struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
+			Title     string `json:"title"`
+			Body      string `json:"body"`
+			UpdatedAt int64  `json:"updatedAt"`
 		}
 		if err := json.Unmarshal(memRaw, &entries); err != nil {
 			return fmt.Errorf("备份中的记忆数据无效：%w", err)
@@ -293,7 +296,13 @@ func (s *System) ImportBackup(path string) error {
 			if strings.TrimSpace(e.Title) == "" {
 				continue
 			}
-			if err := s.memory.SaveMemory(e.Title, e.Body); err != nil {
+			var err error
+			if e.UpdatedAt > 0 {
+				err = s.memory.SaveMemoryAt(e.Title, e.Body, e.UpdatedAt)
+			} else {
+				err = s.memory.SaveMemory(e.Title, e.Body)
+			}
+			if err != nil {
 				s.logger().Warn("backup: import memory failed", "title", e.Title, "error", err)
 			}
 		}
