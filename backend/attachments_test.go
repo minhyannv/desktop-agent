@@ -166,3 +166,33 @@ func TestLoadAttachmentsDocxAndAudio(t *testing.T) {
 		t.Fatal("invalid mp3 should be rejected")
 	}
 }
+
+func TestAttachmentTextBudgetTruncatesByContextWindow(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("a"), 16<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	small := filepath.Join(dir, "small.txt")
+	if err := os.WriteFile(small, []byte("tiny"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 4096 tokens 的窗口：文本总预算 = 4096*4*20% = 3276 字节。
+	atts, err := loadAttachmentsWithContext([]string{big, small}, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := attachmentTextBudget(4096)
+	if len(atts[0].Text) > budget {
+		t.Fatalf("big text len = %d, budget = %d", len(atts[0].Text), budget)
+	}
+	if !strings.Contains(atts[0].Text, "附件内容已截断") {
+		t.Fatalf("truncated text missing marker: %q", atts[0].Text[len(atts[0].Text)-120:])
+	}
+	if atts[1].Text != "tiny" {
+		t.Fatalf("short file should keep full text: %q", atts[1].Text)
+	}
+	if total := len(atts[0].Text) + len(atts[1].Text); total > budget {
+		t.Fatalf("total text = %d exceeds budget %d", total, budget)
+	}
+}

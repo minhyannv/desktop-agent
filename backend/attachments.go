@@ -14,13 +14,20 @@ import (
 	"desktop-agent/backend/textutil"
 )
 
-// 附件限制：最多 8 个，单张图片/音频 10MB，文本与 Word 提取正文上限 256KB。
+// 附件限制：最多 8 个，单项图片/音频 10MB，单文件文本读取上限 256KB；
+// 同轮全部附件原始大小合计不超过 20MB；模型上下文窗口决定文本附件总预算。
 const (
-	maxAttachments = 8
-	maxImageBytes  = 10 << 20
-	maxAudioBytes  = 10 << 20
-	maxDocxBytes   = 10 << 20
-	maxTextAttach  = 256 << 10
+	maxAttachments          = 8
+	maxImageBytes           = 10 << 20
+	maxAudioBytes           = 10 << 20
+	maxDocxBytes            = 10 << 20
+	maxTextAttach           = 256 << 10
+	maxTotalAttachmentBytes = 20 << 20
+
+	defaultContextWindow        = 8192
+	minAttachmentTextBudget     = 4 << 10
+	maxAttachmentTextBudget     = 128 << 10
+	attachmentTextBudgetPercent = 20
 )
 
 // isImageExt 判断扩展名是否属于支持的图片格式。
@@ -110,8 +117,92 @@ func readLimitedFile(path string, limit int64) (data []byte, oversized bool, isD
 	return data, false, false, nil
 }
 
-// loadAttachments 读取用户选择的本地附件：图片转 base64 data URL，其余按文本内嵌。
+// loadAttachments 读取用户选择的本地附件（无模型上下文窗口信息时按保守默认窗口限制文本预算）。
 func loadAttachments(paths []string) ([]agent.Attachment, error) {
+	return loadAttachmentsWithContext(paths, 0)
+}
+
+// attachmentTextBudget 按模型上下文窗口估算本轮附件可占用的文本字节预算：
+// 约保留上下文窗口的 20%（按 4 字节/token 粗估），并限制在 4KB~128KB 之间。
+func attachmentTextBudget(contextWindow int) int {
+	if contextWindow <= 0 {
+		contextWindow = defaultContextWindow
+	}
+	budget := contextWindow * 4 * attachmentTextBudgetPercent / 100
+	if budget < minAttachmentTextBudget {
+		budget = minAttachmentTextBudget
+	}
+	if budget > maxAttachmentTextBudget {
+		budget = maxAttachmentTextBudget
+	}
+	return budget
+}
+
+// truncateAttachmentText 把单份文本截到 limit 字节内（UTF-8 安全），并附带
+// 明确的截断说明，让模型知道内容不完整。
+func truncateAttachmentText(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(text) <= limit {
+		return text
+	}
+	const reserve = 128
+	kept := limit - reserve
+	if kept < 0 {
+		kept = 0
+	}
+	data := textutil.TruncateBytesUTF8([]byte(text), kept)
+	suffix := fmt.Sprintf("\n\n[附件内容已截断：原始 %d 字节，仅保留前 %d 字节以适配上下文限制]", len(text), len(data))
+	if over := len(data) + len(suffix) - limit; over > 0 {
+		target := len(data) - over
+		if target < 0 {
+			target = 0
+		}
+		data = textutil.TruncateBytesUTF8([]byte(text), target)
+		suffix = fmt.Sprintf("\n\n[附件内容已截断：原始 %d 字节，仅保留前 %d 字节以适配上下文限制]", len(text), len(data))
+	}
+	if len(suffix) > limit {
+		return string(textutil.TruncateBytesUTF8([]byte(suffix), limit))
+	}
+	return string(data) + suffix
+}
+
+// applyAttachmentTextBudget 按上下文预算公平分配文本附件额度：每个文件先拿
+// 剩余额度/剩余文件数，短文件未用完的额度留给后续文件；超出部分截断并标注。
+func applyAttachmentTextBudget(atts []agent.Attachment, contextWindow int) {
+	var textIdx []int
+	for i := range atts {
+		if atts[i].Text != "" {
+			textIdx = append(textIdx, i)
+		}
+	}
+	if len(textIdx) == 0 {
+		return
+	}
+	remaining := attachmentTextBudget(contextWindow)
+	for n, idx := range textIdx {
+		active := len(textIdx) - n
+		capBytes := remaining / active
+		if capBytes < 256 {
+			capBytes = 256
+		}
+		text := atts[idx].Text
+		if len(text) > capBytes {
+			text = truncateAttachmentText(text, capBytes)
+		}
+		atts[idx].Text = text
+		remaining -= len(text)
+		if remaining < 0 {
+			remaining = 0
+		}
+	}
+}
+
+// loadAttachmentsWithContext 读取用户选择的本地附件：图片转 base64 data URL，
+// 音频转 base64 + 格式，Word(.docx) 提取正文，其余按 UTF-8 文本内嵌；
+// 同轮总大小与文本总预算均受限制，避免绕过模型上下文窗口或产生超大请求。
+func loadAttachmentsWithContext(paths []string, contextWindow int) ([]agent.Attachment, error) {
 	cleaned := make([]string, 0, len(paths))
 	for _, raw := range paths {
 		if path := strings.TrimSpace(raw); path != "" {
@@ -122,6 +213,7 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 		return nil, fmt.Errorf("附件最多 %d 个", maxAttachments)
 	}
 	out := make([]agent.Attachment, 0, len(cleaned))
+	totalBytes := 0
 	for _, path := range cleaned {
 		name := filepath.Base(path)
 		ext := strings.ToLower(filepath.Ext(path))
@@ -155,6 +247,10 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 			default:
 				return nil, fmt.Errorf("文本附件 %s 超过 %d KB", name, maxTextAttach>>10)
 			}
+		}
+		totalBytes += len(data)
+		if totalBytes > maxTotalAttachmentBytes {
+			return nil, fmt.Errorf("附件总大小超过 %d MB", maxTotalAttachmentBytes>>20)
 		}
 		if isImage {
 			mimeType, ok := imageMIMEByMagic(ext, data)
@@ -196,5 +292,6 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 		text := textutil.DecodeText(data, "")
 		out = append(out, agent.Attachment{Name: name, Text: text})
 	}
+	applyAttachmentTextBudget(out, contextWindow)
 	return out, nil
 }
