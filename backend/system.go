@@ -52,7 +52,7 @@ type System struct {
 	engine   *TurnEngine
 	cronR    *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
 	sw       *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
-	usage    *usage.Store           // token/成本统计
+	usage    *usage.Store           // token 用量统计
 	changes  *changes.Tracker       // 工作区文件变更审阅与回滚
 	jobs     *tools.JobManager      // 后台 shell 任务
 	secrets  keychain.Store         // 模型 API Key 钥匙串

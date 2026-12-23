@@ -17,6 +17,10 @@ import (
 
 const maxRawResponseBytes = 16 << 20
 
+// anthropicThinkingField 是 assistant 消息参数上的私有扩展字段，保存 Anthropic
+// 响应带回的 thinking block（含 signature），供下一轮 convertAnthropicMessages 原样回放。
+const anthropicThinkingField = "anthropic_thinking_blocks"
+
 // callRawModel 分发 anthropic / responses 协议的原生非流式适配器。
 func callRawModel(ctx context.Context, cfg config.ModelConfig, system string,
 	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
@@ -175,6 +179,33 @@ func convertAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]
 			appendMsg("user", anthropicUserBlocks(raw["content"]))
 		case "assistant":
 			var blocks []any
+			if thinkingBlocks, ok := raw[anthropicThinkingField].([]any); ok {
+				for _, item := range thinkingBlocks {
+					tb, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					blockType, _ := tb["type"].(string)
+					if blockType == "redacted_thinking" {
+						data, _ := tb["data"].(string)
+						if data == "" {
+							continue
+						}
+						blocks = append(blocks, map[string]any{
+							"type": "redacted_thinking", "data": data,
+						})
+						continue
+					}
+					thinking, _ := tb["thinking"].(string)
+					signature, _ := tb["signature"].(string)
+					if thinking == "" && signature == "" {
+						continue
+					}
+					blocks = append(blocks, map[string]any{
+						"type": "thinking", "thinking": thinking, "signature": signature,
+					})
+				}
+			}
 			if t := contentText(raw["content"]); t != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": t})
 			}
@@ -265,24 +296,28 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 	}
 	var parsed struct {
 		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			Thinking string `json:"thinking"`
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-			Input    any    `json:"input"`
+			Type      string `json:"type"`
+			Text      string `json:"text"`
+			Thinking  string `json:"thinking"`
+			Signature string `json:"signature"`
+			Data      string `json:"data"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Input     any    `json:"input"`
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
 		Usage      struct {
-			InputTokens          int64 `json:"input_tokens"`
-			OutputTokens         int64 `json:"output_tokens"`
-			CacheReadInputTokens int64 `json:"cache_read_input_tokens"`
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return nil, fmt.Errorf("解析 anthropic 响应失败：%w", err)
 	}
 	var text, thinking strings.Builder
+	var thinkingBlocks []any
 	var toolCalls []any
 	for _, block := range parsed.Content {
 		switch block.Type {
@@ -290,6 +325,15 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 			text.WriteString(block.Text)
 		case "thinking":
 			thinking.WriteString(block.Thinking)
+			thinkingBlocks = append(thinkingBlocks, map[string]any{
+				"type": "thinking", "thinking": block.Thinking, "signature": block.Signature,
+			})
+		case "redacted_thinking":
+			if block.Data != "" {
+				thinkingBlocks = append(thinkingBlocks, map[string]any{
+					"type": "redacted_thinking", "data": block.Data,
+				})
+			}
 		case "tool_use":
 			args, _ := json.Marshal(block.Input)
 			toolCalls = append(toolCalls, map[string]any{
@@ -309,9 +353,16 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 	if thinking.Len() > 0 {
 		message["reasoning_content"] = thinking.String()
 	}
+	if len(thinkingBlocks) > 0 {
+		message[anthropicThinkingField] = thinkingBlocks
+	}
 	if len(toolCalls) > 0 {
 		message["tool_calls"] = toolCalls
 	}
+	// Anthropic 的 input_tokens 不含缓存读取/写入，而归一化后的 prompt_tokens
+	// 与 OpenAI 口径一致，应包含总输入（未缓存 + 缓存读取 + 缓存写入）。
+	promptTokens := parsed.Usage.InputTokens + parsed.Usage.CacheReadInputTokens + parsed.Usage.CacheCreationInputTokens
+	cachedTokens := parsed.Usage.CacheReadInputTokens + parsed.Usage.CacheCreationInputTokens
 	return chatCompletionFromMap(map[string]any{
 		"id": "anthropic", "object": "chat.completion", "created": time.Now().Unix(),
 		"model": cfg.RequestModel(),
@@ -319,9 +370,9 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 			"index": 0, "finish_reason": finish, "message": message,
 		}},
 		"usage": map[string]any{
-			"prompt_tokens": parsed.Usage.InputTokens, "completion_tokens": parsed.Usage.OutputTokens,
-			"total_tokens":          parsed.Usage.InputTokens + parsed.Usage.OutputTokens,
-			"prompt_tokens_details": map[string]any{"cached_tokens": parsed.Usage.CacheReadInputTokens},
+			"prompt_tokens": promptTokens, "completion_tokens": parsed.Usage.OutputTokens,
+			"total_tokens":          promptTokens + parsed.Usage.OutputTokens,
+			"prompt_tokens_details": map[string]any{"cached_tokens": cachedTokens},
 		},
 	})
 }
@@ -451,9 +502,6 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 	if effort := strings.TrimSpace(cfg.ReasoningEffort); effort != "" && config.ValidReasoningEffort(effort) {
 		body["reasoning"] = map[string]any{"effort": effort}
 	}
-	if cfg.ReasoningBudget != nil && *cfg.ReasoningBudget > 0 {
-		body["max_output_tokens"] = maxTokens
-	}
 	for k, v := range cfg.ExtraBody {
 		if strings.TrimSpace(k) != "" {
 			body[k] = v
@@ -545,6 +593,30 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 			"prompt_tokens_details": map[string]any{"cached_tokens": parsed.Usage.InputTokensDetails.CachedTokens},
 		},
 	})
+}
+
+// assistantMessageParam 把响应消息转成历史参数，并保留 Anthropic thinking block
+// 扩展字段（含 signature），使原生适配器下一轮回放思考块。
+func assistantMessageParam(msg openai.ChatCompletionMessage) openai.ChatCompletionMessageParamUnion {
+	p := msg.ToParam()
+	raw := msg.RawJSON()
+	if raw == "" || p.OfAssistant == nil {
+		return p
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return p
+	}
+	rawBlocks, ok := obj[anthropicThinkingField]
+	if !ok {
+		return p
+	}
+	var blocks []any
+	if err := json.Unmarshal(rawBlocks, &blocks); err != nil || len(blocks) == 0 {
+		return p
+	}
+	p.OfAssistant.SetExtraFields(map[string]any{anthropicThinkingField: blocks})
+	return p
 }
 
 func chatCompletionFromMap(m map[string]any) (*openai.ChatCompletion, error) {

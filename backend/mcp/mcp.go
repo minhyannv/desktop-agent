@@ -33,7 +33,7 @@ const (
 	mcpToolTimeout = 120 * time.Second
 
 	// 外部 MCP 服务返回的工具结果/描述/参数结构都不可信，
-	// 全量透传会淹没 LLM 上下文并放大 API 费用。
+	// 全量透传会淹没 LLM 上下文并放大请求体积。
 	mcpTextLimit          = 32 << 10  // 单次工具结果文本上限
 	mcpToolDescLimit      = 4 << 10   // 工具描述上限
 	mcpToolSchemaLimit    = 16 << 10  // InputSchema JSON 序列化后的上限

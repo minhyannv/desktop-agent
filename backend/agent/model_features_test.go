@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,7 +14,9 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/session"
+	"desktop-agent/backend/tools"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -85,8 +88,9 @@ func TestModelFallbackOnFailure(t *testing.T) {
 	for _, h := range health {
 		if h.Name == "primary" {
 			found = true
-			if h.Failures == 0 || h.LastError == "" {
-				t.Errorf("primary health not recorded: %+v", h)
+			// 401 属于非瞬态错误：应触发回退但不计入冷却/健康失败计数。
+			if h.Failures != 0 || h.Unavailable || h.LastError != "" {
+				t.Errorf("permanent error should not cool model health: %+v", h)
 			}
 		}
 	}
@@ -107,7 +111,7 @@ func TestRawAnthropicAdapter(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		model = body.Model
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"content":[{"type":"thinking","thinking":"think"},{"type":"text","text":"hello"},{"type":"tool_use","id":"tool_1","name":"bash","input":{"command":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2}}`)
+		fmt.Fprint(w, `{"content":[{"type":"thinking","thinking":"think","signature":"sig-1"},{"type":"text","text":"hello"},{"type":"tool_use","id":"tool_1","name":"bash","input":{"command":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}`)
 	}))
 	defer srv.Close()
 	cfg := config.ModelConfig{Name: "claude", ModelID: "claude-x", BaseURL: srv.URL, APIKey: "secret", APIKind: config.APIKindAnthropic}
@@ -125,11 +129,62 @@ func TestRawAnthropicAdapter(t *testing.T) {
 	if len(resp.Choices[0].Message.ToolCalls) != 1 || resp.Choices[0].Message.ToolCalls[0].Function.Name != "bash" {
 		t.Errorf("tool calls = %+v", resp.Choices[0].Message.ToolCalls)
 	}
-	if resp.Usage.PromptTokens != 10 || resp.Usage.CompletionTokens != 5 || resp.Usage.PromptTokensDetails.CachedTokens != 2 {
+	if resp.Usage.PromptTokens != 15 || resp.Usage.CompletionTokens != 5 || resp.Usage.PromptTokensDetails.CachedTokens != 5 {
 		t.Errorf("usage = %+v", resp.Usage)
 	}
 	if extractReasoningMessage(resp.RawJSON()) != "think" {
 		t.Errorf("reasoning not preserved: %q", extractReasoningMessage(resp.RawJSON()))
+	}
+}
+
+func TestAnthropicThinkingSignatureReplay(t *testing.T) {
+	cfg := config.ModelConfig{Name: "claude", ModelID: "claude-x", BaseURL: "http://example.invalid", APIKey: "secret", APIKind: config.APIKindAnthropic}
+	resp, err := chatCompletionFromMap(map[string]any{
+		"id": "anthropic", "object": "chat.completion", "created": 0,
+		"model": cfg.RequestModel(),
+		"choices": []any{map[string]any{
+			"index": 0, "finish_reason": "stop",
+			"message": map[string]any{
+				"role": "assistant", "content": "answer",
+				"reasoning_content": "think",
+				anthropicThinkingField: []any{map[string]any{
+					"thinking": "think", "signature": "sig-1",
+				}},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := resp.Choices[0].Message
+	assistant := assistantMessageParam(msg)
+	// 模拟会话持久化往返：thinking blocks 必须随 session.json 一并保存并恢复。
+	store := session.NewStore(t.TempDir())
+	sid := "s-thinking"
+	if err := store.Save(sid, []openai.ChatCompletionMessageParamUnion{
+		openai.UserMessage("hi"),
+		assistant,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	persisted, _ := store.Load(sid)
+	if len(persisted) != 2 {
+		t.Fatalf("persisted = %+v", persisted)
+	}
+	converted, _ := convertAnthropicMessages(persisted)
+	if len(converted) != 2 {
+		t.Fatalf("converted = %+v", converted)
+	}
+	blocks, _ := converted[1].(map[string]any)["content"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	thinking, _ := blocks[0].(map[string]any)
+	if thinking["type"] != "thinking" || thinking["thinking"] != "think" || thinking["signature"] != "sig-1" {
+		t.Errorf("thinking block = %+v", thinking)
+	}
+	if text, _ := blocks[1].(map[string]any); text["type"] != "text" || text["text"] != "answer" {
+		t.Errorf("text block = %+v", blocks[1])
 	}
 }
 
@@ -230,5 +285,168 @@ func TestSubagentInheritsActiveModelConfig(t *testing.T) {
 	}
 	if modelCfg.Temperature == nil || *modelCfg.Temperature != temp || modelCfg.MaxTokens == nil || *modelCfg.MaxTokens != maxTok {
 		t.Errorf("subagent did not inherit active config: %+v", modelCfg)
+	}
+}
+
+func TestModelHTTPClientReusesTransportByProxy(t *testing.T) {
+	cfg := config.ModelConfig{ProxyURL: "http://127.0.0.1:18080", TimeoutSeconds: 5}
+	c1 := NewModelHTTPClient(cfg)
+	c2 := NewModelHTTPClient(config.ModelConfig{ProxyURL: cfg.ProxyURL, TimeoutSeconds: 10})
+	if c1.Transport == nil || c1.Transport != c2.Transport {
+		t.Fatal("相同代理应复用底层 Transport")
+	}
+	if c1.Timeout != 5*time.Second || c2.Timeout != 10*time.Second {
+		t.Errorf("Timeout = %v / %v", c1.Timeout, c2.Timeout)
+	}
+	c3 := NewModelHTTPClient(config.ModelConfig{ProxyURL: "http://127.0.0.1:18081"})
+	if c3.Transport == c1.Transport {
+		t.Error("不同代理不应共享 Transport")
+	}
+	client1 := NewModelClient(config.ModelConfig{BaseURL: "https://example.com/v1", APIKey: "k", ProxyURL: cfg.ProxyURL})
+	client2 := NewModelClient(config.ModelConfig{BaseURL: "https://example.com/v1", APIKey: "k", ProxyURL: cfg.ProxyURL})
+	if len(client1.Options) == 0 || len(client2.Options) == 0 || &client1.Options[0] != &client2.Options[0] {
+		t.Error("相同连接配置应复用缓存的 OpenAI 客户端")
+	}
+	client3 := NewModelClient(config.ModelConfig{BaseURL: "https://example.com/v1", APIKey: "other", ProxyURL: cfg.ProxyURL})
+	if len(client3.Options) > 0 && len(client1.Options) > 0 && &client3.Options[0] == &client1.Options[0] {
+		t.Error("不同 API Key 不应复用客户端")
+	}
+}
+
+func TestModelLimiterDynamicLimitKeepsActiveCount(t *testing.T) {
+	l := newModelLimiter()
+	r1, err := l.acquire(context.Background(), "m", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := l.acquire(context.Background(), "m", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 调低上限到 1 时，已有 2 个在途请求必须等它们都结束，不能重建信号量放行新请求。
+	acquired := make(chan func(), 1)
+	go func() {
+		r, err := l.acquire(context.Background(), "m", 1)
+		if err == nil {
+			acquired <- r
+		}
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("降低 limit 后在途请求未释放就放行了新请求")
+	case <-time.After(30 * time.Millisecond):
+	}
+	r1()
+	select {
+	case <-acquired:
+		t.Fatal("active=1 时 limit=1 仍应等待")
+	case <-time.After(30 * time.Millisecond):
+	}
+	r2()
+	select {
+	case r := <-acquired:
+		r()
+	case <-time.After(time.Second):
+		t.Fatal("释放后在途请求归零应放行等待者")
+	}
+	// limit<=0 表示不限并发，且释放为空操作。
+	unlimited, err := l.acquire(context.Background(), "m", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlimited()
+}
+
+func TestModelSelectorRetriesStreamingAfterEndpointChange(t *testing.T) {
+	ag, cfg, _ := buildRunTestAgentWith(t, "http://127.0.0.1:1")
+	name := cfg.LLMInfo().Active.Name
+	ag.llm.disableStreamingFor(name)
+	if !ag.llm.streamDisabledFor(name) {
+		t.Fatal("streaming disable not recorded")
+	}
+	// 同样的配置同步（例如切换会话/保存路由）不应清掉判定。
+	ag.ApplyConfig()
+	if !ag.llm.streamDisabledFor(name) {
+		t.Fatal("unchanged config should keep stream fallback")
+	}
+	// 修正端点地址后应重新尝试流式。
+	m := cfg.LLMInfo().Active
+	m.BaseURL = "http://127.0.0.1:2"
+	if err := cfg.SetModels([]config.ModelConfig{m}, m.Name); err != nil {
+		t.Fatal(err)
+	}
+	ag.ApplyConfig()
+	if ag.llm.streamDisabledFor(name) {
+		t.Fatal("changed endpoint should retry streaming")
+	}
+}
+
+func TestCompactTargetRawProtocolUsesNativeAdapter(t *testing.T) {
+	var path, system string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		var body struct {
+			System string `json:"system"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		system = body.System
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"content":[{"type":"text","text":"summary"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer srv.Close()
+	cfg := config.ModelConfig{
+		Name: "claude", BaseURL: srv.URL, APIKey: "secret",
+		APIKind: config.APIKindAnthropic,
+	}
+	st := &turnState{model: cfg.Name, modelConfig: cfg, client: NewModelClient(cfg)}
+	ag := &Agent{}
+	call, model, opts := ag.compactTarget(st)
+	resp, err := call(context.Background(), model,
+		[]openai.ChatCompletionMessageParamUnion{openai.UserMessage("summarize")}, 2000, opts...)
+	if err != nil {
+		t.Fatalf("compact caller: %v", err)
+	}
+	if path != "/messages" {
+		t.Fatalf("raw model compact hit %q, want /messages", path)
+	}
+	if len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "summary" {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if system != "" {
+		t.Fatalf("compact should not inject unrelated system prompt: %q", system)
+	}
+}
+
+func TestSubagentRawProtocolSystemPromptNotDuplicated(t *testing.T) {
+	var mu sync.Mutex
+	var systems []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			System string `json:"system"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		systems = append(systems, body.System)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer srv.Close()
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := cfg.SetModels([]config.ModelConfig{{
+		Name: "claude", BaseURL: srv.URL, APIKey: "secret", APIKind: config.APIKindAnthropic,
+	}}, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	ag := NewAgent(Params{Cfg: cfg, Hooks: hooks.NewHookSystem(), Tools: tools.NewToolRegistry()})
+	ag.bindSession("s-test", nil, nil)
+	out := ag.spawnSubagent(context.Background(), "hello")
+	if out != "done" {
+		t.Fatalf("subagent result = %q", out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(systems) != 1 || strings.Count(systems[0], "You are a") != 1 {
+		t.Fatalf("system prompt duplicated or missing: %q", systems)
 	}
 }

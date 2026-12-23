@@ -416,3 +416,178 @@ func TestShortcutsPanelListsQuickAskShortcut(t *testing.T) {
 	expectLabel(t, tt, "快速提问（全局）", true)
 	expectLabel(t, tt, acceleratorLabel("CmdOrCtrl+Shift+Space"), true)
 }
+
+func TestModelRowStateKeyedByStableID(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg.Models = []backend.ModelEntry{
+		{Name: "a", BaseURL: "https://a", APIKey: "ka"},
+		{Name: "b", BaseURL: "https://b", APIKey: "kb"},
+	}
+	fake.cfg.ActiveModel = "a"
+	app.initCfgDraft(fake.cfg)
+	idA := app.settings.draft.models[0].id
+	idB := app.settings.draft.models[1].id
+	if idA == 0 || idB == 0 || idA == idB {
+		t.Fatalf("初始化应分配唯一稳定行 ID: %d / %d", idA, idB)
+	}
+	app.settings.modelAdvanced[idA] = true
+	app.settings.modelTest[idA] = "连接正常"
+	app.settings.modelFetch[idA] = []string{"model-1"}
+
+	// 移动行使 a 到第二行：状态仍绑定 idA。
+	app.moveModelRow(0, 1)
+	if app.settings.draft.models[0].id != idB || app.settings.draft.models[1].id != idA {
+		t.Fatalf("移动后 ID 顺序不对: %+v", app.settings.draft.models)
+	}
+	if !app.settings.modelAdvanced[idA] || app.settings.modelTest[idA] != "连接正常" ||
+		len(app.settings.modelFetch[idA]) != 1 {
+		t.Errorf("移动后异步状态丢失: advanced=%v test=%v fetch=%v",
+			app.settings.modelAdvanced, app.settings.modelTest, app.settings.modelFetch)
+	}
+
+	// 复制行分配新 ID，不继承原行状态。
+	app.copyModelRow(1)
+	if len(app.settings.draft.models) != 3 {
+		t.Fatalf("复制后行数 = %d", len(app.settings.draft.models))
+	}
+	copyRow := app.settings.draft.models[2]
+	if copyRow.id == 0 || copyRow.id == idA || copyRow.id == idB {
+		t.Errorf("复制行未分配新 ID: %d", copyRow.id)
+	}
+	if app.settings.modelTest[copyRow.id] != "" || app.settings.modelAdvanced[copyRow.id] {
+		t.Error("复制行不应继承原行异步状态")
+	}
+
+	// 删除 a 行只清理 idA 的状态，b 行仍保留。
+	app.settings.modelTest[idB] = "b-ok"
+	app.removeModelRow(1)
+	if app.modelRowIndex(idA) >= 0 {
+		t.Error("删除后不应还能按 idA 找到行")
+	}
+	if _, ok := app.settings.modelTest[idA]; ok {
+		t.Error("删除行应清理其测试状态")
+	}
+	if _, ok := app.settings.modelAdvanced[idA]; ok {
+		t.Error("删除行应清理其高级参数展开态")
+	}
+	if app.settings.modelTest[idB] != "b-ok" {
+		t.Errorf("其它行状态被误删: %v", app.settings.modelTest)
+	}
+}
+
+func TestModelAsyncResultRejectsStaleAndRemovedRow(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg.Models = []backend.ModelEntry{{Name: "a", BaseURL: "https://a", APIKey: "ka"}}
+	fake.cfg.ActiveModel = "a"
+	fake.fetchedModels = []string{"m-1", "m-2"}
+	app.initCfgDraft(fake.cfg)
+	id := app.settings.draft.models[0].id
+
+	seq1 := app.beginModelAction(id)
+	seq2 := app.beginModelAction(id)
+	if app.applyModelTestResult(id, seq1, "旧结果") {
+		t.Error("同一行旧序号的结果应被丢弃")
+	}
+	if app.settings.modelTest[id] != "" {
+		t.Errorf("过期结果不应写入状态: %v", app.settings.modelTest)
+	}
+	if !app.applyModelTestResult(id, seq2, "新结果") {
+		t.Fatal("最新结果应生效")
+	}
+	if app.settings.modelTest[id] != "新结果" {
+		t.Errorf("状态 = %q", app.settings.modelTest[id])
+	}
+
+	seq3 := app.beginModelAction(id)
+	seq4 := app.beginModelAction(id)
+	if app.applyModelFetchResult(id, seq3, []string{"old"}, "旧") {
+		t.Error("旧拉取结果应被丢弃")
+	}
+	if !app.applyModelFetchResult(id, seq4, []string{"m-1", "m-2"}, "已拉取 2 个模型") {
+		t.Fatal("最新拉取结果应生效")
+	}
+	if len(app.settings.modelFetch[id]) != 2 || app.settings.modelTest[id] != "已拉取 2 个模型" {
+		t.Errorf("fetch 状态不对: %v / %q", app.settings.modelFetch, app.settings.modelTest[id])
+	}
+
+	// 行移动后异步操作仍作用在正确的行 ID 上。
+	app.addModelRow()
+	app.settings.draft.models[1].name = "b"
+	app.settings.draft.models[1].baseURL = "https://b"
+	app.settings.draft.models[1].apiKey = "kb"
+	idB := app.settings.draft.models[1].id
+	app.moveModelRow(1, -1) // b 到索引 0，a 到索引 1
+	app.testModelRow(1)     // 测试 a（现在位于索引 1）
+	if app.settings.modelTest[id] != "连接正常" {
+		t.Errorf("移动后测试结果应写回 a 行: %v", app.settings.modelTest)
+	}
+	if app.settings.modelTest[idB] == "连接正常" {
+		t.Errorf("测试结果不应写到 b 行: %v", app.settings.modelTest)
+	}
+	app.fetchModelsRow(1)
+	if len(app.settings.modelFetch[id]) != 2 || app.settings.modelTest[id] != "已拉取 2 个模型" {
+		t.Errorf("移动后拉取结果应写回 a 行: %v", app.settings.modelFetch)
+	}
+
+	// 删除行后，即使序号相同也不得再写入。
+	seq5 := app.beginModelAction(id)
+	app.removeModelRow(1)
+	if app.applyModelTestResult(id, seq5, "不应写入") {
+		t.Error("已删除行的异步回包应被丢弃")
+	}
+}
+
+func TestSaveConfigKeychainReadback(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:       []backend.ModelEntry{{Name: "old", BaseURL: "https://old", APIKey: "sk-old"}},
+		ActiveModel:  "old",
+		KeychainKind: "file",
+	}
+	app.initCfgDraft(fake.cfg)
+	if app.settings.draft.models[0].keychain {
+		t.Error("明文密钥模型初始化时 keychain 应为 false")
+	}
+	app.settings.draft.models[0].apiKey = "sk-new"
+	app.saveConfig()
+	if !app.settings.statusOK || strings.Contains(app.settings.status, "未生效") {
+		t.Fatalf("钥匙串托管后回读应判定保存成功: %q", app.settings.status)
+	}
+	if !fake.cfg.Models[0].Keychain || fake.cfg.Models[0].APIKey != "sk-new" {
+		t.Errorf("保存后模型 = %+v", fake.cfg.Models[0])
+	}
+	if !app.settings.draft.models[0].keychain {
+		t.Error("保存后草稿应回显 keychain=true")
+	}
+	// 钥匙串标记不同本身属于配置差异。
+	a := backend.ModelEntry{Name: "x", APIKey: "k"}
+	b := a
+	b.Keychain = true
+	if sameModelEntry(a, b) {
+		t.Error("sameModelEntry 应比较 Keychain 标记")
+	}
+
+	// 已是钥匙串托管的模型再次保存（密钥未变）也应判定成功。
+	app.settings.draft.models[0].temperature = "0.5"
+	app.saveConfig()
+	if !app.settings.statusOK || strings.Contains(app.settings.status, "未生效") {
+		t.Fatalf("钥匙串模型再次保存应成功: %q", app.settings.status)
+	}
+}
+
+func TestSaveConfigAllowsKeychainHostedModelWithoutPlaintextKey(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:       []backend.ModelEntry{{Name: "m", BaseURL: "https://example.com/v1", Keychain: true}},
+		ActiveModel:  "m",
+		KeychainKind: "file",
+	}
+	app.initCfgDraft(fake.cfg)
+	if !app.settings.draft.models[0].keychain || app.settings.draft.models[0].apiKey != "" {
+		t.Fatalf("draft row = %+v", app.settings.draft.models[0])
+	}
+	app.saveConfig()
+	if !app.settings.statusOK || strings.Contains(app.settings.status, "未生效") || strings.Contains(app.settings.status, "缺少") {
+		t.Fatalf("keychain-hosted model save should succeed: %q", app.settings.status)
+	}
+}

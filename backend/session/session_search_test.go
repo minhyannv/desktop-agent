@@ -43,3 +43,32 @@ func TestSearchFindsTitleTurnAndToolContent(t *testing.T) {
 		t.Errorf("no match should return empty, got %+v", got)
 	}
 }
+
+func TestSearchSnippetUnicodeCaseFold(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(filepath.Join(dir, ".sessions"))
+	id := "s-unicode"
+	text := "前缀 İstanbul 和 Σίσυφος 后缀"
+	if err := st.Save(id, []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")}, []TurnSummary{{Prompt: text, Result: "done"}}); err != nil {
+		t.Fatal(err)
+	}
+	st.UpdateIndex(id, "title")
+	for _, q := range []string{"istanbul", "σίσυφος"} {
+		hits := st.Search(q, 10)
+		found := false
+		for _, h := range hits {
+			if h.SessionID == id && h.Field == "prompt" {
+				found = true
+				if strings.ContainsRune(h.Snippet, '\uFFFD') {
+					t.Errorf("snippet 含无效替换字符: %q", h.Snippet)
+				}
+				if !strings.Contains(h.Snippet, "前缀") {
+					t.Errorf("snippet 原文偏移错误: %q", h.Snippet)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("query %q 未命中: %+v", q, hits)
+		}
+	}
+}

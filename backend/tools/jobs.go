@@ -27,6 +27,10 @@ const (
 	JobStatusExited  = "exited"
 	JobStatusFailed  = "failed"
 	JobStatusKilled  = "killed"
+
+	// maxRetainedFinishedJobs 是保留的已结束任务上限，超出后淘汰最早结束的任务；
+	// 运行中的任务不受淘汰影响。
+	maxRetainedFinishedJobs = 100
 )
 
 // JobInfo 是后台任务的一次只读快照。
@@ -39,11 +43,14 @@ type JobInfo struct {
 	StartedAt int64  `json:"startedAt"`
 	EndedAt   int64  `json:"endedAt,omitempty"`
 	Output    string `json:"output,omitempty"`
+
+	seq int64 // 进程内单调序号：同一秒/同一时刻创建或结束的任务排序用，不对外输出
 }
 
 // Job 是一个后台 shell 进程及其输出缓冲。
 type Job struct {
 	id        string
+	seq       int64
 	command   string
 	dir       string
 	startedAt time.Time
@@ -85,12 +92,12 @@ func (m *JobManager) Start(command, dir string) (string, error) {
 	}
 	m.mu.Lock()
 	id := m.nextIDLocked()
+	seq := m.seq
+	m.mu.Unlock()
 	job := &Job{
-		id: id, command: command, dir: dir, startedAt: time.Now(),
+		id: id, seq: seq, command: command, dir: dir, startedAt: time.Now(),
 		status: JobStatusRunning, exitCode: -1, out: newBoundedOutput(maxCombinedOutput),
 	}
-	m.jobs[id] = job
-	m.mu.Unlock()
 
 	cmd := exec.CommandContext(context.Background(), "bash", "-c", command)
 	cmd.WaitDelay = 2 * time.Second
@@ -103,16 +110,20 @@ func (m *JobManager) Start(command, dir string) (string, error) {
 	cmd.Stderr = job
 	cleanup, err := procutil.StartTree(cmd)
 	if err != nil {
-		job.mu.Lock()
-		job.status = JobStatusFailed
-		job.endedAt = time.Now()
-		job.mu.Unlock()
 		return "", err
 	}
 	job.mu.Lock()
 	job.cmd = cmd
 	job.cleanup = cleanup
 	job.mu.Unlock()
+
+	m.mu.Lock()
+	if m.jobs == nil {
+		m.jobs = make(map[string]*Job)
+	}
+	m.jobs[id] = job
+	m.pruneFinishedLocked()
+	m.mu.Unlock()
 
 	safego.Go("tools.job", func() {
 		waitErr := cmd.Wait()
@@ -141,8 +152,42 @@ func (m *JobManager) Start(command, dir string) (string, error) {
 		if cl != nil {
 			cl()
 		}
+		m.mu.Lock()
+		m.pruneFinishedLocked()
+		m.mu.Unlock()
 	})
 	return id, nil
+}
+
+// pruneFinishedLocked 淘汰超过上限的最早结束任务（调用方持有 m.mu）。
+func (m *JobManager) pruneFinishedLocked() {
+	type finishedJob struct {
+		id      string
+		seq     int64
+		endedAt time.Time
+	}
+	finished := make([]finishedJob, 0, len(m.jobs))
+	for _, j := range m.jobs {
+		j.mu.Lock()
+		done := j.status != JobStatusRunning
+		ended := j.endedAt
+		j.mu.Unlock()
+		if done {
+			finished = append(finished, finishedJob{id: j.id, seq: j.seq, endedAt: ended})
+		}
+	}
+	if len(finished) <= maxRetainedFinishedJobs {
+		return
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		if !finished[i].endedAt.Equal(finished[j].endedAt) {
+			return finished[i].endedAt.Before(finished[j].endedAt)
+		}
+		return finished[i].seq < finished[j].seq
+	})
+	for _, old := range finished[:len(finished)-maxRetainedFinishedJobs] {
+		delete(m.jobs, old.id)
+	}
 }
 
 // Write 让进程输出写入任务的有界缓冲（实现 io.Writer）。
@@ -157,7 +202,7 @@ func (j *Job) snapshot() JobInfo {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	info := JobInfo{
-		ID: j.id, Command: j.command, Dir: j.dir, Status: j.status, ExitCode: j.exitCode,
+		ID: j.id, seq: j.seq, Command: j.command, Dir: j.dir, Status: j.status, ExitCode: j.exitCode,
 		StartedAt: j.startedAt.Unix(), Output: textutil.DecodeText(j.out.Bytes(), ""),
 	}
 	if !j.endedAt.IsZero() {
@@ -186,6 +231,9 @@ func (m *JobManager) List() []JobInfo {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].StartedAt != out[j].StartedAt {
 			return out[i].StartedAt > out[j].StartedAt
+		}
+		if out[i].seq != out[j].seq {
+			return out[i].seq > out[j].seq
 		}
 		return out[i].ID > out[j].ID
 	})

@@ -29,20 +29,12 @@ func (c *Config) ApplyBackup(data []byte) error {
 	}
 	models := make([]ModelConfig, 0, len(b.Model.Models))
 	for _, m := range b.Model.Models {
-		m.Name = strings.TrimSpace(m.Name)
-		if m.Name == "" {
-			continue
+		if merged, ok := mergeBackupModel(m, curByModel); ok {
+			models = append(models, merged)
 		}
-		if cur, ok := curByModel[m.Name]; ok {
-			m.APIKey = cur.APIKey
-			m.Keychain = cur.Keychain
-		} else if strings.TrimSpace(m.APIKey) == "" && !m.Keychain {
-			continue // 备份已剔除密钥且本机无同名模型：无法直接使用
-		}
-		models = append(models, cloneModelConfig(m))
 	}
 	if len(models) > 0 {
-		active := b.Model.Active
+		active := resolveBackupActive(models, strings.TrimSpace(b.Model.Active))
 		clean, wantActive, err := normalizeModels(models, active)
 		if err != nil {
 			return fmt.Errorf("备份中的模型配置无效：%w", err)
@@ -99,8 +91,6 @@ func (c *Config) ApplyBackup(data []byte) error {
 	} else {
 		c.sessionModels = make(map[string]string)
 	}
-	c.dailyBudget = b.DailyBudgetUSD
-	c.sessionBudget = b.SessionBudgetUSD
 
 	// 自定义子代理：逐条校验后合并。
 	c.subagents = make(map[string]SubagentDef, len(b.Subagents))
@@ -112,12 +102,14 @@ func (c *Config) ApplyBackup(data []byte) error {
 		c.subagents[norm.Name] = cloneSubagentDef(norm)
 	}
 
-	// MCP 服务器：备份恢复覆盖（备份导出时已清空 headers/env 中的敏感值）。
+	// MCP 服务器：备份恢复覆盖结构，但按同名服务器/同名 Key 保留本机现有凭据
+	// （备份导出时已清空 headers 值与 env 值）。
 	if b.MCPServers != nil {
+		curMCP := c.mcpServers
 		c.mcpServers = make(map[string]*MCPServerConfig, len(b.MCPServers))
 		for name, sc := range b.MCPServers {
-			copyCfg := sc
-			c.mcpServers[name] = &copyCfg
+			merged := mergeBackupMCPServer(&sc, curMCP[name])
+			c.mcpServers[name] = &merged
 		}
 	}
 	// 已启用插件：只恢复本机已安装插件的启用状态。
@@ -129,4 +121,106 @@ func (c *Config) ApplyBackup(data []byte) error {
 	}
 	c.cleanupModelRoutingLocked()
 	return c.save()
+}
+
+// mergeBackupModel 规范化备份中的单个模型条目：同名模型沿用本机密钥与钥匙串标记，
+// 无密钥且本机不存在的模型跳过（ok=false）。
+func mergeBackupModel(m ModelConfig, curByName map[string]ModelConfig) (ModelConfig, bool) {
+	m.Name = strings.TrimSpace(m.Name)
+	if m.Name == "" {
+		return ModelConfig{}, false
+	}
+	if cur, ok := curByName[m.Name]; ok {
+		m.APIKey = cur.APIKey
+		m.Keychain = cur.Keychain
+		m.Headers = mergeBackupHeaders(m.Headers, cur.Headers)
+	} else if strings.TrimSpace(m.APIKey) == "" && !m.Keychain {
+		return ModelConfig{}, false // 备份已剔除密钥且本机无同名模型：无法直接使用
+	}
+	return cloneModelConfig(m), true
+}
+
+// mergeBackupHeaders 合并模型自定义请求头：结构以备份为准，备份中为空值的
+// 请求头从本机同名模型或同名 Key 保留；返回新 map 避免共享引用。
+func mergeBackupHeaders(backup, current map[string]string) map[string]string {
+	if backup == nil {
+		return nil
+	}
+	out := make(map[string]string, len(backup))
+	for k, v := range backup {
+		if strings.TrimSpace(v) == "" && current != nil {
+			if curV, ok := current[k]; ok {
+				v = curV
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// resolveBackupActive 为备份的 active 做兜底：不存在或已停用时回退到第一个可用模型，
+// 没有可用项时留空交由 normalizeModels 选取首项（或报错）。
+func resolveBackupActive(models []ModelConfig, active string) string {
+	for _, m := range models {
+		if m.Name == active && !m.Disabled {
+			return active
+		}
+	}
+	for _, m := range models {
+		if !m.Disabled {
+			return m.Name
+		}
+	}
+	return ""
+}
+
+// mergeBackupMCPServer 合并 MCP 备份配置：结构以备份为准，备份中为空值的
+// header / env 凭据从本机同名服务器或同名 Key 保留；headers/env 深拷贝避免共享引用。
+func mergeBackupMCPServer(backup *MCPServerConfig, current *MCPServerConfig) MCPServerConfig {
+	out := cloneMCPServerConfig(*backup)
+	if backup.Headers != nil {
+		out.Headers = make(map[string]string, len(backup.Headers))
+		for k, v := range backup.Headers {
+			if strings.TrimSpace(v) == "" && current != nil {
+				if curV, ok := current.Headers[k]; ok {
+					v = curV
+				}
+			}
+			out.Headers[k] = v
+		}
+	}
+	if backup.Env != nil {
+		out.Env = make([]string, len(backup.Env))
+		curEnv := map[string]string{}
+		if current != nil {
+			for _, raw := range current.Env {
+				if k, v, ok := splitEnvEntry(raw); ok {
+					curEnv[k] = v
+				}
+			}
+		}
+		for i, raw := range backup.Env {
+			k, v, ok := splitEnvEntry(raw)
+			if !ok {
+				out.Env[i] = raw
+				continue
+			}
+			if strings.TrimSpace(v) == "" {
+				if curV, exists := curEnv[k]; exists {
+					v = curV
+				}
+			}
+			out.Env[i] = k + "=" + v
+		}
+	}
+	return out
+}
+
+// splitEnvEntry 拆分 "KEY=VALUE" 环境变量条目；无 '=' 返回 ok=false。
+func splitEnvEntry(raw string) (key, value string, ok bool) {
+	idx := strings.Index(raw, "=")
+	if idx < 0 {
+		return "", "", false
+	}
+	return raw[:idx], raw[idx+1:], true
 }

@@ -2,7 +2,9 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestModelIDAndRoutingConfig(t *testing.T) {
@@ -57,7 +59,7 @@ func TestModelIDAndRoutingConfig(t *testing.T) {
 	}
 }
 
-func TestModelHealthCircuitBreakerAndBudget(t *testing.T) {
+func TestModelHealthCircuitBreaker(t *testing.T) {
 	c := LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
 	if err := c.SetModels([]ModelConfig{
 		{Name: "m1", BaseURL: "https://a/v1", APIKey: "k1"},
@@ -81,15 +83,6 @@ func TestModelHealthCircuitBreakerAndBudget(t *testing.T) {
 	if c.IsModelUnavailable("m1") {
 		t.Error("success should reset health")
 	}
-	if err := c.SetUsageBudget(1.5, 0.5); err != nil {
-		t.Fatal(err)
-	}
-	if b := c.UsageBudget(); b.DailyUSD != 1.5 || b.SessionUSD != 0.5 {
-		t.Errorf("budget = %+v", b)
-	}
-	if err := c.SetUsageBudget(-1, 0); err == nil {
-		t.Error("negative budget should fail")
-	}
 }
 
 func TestModelConfigValidationNewFields(t *testing.T) {
@@ -106,12 +99,73 @@ func TestModelConfigValidationNewFields(t *testing.T) {
 	}
 	if err := c.SetModels([]ModelConfig{{
 		Name: "m", BaseURL: "https://x/v1", APIKey: "k", Headers: map[string]string{"X-Test": "ok"},
-		APIKind: "anthropic", Currency: "", Stop: []string{"END"},
+		APIKind: "anthropic", Stop: []string{"END"},
 	}}, "m"); err != nil {
 		t.Fatalf("valid model failed: %v", err)
 	}
 	m := c.LLMInfo().Active
-	if m.Currency != "USD" || m.APIKind != "anthropic" || m.Headers["X-Test"] != "ok" {
+	if m.APIKind != "anthropic" || m.Headers["X-Test"] != "ok" {
 		t.Errorf("normalized model = %+v", m)
+	}
+}
+
+func TestSetActiveModelRejectsDisabled(t *testing.T) {
+	c := LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := c.SetModels([]ModelConfig{
+		{Name: "a", BaseURL: "https://a/v1", APIKey: "k"},
+		{Name: "b", BaseURL: "https://b/v1", APIKey: "k", Disabled: true},
+	}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetActiveModel("b"); err == nil {
+		t.Error("停用模型不应允许设为当前模型")
+	}
+	if got := c.LLMInfo().Model; got != "a" {
+		t.Errorf("active = %q, want a", got)
+	}
+}
+
+func TestRecordModelFailureTruncatesRunes(t *testing.T) {
+	c := LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := c.SetModels([]ModelConfig{{Name: "m", BaseURL: "https://x/v1", APIKey: "k"}}, "m"); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("中", 250)
+	c.RecordModelFailure("m", long)
+	health := c.ModelHealth()
+	if len(health) != 1 {
+		t.Fatalf("health = %+v", health)
+	}
+	if !utf8.ValidString(health[0].LastError) {
+		t.Fatalf("LastError 非合法 UTF-8: %q", health[0].LastError)
+	}
+	if got := utf8.RuneCountInString(health[0].LastError); got > 201 {
+		t.Fatalf("LastError 截断后 rune 数 = %d", got)
+	}
+}
+
+func TestRoutingAndSessionPersistAcrossReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := LoadConfigFrom(path)
+	if err := c.SetModels([]ModelConfig{
+		{Name: "primary", BaseURL: "https://a/v1", APIKey: "k1"},
+		{Name: "backup", BaseURL: "https://b/v1", APIKey: "k2"},
+	}, "primary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetModelRouting("backup", "primary", []string{"backup"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetSessionModel("s1", "backup"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadConfigFrom(path)
+	routing := reloaded.ModelRoutingInfo()
+	if routing.UtilityModel != "backup" || routing.SubagentModel != "primary" ||
+		len(routing.FallbackModels) != 1 || routing.FallbackModels[0] != "backup" {
+		t.Fatalf("routing lost after reload: %+v", routing)
+	}
+	if got := reloaded.SessionModel("s1"); got != "backup" {
+		t.Fatalf("session model lost after reload: %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 // Package keychain 提供无 cgo 的系统钥匙串抽象，并在系统钥匙串不可用时回退到 0600 私有 JSON 文件。
 //
-// 所有实现均不使用包级可变状态；secret 不会写入日志。
+// 实现本身不保存 secret 状态；系统钥匙串探测结果按 service 进程级缓存（避免重复探测），
+// 损坏的文件存储会先重命名为 .corrupt 再降级，避免后续写入覆盖原始数据；secret 不会写入日志。
 package keychain
 
 import (
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"desktop-agent/backend/fileutil"
 )
@@ -45,11 +47,40 @@ func New(service string, fallbackPath string, loggers ...*slog.Logger) Store {
 	if !ok {
 		return file
 	}
-	if err := sys.probe(); err != nil {
+	if err := cachedSystemProbe(service, sys); err != nil {
 		logger.Warn("系统钥匙串探测失败，回退到文件存储", "goos", runtime.GOOS, "error", err.Error())
 		return file
 	}
 	return sys
+}
+
+type probeCacheEntry struct {
+	done chan struct{}
+	err  error
+}
+
+var systemProbeCache = struct {
+	mu      sync.Mutex
+	entries map[string]*probeCacheEntry
+}{entries: make(map[string]*probeCacheEntry)}
+
+// cachedSystemProbe 对同一 service 只执行一次系统钥匙串探测，并发调用共享结果。
+func cachedSystemProbe(service string, sys *systemStore) error {
+	cache := &systemProbeCache
+	cache.mu.Lock()
+	if entry, ok := cache.entries[service]; ok {
+		cache.mu.Unlock()
+		<-entry.done
+		return entry.err
+	}
+	entry := &probeCacheEntry{done: make(chan struct{})}
+	cache.entries[service] = entry
+	cache.mu.Unlock()
+
+	err := sys.probe()
+	entry.err = err
+	close(entry.done)
+	return err
 }
 
 // NewFileStore 直接构造文件回退实现，供测试注入路径而不触碰真实系统钥匙串。
@@ -164,7 +195,16 @@ func (s *fileStore) loadLocked() (map[string]string, error) {
 		return m, nil
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
-		s.logger.Warn("钥匙串文件已损坏，按空存储处理", "path", filepath.Clean(s.path), "error", err.Error())
+		backup := s.path + ".corrupt"
+		if _, statErr := os.Stat(backup); statErr == nil {
+			backup = fmt.Sprintf("%s.corrupt.%d", s.path, time.Now().UnixNano())
+		}
+		if renameErr := os.Rename(s.path, backup); renameErr != nil {
+			s.logger.Warn("钥匙串文件已损坏且备份失败，拒绝覆盖", "path", filepath.Clean(s.path), "error", err.Error(), "backupError", renameErr.Error())
+			return nil, fmt.Errorf("钥匙串文件已损坏且备份失败: %w", renameErr)
+		}
+		s.logger.Warn("钥匙串文件已损坏，已备份并降级为空存储",
+			"path", filepath.Clean(s.path), "backup", filepath.Clean(backup), "error", err.Error())
 		return map[string]string{}, nil
 	}
 	if m == nil {

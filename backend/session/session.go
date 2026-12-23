@@ -53,9 +53,55 @@ type SessionMeta struct {
 }
 
 // snapshot 是「消息 + 回合摘要」的整体落盘格式。
+// Messages 保留原始 JSON，加载时按消息结构解码并回填 SDK 未建模的扩展字段
+// （如 Anthropic thinking block signature），避免保存-恢复后丢失。
 type snapshot struct {
-	Messages []openai.ChatCompletionMessageParamUnion `json:"messages"`
-	Turns    []TurnSummary                            `json:"turns"`
+	Messages []json.RawMessage `json:"messages"`
+	Turns    []TurnSummary     `json:"turns"`
+}
+
+// isAssistantParamKnownField 列出 SDK ChatCompletionAssistantMessageParam 已建模字段。
+func isAssistantParamKnownField(key string) bool {
+	switch key {
+	case "role", "content", "refusal", "name", "audio", "function_call", "tool_calls":
+		return false
+	default:
+		return true
+	}
+}
+
+// decodeSnapshotMessages 解码会话消息并保留 assistant 消息的未知扩展字段。
+func decodeSnapshotMessages(raws []json.RawMessage) ([]openai.ChatCompletionMessageParamUnion, error) {
+	if raws == nil {
+		return nil, nil
+	}
+	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(raws))
+	for _, raw := range raws {
+		var m openai.ChatCompletionMessageParamUnion
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, err
+		}
+		if m.OfAssistant != nil {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &obj); err == nil {
+				extras := make(map[string]any)
+				for k, v := range obj {
+					if !isAssistantParamKnownField(k) {
+						continue
+					}
+					var val any
+					if err := json.Unmarshal(v, &val); err == nil {
+						extras[k] = val
+					}
+				}
+				if len(extras) > 0 {
+					m.OfAssistant.SetExtraFields(extras)
+				}
+			}
+		}
+		out = append(out, m)
+	}
+	return out, nil
 }
 
 // Store 管理多会话持久化（.sessions/ 根目录）。
@@ -307,7 +353,12 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 		return nil, nil
 	}
 	var snap snapshot
-	if uerr := json.Unmarshal(data, &snap); uerr != nil {
+	var msgs []openai.ChatCompletionMessageParamUnion
+	uerr := json.Unmarshal(data, &snap)
+	if uerr == nil {
+		msgs, uerr = decodeSnapshotMessages(snap.Messages)
+	}
+	if uerr != nil {
 		reason := fmt.Sprintf("会话文件解析失败（%v）", uerr)
 		if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
 			s.logger().Error("session: backup corrupt session failed", "path", path, "error", berr)
@@ -316,7 +367,7 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 		s.markSessionDegraded(id, reason)
 		return nil, nil
 	}
-	return snap.Messages, snap.Turns
+	return msgs, snap.Turns
 }
 
 // Save 把会话历史整体写入目录（0600 + 原子替换）。
@@ -327,7 +378,18 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	if s.degradedSession(id) {
 		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
 	}
-	data, err := json.Marshal(snapshot{Messages: msgs, Turns: turns})
+	var rawMsgs []json.RawMessage
+	if msgs != nil {
+		rawMsgs = make([]json.RawMessage, len(msgs))
+		for i, m := range msgs {
+			raw, err := json.Marshal(m)
+			if err != nil {
+				return err
+			}
+			rawMsgs[i] = raw
+		}
+	}
+	data, err := json.Marshal(snapshot{Messages: rawMsgs, Turns: turns})
 	if err != nil {
 		return err
 	}
@@ -345,6 +407,9 @@ func (s *Store) RecoverSession(id string) error {
 	}
 	var snap snapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	if _, err := decodeSnapshotMessages(snap.Messages); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -395,16 +460,39 @@ type SearchHit struct {
 }
 
 // searchSnippet 在文本中查找 query（大小写不敏感），返回命中附近的 UTF-8 安全片段。
+// 逐 rune 折叠大小写建立映射后再查找，避免 strings.ToLower 改变字节/rune 数量
+// （如 'İ'）导致命中偏移切坏原文或错位。
 func searchSnippet(text, lowerQuery string, maxRunes int) (string, bool) {
-	lower := strings.ToLower(text)
-	byteIdx := strings.Index(lower, lowerQuery)
+	if lowerQuery == "" {
+		return "", false
+	}
+	runes := []rune(text)
+	// 记录折叠后字符串每个 rune 起止位置映射，以及每个原 rune 是否参与折叠。
+	foldedRunes := make([]rune, 0, len(runes))
+	origIndex := make([]int, 0, len(runes)) // foldedRunes[i] → 原文 rune 索引
+	for idx, r := range runes {
+		lower := strings.ToLower(string(r))
+		for _, lr := range lower {
+			foldedRunes = append(foldedRunes, lr)
+			origIndex = append(origIndex, idx)
+		}
+	}
+	folded := string(foldedRunes)
+	byteIdx := strings.Index(folded, lowerQuery)
 	if byteIdx < 0 {
 		return "", false
 	}
-	// 将字节偏移转为 rune 偏移，避免切坏多字节字符。
-	runeIdx := len([]rune(text[:byteIdx]))
-	runes := []rune(text)
-	start := runeIdx - maxRunes/3
+	// 找到命中起点对应的原文 rune 索引。
+	hitRune := 0
+	seenBytes := 0
+	for i, r := range foldedRunes {
+		if seenBytes >= byteIdx {
+			hitRune = origIndex[i]
+			break
+		}
+		seenBytes += len(string(r))
+	}
+	start := hitRune - maxRunes/3
 	if start < 0 {
 		start = 0
 	}

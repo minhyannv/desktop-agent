@@ -187,11 +187,15 @@ func (a *Agent) updateContext() map[string]any {
 		memories = a.memory.ReadIndex()
 	}
 
+	skillsXML := ""
+	if a.catalog != nil {
+		skillsXML = a.catalog.ListXML()
+	}
 	ctx := map[string]any{
 		"enabled_tools": enabledTools,
 		"workspace":     a.currentWorkDir(),
 		"memories":      memories,
-		"skills":        a.catalog.ListXML(),
+		"skills":        skillsXML,
 	}
 
 	if a.mcp != nil {

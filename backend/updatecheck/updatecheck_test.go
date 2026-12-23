@@ -29,7 +29,14 @@ func TestCompareVersions(t *testing.T) {
 		{"1.2", "1.2.0", 0},
 		{"1.10.0", "1.9.0", 1},
 		{"2.0", "10.0", -1},
-		{"1.2.3-beta", "1.2.3-rc1", 0},
+		{"1.2.3-beta", "1.2.3-rc1", -1},
+		{"1.2.3-beta", "1.2.3", -1},
+		{"1.2.3", "1.2.3-beta", 1},
+		{"1.2.3-alpha", "1.2.3-beta", -1},
+		{"1.2.3-beta.2", "1.2.3-beta.1", 1},
+		{"1.2.3-beta.1", "1.2.3-beta", 1},
+		{"1.2.3+build1", "1.2.3", 0},
+		{"1.2.4-beta", "1.2.3", 1},
 		{"", "0.0.1", -1},
 		{"V2.0.0", "v1.9.9", 1},
 		{"1.00.01", "1.0.1", 0},
@@ -314,4 +321,125 @@ func (r *errAfterReader) Read(p []byte) (int, error) {
 	r.done = true
 	n := copy(p, r.data)
 	return n, nil
+}
+
+func TestExtractGithubSHA256SelectsPlatformAsset(t *testing.T) {
+	digest := func(c byte) string { return strings.Repeat(string(c), 64) }
+	assets := []githubAsset{
+		{Name: "checksums.txt"},
+		{Name: "desktop-agent-0.2.0-linux-amd64.tar.gz", Digest: "sha256:" + digest('a')},
+		{Name: "desktop-agent-0.2.0-darwin-arm64.dmg", Digest: "sha256:" + digest('b')},
+		{Name: "desktop-agent-setup-0.2.0-amd64.exe", Digest: "sha256:" + digest('c')},
+	}
+	cases := []struct {
+		goos, goarch, want string
+	}{
+		{"linux", "amd64", digest('a')},
+		{"darwin", "arm64", digest('b')},
+		{"windows", "amd64", digest('c')},
+	}
+	for _, tc := range cases {
+		if got := extractGithubSHA256For(assets, tc.goos, tc.goarch); got != tc.want {
+			t.Errorf("extractGithubSHA256For(%s/%s) = %s, want %s", tc.goos, tc.goarch, got, tc.want)
+		}
+	}
+	// 未知平台无匹配资产时退回首个含摘要资产，保持兼容。
+	if got := extractGithubSHA256For(assets, "plan9", "mips"); got != digest('a') {
+		t.Errorf("fallback digest = %s, want %s", got, digest('a'))
+	}
+	// 通用无平台命名的资产仍可匹配。
+	generic := []githubAsset{{Name: "app.zip", Digest: "sha256:" + digest('d')}}
+	if got := extractGithubSHA256For(generic, "linux", "amd64"); got != digest('d') {
+		t.Errorf("generic digest = %s", got)
+	}
+	// x86_64 命名应被视为 amd64，而不是被下划线分词漏判。
+	x86 := []githubAsset{{Name: "desktop-agent-0.2.0-linux-x86_64.tar.gz", Digest: "sha256:" + digest('e')}}
+	if got := extractGithubSHA256For(x86, "linux", "amd64"); got != digest('e') {
+		t.Errorf("x86_64 digest = %s", got)
+	}
+	if assetMatchesPlatform("desktop-agent-0.2.0-linux-x86_64.tar.gz", "linux", "arm64") {
+		t.Error("arm64 不应匹配 x86_64 资产")
+	}
+	// macOS arm64 专用 dmg 不应被 amd64 误匹配，无架构标记的 universal dmg 才同时匹配。
+	if assetMatchesPlatform("desktop-agent-0.2.0-arm64.dmg", "darwin", "amd64") {
+		t.Error("darwin/amd64 不应匹配 arm64 专用 dmg")
+	}
+	if !assetMatchesPlatform("desktop-agent-0.2.0-arm64.dmg", "darwin", "arm64") {
+		t.Error("darwin/arm64 应匹配 arm64 dmg")
+	}
+	if !assetMatchesPlatform("desktop-agent-0.2.0.dmg", "darwin", "amd64") ||
+		!assetMatchesPlatform("desktop-agent-0.2.0.dmg", "darwin", "arm64") {
+		t.Error("无架构标记的 universal dmg 应匹配 arm64/amd64")
+	}
+	// 当前平台资产缺少摘要时不得回退到其他平台资产的摘要。
+	mixed := []githubAsset{
+		{Name: "desktop-agent-0.2.0-linux-amd64.tar.gz"},
+		{Name: "desktop-agent-0.2.0-darwin-arm64.dmg", Digest: "sha256:" + digest('f')},
+	}
+	if got := extractGithubSHA256For(mixed, "linux", "amd64"); got != "" {
+		t.Errorf("匹配平台缺摘要时不应回退其它平台摘要: %s", got)
+	}
+}
+
+func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{
+			"tag_name": "v1.0.0-beta.1",
+			"html_url": "https://example.com/releases/v1.0.0-beta.1",
+			"prerelease": true,
+			"assets": [{"name": "app.zip", "digest": "sha256:`+digest+`"}]
+		}`)
+	}))
+	defer srv.Close()
+	info, err := CheckWithClient(context.Background(), "0.9.0", srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.HasUpdate {
+		t.Errorf("GitHub prerelease 不应提示稳定版用户更新: %+v", info)
+	}
+	if info.Latest != "v1.0.0-beta.1" || info.SHA256 != digest {
+		t.Errorf("info = %+v", info)
+	}
+
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{
+			"tag_name": "v1.0.0",
+			"html_url": "https://example.com/releases/v1.0.0",
+			"assets": [{"name": "desktop-agent-1.0.0-linux-amd64.tar.gz", "browser_download_url": "https://example.com/download/linux.tar.gz", "digest": "sha256:`+digest+`"}]
+		}`)
+	}))
+	defer srv2.Close()
+	info, err = CheckWithClient(context.Background(), "0.9.0", srv2.URL, srv2.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.URL != "https://example.com/download/linux.tar.gz" {
+		t.Errorf("应优先使用匹配平台资产的下载地址: %q", info.URL)
+	}
+	if !info.HasUpdate {
+		t.Error("正式版应提示更新")
+	}
+}
+
+func TestAssetSelectionSkipsSidecarAndRejectsOtherArch(t *testing.T) {
+	digestA := strings.Repeat("a", 64)
+	digestB := strings.Repeat("b", 64)
+	assets := []githubAsset{
+		{Name: "desktop-agent-0.2.0-linux-amd64.tar.gz.sha256", BrowserDownloadURL: "https://example.com/a.sha256"},
+		{Name: "checksums-linux-amd64.txt", BrowserDownloadURL: "https://example.com/checksums"},
+		{Name: "desktop-agent-0.2.0-linux-amd64.tar.gz", BrowserDownloadURL: "https://example.com/a.tar.gz", Digest: "sha256:" + digestA},
+		{Name: "desktop-agent-0.2.0-linux-riscv64.tar.gz", BrowserDownloadURL: "https://example.com/rv.tar.gz", Digest: "sha256:" + digestB},
+	}
+	selected, ok := selectGithubAsset(assets, "linux", "amd64")
+	if !ok || selected.Name != "desktop-agent-0.2.0-linux-amd64.tar.gz" {
+		t.Fatalf("selected = %+v, ok=%v", selected, ok)
+	}
+	if got := extractGithubSHA256For(assets, "linux", "amd64"); got != digestA {
+		t.Fatalf("digest = %q, want %q", got, digestA)
+	}
+	if assetMatchesPlatform("desktop-agent-0.2.0-linux-riscv64.tar.gz", "linux", "amd64") {
+		t.Fatal("amd64 不应匹配 riscv64 资产")
+	}
 }

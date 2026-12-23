@@ -1,6 +1,7 @@
 package changes
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,5 +205,78 @@ func TestClearAndCorruptRecovery(t *testing.T) {
 	corrupt := filepath.Join(dir, ".changes.json.corrupt")
 	if _, err := os.Stat(corrupt); err != nil {
 		t.Fatalf("损坏元数据应重命名为 .corrupt: %v", err)
+	}
+}
+
+func TestRollbackRejectsFileModifiedAfterRecord(t *testing.T) {
+	dir := t.TempDir()
+	workspace := t.TempDir()
+	tr := NewTracker(dir)
+
+	file := filepath.Join(workspace, "edit.txt")
+	if err := os.WriteFile(file, []byte("after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr.Record(file, "edit.txt", "edit", []byte("before\n"), true, []byte("after\n"))
+	id := tr.List()[0].ID
+	// 记录后用户再次修改文件：回滚必须拒绝并保留新内容。
+	if err := os.WriteFile(file, []byte("newer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Rollback(id); err == nil || !strings.Contains(err.Error(), "已被修改") {
+		t.Fatalf("回滚被修改文件应报错, got %v", err)
+	}
+	if data, _ := os.ReadFile(file); string(data) != "newer\n" {
+		t.Fatalf("拒绝回滚不应改写文件: %q", data)
+	}
+	if len(tr.List()) != 1 {
+		t.Fatal("拒绝回滚不应删除记录")
+	}
+
+	// 新建文件同样在记录后被改写时拒绝删除。
+	created := filepath.Join(workspace, "created.txt")
+	if err := os.WriteFile(created, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr.Record(created, "created.txt", "write", nil, false, []byte("one\n"))
+	newID := tr.List()[0].ID
+	if err := os.WriteFile(created, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Rollback(newID); err == nil {
+		t.Fatal("新建文件被再次修改后回滚应拒绝")
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Fatalf("拒绝回滚不应删除文件: %v", err)
+	}
+}
+
+func TestLegacyInlineDiffPersistsAcrossNewRecords(t *testing.T) {
+	dir := t.TempDir()
+	workspace := t.TempDir()
+	abs := filepath.Join(workspace, "legacy.txt")
+	meta := map[string]any{
+		"version": 1,
+		"changes": []map[string]any{{
+			"id": "legacy-1", "path": "legacy.txt", "abs_path": abs, "op": "edit",
+			"time": 1, "before_exists": false, "before_size": 0, "after_size": 4,
+			"diff": "+old\n",
+		}},
+	}
+	data, _ := json.Marshal(meta)
+	if err := os.WriteFile(filepath.Join(dir, ".changes.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr := NewTracker(dir)
+	rec, ok := tr.Get("legacy-1")
+	if !ok || rec.Diff != "+old\n" {
+		t.Fatalf("旧记录 diff 加载失败: %+v ok=%v", rec, ok)
+	}
+	// 新增记录触发元数据保存后，旧记录内联 diff 应已迁移到独立文件。
+	tr.Record(filepath.Join(workspace, "new.txt"), "new.txt", "write", nil, false, []byte("new"))
+	reloaded := NewTracker(dir)
+	got, ok := reloaded.Get("legacy-1")
+	if !ok || got.Diff != "+old\n" {
+		t.Fatalf("迁移后旧记录 diff 丢失: %+v ok=%v", got, ok)
 	}
 }

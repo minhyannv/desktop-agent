@@ -374,14 +374,8 @@ func (a *chatApp) contextBar(c *ui.Context) {
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
 		if hasUsage {
 			b := usage.Session
-			label := fmt.Sprintf("本会话 %d tokens · 费用 %.4f", b.PromptTokens+b.CompletionTokens, b.CostUSD)
-			color := t.TextMuted
-			if (a.model.sessionBudget > 0 && b.CostUSD > a.model.sessionBudget) ||
-				(a.model.dailyBudget > 0 && usage.Today.CostUSD > a.model.dailyBudget) {
-				label += " · 超出预算"
-				color = t.Danger
-			}
-			components.Text(c, label).FontSize(fontCaption).TextColor(color)
+			label := fmt.Sprintf("本会话 %d tokens", b.PromptTokens+b.CompletionTokens)
+			components.Text(c, label).FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		if u.Tokens <= 0 {
 			return

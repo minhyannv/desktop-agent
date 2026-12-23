@@ -36,15 +36,11 @@ type ModelConfig struct {
 	Seed             *int64   `json:"seed,omitempty"`             // 随机种子
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`  // 思考强度：留空不传，none/minimal/low/medium/high/xhigh/max
 
-	// 能力声明：上下文窗口、工具调用、视觉输入与计价（每百万 token 美元）。
-	ContextWindow   int     `json:"contextWindow,omitempty"`   // 0 = 使用内置默认值
-	Vision          bool    `json:"vision,omitempty"`          // 是否支持图片输入
-	SupportsTools   *bool   `json:"supportsTools,omitempty"`   // nil = 支持工具调用
-	InputPrice      float64 `json:"inputPrice,omitempty"`      // 输入单价（每 1M tokens）
-	OutputPrice     float64 `json:"outputPrice,omitempty"`     // 输出单价（每 1M tokens）
-	CacheInputPrice float64 `json:"cacheInputPrice,omitempty"` // 缓存输入单价（每 1M tokens；0=沿用输入单价）
-	Currency        string  `json:"currency,omitempty"`        // 计价货币（默认 USD）
-	Keychain        bool    `json:"keychain,omitempty"`        // APIKey 存入系统钥匙串，config.json 不落明文
+	// 能力声明：上下文窗口、工具调用与视觉输入。
+	ContextWindow int   `json:"contextWindow,omitempty"` // 0 = 使用内置默认值
+	Vision        bool  `json:"vision,omitempty"`        // 是否支持图片输入
+	SupportsTools *bool `json:"supportsTools,omitempty"` // nil = 支持工具调用
+	Keychain      bool  `json:"keychain,omitempty"`      // APIKey 存入系统钥匙串，config.json 不落明文
 
 	// 请求体可选参数。
 	Stop            []string `json:"stop,omitempty"`
@@ -287,21 +283,8 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 		if m.ReasoningBudget != nil && *m.ReasoningBudget < 0 {
 			return nil, "", fmt.Errorf("模型 %s 的推理预算不能为负数", m.Name)
 		}
-		m.Currency = strings.ToUpper(strings.TrimSpace(m.Currency))
-		if m.Currency == "" {
-			m.Currency = "USD"
-		}
 		if m.ContextWindow < 0 {
 			return nil, "", fmt.Errorf("模型 %s 的上下文窗口不能为负数", m.Name)
-		}
-		if !finiteFloat(&m.InputPrice) || m.InputPrice < 0 {
-			return nil, "", fmt.Errorf("模型 %s 的输入单价需为非负数字", m.Name)
-		}
-		if !finiteFloat(&m.OutputPrice) || m.OutputPrice < 0 {
-			return nil, "", fmt.Errorf("模型 %s 的输出单价需为非负数字", m.Name)
-		}
-		if !finiteFloat(&m.CacheInputPrice) || m.CacheInputPrice < 0 {
-			return nil, "", fmt.Errorf("模型 %s 的缓存输入单价需为非负数字", m.Name)
 		}
 		out = append(out, cloneModelConfig(m))
 	}
@@ -347,11 +330,29 @@ func (c *Config) HydrateModelKeys(get func(account string) (string, error)) {
 func (c *Config) SetActiveModel(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !hasModel(c.models, name) {
+	found := false
+	for _, m := range c.models {
+		if m.Name != name {
+			continue
+		}
+		if m.Disabled {
+			return fmt.Errorf("模型 %q 已停用，无法设为当前模型", name)
+		}
+		found = true
+		break
+	}
+	if !found {
 		return fmt.Errorf("模型 %q 不在配置列表中", name)
 	}
 	c.active = name
 	return c.save()
+}
+
+// ValidateModels 校验并规范化一份模型列表（不修改配置），供调用方在
+// 写入钥匙串等副作用前提前发现非法配置。
+func ValidateModels(models []ModelConfig, active string) error {
+	_, _, err := normalizeModels(models, active)
+	return err
 }
 
 // SetModels 整体替换模型列表并指定当前模型，落盘持久化。

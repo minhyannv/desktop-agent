@@ -2,10 +2,10 @@ package config
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ModelRouting 是模型路由配置快照。
@@ -13,12 +13,6 @@ type ModelRouting struct {
 	UtilityModel   string
 	SubagentModel  string
 	FallbackModels []string
-}
-
-// UsageBudget 是 token 成本预算配置（0 表示不限）。
-type UsageBudget struct {
-	DailyUSD   float64
-	SessionUSD float64
 }
 
 // ModelHealthInfo 是模型运行时健康状态快照。
@@ -151,26 +145,6 @@ func (c *Config) DropSessionModel(sessionID string) {
 	_ = c.save()
 }
 
-// UsageBudget 返回用量预算配置。
-func (c *Config) UsageBudget() UsageBudget {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return UsageBudget{DailyUSD: c.dailyBudget, SessionUSD: c.sessionBudget}
-}
-
-// SetUsageBudget 校验并保存用量预算（0 表示不限）。
-func (c *Config) SetUsageBudget(daily, session float64) error {
-	if math.IsNaN(daily) || math.IsInf(daily, 0) || daily < 0 ||
-		math.IsNaN(session) || math.IsInf(session, 0) || session < 0 {
-		return fmt.Errorf("预算必须是非负数字")
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.dailyBudget = daily
-	c.sessionBudget = session
-	return c.save()
-}
-
 // cleanupModelRoutingLocked 在模型列表变更后清理失效的路由与会话覆盖（调用方持写锁）。
 func (c *Config) cleanupModelRoutingLocked() {
 	usable := func(name string) bool {
@@ -222,8 +196,9 @@ func (c *Config) RecordModelFailure(name, errText string) {
 	if c == nil || name == "" {
 		return
 	}
-	if len(errText) > 200 {
-		errText = errText[:200]
+	if utf8.RuneCountInString(errText) > 200 {
+		r := []rune(errText)
+		errText = string(r[:200]) + "…"
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

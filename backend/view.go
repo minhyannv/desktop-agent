@@ -43,7 +43,7 @@ type SessionMeta = session.SessionMeta
 // SessionSearchHit 是会话全文搜索命中。
 type SessionSearchHit = session.SearchHit
 
-// UsageSnapshot / UsageBucket 是 token 用量与成本统计快照。
+// UsageSnapshot / UsageBucket 是 token 用量统计快照。
 type UsageSnapshot = usage.Snapshot
 type UsageBucket = usage.Bucket
 
@@ -286,16 +286,14 @@ type ConfigInfo struct {
 	TimezoneOptions      []string        // 常用 IANA 时区选项（不含「跟随系统」）
 	// LoadDegraded 表示启动加载配置时读取/解析失败：当前展示的是默认配置，
 	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
-	LoadDegraded     bool
-	DegradedReason   string
-	Theme            string   // 界面主题：system/light/dark
-	Language         string   // 界面语言：zh/en
-	UpdateSource     string   // 更新检查源地址
-	KeychainKind     string   // 模型密钥存储类型：system / file
-	UtilityModel     string   // 辅助/压缩模型（空=当前模型）
-	SubagentModel    string   // 默认子代理模型（空=当前模型）
-	FallbackModels   []string // 失败回退模型链
-	SessionModel     string   // 当前会话生效模型（含会话覆盖）
-	DailyBudgetUSD   float64  // 每日成本预算（0=不限）
-	SessionBudgetUSD float64  // 会话成本预算（0=不限）
+	LoadDegraded   bool
+	DegradedReason string
+	Theme          string   // 界面主题：system/light/dark
+	Language       string   // 界面语言：zh/en
+	UpdateSource   string   // 更新检查源地址
+	KeychainKind   string   // 模型密钥存储类型：system / file
+	UtilityModel   string   // 辅助/压缩模型（空=当前模型）
+	SubagentModel  string   // 默认子代理模型（空=当前模型）
+	FallbackModels []string // 失败回退模型链
+	SessionModel   string   // 当前会话生效模型（含会话覆盖）
 }

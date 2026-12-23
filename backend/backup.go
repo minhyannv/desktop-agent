@@ -44,6 +44,15 @@ func (s *System) sanitizedConfigBytes() ([]byte, error) {
 			for _, item := range models {
 				if mm, ok := item.(map[string]any); ok {
 					mm["apiKey"] = ""
+					// 备份不携带钥匙串引用：恢复时无密钥的新模型应被识别并跳过。
+					mm["keychain"] = false
+					// 自定义请求头常含 Authorization/API Token，导出只保留键名、
+					// 清空值；恢复时按同名 Key 继承本机现有值。
+					if headers, ok := mm["headers"].(map[string]any); ok {
+						for k := range headers {
+							headers[k] = ""
+						}
+					}
 				}
 			}
 		}
@@ -62,10 +71,22 @@ func (s *System) sanitizedConfigBytes() ([]byte, error) {
 			if !ok {
 				continue
 			}
-			for _, key := range []string{"headers", "env"} {
-				if m, ok := sc[key].(map[string]any); ok {
-					for k := range m {
-						m[k] = ""
+			if headers, ok := sc["headers"].(map[string]any); ok {
+				for k := range headers {
+					headers[k] = ""
+				}
+			}
+			// env 落盘形态是 []string（KEY=VALUE），仅清空值、保留键名。
+			if env, ok := sc["env"].([]any); ok {
+				for i, raw := range env {
+					str, ok := raw.(string)
+					if !ok {
+						continue
+					}
+					if idx := strings.Index(str, "="); idx >= 0 {
+						env[i] = str[:idx] + "="
+					} else {
+						env[i] = str + "="
 					}
 				}
 			}
@@ -83,11 +104,19 @@ func (s *System) ExportBackup(path string) error {
 	if err != nil {
 		return fmt.Errorf("读取配置失败：%w", err)
 	}
-	f, err := os.Create(path)
+	dir := filepath.Dir(path)
+	if err := fileutil.MkdirAll(dir); err != nil {
+		return fmt.Errorf("创建备份目录失败：%w", err)
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("创建备份文件失败：%w", err)
 	}
-	defer f.Close()
+	tmpPath := f.Name()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+	}()
 	zw := zip.NewWriter(f)
 	add := func(name string, data []byte) error {
 		w, err := zw.Create(name)
@@ -162,10 +191,22 @@ func (s *System) ExportBackup(path string) error {
 		}
 	}
 	if err := zw.Close(); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
+		_ = f.Close()
 		return err
+	}
+	if err := f.Chmod(fileutil.FilePerm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("写入备份文件失败：%w", err)
 	}
 	s.logger().Info("backup exported", "path", path)
 	return nil

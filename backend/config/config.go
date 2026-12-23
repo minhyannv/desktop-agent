@@ -45,13 +45,11 @@ type fileConfig struct {
 	Theme        string `json:"theme,omitempty"`
 	Language     string `json:"language,omitempty"`
 	UpdateSource string `json:"updateSource,omitempty"`
-	// 模型路由与用量预算。
-	UtilityModel     string            `json:"utilityModel,omitempty"`     // 辅助/压缩模型（空=当前模型）
-	SubagentModel    string            `json:"subagentModel,omitempty"`    // 默认子代理模型（空=当前模型）
-	FallbackModels   []string          `json:"fallbackModels,omitempty"`   // 失败回退模型链
-	SessionModels    map[string]string `json:"sessionModels,omitempty"`    // 会话级模型覆盖
-	DailyBudgetUSD   float64           `json:"dailyBudgetUsd,omitempty"`   // 每日预算（0=不限）
-	SessionBudgetUSD float64           `json:"sessionBudgetUsd,omitempty"` // 会话预算（0=不限）
+	// 模型路由。
+	UtilityModel   string            `json:"utilityModel,omitempty"`   // 辅助/压缩模型（空=当前模型）
+	SubagentModel  string            `json:"subagentModel,omitempty"`  // 默认子代理模型（空=当前模型）
+	FallbackModels []string          `json:"fallbackModels,omitempty"` // 失败回退模型链
+	SessionModels  map[string]string `json:"sessionModels,omitempty"`  // 会话级模型覆盖
 }
 
 // MarketplaceRecord 是一条已添加插件市场的持久化记录。
@@ -97,8 +95,6 @@ type Config struct {
 	subagentModel  string                      // 默认子代理模型
 	fallbackModels []string                    // 失败回退模型链
 	sessionModels  map[string]string           // 会话级模型覆盖
-	dailyBudget    float64                     // 每日预算
-	sessionBudget  float64                     // 会话预算
 	modelHealth    map[string]modelHealthState // 运行时模型健康状态（不落盘）
 }
 
@@ -205,6 +201,10 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			f.Theme = disk.Theme
 			f.Language = disk.Language
 			f.UpdateSource = disk.UpdateSource
+			f.UtilityModel = disk.UtilityModel
+			f.SubagentModel = disk.SubagentModel
+			f.FallbackModels = disk.FallbackModels
+			f.SessionModels = disk.SessionModels
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -247,8 +247,6 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		subagentModel:  strings.TrimSpace(f.SubagentModel),
 		fallbackModels: append([]string(nil), f.FallbackModels...),
 		sessionModels:  make(map[string]string),
-		dailyBudget:    f.DailyBudgetUSD,
-		sessionBudget:  f.SessionBudgetUSD,
 		modelHealth:    make(map[string]modelHealthState),
 	}
 	for sid, mname := range f.SessionModels {
@@ -256,6 +254,8 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			cfg.sessionModels[sid] = strings.TrimSpace(mname)
 		}
 	}
+	// 清理手工改坏/旧版本遗留的失效路由引用，保证路由与当前模型列表一致。
+	cfg.cleanupModelRoutingLocked()
 	for name, sc := range f.MCPServers {
 		copyCfg := sc
 		cfg.mcpServers[name] = &copyCfg
@@ -369,8 +369,6 @@ func (c *Config) save() error {
 			f.SessionModels[sid] = mname
 		}
 	}
-	f.DailyBudgetUSD = c.dailyBudget
-	f.SessionBudgetUSD = c.sessionBudget
 	for n := range c.enabledPlugins {
 		f.EnabledPlugins = append(f.EnabledPlugins, n)
 	}

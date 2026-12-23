@@ -8,23 +8,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRecordAccumulatesAllDimensions(t *testing.T) {
 	store := NewStore("")
-	store.Record("s1", "gpt-a", 10, 5, 2, 0.1)
-	store.Record("s1", "gpt-a", 20, 10, 3, 0.2)
-	store.Record("s2", "gpt-b", 7, 1, 0, 0)
+	store.Record("s1", "gpt-a", 10, 5, 2)
+	store.Record("s1", "gpt-a", 20, 10, 3)
+	store.Record("s2", "gpt-b", 7, 1, 0)
 
 	snap := store.Snapshot("s1")
-	want := Bucket{Calls: 2, PromptTokens: 30, CompletionTokens: 15, CachedTokens: 5, CostUSD: 0.30000000000000004}
-	if snap.Session.Calls != want.Calls || snap.Session.PromptTokens != want.PromptTokens ||
-		snap.Session.CompletionTokens != want.CompletionTokens || snap.Session.CachedTokens != want.CachedTokens ||
-		diffFloat(snap.Session.CostUSD, 0.3) > 1e-9 {
+	want := Bucket{Calls: 2, PromptTokens: 30, CompletionTokens: 15, CachedTokens: 5}
+	if snap.Session != want {
 		t.Fatalf("会话统计不对: %+v", snap.Session)
 	}
 	if snap.Today.Calls != 3 || snap.Today.PromptTokens != 37 || snap.Today.CompletionTokens != 16 ||
-		snap.Today.CachedTokens != 5 || diffFloat(snap.Today.CostUSD, 0.3) > 1e-9 {
+		snap.Today.CachedTokens != 5 {
 		t.Fatalf("今日统计不对: %+v", snap.Today)
 	}
 	if snap.Total != snap.Today {
@@ -33,16 +32,16 @@ func TestRecordAccumulatesAllDimensions(t *testing.T) {
 	if got := snap.Models["gpt-a"]; got.Calls != 2 || got.PromptTokens != 30 || got.CompletionTokens != 15 || got.CachedTokens != 5 {
 		t.Fatalf("模型 gpt-a 统计不对: %+v", got)
 	}
-	if got := snap.Models["gpt-b"]; got.Calls != 1 || got.PromptTokens != 7 || got.CompletionTokens != 1 || diffFloat(got.CostUSD, 0) > 1e-9 {
+	if got := snap.Models["gpt-b"]; got.Calls != 1 || got.PromptTokens != 7 || got.CompletionTokens != 1 {
 		t.Fatalf("模型 gpt-b 统计不对: %+v", got)
 	}
 }
 
 func TestSnapshotSessionIsolationAndCopy(t *testing.T) {
 	store := NewStore("")
-	store.Record("s1", "m1", 1, 1, 0, 0)
-	store.Record("s2", "m1", 2, 2, 0, 0)
-	store.Record("s2", "m1", 2, 2, 0, 0)
+	store.Record("s1", "m1", 1, 1, 0)
+	store.Record("s2", "m1", 2, 2, 0)
+	store.Record("s2", "m1", 2, 2, 0)
 
 	s1 := store.Snapshot("s1")
 	s2 := store.Snapshot("s2")
@@ -64,14 +63,14 @@ func TestSnapshotSessionIsolationAndCopy(t *testing.T) {
 	}
 }
 
-func TestRecordClampsNegativeAndZeroCost(t *testing.T) {
+func TestRecordClampsNegativeInputs(t *testing.T) {
 	store := NewStore("")
-	store.Record("s", "m", -5, -2, -1, -0.5)
+	store.Record("s", "m", -5, -2, -1)
 
 	snap := store.Snapshot("s")
 	if snap.Today.Calls != 1 || snap.Today.PromptTokens != 0 || snap.Today.CompletionTokens != 0 ||
-		snap.Today.CachedTokens != 0 || snap.Today.CostUSD != 0 {
-		t.Fatalf("负数和零成本处理不对: %+v", snap.Today)
+		snap.Today.CachedTokens != 0 {
+		t.Fatalf("负数输入归零处理不对: %+v", snap.Today)
 	}
 }
 
@@ -80,15 +79,15 @@ func TestPersistenceReload(t *testing.T) {
 	path := filepath.Join(dir, "nested", "usage.json")
 
 	store := NewStore(path)
-	store.Record("s1", "m1", 10, 5, 1, 0.25)
-	store.Record("s2", "m2", 3, 4, 0, 0.5)
+	store.Record("s1", "m1", 10, 5, 1)
+	store.Record("s2", "m2", 3, 4, 0)
 
 	reloaded := NewStore(path)
 	snap := reloaded.Snapshot("s1")
 	if snap.Session.Calls != 1 || snap.Session.PromptTokens != 10 {
 		t.Fatalf("会话未持久化: %+v", snap.Session)
 	}
-	if snap.Total.Calls != 2 || snap.Total.PromptTokens != 13 || diffFloat(snap.Total.CostUSD, 0.75) > 1e-9 {
+	if snap.Total.Calls != 2 || snap.Total.PromptTokens != 13 {
 		t.Fatalf("总量未持久化: %+v", snap.Total)
 	}
 	if snap.Models["m1"].Calls != 1 || snap.Models["m2"].Calls != 1 {
@@ -130,7 +129,7 @@ func TestCorruptFileDegradesToEmpty(t *testing.T) {
 	}
 
 	// 降级后仍可正常记录并写入。
-	store.Record("s1", "m", 1, 2, 0, 0)
+	store.Record("s1", "m", 1, 2, 0)
 	if got := store.Snapshot("s1"); got.Total.Calls != 1 {
 		t.Fatalf("降级后记录失败: %+v", got)
 	}
@@ -173,7 +172,7 @@ func TestRolloverResetsTodayAndModels(t *testing.T) {
 func TestResetClearsAndPersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.json")
 	store := NewStore(path)
-	store.Record("s1", "m", 1, 2, 3, 4)
+	store.Record("s1", "m", 1, 2, 3)
 	store.Reset()
 
 	snap := NewStore(path).Snapshot("s1")
@@ -195,7 +194,7 @@ func TestRecordWriteFailureDoesNotPanic(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	store := NewStore(path, log)
-	store.Record("s1", "m", 1, 2, 0, 0)
+	store.Record("s1", "m", 1, 2, 0)
 	if got := store.Snapshot("s1"); got.Total.Calls != 1 {
 		t.Fatalf("落盘失败仍应更新内存: %+v", got)
 	}
@@ -204,17 +203,10 @@ func TestRecordWriteFailureDoesNotPanic(t *testing.T) {
 	}
 }
 
-func diffFloat(a, b float64) float64 {
-	if a > b {
-		return a - b
-	}
-	return b - a
-}
-
 func TestModelTotalSessionModelsAndHistory(t *testing.T) {
 	store := NewStore("")
-	store.Record("s1", "m1", 10, 5, 2, 0.1)
-	store.Record("s1", "m2", 4, 1, 0, 0.05)
+	store.Record("s1", "m1", 10, 5, 2)
+	store.Record("s1", "m2", 4, 1, 0)
 	snap := store.Snapshot("s1")
 	if snap.ModelTotal["m1"].Calls != 1 || snap.ModelTotal["m2"].PromptTokens != 4 {
 		t.Errorf("ModelTotal = %+v", snap.ModelTotal)
@@ -229,10 +221,70 @@ func TestModelTotalSessionModelsAndHistory(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "usage.json")
 	p := NewStore(path)
-	p.Record("s1", "m1", 1, 1, 0, 0)
+	p.Record("s1", "m1", 1, 1, 0)
 	reloaded := NewStore(path)
 	got := reloaded.Snapshot("s1")
 	if got.ModelTotal["m1"].Calls != 1 || got.SessionModels["m1"].Calls != 1 || len(got.History) == 0 {
 		t.Errorf("reloaded snapshot = %+v", got)
+	}
+}
+
+func TestHistoryRetentionAndCrossDayNoDoubleCount(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "usage.json")
+	history := map[string]Bucket{}
+	for i := 0; i < 35; i++ {
+		d := time.Date(2020, 1, 1+i, 0, 0, 0, 0, time.UTC).Format(dateLayout)
+		history[d] = Bucket{Calls: int64(i + 1)}
+	}
+	yesterday := time.Now().AddDate(0, 0, -1).Format(dateLayout)
+	history[yesterday] = Bucket{Calls: 5, PromptTokens: 50}
+	state := diskState{
+		Date:    yesterday,
+		Today:   Bucket{Calls: 5, PromptTokens: 50},
+		Total:   Bucket{Calls: 5, PromptTokens: 50},
+		History: history,
+	}
+	data, _ := json.Marshal(state)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(path)
+	snap := store.Snapshot("")
+	if len(snap.History) != historyRetentionDays {
+		t.Fatalf("History len = %d, want %d", len(snap.History), historyRetentionDays)
+	}
+	if len(snap.History) == 0 || snap.History[0].Date != yesterday || snap.History[0].Calls != 5 {
+		t.Fatalf("跨日重复计数或排序错误: %+v", snap.History[:min(2, len(snap.History))])
+	}
+	// 写入新记录后仍只保留 30 天。
+	store.Record("s1", "m", 1, 1, 0)
+	if got := store.Snapshot(""); len(got.History) != historyRetentionDays {
+		t.Fatalf("Record 后 History len = %d, want %d", len(got.History), historyRetentionDays)
+	}
+}
+
+func TestDeleteSessionClearsUsageAndPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	store := NewStore(path)
+	store.Record("s1", "m1", 10, 5, 0)
+	store.Record("s2", "m2", 3, 1, 0)
+	store.DeleteSession("s1")
+	store.DeleteSession("s1") // 幂等
+
+	snap := store.Snapshot("s1")
+	if snap.Session != (Bucket{}) || len(snap.SessionModels) != 0 {
+		t.Fatalf("删除会话后统计未清理: %+v", snap)
+	}
+	if other := store.Snapshot("s2"); other.Session.Calls != 1 || other.SessionModels["m2"].Calls != 1 {
+		t.Fatalf("其他会话受影响: %+v", other)
+	}
+	// 总用量与模型总量不随会话删除回溯。
+	if snap.Total.Calls != 2 || snap.ModelTotal["m1"].Calls != 1 {
+		t.Fatalf("总统计不应改变: %+v", snap)
+	}
+	reloaded := NewStore(path).Snapshot("s1")
+	if reloaded.Session != (Bucket{}) || len(reloaded.SessionModels) != 0 {
+		t.Fatalf("删除未落盘: %+v", reloaded)
 	}
 }

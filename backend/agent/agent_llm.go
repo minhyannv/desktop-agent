@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"desktop-agent/backend/compact"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
 	"desktop-agent/backend/tools"
@@ -33,19 +34,18 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 				a.cfg.RecordModelSuccess(cand.cfg.Name)
 			}
 			if cand.cfg.Name != st.model {
+				// 回退仅作用于本次请求：不改写回合绑定，下一轮仍从主模型重新评估候选链。
 				a.logger().Info("model fallback succeeded", "from", st.model, "to", cand.cfg.Name)
-				st.model = cand.cfg.Name
-				st.modelConfig = cand.cfg
-				st.client = cand.client
 			}
-			a.recordUsageFor(cand.cfg.Name, &cand.cfg, resp)
+			a.recordUsageFor(cand.cfg.Name, resp)
 			return resp, nil
 		}
 		lastErr = err
 		if ctx.Err() != nil || recovery.IsPromptTooLongErr(err) {
 			return nil, err
 		}
-		if a.cfg != nil {
+		// 只有瞬态错误（429/5xx/超时）计入冷却，配置/鉴权类错误不污染模型健康度。
+		if a.cfg != nil && recovery.IsTransient(err) {
 			a.cfg.RecordModelFailure(cand.cfg.Name, err.Error())
 		}
 		a.logger().Warn("model call failed", "model", cand.cfg.Name, "error", err)
@@ -94,7 +94,7 @@ func (a *Agent) callLLMWithCandidate(ctx context.Context, st *turnState, cand mo
 			MaxTokens: openai.Int(maxTokens),
 		}
 		applyModelParams(&params, cfg)
-		opts := modelRequestOptions(cfg)
+		opts := modelRequestOptions(cfg, len(toolDefs) > 0)
 
 		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
 		if cfg.StreamEnabled() && !a.llm.streamDisabledFor(cfg.Name) {
@@ -162,7 +162,7 @@ func applyModelParams(params *openai.ChatCompletionNewParams, cfg config.ModelCo
 // modelRequestOptions 根据思考强度生成请求 options。
 // 留空不发送任何思考参数（由端点默认行为决定）；选择强度时同时发送
 // Ollama / vLLM / llama.cpp 兼容的 reasoning_effort 与 enable_thinking。
-func modelRequestOptions(cfg config.ModelConfig) []option.RequestOption {
+func modelRequestOptions(cfg config.ModelConfig, hasTools bool) []option.RequestOption {
 	var opts []option.RequestOption
 	if effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); effort != "" && config.ValidReasoningEffort(effort) {
 		opts = append(opts,
@@ -176,7 +176,9 @@ func modelRequestOptions(cfg config.ModelConfig) []option.RequestOption {
 	if cfg.ResponseFormat != "" {
 		opts = append(opts, option.WithJSONSet("response_format", map[string]any{"type": cfg.ResponseFormat}))
 	}
-	if cfg.ToolChoice != "" {
+	// 没有工具定义时发送 tool_choice 会被 OpenAI 兼容端点拒绝（如压缩摘要、
+	// 模型声明不支持工具调用），因此只在确实携带 tools 时附加。
+	if hasTools && cfg.ToolChoice != "" {
 		opts = append(opts, option.WithJSONSet("tool_choice", cfg.ToolChoice))
 	}
 	if cfg.ReasoningBudget != nil && *cfg.ReasoningBudget > 0 {
@@ -331,9 +333,25 @@ func (a *Agent) printToolArgs(args string) {
 	a.logger().Info("tool: args", "args", string(pretty))
 }
 
+// compactCallerFor 按模型协议返回摘要补全调用函数：OpenAI 兼容走
+// Chat.Completions，Anthropic / Responses 走原生非流式适配器。
+func compactCallerFor(cfg config.ModelConfig, client openai.Client) compact.ChatCompletionFunc {
+	kind := strings.ToLower(strings.TrimSpace(cfg.APIKind))
+	if kind == config.APIKindAnthropic || kind == config.APIKindResponses {
+		cfgCopy := cfg
+		return func(ctx context.Context, _ string,
+			messages []openai.ChatCompletionMessageParamUnion, maxTokens int64,
+			_ ...option.RequestOption) (*openai.ChatCompletion, error) {
+			return callRawModel(ctx, cfgCopy, "", messages, nil, maxTokens)
+		}
+	}
+	return compact.ClientChatCompletion(client)
+}
+
 // compactTarget 返回上下文压缩使用的模型目标：配置了辅助模型时使用辅助模型，
-// 否则沿用当前回合绑定的模型；默认抑制思考输出以节省 token。
-func (a *Agent) compactTarget(st *turnState) (openai.Client, string, []option.RequestOption) {
+// 否则沿用当前回合绑定的模型。模型未显式配置思考强度时强制关闭思考以节省 token；
+// 配置了思考强度时按模型选项发送。
+func (a *Agent) compactTarget(st *turnState) (compact.ChatCompletionFunc, string, []option.RequestOption) {
 	cfg := st.modelConfig
 	client := st.client
 	if a.cfg != nil {
@@ -348,12 +366,20 @@ func (a *Agent) compactTarget(st *turnState) (openai.Client, string, []option.Re
 			}
 		}
 	}
-	if cfg.Name != st.modelConfig.Name || cfg.ReasoningEffort != "" {
-		opts := modelRequestOptions(cfg)
-		if strings.TrimSpace(cfg.ReasoningEffort) == "" {
-			opts = append(reasoningSuppressOpts(), opts...)
-		}
-		return client, cfg.RequestModel(), opts
+	opts := modelRequestOptions(cfg, false)
+	if strings.TrimSpace(cfg.ReasoningEffort) == "" {
+		opts = append(reasoningSuppressOpts(), opts...)
 	}
-	return client, cfg.RequestModel(), reasoningSuppressOpts()
+	base := compactCallerFor(cfg, client)
+	cfgCopy := cfg
+	call := func(ctx context.Context, model string,
+		messages []openai.ChatCompletionMessageParamUnion, maxTokens int64,
+		extraOpts ...option.RequestOption) (*openai.ChatCompletion, error) {
+		resp, err := base(ctx, model, messages, maxTokens, extraOpts...)
+		if err == nil {
+			a.recordUsageFor(cfgCopy.Name, resp)
+		}
+		return resp, err
+	}
+	return call, cfg.RequestModel(), opts
 }

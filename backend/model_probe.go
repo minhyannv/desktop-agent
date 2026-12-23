@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/textutil"
 )
 
 func modelBaseURL(entry ModelEntry) string {
@@ -30,11 +31,20 @@ func modelBaseURL(entry ModelEntry) string {
 
 func modelProbeEndpoint(entry ModelEntry, path string) string {
 	base := strings.TrimRight(modelBaseURL(entry), "/")
+	path = strings.TrimLeft(path, "/")
 	if strings.EqualFold(strings.TrimSpace(entry.APIKind), "azure") &&
-		!strings.Contains(base, "/deployments/") && path != "models" {
-		base += "/openai/deployments/" + url.PathEscape(entry.RequestModel())
+		!strings.Contains(base, "/deployments/") {
+		if path == "models" {
+			// Azure OpenAI 的模型列表端点在 /openai/models 下；聊天探测仍走
+			// /openai/deployments/<model>/chat/completions。
+			if !strings.HasSuffix(strings.ToLower(base), "/openai") {
+				base += "/openai"
+			}
+		} else {
+			base += "/openai/deployments/" + url.PathEscape(entry.RequestModel())
+		}
 	}
-	return base + "/" + strings.TrimLeft(path, "/")
+	return base + "/" + path
 }
 
 func applyProbeHeaders(req *http.Request, entry ModelEntry) {
@@ -97,7 +107,7 @@ func probeModel(ctx context.Context, entry ModelEntry) error {
 		}
 		// /models 不被支持时回退最小请求。
 		if resp.StatusCode != 404 && resp.StatusCode != 405 && resp.StatusCode != 501 {
-			return fmt.Errorf("HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return fmt.Errorf("HTTP %d：%s", resp.StatusCode, textutil.TruncateStr(strings.TrimSpace(string(body)), 300))
 		}
 	} else if ctx.Err() != nil {
 		return ctx.Err()
@@ -137,11 +147,7 @@ func probeModel(ctx context.Context, entry ModelEntry) error {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(body))
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return fmt.Errorf("HTTP %d：%s", resp.StatusCode, msg)
+		return fmt.Errorf("HTTP %d：%s", resp.StatusCode, textutil.TruncateStr(strings.TrimSpace(string(body)), 300))
 	}
 	return nil
 }
@@ -163,11 +169,7 @@ func fetchModelList(ctx context.Context, entry ModelEntry) ([]string, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(body))
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return nil, fmt.Errorf("HTTP %d：%s", resp.StatusCode, msg)
+		return nil, fmt.Errorf("HTTP %d：%s", resp.StatusCode, textutil.TruncateStr(strings.TrimSpace(string(body)), 300))
 	}
 	var parsed struct {
 		Data []struct {

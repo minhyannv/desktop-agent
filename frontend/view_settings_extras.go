@@ -75,36 +75,19 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	})
 }
 
-// usagePanel 渲染 token/成本统计：今日、本会话、累计、按模型明细、历史趋势与预算。
-func (a *chatApp) usagePanel(c *ui.Context, cfg backend.ConfigInfo) {
+// usagePanel 渲染 token 用量统计：今日、本会话、累计、按模型明细与历史趋势。
+func (a *chatApp) usagePanel(c *ui.Context) {
 	t := c.Theme()
 	u := a.snapshots.usage
 	settingsCard(c, func() {
 		components.Text(c, a.tr("用量统计")).FontSize(fontBody).Bold()
 		row := func(label string, b backend.UsageBucket) {
-			settingsRow(c, label, fmt.Sprintf("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens · 费用 %.4f",
-				b.Calls, b.PromptTokens, b.CompletionTokens, b.CachedTokens, b.CostUSD))
+			settingsRow(c, label, fmt.Sprintf("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens",
+				b.Calls, b.PromptTokens, b.CompletionTokens, b.CachedTokens))
 		}
 		row("本会话", u.Session)
 		row("今日", u.Today)
 		row("累计", u.Total)
-		// 预算提示。
-		if cfg.DailyBudgetUSD > 0 && u.Today.CostUSD > cfg.DailyBudgetUSD {
-			components.Text(c, fmt.Sprintf("今日费用 %.4f 已超过每日预算 %.4f", u.Today.CostUSD, cfg.DailyBudgetUSD)).
-				FontSize(fontCaption).TextColor(t.Danger)
-		}
-		if cfg.SessionBudgetUSD > 0 && u.Session.CostUSD > cfg.SessionBudgetUSD {
-			components.Text(c, fmt.Sprintf("本会话费用 %.4f 已超过会话预算 %.4f", u.Session.CostUSD, cfg.SessionBudgetUSD)).
-				FontSize(fontCaption).TextColor(t.Danger)
-		}
-		currencyOf := func(name string) string {
-			for _, m := range cfg.Models {
-				if m.Name == name && m.Currency != "" {
-					return m.Currency
-				}
-			}
-			return "USD"
-		}
 		modelSet := map[string]bool{}
 		for name := range u.Models {
 			modelSet[name] = true
@@ -126,10 +109,10 @@ func (a *chatApp) usagePanel(c *ui.Context, cfg backend.ConfigInfo) {
 				today := u.Models[name]
 				total := u.ModelTotal[name]
 				sess := u.SessionModels[name]
-				settingsRow(c, name, fmt.Sprintf("%s · 今日 %d tokens/%.4f · 本会话 %d/%.4f · 累计 %d/%.4f",
-					currencyOf(name), today.PromptTokens+today.CompletionTokens, today.CostUSD,
-					sess.PromptTokens+sess.CompletionTokens, sess.CostUSD,
-					total.PromptTokens+total.CompletionTokens, total.CostUSD))
+				settingsRow(c, name, fmt.Sprintf("今日 %d tokens · 本会话 %d · 累计 %d",
+					today.PromptTokens+today.CompletionTokens,
+					sess.PromptTokens+sess.CompletionTokens,
+					total.PromptTokens+total.CompletionTokens))
 			}
 		}
 		if len(u.History) > 0 {
@@ -139,34 +122,11 @@ func (a *chatApp) usagePanel(c *ui.Context, cfg backend.ConfigInfo) {
 				limit = 7
 			}
 			for _, day := range u.History[:limit] {
-				settingsRow(c, day.Date, fmt.Sprintf("%d 次 · %d tokens · %.4f",
-					day.Calls, day.PromptTokens+day.CompletionTokens, day.CostUSD))
+				settingsRow(c, day.Date, fmt.Sprintf("%d 次 · %d tokens",
+					day.Calls, day.PromptTokens+day.CompletionTokens))
 			}
 		}
-		// 预算配置。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "每日预算").FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-			components.TextBox(c, &a.settings.usageDailyDraft, components.TextBoxOptions{}).
-				Placeholder("0=不限").Width(100)
-			components.Text(c, "会话预算").FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-			components.TextBox(c, &a.settings.usageSessionDraft, components.TextBoxOptions{}).
-				Placeholder("0=不限").Width(100)
-			if btn := components.Button(c, "保存预算", components.ButtonOutline); btn.Clicked() {
-				daily, msg := parseOptionalNonNegative(a.settings.usageDailyDraft, "每日预算")
-				if msg != "" {
-					setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, msg, false)
-				} else {
-					session, msg2 := parseOptionalNonNegative(a.settings.usageSessionDraft, "会话预算")
-					if msg2 != "" {
-						setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, msg2, false)
-					} else if err := a.backend.SetUsageBudget(daily, session); err != nil {
-						setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, "保存失败："+err.Error(), false)
-					} else {
-						a.settings.cfg = nil
-						setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, "已保存预算", true)
-					}
-				}
-			}
 			exportLabel := "导出用量"
 			if a.settings.usageExporting {
 				exportLabel = "导出中…"
@@ -174,7 +134,6 @@ func (a *chatApp) usagePanel(c *ui.Context, cfg backend.ConfigInfo) {
 			if btn := components.Button(c, exportLabel, components.ButtonOutline).Disabled(a.settings.usageExporting); btn.Clicked() {
 				a.exportUsage()
 			}
-			statusLine(c, a.settings.usageStatus, a.settings.usageStatusOK, false)
 		})
 		if a.settings.usageExportPath != "" {
 			components.Text(c, "已导出："+a.settings.usageExportPath).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
@@ -182,7 +141,7 @@ func (a *chatApp) usagePanel(c *ui.Context, cfg backend.ConfigInfo) {
 		if a.settings.usageExportErr != "" {
 			components.Text(c, a.settings.usageExportErr).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		}
-		components.Text(c, "模型填写输入/输出/缓存单价后自动估算成本；仅统计成功响应。").
+		components.Text(c, "仅统计成功响应。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 	})
 }

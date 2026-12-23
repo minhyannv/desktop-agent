@@ -190,7 +190,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 		a.failTurn(st, "LLM 返回空响应")
 		return roundFinish
 	}
-	a.msgsAppend(msg.ToParam())
+	a.msgsAppend(assistantMessageParam(msg))
 
 	if len(msg.ToolCalls) == 0 {
 		return a.finishWithoutToolCalls(ctx, st, msg.Content)

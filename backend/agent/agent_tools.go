@@ -79,8 +79,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			}
 			in := a.msgsSnapshot()
 			ok := a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
-				client, model, opts := a.compactTarget(st)
-				return compact.CompactPrefix(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, opts...)
+				call, model, opts := a.compactTarget(st)
+				return compact.CompactPrefixWith(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, in, opts...)
 			})
 			if !ok {
 				// 摘要失败或没有可压缩前缀：如实告知模型历史未变，不谎报成功

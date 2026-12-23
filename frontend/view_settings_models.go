@@ -28,6 +28,7 @@ type cfgDraft struct {
 // 跟着行走：即使把当前模型改名，保存时也能用新名字作为 active。
 // 可选参数以字符串保存表单原值，保存时统一解析校验。
 type modelDraftRow struct {
+	id               uint64 // 稳定行标识：行移动/增删后异步状态仍绑定到同一行
 	name             string
 	modelID          string
 	baseURL          string
@@ -40,10 +41,6 @@ type modelDraftRow struct {
 	seed             string
 	reasoningEffort  string
 	contextWindow    string
-	inputPrice       string
-	outputPrice      string
-	cacheInputPrice  string
-	currency         string
 	vision           bool
 	supportsTools    bool
 	streamEnabled    bool
@@ -60,6 +57,7 @@ type modelDraftRow struct {
 	toolChoice       string
 	reasoningBudget  string
 	preset           string
+	keychain         bool // 该模型密钥由后端钥匙串托管
 	current          bool
 }
 
@@ -72,23 +70,21 @@ type modelPreset struct {
 	ContextWindow int
 	Vision        bool
 	SupportsTools bool
-	InputPrice    float64
-	OutputPrice   float64
 }
 
 var modelPresets = []modelPreset{
-	{ID: "openai", Label: "OpenAI（GPT-4o / 兼容）", ModelID: "gpt-4o", BaseURL: "https://api.openai.com/v1", ContextWindow: 128000, Vision: true, SupportsTools: true, InputPrice: 2.5, OutputPrice: 10},
-	{ID: "openai-o", Label: "OpenAI（o3 / 推理）", ModelID: "o3", BaseURL: "https://api.openai.com/v1", ContextWindow: 200000, Vision: true, SupportsTools: true, InputPrice: 2, OutputPrice: 8},
-	{ID: "deepseek", Label: "DeepSeek", ModelID: "deepseek-chat", BaseURL: "https://api.deepseek.com/v1", ContextWindow: 64000, Vision: false, SupportsTools: true, InputPrice: 0.27, OutputPrice: 1.1},
+	{ID: "openai", Label: "OpenAI（GPT-4o / 兼容）", ModelID: "gpt-4o", BaseURL: "https://api.openai.com/v1", ContextWindow: 128000, Vision: true, SupportsTools: true},
+	{ID: "openai-o", Label: "OpenAI（o3 / 推理）", ModelID: "o3", BaseURL: "https://api.openai.com/v1", ContextWindow: 200000, Vision: true, SupportsTools: true},
+	{ID: "deepseek", Label: "DeepSeek", ModelID: "deepseek-chat", BaseURL: "https://api.deepseek.com/v1", ContextWindow: 64000, Vision: false, SupportsTools: true},
 	{ID: "openrouter", Label: "OpenRouter", ModelID: "openai/gpt-4o", BaseURL: "https://openrouter.ai/api/v1", ContextWindow: 128000, Vision: true, SupportsTools: true},
-	{ID: "gemini", Label: "Google Gemini（OpenAI 兼容）", ModelID: "gemini-2.0-flash", BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", ContextWindow: 1000000, Vision: true, SupportsTools: true, InputPrice: 0.15, OutputPrice: 0.6},
+	{ID: "gemini", Label: "Google Gemini（OpenAI 兼容）", ModelID: "gemini-2.0-flash", BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", ContextWindow: 1000000, Vision: true, SupportsTools: true},
 	{ID: "qwen", Label: "通义千问（DashScope 兼容）", ModelID: "qwen-plus", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", ContextWindow: 128000, Vision: false, SupportsTools: true},
 	{ID: "moonshot", Label: "Moonshot Kimi", ModelID: "moonshot-v1-8k", BaseURL: "https://api.moonshot.cn/v1", ContextWindow: 128000, Vision: false, SupportsTools: true},
 	{ID: "siliconflow", Label: "SiliconFlow", ModelID: "deepseek-ai/DeepSeek-V3", BaseURL: "https://api.siliconflow.cn/v1", ContextWindow: 64000, Vision: false, SupportsTools: true},
 	{ID: "groq", Label: "Groq", ModelID: "llama-3.3-70b-versatile", BaseURL: "https://api.groq.com/openai/v1", ContextWindow: 128000, Vision: false, SupportsTools: true},
 	{ID: "ollama", Label: "Ollama（本地）", ModelID: "llama3.2", BaseURL: "http://localhost:11434/v1", ContextWindow: 8192, Vision: false, SupportsTools: true},
-	{ID: "anthropic", Label: "Anthropic（原生 Messages API）", ModelID: "claude-sonnet-4-5", BaseURL: "https://api.anthropic.com/v1", ContextWindow: 200000, Vision: true, SupportsTools: true, InputPrice: 3, OutputPrice: 15},
-	{ID: "azure", Label: "Azure OpenAI", ModelID: "gpt-4o", BaseURL: "https://YOUR-RESOURCE.openai.azure.com", ContextWindow: 128000, Vision: true, SupportsTools: true, InputPrice: 2.5, OutputPrice: 10},
+	{ID: "anthropic", Label: "Anthropic（原生 Messages API）", ModelID: "claude-sonnet-4-5", BaseURL: "https://api.anthropic.com/v1", ContextWindow: 200000, Vision: true, SupportsTools: true},
+	{ID: "azure", Label: "Azure OpenAI", ModelID: "gpt-4o", BaseURL: "https://YOUR-RESOURCE.openai.azure.com", ContextWindow: 128000, Vision: true, SupportsTools: true},
 }
 
 var apiKindOptions = []components.NativeSelectOption[string]{
@@ -160,20 +156,6 @@ func formatOptionalPositive(v int) string {
 	return strconv.Itoa(v)
 }
 
-func formatOptionalPrice(v float64) string {
-	if v <= 0 {
-		return ""
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
-func formatPriceValue(v float64) string {
-	if v <= 0 {
-		return ""
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
 func findModelPreset(id string) *modelPreset {
 	for i := range modelPresets {
 		if modelPresets[i].ID == id {
@@ -210,10 +192,6 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			seed:             formatOptionalSeed(m.Seed),
 			reasoningEffort:  m.ReasoningEffort,
 			contextWindow:    formatOptionalPositive(m.ContextWindow),
-			inputPrice:       formatOptionalPrice(m.InputPrice),
-			outputPrice:      formatOptionalPrice(m.OutputPrice),
-			cacheInputPrice:  formatOptionalPrice(m.CacheInputPrice),
-			currency:         m.Currency,
 			vision:           m.Vision,
 			supportsTools:    m.SupportsTools == nil || *m.SupportsTools,
 			streamEnabled:    streamOn,
@@ -222,18 +200,19 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			apiVersion:       m.APIVersion,
 			headers:          formatHeadersText(m.Headers),
 			extraBody:        formatExtraBody(m.ExtraBody),
-			timeoutSeconds:   formatOptionalIntValue(m.TimeoutSeconds),
+			timeoutSeconds:   formatOptionalPositive(m.TimeoutSeconds),
 			proxyURL:         m.ProxyURL,
-			maxConcurrency:   formatOptionalIntValue(m.MaxConcurrency),
+			maxConcurrency:   formatOptionalPositive(m.MaxConcurrency),
 			stop:             strings.Join(m.Stop, ", "),
 			responseFormat:   m.ResponseFormat,
 			toolChoice:       m.ToolChoice,
 			reasoningBudget:  formatOptionalIntPtr(m.ReasoningBudget),
+			keychain:         m.Keychain,
 			current:          m.Name == cfg.ActiveModel,
 		})
 	}
 	if len(rows) == 0 { // 防御：配置被手工改坏时至少给一行可编辑
-		rows = append(rows, modelDraftRow{name: cfg.ActiveModel, supportsTools: true, streamEnabled: true, apiKind: "chat", currency: "USD", current: true})
+		rows = append(rows, modelDraftRow{name: cfg.ActiveModel, supportsTools: true, streamEnabled: true, apiKind: "chat", current: true})
 	}
 	if !hasCurrentRow(rows) {
 		rows[0].current = true
@@ -244,7 +223,80 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 		subagentModel:  cfg.SubagentModel,
 		fallbackModels: strings.Join(cfg.FallbackModels, ", "),
 	}
-	a.settings.modelAdvanced = nil // 重建草稿时高级参数默认折叠
+	a.ensureModelRowIDs()
+	// 重建草稿时清空按行异步状态（旧行 ID 不回收，在途回包会因找不到行被丢弃）。
+	a.settings.modelTest = map[uint64]string{}
+	a.settings.modelFetch = map[uint64][]string{}
+	a.settings.modelAdvanced = map[uint64]bool{}
+	a.settings.modelAsyncSeq = map[uint64]uint64{}
+}
+
+// newModelRowID 分配进程内单调递增的行 ID，永不复用。
+func (a *chatApp) newModelRowID() uint64 {
+	a.settings.modelRowSeq++
+	return a.settings.modelRowSeq
+}
+
+// ensureModelRowIDs 为手工构造/测试注入的零 ID 行补齐稳定 ID。
+func (a *chatApp) ensureModelRowIDs() {
+	for i := range a.settings.draft.models {
+		if a.settings.draft.models[i].id == 0 {
+			a.settings.draft.models[i].id = a.newModelRowID()
+		}
+	}
+}
+
+// modelRowIndex 按稳定 ID 查找当前草稿行索引，不存在返回 -1。
+func (a *chatApp) modelRowIndex(id uint64) int {
+	for i := range a.settings.draft.models {
+		if a.settings.draft.models[i].id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// beginModelAction 为指定行开启一次异步操作并返回请求序号，旧序号回包将被丢弃。
+func (a *chatApp) beginModelAction(id uint64) uint64 {
+	if a.settings.modelAsyncSeq == nil {
+		a.settings.modelAsyncSeq = map[uint64]uint64{}
+	}
+	a.settings.modelAsyncSeq[id]++
+	return a.settings.modelAsyncSeq[id]
+}
+
+// modelActionCurrent 判断异步回包是否仍属于当前草稿中同一行的最新请求。
+func (a *chatApp) modelActionCurrent(id, seq uint64) bool {
+	if a.modelRowIndex(id) < 0 {
+		return false
+	}
+	return a.settings.modelAsyncSeq[id] == seq
+}
+
+func (a *chatApp) applyModelTestResult(id, seq uint64, status string) bool {
+	if !a.modelActionCurrent(id, seq) {
+		return false
+	}
+	if a.settings.modelTest == nil {
+		a.settings.modelTest = map[uint64]string{}
+	}
+	a.settings.modelTest[id] = status
+	return true
+}
+
+func (a *chatApp) applyModelFetchResult(id, seq uint64, ids []string, status string) bool {
+	if !a.modelActionCurrent(id, seq) {
+		return false
+	}
+	if a.settings.modelFetch == nil {
+		a.settings.modelFetch = map[uint64][]string{}
+	}
+	if a.settings.modelTest == nil {
+		a.settings.modelTest = map[uint64]string{}
+	}
+	a.settings.modelFetch[id] = ids
+	a.settings.modelTest[id] = status
+	return true
 }
 
 func hasCurrentRow(rows []modelDraftRow) bool {
@@ -272,7 +324,7 @@ func (a *chatApp) currentDraftName() string {
 // addModelRow 追加一行空模型草稿（名称由用户填写）。
 func (a *chatApp) addModelRow() {
 	a.settings.draft.models = append(a.settings.draft.models, modelDraftRow{
-		supportsTools: true, streamEnabled: true, apiKind: "chat", currency: "USD",
+		id: a.newModelRowID(), supportsTools: true, streamEnabled: true, apiKind: "chat",
 	})
 }
 
@@ -296,6 +348,7 @@ func (a *chatApp) copyModelRow(i int) {
 	}
 	src.name = name
 	src.current = false
+	src.id = a.newModelRowID()
 	// 插入到原行之后。
 	next := make([]modelDraftRow, 0, len(a.settings.draft.models)+1)
 	next = append(next, a.settings.draft.models[:i+1]...)
@@ -304,7 +357,7 @@ func (a *chatApp) copyModelRow(i int) {
 	a.settings.draft.models = next
 }
 
-// moveModelRow 上移/下移一行（delta=-1/+1），同时调整高级参数展开态索引。
+// moveModelRow 上移/下移一行（delta=-1/+1）；行状态按稳定 ID 绑定，无需搬移索引。
 func (a *chatApp) moveModelRow(i, delta int) {
 	j := i + delta
 	rows := a.settings.draft.models
@@ -312,26 +365,6 @@ func (a *chatApp) moveModelRow(i, delta int) {
 		return
 	}
 	rows[i], rows[j] = rows[j], rows[i]
-	if len(a.settings.modelAdvanced) > 0 {
-		oi, oj := a.settings.modelAdvanced[i], a.settings.modelAdvanced[j]
-		if oj {
-			a.settings.modelAdvanced[i] = true
-		} else {
-			delete(a.settings.modelAdvanced, i)
-		}
-		if oi {
-			a.settings.modelAdvanced[j] = true
-		} else {
-			delete(a.settings.modelAdvanced, j)
-		}
-	}
-}
-
-func formatOptionalIntValue(v int) string {
-	if v <= 0 {
-		return ""
-	}
-	return strconv.Itoa(v)
 }
 
 func formatOptionalIntPtr(v *int) string {
@@ -429,29 +462,21 @@ func splitListText(raw string) []string {
 }
 
 // removeModelRow 删除一行；删掉当前行时把「当前」标记移到第一行。
+// 按稳定行 ID 清理该行的异步状态，其余行状态不受索引变化影响。
 func (a *chatApp) removeModelRow(i int) {
 	if i < 0 || i >= len(a.settings.draft.models) {
 		return
 	}
+	removedID := a.settings.draft.models[i].id
 	wasCurrent := a.settings.draft.models[i].current
 	a.settings.draft.models = append(a.settings.draft.models[:i], a.settings.draft.models[i+1:]...)
 	if wasCurrent && len(a.settings.draft.models) > 0 {
 		a.settings.draft.models[0].current = true
 	}
-	// 高级参数折叠状态按行索引记录：删除后把后续行的展开态前移。
-	if len(a.settings.modelAdvanced) > 0 {
-		next := make(map[int]bool, len(a.settings.modelAdvanced))
-		for idx, open := range a.settings.modelAdvanced {
-			if !open || idx == i {
-				continue
-			}
-			if idx > i {
-				idx--
-			}
-			next[idx] = true
-		}
-		a.settings.modelAdvanced = next
-	}
+	delete(a.settings.modelTest, removedID)
+	delete(a.settings.modelFetch, removedID)
+	delete(a.settings.modelAdvanced, removedID)
+	delete(a.settings.modelAsyncSeq, removedID)
 }
 
 // modelAdvancedSummary 汇总折叠状态下的高级参数：只列已填写的项，
@@ -475,9 +500,6 @@ func modelAdvancedSummary(r modelDraftRow) string {
 	}
 	if !r.supportsTools {
 		parts = append(parts, "不支持工具")
-	}
-	if strings.TrimSpace(r.inputPrice) != "" || strings.TrimSpace(r.outputPrice) != "" {
-		parts = append(parts, "单价 "+strings.TrimSpace(r.inputPrice)+"/"+strings.TrimSpace(r.outputPrice))
 	}
 	if r.apiKind != "" && r.apiKind != "chat" {
 		parts = append(parts, "协议 "+r.apiKind)
@@ -520,7 +542,7 @@ func (a *chatApp) setCurrentRow(i int) {
 	}
 }
 
-// modelsPanel 渲染模型列表面板：逐行编辑连接信息、协议、采样参数、能力与计价，
+// modelsPanel 渲染模型列表面板：逐行编辑连接信息、协议、采样参数与能力，
 // 支持预设、复制、停用、排序、测试连接、拉取模型列表以及路由/回退配置。
 func (a *chatApp) modelsPanel(c *ui.Context) {
 	t := c.Theme()
@@ -530,6 +552,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 	for _, h := range a.snapshots.modelHealth {
 		health[h.Name] = h
 	}
+	a.ensureModelRowIDs()
 
 	settingsCard(c, func() {
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
@@ -544,7 +567,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 		for i := range a.settings.draft.models {
 			i := i
 			r := &a.settings.draft.models[i]
-			advancedOpen := a.settings.modelAdvanced[i]
+			rowID := r.id
+			advancedOpen := a.settings.modelAdvanced[rowID]
 			h, hasHealth := health[r.name]
 			ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).Border(1, t.Border).Gap(space6).Children(func() {
 				// 预设与行操作。
@@ -566,8 +590,6 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 							}
 							r.vision = mp.Vision
 							r.supportsTools = mp.SupportsTools
-							r.inputPrice = formatPriceValue(mp.InputPrice)
-							r.outputPrice = formatPriceValue(mp.OutputPrice)
 							if mp.ID == "anthropic" {
 								r.apiKind = "anthropic"
 							} else if mp.ID == "azure" {
@@ -622,7 +644,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 					if btn := components.Button(c, "拉取模型", components.ButtonOutline); btn.Clicked() {
 						a.fetchModelsRow(i)
 					}
-					if status := a.settings.modelTest[i]; status != "" {
+					if status := a.settings.modelTest[rowID]; status != "" {
 						components.Text(c, status).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 					}
 					if hasHealth && h.Unavailable {
@@ -632,7 +654,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 						}
 					}
 				})
-				if fetched := a.settings.modelFetch[i]; len(fetched) > 0 {
+				if fetched := a.settings.modelFetch[rowID]; len(fetched) > 0 {
 					ui.Row(c).FillWidth().Wrap().Gap(space4).AlignItems(ui.Center).Children(func() {
 						components.Text(c, "拉取结果：").FontSize(fontCaption).TextColor(t.TextMuted)
 						limit := len(fetched)
@@ -643,7 +665,7 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 							id := id
 							if btn := components.Button(c, id, components.ButtonGhost); btn.Clicked() {
 								r.modelID = id
-								delete(a.settings.modelFetch, i)
+								delete(a.settings.modelFetch, rowID)
 							}
 						}
 						if len(fetched) > limit {
@@ -661,9 +683,9 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 					}
 					if btn := components.Button(c, toggleLabel, components.ButtonGhost); btn.Clicked() {
 						if a.settings.modelAdvanced == nil {
-							a.settings.modelAdvanced = make(map[int]bool)
+							a.settings.modelAdvanced = make(map[uint64]bool)
 						}
-						a.settings.modelAdvanced[i] = !advancedOpen
+						a.settings.modelAdvanced[rowID] = !advancedOpen
 					}
 				})
 				if advancedOpen {
@@ -689,14 +711,6 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 					ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 						components.Text(c, "上下文窗口").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
 						components.TextBox(c, &r.contextWindow, components.TextBoxOptions{}).Placeholder("默认").Width(96)
-						components.Text(c, "输入单价").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-						components.TextBox(c, &r.inputPrice, components.TextBoxOptions{}).Placeholder("每 1M").Width(72)
-						components.Text(c, "输出单价").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-						components.TextBox(c, &r.outputPrice, components.TextBoxOptions{}).Placeholder("每 1M").Width(72)
-						components.Text(c, "缓存单价").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-						components.TextBox(c, &r.cacheInputPrice, components.TextBoxOptions{}).Placeholder("同输入").Width(72)
-						components.Text(c, "货币").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
-						components.TextBox(c, &r.currency, components.TextBoxOptions{}).Placeholder("USD").Width(64)
 					})
 					ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 						components.Text(c, "能力").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
@@ -788,62 +802,64 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 }
 
 // testModelRow 异步测试某行模型配置（使用当前未保存草稿）。
+// 结果按稳定行 ID + 请求序号回写：行被移动/删除或更新请求已发出时旧结果丢弃。
 func (a *chatApp) testModelRow(i int) {
+	a.ensureModelRowIDs()
 	rows := a.settings.draft.models
 	if i < 0 || i >= len(rows) {
 		return
 	}
+	rowID := rows[i].id
+	seq := a.beginModelAction(rowID)
 	entry, reason := buildModelEntryFromRow(rows[i])
 	if reason != "" {
-		a.settings.modelTest[i] = "配置无效：" + reason
+		a.settings.modelTest[rowID] = "配置无效：" + reason
 		return
 	}
-	a.settings.modelTest[i] = "测试中…"
+	a.settings.modelTest[rowID] = "测试中…"
 	var err error
 	runAsync(a, "ui.testModel", func() {
 		err = a.backend.TestModel(entry)
 	}, func() {
-		if i >= len(a.settings.draft.models) {
-			return
-		}
+		status := "连接正常"
 		if err != nil {
-			a.settings.modelTest[i] = "连接失败：" + err.Error()
-		} else {
-			a.settings.modelTest[i] = "连接正常"
+			status = "连接失败：" + err.Error()
 		}
+		a.applyModelTestResult(rowID, seq, status)
 	})
 }
 
 // fetchModelsRow 异步拉取某行端点的模型列表，供点击选择模型 ID。
 func (a *chatApp) fetchModelsRow(i int) {
+	a.ensureModelRowIDs()
 	rows := a.settings.draft.models
 	if i < 0 || i >= len(rows) {
 		return
 	}
+	rowID := rows[i].id
+	seq := a.beginModelAction(rowID)
+	delete(a.settings.modelFetch, rowID)
 	entry, reason := buildModelEntryFromRow(rows[i])
 	if reason != "" {
-		a.settings.modelTest[i] = "配置无效：" + reason
+		a.settings.modelTest[rowID] = "配置无效：" + reason
 		return
 	}
-	a.settings.modelTest[i] = "拉取中…"
+	a.settings.modelTest[rowID] = "拉取中…"
 	var ids []string
 	var err error
 	runAsync(a, "ui.fetchModels", func() {
 		ids, err = a.backend.FetchModelList(entry)
 	}, func() {
-		if i >= len(a.settings.draft.models) {
-			return
-		}
+		status := fmt.Sprintf("已拉取 %d 个模型", len(ids))
 		if err != nil {
-			a.settings.modelTest[i] = "拉取失败：" + err.Error()
+			a.applyModelTestResult(rowID, seq, "拉取失败："+err.Error())
 			return
 		}
 		if len(ids) == 0 {
-			a.settings.modelTest[i] = "端点返回空模型列表"
+			a.applyModelTestResult(rowID, seq, "端点返回空模型列表")
 			return
 		}
-		a.settings.modelFetch[i] = ids
-		a.settings.modelTest[i] = fmt.Sprintf("已拉取 %d 个模型", len(ids))
+		a.applyModelFetchResult(rowID, seq, ids, status)
 	})
 }
 
@@ -876,18 +892,6 @@ func parseOptionalPositiveInt(raw, label string) (*int, string) {
 	return &v, ""
 }
 
-func parseOptionalNonNegative(raw, label string) (float64, string) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return 0, ""
-	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-		return 0, label + " 必须是非负数字"
-	}
-	return v, ""
-}
-
 func parseOptionalSeed(raw, label string) (*int64, string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -906,7 +910,7 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 	if name == "" {
 		return backend.ModelEntry{}, "模型名称不能为空"
 	}
-	if strings.TrimSpace(r.apiKey) == "" {
+	if strings.TrimSpace(r.apiKey) == "" && !r.keychain {
 		return backend.ModelEntry{}, "模型 " + name + " 缺少 API Key"
 	}
 	modelID := strings.TrimSpace(r.modelID)
@@ -948,18 +952,6 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 			return backend.ModelEntry{}, "模型 " + name + "：上下文窗口必须是正整数"
 		}
 		ctxWindow = v
-	}
-	inPrice, msg := parseOptionalNonNegative(r.inputPrice, "输入单价")
-	if msg != "" {
-		return backend.ModelEntry{}, "模型 " + name + "：" + msg
-	}
-	outPrice, msg := parseOptionalNonNegative(r.outputPrice, "输出单价")
-	if msg != "" {
-		return backend.ModelEntry{}, "模型 " + name + "：" + msg
-	}
-	cachePrice, msg := parseOptionalNonNegative(r.cacheInputPrice, "缓存输入单价")
-	if msg != "" {
-		return backend.ModelEntry{}, "模型 " + name + "：" + msg
 	}
 	var supportsTools *bool
 	if !r.supportsTools {
@@ -1024,10 +1016,6 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 	default:
 		return backend.ModelEntry{}, "模型 " + name + "：工具选择取值无效"
 	}
-	currency := strings.ToUpper(strings.TrimSpace(r.currency))
-	if currency == "" {
-		currency = "USD"
-	}
 	proxy := strings.TrimSpace(r.proxyURL)
 	return backend.ModelEntry{
 		Name:             name,
@@ -1044,10 +1032,6 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 		ContextWindow:    ctxWindow,
 		Vision:           r.vision,
 		SupportsTools:    supportsTools,
-		InputPrice:       inPrice,
-		OutputPrice:      outPrice,
-		CacheInputPrice:  cachePrice,
-		Currency:         currency,
 		APIKind:          apiKind,
 		APIVersion:       strings.TrimSpace(r.apiVersion),
 		Headers:          headers,
@@ -1061,6 +1045,7 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 		ResponseFormat:   responseFormat,
 		ToolChoice:       toolChoice,
 		ReasoningBudget:  reasoningBudget,
+		Keychain:         r.keychain,
 	}, ""
 }
 
@@ -1127,7 +1112,7 @@ func sameModelEntry(a, b backend.ModelEntry) bool {
 		return xv == yv
 	}
 	return a.Name == b.Name && a.ModelID == b.ModelID && a.BaseURL == b.BaseURL && a.APIKey == b.APIKey &&
-		a.APIKind == b.APIKind && a.APIVersion == b.APIVersion &&
+		a.APIKind == b.APIKind && a.APIVersion == b.APIVersion && a.Keychain == b.Keychain &&
 		reflect.DeepEqual(a.Headers, b.Headers) && reflect.DeepEqual(a.ExtraBody, b.ExtraBody) &&
 		a.TimeoutSeconds == b.TimeoutSeconds && a.ProxyURL == b.ProxyURL &&
 		streamEq(a.Stream, b.Stream) && a.MaxConcurrency == b.MaxConcurrency && a.Disabled == b.Disabled &&
@@ -1140,8 +1125,6 @@ func sameModelEntry(a, b backend.ModelEntry) bool {
 		a.ReasoningEffort == b.ReasoningEffort &&
 		a.ContextWindow == b.ContextWindow && a.Vision == b.Vision &&
 		optBoolEqual(a.SupportsTools, b.SupportsTools) &&
-		a.InputPrice == b.InputPrice && a.OutputPrice == b.OutputPrice &&
-		a.CacheInputPrice == b.CacheInputPrice && a.Currency == b.Currency &&
 		reflect.DeepEqual(a.Stop, b.Stop) && a.ResponseFormat == b.ResponseFormat &&
 		a.ToolChoice == b.ToolChoice && optIntEqual(a.ReasoningBudget, b.ReasoningBudget)
 }
@@ -1174,8 +1157,20 @@ func (a *chatApp) saveConfig() {
 	after := a.backend.Config()
 	matched := after.ActiveModel == wantActive && len(after.Models) == len(models)
 	if matched {
+		// 后端启用钥匙串时会把带明文 API Key 的条目自动托管（Keychain=true），
+		// 回读比对需按同一语义归一化期望值，避免误报「保存未生效」。
+		useKeychain := after.KeychainKind != ""
 		for i := range models {
-			if !sameModelEntry(after.Models[i], models[i]) {
+			want := models[i]
+			if useKeychain {
+				if strings.TrimSpace(want.APIKey) != "" {
+					want.Keychain = true
+				} else if want.Keychain {
+					// 钥匙串托管且未填新密钥：后端保留现有密钥并回填。
+					want.APIKey = after.Models[i].APIKey
+				}
+			}
+			if !sameModelEntry(after.Models[i], want) {
 				matched = false
 				break
 			}

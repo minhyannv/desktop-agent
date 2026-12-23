@@ -4,6 +4,8 @@
 package changes
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +44,8 @@ type Change struct {
 	BeforeExists bool   `json:"before_exists"`
 	BeforeSize   int    `json:"before_size"`
 	AfterSize    int    `json:"after_size"`
-	Diff         string `json:"diff"` // 统一 diff 文本预览（约 200 行 / 16KB 截断）
+	AfterHash    string `json:"after_hash,omitempty"` // 变更后内容 SHA-256，回滚前校验文件未被再次修改
+	Diff         string `json:"diff"`                 // 统一 diff 文本预览（约 200 行 / 16KB 截断）
 }
 
 // metadata 是 .changes.json 的持久化结构。
@@ -59,19 +62,21 @@ type Tracker struct {
 	metaPath   string
 	backupsDir string
 
-	mu      sync.Mutex
-	records []Change // 最新在前
-	seq     uint64   // 进程内递增序列，保证 ID 唯一
+	mu            sync.Mutex
+	records       []Change        // 最新在前
+	diffPersisted map[string]bool // id → diff 已落盘为独立文件（旧记录内联 diff 迁移前为 false）
+	seq           uint64          // 进程内递增序列，保证 ID 唯一
 }
 
 // NewTracker 创建变更追踪器。dataDir 下维护 .changes.json 与 .change-backups/<id>。
 // 元数据损坏时将其重命名为 .corrupt 并记录 warn，随后以空记录继续。
 func NewTracker(dataDir string, loggers ...*slog.Logger) *Tracker {
 	t := &Tracker{
-		log:        logkit.Or(loggers...),
-		dataDir:    dataDir,
-		metaPath:   filepath.Join(dataDir, ".changes.json"),
-		backupsDir: filepath.Join(dataDir, ".change-backups"),
+		log:           logkit.Or(loggers...),
+		dataDir:       dataDir,
+		metaPath:      filepath.Join(dataDir, ".changes.json"),
+		backupsDir:    filepath.Join(dataDir, ".change-backups"),
+		diffPersisted: make(map[string]bool),
 	}
 	if err := fileutil.MkdirAll(dataDir); err != nil {
 		t.warn("changes: 创建数据目录失败", "err", err)
@@ -108,17 +113,55 @@ func (t *Tracker) load() {
 		}
 		return
 	}
-	t.mu.Lock()
-	t.records = meta.Changes
-	if t.records == nil {
-		t.records = []Change{}
+	valid := make([]Change, 0, len(meta.Changes))
+	for i := range meta.Changes {
+		rec := meta.Changes[i]
+		if !validChangeID(rec.ID) {
+			t.warn("changes: 跳过 ID 非法的变更记录", "id", rec.ID)
+			continue
+		}
+		if data, err := os.ReadFile(t.diffPath(rec.ID)); err == nil {
+			rec.Diff = string(data)
+			t.diffPersisted[rec.ID] = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.warn("changes: 读取 diff 文件失败", "id", rec.ID, "err", err)
+		} else if rec.Diff == "" {
+			t.diffPersisted[rec.ID] = true
+		} else {
+			// 旧版本记录内联了 Diff：迁移到独立文件，避免下次保存元数据时丢失。
+			if werr := fileutil.WriteFile(t.diffPath(rec.ID), []byte(rec.Diff)); werr == nil {
+				t.diffPersisted[rec.ID] = true
+			} else {
+				t.warn("changes: 迁移旧 diff 失败", "id", rec.ID, "err", werr)
+			}
+		}
+		valid = append(valid, rec)
 	}
+	t.mu.Lock()
+	t.records = valid
 	t.mu.Unlock()
 }
 
 // saveLocked 将当前记录原子写入元数据文件。调用方须持有 t.mu。
+// diff 预览较大，单独存于 .change-backups/<id>.diff，元数据只保留轻量字段，
+// 避免每次文件变更都重写全部 diff 造成大量 IO。
 func (t *Tracker) saveLocked() error {
-	meta := metadata{Version: 1, Changes: t.records}
+	light := make([]Change, len(t.records))
+	copy(light, t.records)
+	for i := range light {
+		if light[i].Diff == "" {
+			continue
+		}
+		if !t.diffPersisted[light[i].ID] {
+			if werr := fileutil.WriteFile(t.diffPath(light[i].ID), []byte(light[i].Diff)); werr != nil {
+				t.warn("changes: 保存 diff 失败，保留元数据内联 diff", "id", light[i].ID, "err", werr)
+				continue
+			}
+			t.diffPersisted[light[i].ID] = true
+		}
+		light[i].Diff = ""
+	}
+	meta := metadata{Version: 1, Changes: light}
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -126,8 +169,39 @@ func (t *Tracker) saveLocked() error {
 	return fileutil.WriteFile(t.metaPath, data)
 }
 
+// validChangeID 限制记录 ID 是安全单一路径段，防止损坏/篡改的元数据
+// 经 diffPath/backupPath 读写或删除数据目录之外的文件。
+func validChangeID(id string) bool {
+	if id == "" || id == "." || id == ".." || len(id) > 128 {
+		return false
+	}
+	if filepath.IsAbs(id) || filepath.VolumeName(id) != "" || strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
 func (t *Tracker) backupPath(id string) string {
 	return filepath.Join(t.backupsDir, id)
+}
+
+func (t *Tracker) diffPath(id string) string {
+	return filepath.Join(t.backupsDir, id+".diff")
+}
+
+// contentHash 返回内容的 SHA-256 十六进制摘要，用于回滚前检测文件是否被再次修改。
+func contentHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// matchesAfter 判断当前文件内容是否仍等于记录中的变更后内容。
+// 旧版本记录缺少 AfterHash 时退化为大小比对。
+func matchesAfter(rec Change, data []byte) bool {
+	if rec.AfterHash != "" {
+		return contentHash(data) == rec.AfterHash
+	}
+	return len(data) == rec.AfterSize
 }
 
 // Record 记录一次文件变更。beforeExists=false 表示新建文件（无需备份）。
@@ -153,6 +227,7 @@ func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExist
 		BeforeExists: beforeExists,
 		BeforeSize:   len(before),
 		AfterSize:    len(after),
+		AfterHash:    contentHash(after),
 		Diff:         buildDiff(filepath.ToSlash(relPath), before, after, beforeExists),
 	}
 
@@ -161,6 +236,15 @@ func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExist
 			t.warn("changes: 保存备份失败", "id", id, "err", err)
 			return
 		}
+	}
+	if change.Diff != "" {
+		if err := fileutil.WriteFile(t.diffPath(id), []byte(change.Diff)); err != nil {
+			t.warn("changes: 保存 diff 失败", "id", id, "err", err)
+		} else {
+			t.diffPersisted[id] = true
+		}
+	} else {
+		t.diffPersisted[id] = true
 	}
 
 	// 最新在前。
@@ -171,6 +255,10 @@ func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExist
 		if err := os.Remove(t.backupPath(oldest.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.warn("changes: 删除淘汰备份失败", "id", oldest.ID, "err", err)
 		}
+		if err := os.Remove(t.diffPath(oldest.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.warn("changes: 删除淘汰 diff 失败", "id", oldest.ID, "err", err)
+		}
+		delete(t.diffPersisted, oldest.ID)
 	}
 
 	if err := t.saveLocked(); err != nil {
@@ -220,6 +308,15 @@ func (t *Tracker) Rollback(id string) error {
 		return fmt.Errorf("变更记录的路径无效: %q", rec.AbsPath)
 	}
 
+	current, err := os.ReadFile(rec.AbsPath)
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("读取目标文件失败: %w", err)
+	}
+	if exists && !matchesAfter(rec, current) {
+		return fmt.Errorf("文件在变更后已被修改，无法回滚: %s", rec.Path)
+	}
+
 	if rec.BeforeExists {
 		before, err := os.ReadFile(t.backupPath(id))
 		if err != nil {
@@ -231,7 +328,7 @@ func (t *Tracker) Rollback(id string) error {
 		if err := fileutil.AtomicWrite(rec.AbsPath, before, 0o644); err != nil {
 			return fmt.Errorf("恢复文件失败: %w", err)
 		}
-	} else {
+	} else if exists {
 		if err := os.Remove(rec.AbsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("删除新建文件失败: %w", err)
 		}
@@ -243,6 +340,10 @@ func (t *Tracker) Rollback(id string) error {
 	if err := os.Remove(t.backupPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.warn("changes: 删除回滚备份失败", "id", id, "err", err)
 	}
+	if err := os.Remove(t.diffPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.warn("changes: 删除回滚 diff 失败", "id", id, "err", err)
+	}
+	delete(t.diffPersisted, id)
 	if saveErr != nil {
 		t.warn("changes: 回滚后写入元数据失败", "err", saveErr)
 		return fmt.Errorf("保存变更记录失败: %w", saveErr)
@@ -256,6 +357,7 @@ func (t *Tracker) Clear() {
 	defer t.mu.Unlock()
 
 	t.records = []Change{}
+	t.diffPersisted = make(map[string]bool)
 	if err := os.RemoveAll(t.backupsDir); err != nil {
 		t.warn("changes: 清理备份目录失败", "err", err)
 	}

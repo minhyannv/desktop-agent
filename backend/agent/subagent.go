@@ -100,7 +100,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 			return openai.Client{}, "", nil, fmt.Errorf("unknown model %q (configured: %s)", target, strings.Join(names, ", "))
 		}
 	}
-	// 默认继承当前生效模型（含采样参数、上下文窗口、工具/视觉能力与计价）。
+	// 默认继承当前生效模型（含采样参数、上下文窗口、工具/视觉能力）。
 	info := a.currentLLMInfo()
 	m := info.Active
 	return NewModelClient(m), m.Name, &m, nil
@@ -173,6 +173,10 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		}
 		return false
 	}
+	cancelledResult := func() string {
+		endStatus, endText = toolEndCancelled, "子代理已被用户中断"
+		return "Subagent cancelled by user."
+	}
 
 	// 最多 30 轮；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
 	reachedLimit := true
@@ -181,7 +185,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 	continuations := 0
 	for turn := 0; turn < 30; turn++ {
 		if cancelled() {
-			return "Subagent cancelled by user."
+			return cancelledResult()
 		}
 		client, model, modelCfg, llmErr := a.resolveSubagentLLM(def)
 		if llmErr != nil {
@@ -212,9 +216,9 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		if modelCfg != nil {
 			applyModelParams(&params, *modelCfg)
 			if strings.TrimSpace(modelCfg.ReasoningEffort) != "" {
-				reqOpts = modelRequestOptions(*modelCfg)
+				reqOpts = modelRequestOptions(*modelCfg, len(roundTools) > 0)
 			} else {
-				reqOpts = append(reasoningSuppressOpts(), modelRequestOptions(*modelCfg)...)
+				reqOpts = append(reasoningSuppressOpts(), modelRequestOptions(*modelCfg, len(roundTools) > 0)...)
 			}
 		}
 		limit := 0
@@ -223,15 +227,21 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		}
 		release, lerr := a.limiter.acquire(ctx, model, limit)
 		if lerr != nil {
-			return "Subagent cancelled by user."
+			return cancelledResult()
 		}
 		subCtx := ctx
 		// 与主循环同款重试防护：429/5xx/超时需指数退避，单次瞬态错误不该失败整个子任务。
 		var resp *openai.ChatCompletion
 		var err error
-		if modelCfg != nil && (modelCfg.APIKind == config.APIKindAnthropic || modelCfg.APIKind == config.APIKindResponses) {
+		kind := ""
+		if modelCfg != nil {
+			kind = strings.ToLower(strings.TrimSpace(modelCfg.APIKind))
+		}
+		if modelCfg != nil && (kind == config.APIKindAnthropic || kind == config.APIKindResponses) {
 			resp, err = recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
-				return callRawModel(subCtx, *modelCfg, subSystem, subMessages, roundTools, maxTokens)
+				// subMessages 首条已是 SystemMessage；raw 适配器会从消息中提取
+				// system，再传 subSystem 会造成系统提示重复两次。
+				return callRawModel(subCtx, *modelCfg, "", subMessages, roundTools, maxTokens)
 			})
 		} else {
 			resp, err = recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
@@ -241,13 +251,13 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		release()
 		if err != nil {
 			if cancelled() {
-				return "Subagent cancelled by user."
+				return cancelledResult()
 			}
 			a.logger().Warn("subagent: error", "err", err)
 			endStatus, endText = toolEndError, fmt.Sprintf("子代理出错: %v", err)
 			return fmt.Sprintf("Subagent error: %v", err)
 		}
-		a.recordUsageFor(model, modelCfg, resp)
+		a.recordUsageFor(model, resp)
 		if len(resp.Choices) == 0 {
 			endStatus, endText = toolEndError, "子代理出错: 响应无有效内容"
 			return "Subagent error: empty choices in response"
@@ -296,7 +306,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 			lastAssistantMessage = msg.Content
 		}
 		if msg.Content != "" || len(msg.ToolCalls) > 0 {
-			subMessages = append(subMessages, msg.ToParam())
+			subMessages = append(subMessages, assistantMessageParam(msg))
 		}
 
 		if len(msg.ToolCalls) == 0 {
@@ -305,8 +315,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 			feedback := a.triggerSubagentStop(subCtx, runID, agentType, msg.Content, stopNags > 0)
 			if subCtx.Err() != nil {
 				// 取消落在 hook 期间：按中断终结，不能当作正常完成。
-				endStatus, endText = toolEndCancelled, "子代理已被用户中断"
-				return "Subagent cancelled by user."
+				return cancelledResult()
 			}
 			if feedback == "" {
 				reachedLimit = false // 模型给出了最终答复，不是撞轮数上限
@@ -329,7 +338,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 
 		for _, tc := range msg.ToolCalls {
 			if cancelled() {
-				return "Subagent cancelled by user."
+				return cancelledResult()
 			}
 			// 每个 tool_call 都必须回填配对 result（含非 function 类型的错误结果），
 			// 否则孤儿 tool_use 会让下一轮请求被 API 拒绝。

@@ -176,7 +176,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
 				case 4:
 					a.envPanel(c, cfg)
-					a.usagePanel(c, cfg)
+					a.usagePanel(c)
 					a.updatePanel(c)
 					a.backupPanel(c)
 					a.shortcutsPanel(c)
@@ -228,14 +228,9 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 			a.settings.uiStatus = ""
 			a.settings.updateStatus = ""
 			a.settings.backupStatus = ""
-			a.settings.usageStatus = ""
 			a.settings.usageExportPath = ""
 			a.settings.usageExportErr = ""
 		}
-	}
-	if want("usageBudget") {
-		a.settings.usageDailyDraft = formatPriceValue(cfg.DailyBudgetUSD)
-		a.settings.usageSessionDraft = formatPriceValue(cfg.SessionBudgetUSD)
 	}
 	if want("hooks") {
 		a.settings.hooksDraft = a.backend.ScriptHooks()

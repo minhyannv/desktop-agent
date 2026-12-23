@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -118,13 +120,19 @@ func TestFileStoreCorruptFileDegrades(t *testing.T) {
 		t.Fatalf("损坏文件应记录 warn，日志 = %q", logs.String())
 	}
 
-	// 损坏后仍可写入并覆盖修复。
+	// 损坏文件应被备份保留，随后 Set 写入新文件不会覆盖原始损坏数据。
+	if data, err := os.ReadFile(path + ".corrupt"); err != nil || string(data) != "{not-json" {
+		t.Fatalf("损坏文件未备份保留: data=%q err=%v", data, err)
+	}
 	if err := store.Set("fixed", "ok"); err != nil {
 		t.Fatalf("损坏后 Set 失败: %v", err)
 	}
 	got, err = store.Get("fixed")
 	if err != nil || got != "ok" {
 		t.Fatalf("修复后 Get = %q, err=%v", got, err)
+	}
+	if data, err := os.ReadFile(path + ".corrupt"); err != nil || string(data) != "{not-json" {
+		t.Fatalf("写入后损坏备份不应被覆盖: data=%q err=%v", data, err)
 	}
 	// secret 不应出现在日志中。
 	if strings.Contains(logs.String(), "ok") && strings.Contains(logs.String(), "secret") {
@@ -145,5 +153,68 @@ func TestFileStoreErrors(t *testing.T) {
 	}
 	if err := store.Delete(""); err == nil {
 		t.Error("空 account Delete 应报错")
+	}
+}
+
+func TestNewCachesSystemProbePerService(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("仅 Linux 使用 secret-tool 探测")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(dir, "calls.log")
+	storeDir := filepath.Join(dir, "store")
+	if err := os.MkdirAll(storeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/usr/bin/env bash
+echo "$@" >> "` + calls + `"
+cmd="$1"
+shift
+svc=""; acct=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    service) svc="$2"; shift 2;;
+    account) acct="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+f="` + storeDir + `/${svc}_${acct}"
+case "$cmd" in
+  store) cat > "$f";;
+  lookup) [ -f "$f" ] && cat "$f" || exit 1;;
+  clear) rm -f "$f";;
+esac
+`
+	stub := filepath.Join(binDir, "secret-tool")
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	service := "desktop-agent-probe-cache-test-" + filepath.Base(dir)
+	s1 := New(service, filepath.Join(dir, "fallback.json"))
+	s2 := New(service, filepath.Join(dir, "fallback.json"))
+	if s1.Kind() != "system" || s2.Kind() != "system" {
+		t.Fatalf("Kinds = %q / %q, want system", s1.Kind(), s2.Kind())
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 只应有第一次探测的 store/lookup/clear 三次调用。
+	var count atomic.Int64
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" {
+			count.Add(1)
+		}
+	}
+	if count.Load() != 3 {
+		t.Fatalf("系统钥匙串探测调用次数 = %d, want 3（第二次应命中缓存）\n%s", count.Load(), data)
 	}
 }

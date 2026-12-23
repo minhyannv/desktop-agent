@@ -48,8 +48,8 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 		}
 		a.logger().Info("compact: auto compact triggered")
 		changed := a.emitCompactEvents(st, msgs, func() []openai.ChatCompletionMessageParamUnion {
-			client, model, opts := a.compactTarget(st)
-			return compact.CompactHistory(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, msgs, opts...)
+			call, model, opts := a.compactTarget(st)
+			return compact.CompactHistoryWith(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, msgs, opts...)
 		})
 		if !changed {
 			// 摘要失败或无可压缩前缀：本回合不再每轮重复调用摘要模型，
@@ -120,8 +120,8 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 		fallbackTrimmed := false
 		in := a.msgsSnapshot()
 		a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
-			client, model, opts := a.compactTarget(st)
-			out, trimmed := compact.ReactiveCompact(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, opts...)
+			call, model, opts := a.compactTarget(st)
+			out, trimmed := compact.ReactiveCompactWith(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, in, opts...)
 			fallbackTrimmed = trimmed
 			return out
 		})

@@ -46,7 +46,7 @@ type Params struct {
 	// Subagents 具名子代理定义与子代理访问策略来源（插件/用户配置；可选；nil 时仅默认子代理）。
 	Subagents SubagentCatalog
 
-	// Usage 可选：token 用量与成本统计存储。
+	// Usage 可选：token 用量统计存储。
 	Usage *usage.Store
 	// Jobs 可选：后台 shell 任务管理器（与主工具表共享）。
 	Jobs *tools.JobManager
@@ -86,7 +86,7 @@ type Agent struct {
 	toolResultsDir  string              // 大工具结果持久化目录
 	unattended      bool                // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
 	recoveryState   *recovery.State     // 错误恢复状态（自带互斥锁）
-	usage           *usage.Store        // token/成本统计（可选）
+	usage           *usage.Store        // token 用量统计（可选）
 	limiter         *modelLimiter       // 每模型并发上限
 	modelOverride   string              // 固定模型覆盖（定时任务指定模型）
 	roundsSinceTodo atomic.Int32        // 距上次 todo 更新的轮数（nag 计数器）

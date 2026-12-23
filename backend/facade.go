@@ -78,6 +78,9 @@ func (s *System) DeleteSession(id string) bool {
 	}
 	s.hooks.DropSession(id)
 	s.cfg.DropSessionModel(id)
+	if s.usage != nil {
+		s.usage.DeleteSession(id)
+	}
 	s.hooks.SetSession(s.agent.SessionID())
 	return true
 }
@@ -115,15 +118,6 @@ func (s *System) SetModelRouting(utility, subagent string, fallbacks []string) e
 
 // ModelHealth 返回模型运行时健康状态快照。
 func (s *System) ModelHealth() []ModelHealthInfo { return s.cfg.ModelHealth() }
-
-// SetUsageBudget 保存每日/会话成本预算（0=不限）。
-func (s *System) SetUsageBudget(daily, session float64) error {
-	if err := s.cfg.SetUsageBudget(daily, session); err != nil {
-		return err
-	}
-	s.logConfigUpdated("setUsageBudget", "daily", daily, "session", session)
-	return nil
-}
 
 // TestModel 用给定模型配置（可未保存）做连通性测试。
 func (s *System) TestModel(entry ModelEntry) error { return probeModel(s.ctx, entry) }
@@ -327,7 +321,6 @@ func (s *System) Config() ConfigInfo {
 	degraded, degradeReason := s.cfg.LoadDegraded()
 	uiPrefs := s.cfg.UIPreferencesInfo()
 	routing := s.cfg.ModelRoutingInfo()
-	budget := s.cfg.UsageBudget()
 	return ConfigInfo{
 		Models:               info.Models,
 		ActiveModel:          info.Model,
@@ -351,8 +344,6 @@ func (s *System) Config() ConfigInfo {
 		SubagentModel:        routing.SubagentModel,
 		FallbackModels:       routing.FallbackModels,
 		SessionModel:         s.cfg.SessionModel(s.agent.SessionID()),
-		DailyBudgetUSD:       budget.DailyUSD,
-		SessionBudgetUSD:     budget.SessionUSD,
 	}
 }
 
@@ -379,19 +370,49 @@ func (s *System) SetActiveModel(name string) error {
 // API Key 优先写入系统钥匙串（或私有回退文件），config.json 只保存引用标记。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
 	old := s.cfg.LLMInfo().Models
+	// 深拷贝切片：写入钥匙串时会改写副本条目的密钥与 Keychain 标记，
+	// 不得反向污染调用方持有的切片与条目。
+	models = append([]ModelEntry(nil), models...)
+	// 先校验再写钥匙串：非法模型列表若先写密钥，会在配置未变更的情况下
+	// 覆盖/残留钥匙串条目，导致下次启动读取到与配置不一致的密钥。
+	if err := config.ValidateModels(models, active); err != nil {
+		return err
+	}
+	if degraded, reason := s.cfg.LoadDegraded(); degraded {
+		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重启应用", reason)
+	}
+	var stored []struct{ account, previous string }
+	rollbackSecrets := func() {
+		for i := len(stored) - 1; i >= 0; i-- {
+			if stored[i].previous == "" {
+				_ = s.secrets.Delete(stored[i].account)
+			} else {
+				_ = s.secrets.Set(stored[i].account, stored[i].previous)
+			}
+		}
+	}
 	if s.secrets != nil && s.secrets.Available() {
 		for i := range models {
 			key := strings.TrimSpace(models[i].APIKey)
 			if key != "" {
-				if err := s.secrets.Set("model:"+strings.TrimSpace(models[i].Name), key); err != nil {
+				account := "model:" + strings.TrimSpace(models[i].Name)
+				previous, _ := s.secrets.Get(account)
+				if err := s.secrets.Set(account, key); err != nil {
+					rollbackSecrets()
 					return fmt.Errorf("保存模型密钥失败：%w", err)
 				}
+				stored = append(stored, struct{ account, previous string }{account, previous})
 				models[i].Keychain = true
 				models[i].APIKey = ""
 			}
 		}
 	}
 	if err := s.cfg.SetModels(models, active); err != nil {
+		// SetModels 在写盘失败时内存已切换为新配置：回填钥匙串密钥，保证
+		// 「本进程内已生效」的模型仍可用（密钥保留在存储中）。
+		if s.secrets != nil {
+			s.cfg.HydrateModelKeys(func(account string) (string, error) { return s.secrets.Get(account) })
+		}
 		return err
 	}
 	if s.secrets != nil {
@@ -476,7 +497,7 @@ func (s *System) SubmitWithFiles(input string, paths []string) bool {
 	return s.engine.SubmitWithAttachments(input, atts)
 }
 
-// UsageStats 返回 token/成本统计快照（按当前会话、今日、累计与今日按模型）。
+// UsageStats 返回 token 用量统计快照（按当前会话、今日、累计与今日按模型）。
 func (s *System) UsageStats() usage.Snapshot {
 	if s.usage == nil {
 		return usage.Snapshot{Models: map[string]usage.Bucket{}}

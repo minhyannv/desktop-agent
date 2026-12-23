@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/keychain"
+	"desktop-agent/backend/session"
+	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
 )
 
@@ -116,12 +119,11 @@ func TestUIAndModelPreferences(t *testing.T) {
 	if err := sys.SaveModels([]ModelEntry{{
 		Name: "vision-model", BaseURL: "https://example.com/v1", APIKey: "k",
 		ContextWindow: 128000, Vision: true, SupportsTools: &ok,
-		InputPrice: 1.5, OutputPrice: 3,
 	}}, "vision-model"); err != nil {
 		t.Fatalf("SaveModels: %v", err)
 	}
 	m := sys.Config().Models[0]
-	if m.ContextWindow != 128000 || !m.Vision || m.InputPrice != 1.5 || m.OutputPrice != 3 {
+	if m.ContextWindow != 128000 || !m.Vision || m.SupportsTools == nil || !*m.SupportsTools {
 		t.Errorf("model capabilities not persisted: %+v", m)
 	}
 	data, _ := os.ReadFile(filepath.Join(sys.dataDir, "config.json"))
@@ -165,5 +167,77 @@ func TestModelRoutingSessionModelAndCronModel(t *testing.T) {
 	}
 	if data, err := os.ReadFile(usagePath); err != nil || !strings.Contains(string(data), "today") {
 		t.Errorf("usage export = %q err=%v", data, err)
+	}
+}
+
+func TestBackupSanitizesModelKeychainMCPAndPluginConfig(t *testing.T) {
+	sys := newFacadeTestSystem(t, nil)
+	if err := sys.cfg.SetModels([]config.ModelConfig{{
+		Name: "m1", BaseURL: "https://example.com/v1", APIKey: "sk-secret", Keychain: true,
+	}}, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.AddMCPServer("remote", config.TransportHTTP, "https://mcp.example", "", nil,
+		[]string{"API_KEY=env-secret", "PLAIN=value"}, map[string]string{"Authorization": "Bearer hdr-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.cfg.SetPluginUserConfig("demo", map[string]any{"token": "plugin-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sys.sanitizedConfigBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, secret := range []string{"sk-secret", "env-secret", "hdr-secret", "plugin-secret"} {
+		if strings.Contains(text, secret) {
+			t.Errorf("导出配置泄露密钥 %q: %s", secret, text)
+		}
+	}
+	if strings.Contains(text, `"keychain": true`) {
+		t.Errorf("导出配置应清除 keychain 标记: %s", text)
+	}
+	if !strings.Contains(text, "API_KEY=") {
+		t.Errorf("env 键名丢失: %s", text)
+	}
+	if strings.Contains(text, "pluginUserConfig") {
+		t.Errorf("导出配置不应包含 pluginUserConfig: %s", text)
+	}
+}
+
+func TestDeleteSessionDropsUsage(t *testing.T) {
+	const id = "s-usage"
+	sys := newFacadeTestSystem(t, func(store *session.Store) {
+		if err := store.Save(id, nil, []TurnSummary{{Prompt: "x", Result: "done"}}); err != nil {
+			t.Fatal(err)
+		}
+		store.UpdateIndex(id, "用量测试")
+	})
+	sys.usage.Record(id, "m1", 10, 5, 0)
+	if got := sys.usage.Snapshot(id); got.Session.Calls != 1 {
+		t.Fatalf("setup usage = %+v", got)
+	}
+	if !sys.DeleteSession(id) {
+		t.Fatal("DeleteSession failed")
+	}
+	got := sys.usage.Snapshot(id)
+	if got.Session != (usage.Bucket{}) || len(got.SessionModels) != 0 {
+		t.Fatalf("会话删除后用量未清理: %+v", got)
+	}
+}
+
+func TestSaveModelsInvalidDoesNotMutateKeychain(t *testing.T) {
+	sys := newFacadeTestSystem(t, nil)
+	secretPath := filepath.Join(t.TempDir(), "secrets.json")
+	sys.secrets = keychain.NewFileStore(secretPath)
+	err := sys.SaveModels([]ModelEntry{
+		{Name: "dup", BaseURL: "https://a/v1", APIKey: "secret-1"},
+		{Name: "dup", BaseURL: "https://b/v1", APIKey: "secret-2"},
+	}, "dup")
+	if err == nil {
+		t.Fatal("duplicate model names should fail")
+	}
+	if _, statErr := os.Stat(secretPath); !os.IsNotExist(statErr) {
+		t.Fatalf("validation failure mutated keychain: stat err=%v", statErr)
 	}
 }

@@ -7,12 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/tools"
 	"desktop-agent/backend/workspace"
@@ -244,5 +247,44 @@ func TestSubagentModelOverride(t *testing.T) {
 	}
 	if len(models) != 2 || models[0] != "override-model" || models[1] != "main-model" {
 		t.Errorf("请求模型 = %v, want [override-model main-model]", models)
+	}
+}
+
+func TestSubagentLimiterWaitCancelledReportsCancelled(t *testing.T) {
+	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
+	if err := cfg.SetModels([]config.ModelConfig{{
+		Name: "main-model", BaseURL: "http://127.0.0.1:1", APIKey: "k", MaxConcurrency: 1,
+	}}, "main-model"); err != nil {
+		t.Fatal(err)
+	}
+	ag := &Agent{
+		cfg:       cfg,
+		llm:       ModelSelector{model: "main-model"},
+		hooks:     hooks.NewHookSystem(),
+		subTools:  tools.NewToolRegistry(),
+		limiter:   newModelLimiter(),
+		workspace: workspace.NewRoot(t.TempDir(), workspace.Options{}),
+	}
+	hold, err := ag.limiter.acquire(context.Background(), "main-model", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	var events []AgentEvent
+	ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	result := ag.spawnSubagentWithDef(ctx, &SubagentDef{Type: "demo:test"}, "hi")
+	if result != "Subagent cancelled by user." {
+		t.Fatalf("result = %q", result)
+	}
+	var end *AgentEvent
+	for i := range events {
+		if events[i].Kind == EventSubEnd {
+			end = &events[i]
+		}
+	}
+	if end == nil || end.Status != "cancelled" || end.Text != "子代理已被用户中断" {
+		t.Fatalf("sub_end = %+v", end)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/session"
+	"desktop-agent/backend/usage"
 	"desktop-agent/backend/workspace"
 )
 
@@ -76,11 +77,12 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		}),
 	)
 	cronScheduler.Start(cronRunner.Fire, cronRunner.RemoveJob)
+	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"))
 	sys := &System{
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
 		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys,
-		cronR: cronRunner, sw: swSvc,
+		cronR: cronRunner, sw: swSvc, usage: usageStore,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	t.Cleanup(func() {

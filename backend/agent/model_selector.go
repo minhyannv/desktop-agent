@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"sync"
 
 	"desktop-agent/backend/config"
@@ -16,6 +17,15 @@ type ModelSelector struct {
 	model          string
 	sysCtx         map[string]any
 	streamDisabled map[string]bool
+	streamCfgKeys  map[string]string // 模型名 → 判定不支持流式时的连接配置指纹
+}
+
+// modelStreamKey 生成影响「端点是否支持流式」的连接配置指纹；
+// 配置修正（地址/协议/代理/流式开关等）后应重新尝试流式。
+func modelStreamKey(c config.ModelConfig) string {
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d|%t|%d",
+		c.Name, c.BaseURL, c.APIKey, c.APIKind, c.APIVersion, c.ProxyURL,
+		c.TimeoutSeconds, c.StreamEnabled(), c.MaxConcurrency)
 }
 
 func newModelSelector(info config.LLMInfo) ModelSelector {
@@ -23,6 +33,7 @@ func newModelSelector(info config.LLMInfo) ModelSelector {
 		client:         NewModelClient(info.Active),
 		model:          info.Model,
 		streamDisabled: make(map[string]bool),
+		streamCfgKeys:  map[string]string{info.Active.Name: modelStreamKey(info.Active)},
 	}
 }
 
@@ -44,6 +55,15 @@ func (m *ModelSelector) Switch(info config.LLMInfo, deriveContext func() map[str
 	if m.streamDisabled == nil {
 		m.streamDisabled = make(map[string]bool)
 	}
+	if m.streamCfgKeys == nil {
+		m.streamCfgKeys = make(map[string]string)
+	}
+	key := modelStreamKey(info.Active)
+	if old, ok := m.streamCfgKeys[info.Active.Name]; !ok || old != key {
+		// 该模型的端点连接配置已变化：清掉旧的「不支持流式」判定，下次重试流式。
+		delete(m.streamDisabled, info.Active.Name)
+	}
+	m.streamCfgKeys[info.Active.Name] = key
 }
 
 // RefreshContext 重新派生系统提示上下文（工具/技能/MCP 开关变化后调用）。

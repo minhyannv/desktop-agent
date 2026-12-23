@@ -1,4 +1,4 @@
-// Package usage 负责统计并持久化 token 用量与成本。
+// Package usage 负责统计并持久化 token 用量。
 // 统计按本地日期滚动，并同时维护今日、会话与累计维度。
 package usage
 
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -17,13 +18,15 @@ import (
 // dateLayout 是今日统计使用的本地日期格式。
 const dateLayout = "2006-01-02"
 
-// Bucket 表示一组用量与成本统计。
+// historyRetentionDays 是按日历史保留天数（快照展示与落盘清理统一口径）。
+const historyRetentionDays = 30
+
+// Bucket 表示一组用量统计。
 type Bucket struct {
-	Calls            int64   `json:"calls"`
-	PromptTokens     int64   `json:"promptTokens"`
-	CompletionTokens int64   `json:"completionTokens"`
-	CachedTokens     int64   `json:"cachedTokens"`
-	CostUSD          float64 `json:"costUSD"`
+	Calls            int64 `json:"calls"`
+	PromptTokens     int64 `json:"promptTokens"`
+	CompletionTokens int64 `json:"completionTokens"`
+	CachedTokens     int64 `json:"cachedTokens"`
 }
 
 // DayUsage 是某一天的用量汇总。
@@ -121,51 +124,49 @@ func NewStore(path string, loggers ...*slog.Logger) *Store {
 		if state.Models != nil {
 			s.models = state.Models
 		}
-	} else if state.Today.Calls > 0 {
-		// 跨日：把磁盘上的昨日数据保留进历史。
-		s.history[state.Date] = addBuckets(s.history[state.Date], state.Today)
+	} else if state.Date != "" && state.Today.Calls > 0 {
+		// 跨日：磁盘上的昨日数据并入历史。record 已同步写入 history，
+		// 直接覆盖而不是累加，避免旧日期被重复计数。
+		s.history[state.Date] = state.Today
 	}
 	s.pruneHistoryLocked()
 	return s
 }
 
-// Record 记录一次模型调用。负数输入归零；成本为 0 也计入调用次数。
+// Record 记录一次模型调用。负数输入归零。
 // 数据写入后原子落盘，落盘失败只记录 warn，不阻塞调用方。
-func (s *Store) Record(sessionID, model string, prompt, completion, cached int64, costUSD float64) {
+func (s *Store) Record(sessionID, model string, prompt, completion, cached int64) {
 	prompt = clampNonNegative(prompt)
 	completion = clampNonNegative(completion)
 	cached = clampNonNegative(cached)
-	if costUSD < 0 {
-		costUSD = 0
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.rolloverLocked()
-	addToBucket(&s.today, prompt, completion, cached, costUSD)
-	addToBucket(&s.total, prompt, completion, cached, costUSD)
+	addToBucket(&s.today, prompt, completion, cached)
+	addToBucket(&s.total, prompt, completion, cached)
 	day := s.history[s.date]
-	addToBucket(&day, prompt, completion, cached, costUSD)
+	addToBucket(&day, prompt, completion, cached)
 	s.history[s.date] = day
 	if model != "" {
 		b := s.models[model]
-		addToBucket(&b, prompt, completion, cached, costUSD)
+		addToBucket(&b, prompt, completion, cached)
 		s.models[model] = b
 		tb := s.modelTotal[model]
-		addToBucket(&tb, prompt, completion, cached, costUSD)
+		addToBucket(&tb, prompt, completion, cached)
 		s.modelTotal[model] = tb
 	}
 	if sessionID != "" {
 		b := s.sessions[sessionID]
-		addToBucket(&b, prompt, completion, cached, costUSD)
+		addToBucket(&b, prompt, completion, cached)
 		s.sessions[sessionID] = b
 		if model != "" {
 			if s.sessionModels[sessionID] == nil {
 				s.sessionModels[sessionID] = make(map[string]Bucket)
 			}
 			mb := s.sessionModels[sessionID][model]
-			addToBucket(&mb, prompt, completion, cached, costUSD)
+			addToBucket(&mb, prompt, completion, cached)
 			s.sessionModels[sessionID][model] = mb
 		}
 	}
@@ -196,13 +197,9 @@ func (s *Store) Snapshot(sessionID string) Snapshot {
 		dates = append(dates, d)
 	}
 	// 最新日期在前。
-	for i := 1; i < len(dates); i++ {
-		for j := i; j > 0 && dates[j] > dates[j-1]; j-- {
-			dates[j], dates[j-1] = dates[j-1], dates[j]
-		}
-	}
-	if len(dates) > 30 {
-		dates = dates[:30]
+	sort.Sort(sort.Reverse(sort.StringSlice(dates)))
+	if len(dates) > historyRetentionDays {
+		dates = dates[:historyRetentionDays]
 	}
 	history := make([]DayUsage, 0, len(dates))
 	for _, d := range dates {
@@ -217,6 +214,23 @@ func (s *Store) Snapshot(sessionID string) Snapshot {
 		SessionModels: sessionModels,
 		History:       history,
 	}
+}
+
+// DeleteSession 清除指定会话的统计与按模型明细并落盘（会话删除时调用）。
+func (s *Store) DeleteSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, hadBucket := s.sessions[sessionID]
+	_, hadModels := s.sessionModels[sessionID]
+	if !hadBucket && !hadModels {
+		return
+	}
+	delete(s.sessions, sessionID)
+	delete(s.sessionModels, sessionID)
+	s.saveLocked()
 }
 
 // Reset 清空全部统计并落盘。
@@ -271,45 +285,27 @@ func (s *Store) saveLocked() {
 	}
 }
 
-func addBuckets(a, b Bucket) Bucket {
-	a.Calls += b.Calls
-	a.PromptTokens += b.PromptTokens
-	a.CompletionTokens += b.CompletionTokens
-	a.CachedTokens += b.CachedTokens
-	a.CostUSD += b.CostUSD
-	return a
-}
-
-// pruneHistoryLocked 只保留最近 90 天历史（调用方持锁）。
+// pruneHistoryLocked 只保留最近 historyRetentionDays 天历史（调用方持锁）。
 func (s *Store) pruneHistoryLocked() {
-	if len(s.history) <= 90 {
+	if len(s.history) <= historyRetentionDays {
 		return
 	}
 	dates := make([]string, 0, len(s.history))
 	for d := range s.history {
 		dates = append(dates, d)
 	}
-	sortStringsDesc(dates)
-	for _, d := range dates[90:] {
+	sort.Sort(sort.Reverse(sort.StringSlice(dates)))
+	for _, d := range dates[historyRetentionDays:] {
 		delete(s.history, d)
 	}
 }
 
-func sortStringsDesc(a []string) {
-	for i := 1; i < len(a); i++ {
-		for j := i; j > 0 && a[j] > a[j-1]; j-- {
-			a[j], a[j-1] = a[j-1], a[j]
-		}
-	}
-}
-
 // addToBucket 累加一次调用。
-func addToBucket(b *Bucket, prompt, completion, cached int64, costUSD float64) {
+func addToBucket(b *Bucket, prompt, completion, cached int64) {
 	b.Calls++
 	b.PromptTokens += prompt
 	b.CompletionTokens += completion
 	b.CachedTokens += cached
-	b.CostUSD += costUSD
 }
 
 // clampNonNegative 将负数归零。

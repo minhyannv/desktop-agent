@@ -2,6 +2,7 @@ package tools
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +77,52 @@ func TestBashBackgroundAndBashJobTools(t *testing.T) {
 	out, st = jobTool.Execute(`{"action":"list"}`)
 	if st != ToolStatusSuccess || !strings.Contains(out, id) {
 		t.Errorf("bash_job list = (%s, %q)", st, out)
+	}
+}
+
+func TestJobManagerStartFailureLeavesNoRecord(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	m := NewJobManager()
+	id, err := m.Start(`echo never`, filepath.Join(t.TempDir(), "missing-dir"))
+	if err == nil {
+		t.Fatalf("Start in missing dir = (%q, nil), want error", id)
+	}
+	if list := m.List(); len(list) != 0 {
+		t.Fatalf("启动失败不应保留任务记录: %+v", list)
+	}
+}
+
+func TestJobManagerEvictsOldFinishedJobsOnly(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	m := NewJobManager()
+	running, err := m.Start(`sleep 5`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Kill(running)
+	ids := make([]string, 0, maxRetainedFinishedJobs+5)
+	for i := 0; i < maxRetainedFinishedJobs+5; i++ {
+		id, err := m.Start(`true`, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		waitJobStatus(t, m, id, JobStatusExited)
+	}
+	list := m.List()
+	if len(list) != maxRetainedFinishedJobs+1 {
+		t.Fatalf("保留任务数 = %d, want %d", len(list), maxRetainedFinishedJobs+1)
+	}
+	if _, ok := m.Output(running); !ok {
+		t.Fatal("运行中任务不应被淘汰")
+	}
+	for _, id := range ids[:5] {
+		if _, ok := m.Output(id); ok {
+			t.Fatalf("最早已结束任务应被淘汰: %s", id)
+		}
 	}
 }

@@ -29,7 +29,7 @@ type ChatAPI interface {
 	Steer(input string) error                          // 向进行中的回合插入引导消息；不可插入时返回原因
 	Cancel()                                           // 请求中断当前进行中的回合（幂等）
 	ContextUsage() backend.ContextUsage                // 上下文占用快照（token 估算 + 压缩状态）
-	UsageStats() backend.UsageSnapshot                 // token/成本统计快照
+	UsageStats() backend.UsageSnapshot                 // token 用量统计快照
 	ModelHealth() []backend.ModelHealthInfo            // 模型运行时健康状态
 	HistoryTurns() []backend.TurnSummary               // 跨重启持久化的回合摘要（恢复对话展示）
 	SetOnEvent(fn func(backend.AgentEvent))            // 注册事件回调（唯一事件通道）
@@ -127,7 +127,6 @@ type SettingsAPI interface {
 	ExportBackup(path string) error
 	ImportBackup(path string) error
 	SetModelRouting(utility, subagent string, fallbacks []string) error
-	SetUsageBudget(daily, session float64) error
 	ExportUsage(path string) error
 	TestModel(entry backend.ModelEntry) error
 	FetchModelList(entry backend.ModelEntry) ([]string, error)
@@ -274,14 +273,11 @@ type toolsPanelState struct {
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
-	tab                   int              // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
-	modelTest             map[int]string   // 模型连通性测试/拉取状态（行索引 → 文本）
-	modelFetch            map[int][]string // 拉取到的模型列表（行索引 → 模型 ID）
-	modelFetchSel         map[int]string   // 拉取列表选择值
-	usageDailyDraft       string           // 每日预算草稿
-	usageSessionDraft     string           // 会话预算草稿
-	usageStatus           string
-	usageStatusOK         bool
+	tab                   int                 // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	modelTest             map[uint64]string   // 模型连通性测试/拉取状态（稳定行 ID → 文本）
+	modelFetch            map[uint64][]string // 拉取到的模型列表（稳定行 ID → 模型 ID）
+	modelRowSeq           uint64              // 模型行稳定 ID 递增序列（不随草稿重建归零）
+	modelAsyncSeq         map[uint64]uint64   // 每行异步请求序号：过期回包按 ID+序号丢弃
 	usageExporting        bool
 	usageExportPath       string
 	usageExportErr        string
@@ -336,7 +332,7 @@ type settingsState struct {
 	permStatus            string                     // 审批模式保存回执
 	permStatusOK          bool
 	permCustomOpen        bool                // 按工具定制折叠区是否展开（默认只展示全局审批）
-	modelAdvanced         map[int]bool        // 模型高级参数折叠状态（行索引 → 是否展开）
+	modelAdvanced         map[uint64]bool     // 模型高级参数折叠状态（稳定行 ID → 是否展开）
 	cfg                   *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
 	open                  bool                // 设置弹窗是否打开（全局浮层）
 }
@@ -592,18 +588,16 @@ type noticeState struct {
 // modelState：模型选择状态（全部主线程读写；models/activeModel 每轮
 // 快照从 Config() 同步，选择器切换经 syncConfigNow 即时回读）。
 type modelState struct {
-	models        []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
-	activeModel   string               // 当前选中模型名（输入框左下角选择器显示）
-	dailyBudget   float64              // 每日成本预算（0=不限）
-	sessionBudget float64              // 会话成本预算（0=不限）
-	modelPicker   chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
+	models      []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
+	activeModel string               // 当前选中模型名（输入框左下角选择器显示）
+	modelPicker chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
 }
 
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
 // 写入，各面板渲染只读）。列表滚动与搜索过滤在 lists，开关图在 toggles。
 type snapshotsState struct {
 	modelHealth   []backend.ModelHealthInfo // 模型健康状态
-	usage         backend.UsageSnapshot     // token/成本统计快照
+	usage         backend.UsageSnapshot     // token 用量统计快照
 	usageSet      bool
 	jobs          []backend.JobInfo          // 后台 shell 任务快照
 	changes       []backend.FileChange       // 工作区文件变更记录
@@ -813,9 +807,10 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			connecting: map[string]bool{},
 		},
 		settings: settingsState{
-			modelTest:     map[int]string{},
-			modelFetch:    map[int][]string{},
-			modelFetchSel: map[int]string{},
+			modelTest:     map[uint64]string{},
+			modelFetch:    map[uint64][]string{},
+			modelAdvanced: map[uint64]bool{},
+			modelAsyncSeq: map[uint64]uint64{},
 		},
 		toggles: toggleState{
 			toolOn:    newToggleSet(map[string]*bool{}),
@@ -845,7 +840,6 @@ func Run(bk Backend) error {
 	if cfg.SessionModel != "" {
 		app.model.activeModel = cfg.SessionModel
 	}
-	app.model.dailyBudget, app.model.sessionBudget = cfg.DailyBudgetUSD, cfg.SessionBudgetUSD
 	app.workspace.current = cfg.WorkDir
 	if app.workspace.recent = bk.RecentWorkspaces(); app.workspace.recent == nil {
 		app.workspace.recent = []string{}
@@ -903,7 +897,6 @@ func (a *chatApp) syncConfigNow() {
 	if cfg.SessionModel != "" {
 		a.model.activeModel = cfg.SessionModel
 	}
-	a.model.dailyBudget, a.model.sessionBudget = cfg.DailyBudgetUSD, cfg.SessionBudgetUSD
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）
 	a.pollSnapshotsAsync()
 }

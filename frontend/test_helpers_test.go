@@ -91,7 +91,6 @@ type fakeBackend struct {
 	exportSessionPath string                             // 最近一次 ExportSession 目标路径
 	modelHealth       []backend.ModelHealthInfo
 	modelRoutingSet   [3]any
-	usageBudgetSet    [2]float64
 	usageExportPath   string
 	testModelErr      error
 	fetchedModels     []string
@@ -311,7 +310,7 @@ func (f *fakeBackend) SaveModels(models []backend.ModelEntry, active string) err
 		if strings.TrimSpace(m.BaseURL) == "" {
 			return errors.New("模型 " + m.Name + " 缺少 API 地址")
 		}
-		if strings.TrimSpace(m.APIKey) == "" {
+		if strings.TrimSpace(m.APIKey) == "" && !m.Keychain {
 			return errors.New("模型 " + m.Name + " 缺少 API Key")
 		}
 		seen[m.Name] = true
@@ -319,7 +318,16 @@ func (f *fakeBackend) SaveModels(models []backend.ModelEntry, active string) err
 	if !seen[active] {
 		return errors.New("当前模型不在列表中")
 	}
-	f.cfg.Models = append([]backend.ModelEntry(nil), models...)
+	stored := append([]backend.ModelEntry(nil), models...)
+	if f.cfg.KeychainKind != "" {
+		// 与真实后端一致：启用钥匙串时，带明文密钥的条目保存后由钥匙串托管。
+		for i := range stored {
+			if strings.TrimSpace(stored[i].APIKey) != "" {
+				stored[i].Keychain = true
+			}
+		}
+	}
+	f.cfg.Models = stored
 	f.cfg.ActiveModel = active
 	return nil
 }
@@ -807,10 +815,6 @@ func (f *fakeBackend) ExportBackup(path string) error                 { return n
 func (f *fakeBackend) ImportBackup(path string) error                 { return nil }
 func (f *fakeBackend) SetModelRouting(utility, subagent string, fallbacks []string) error {
 	f.modelRoutingSet = [3]any{utility, subagent, fallbacks}
-	return nil
-}
-func (f *fakeBackend) SetUsageBudget(daily, session float64) error {
-	f.usageBudgetSet = [2]float64{daily, session}
 	return nil
 }
 func (f *fakeBackend) ExportUsage(path string) error {

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"desktop-agent/backend/config"
-
 	"github.com/openai/openai-go/v3"
 )
 
@@ -67,36 +65,15 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 	return openai.UserMessage(parts), display
 }
 
-// recordUsageFor 把一次成功的 LLM 响应计入统计（模型未配置单价时成本为 0）。
-func (a *Agent) recordUsageFor(model string, cfg *config.ModelConfig, resp *openai.ChatCompletion) {
+// recordUsageFor 把一次成功的 LLM 响应 token 用量计入统计。
+func (a *Agent) recordUsageFor(model string, resp *openai.ChatCompletion) {
 	if a == nil || a.usage == nil || resp == nil {
 		return
 	}
 	u := resp.Usage
-	var mc config.ModelConfig
-	if cfg != nil {
-		mc = *cfg
-	} else if a.cfg != nil {
-		mc = a.currentLLMInfo().Active
-	}
 	cached := u.PromptTokensDetails.CachedTokens
 	if cached > u.PromptTokens {
 		cached = u.PromptTokens
 	}
-	uncached := u.PromptTokens - cached
-	cachePrice := mc.CacheInputPrice
-	if cachePrice <= 0 {
-		cachePrice = mc.InputPrice
-	}
-	cost := (float64(uncached)*mc.InputPrice + float64(cached)*cachePrice +
-		float64(u.CompletionTokens)*mc.OutputPrice) / 1_000_000
-	a.usage.Record(a.currentSessionID(), model, u.PromptTokens, u.CompletionTokens, cached, cost)
-}
-
-// recordUsage 是主循环的统计入口：模型配置取本回合绑定快照。
-func (a *Agent) recordUsage(st *turnState, resp *openai.ChatCompletion) {
-	if st == nil {
-		return
-	}
-	a.recordUsageFor(st.model, &st.modelConfig, resp)
+	a.usage.Record(a.currentSessionID(), model, u.PromptTokens, u.CompletionTokens, cached)
 }
