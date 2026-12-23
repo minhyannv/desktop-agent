@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -501,5 +502,32 @@ func TestSendWhileRunningSteersCurrentTurn(t *testing.T) {
 	}
 	if !app.notice.noticeOK || app.notice.notice == "" {
 		t.Errorf("插入成功应给出正向回执，notice=%q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+}
+
+func TestComposerAttachmentIconsAndAttachmentOnlySend(t *testing.T) {
+	app, fake := newTestApp("chat")
+	tt := ui.NewTester(app.view, 900, 640)
+	for _, label := range []string{"添加附件", "添加图片", "添加音频", "模型：m1"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("composer accessory missing %q: %v", label, tt.Texts())
+		}
+	}
+	app.pendingFiles = []string{"/tmp/example.png"}
+	tt = ui.NewTester(app.view, 900, 640)
+	if !tt.HasText("example.png") {
+		t.Fatalf("pending attachment not rendered: %v", tt.Texts())
+	}
+	if err := tt.Click("发送"); err != nil {
+		t.Fatalf("attachment-only send click: %v", err)
+	}
+	if len(fake.submitted) != 1 || !strings.Contains(fake.submitted[0], "example.png") {
+		t.Fatalf("submitted = %v", fake.submitted)
+	}
+	if len(app.pendingFiles) != 0 || app.draft != "" {
+		t.Fatalf("after send pending=%v draft=%q", app.pendingFiles, app.draft)
+	}
+	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.prompt != "[附件: example.png]" {
+		t.Fatalf("turn entries = %+v", app.entries)
 	}
 }

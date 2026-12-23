@@ -14,10 +14,12 @@ import (
 	"desktop-agent/backend/textutil"
 )
 
-// 附件限制：最多 8 个，单张图片 10MB，文本附件读取上限 256KB。
+// 附件限制：最多 8 个，单张图片/音频 10MB，文本与 Word 提取正文上限 256KB。
 const (
 	maxAttachments = 8
 	maxImageBytes  = 10 << 20
+	maxAudioBytes  = 10 << 20
+	maxDocxBytes   = 10 << 20
 	maxTextAttach  = 256 << 10
 )
 
@@ -28,6 +30,29 @@ func isImageExt(ext string) bool {
 		return true
 	}
 	return false
+}
+
+// isAudioExt 判断扩展名是否属于支持的音频格式（OpenAI 兼容接口支持 mp3/wav）。
+func isAudioExt(ext string) bool {
+	return ext == ".mp3" || ext == ".wav"
+}
+
+// audioFormatByMagic 校验音频魔数并返回协议格式（mp3/wav）。
+func audioFormatByMagic(ext string, data []byte) (string, bool) {
+	switch ext {
+	case ".wav":
+		if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
+			return "wav", true
+		}
+	case ".mp3":
+		if len(data) >= 3 && string(data[:3]) == "ID3" {
+			return "mp3", true
+		}
+		if len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0 {
+			return "mp3", true
+		}
+	}
+	return "", false
 }
 
 // imageMIMEByMagic 校验图片魔数并返回真实 MIME 类型；扩展名必须与内容一致。
@@ -101,9 +126,16 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 		name := filepath.Base(path)
 		ext := strings.ToLower(filepath.Ext(path))
 		isImage := isImageExt(ext)
+		isAudio := isAudioExt(ext)
+		isDocx := ext == ".docx"
 		limit := int64(maxTextAttach)
-		if isImage {
+		switch {
+		case isImage:
 			limit = maxImageBytes
+		case isAudio:
+			limit = maxAudioBytes
+		case isDocx:
+			limit = maxDocxBytes
 		}
 		data, oversized, isDir, err := readLimitedFile(path, limit)
 		if err != nil {
@@ -113,10 +145,16 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 			return nil, fmt.Errorf("附件不能是目录：%s", name)
 		}
 		if oversized {
-			if isImage {
+			switch {
+			case isImage:
 				return nil, fmt.Errorf("图片 %s 超过 %d MB", name, maxImageBytes>>20)
+			case isAudio:
+				return nil, fmt.Errorf("音频 %s 超过 %d MB", name, maxAudioBytes>>20)
+			case isDocx:
+				return nil, fmt.Errorf("Word 文档 %s 超过 %d MB", name, maxDocxBytes>>20)
+			default:
+				return nil, fmt.Errorf("文本附件 %s 超过 %d KB", name, maxTextAttach>>10)
 			}
-			return nil, fmt.Errorf("文本附件 %s 超过 %d KB", name, maxTextAttach>>10)
 		}
 		if isImage {
 			mimeType, ok := imageMIMEByMagic(ext, data)
@@ -129,8 +167,31 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 			})
 			continue
 		}
+		if isAudio {
+			format, ok := audioFormatByMagic(ext, data)
+			if !ok {
+				return nil, fmt.Errorf("音频 %s 内容与扩展名不符或已损坏", name)
+			}
+			out = append(out, agent.Attachment{
+				Name:        name,
+				AudioData:   base64.StdEncoding.EncodeToString(data),
+				AudioFormat: format,
+			})
+			continue
+		}
+		if isDocx {
+			text, err := extractDocxText(data)
+			if err != nil {
+				return nil, fmt.Errorf("Word 文档 %s：%w", name, err)
+			}
+			out = append(out, agent.Attachment{Name: name, Text: text})
+			continue
+		}
+		if ext == ".doc" {
+			return nil, fmt.Errorf("不支持旧版 .doc 附件 %s，请另存为 .docx 或文本文件", name)
+		}
 		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-			return nil, fmt.Errorf("附件 %s 不是图片或 UTF-8 文本", name)
+			return nil, fmt.Errorf("附件 %s 不是图片、音频、Word 或 UTF-8 文本", name)
 		}
 		text := textutil.DecodeText(data, "")
 		out = append(out, agent.Attachment{Name: name, Text: text})

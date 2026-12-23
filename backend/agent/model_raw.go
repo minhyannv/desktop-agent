@@ -143,6 +143,16 @@ func anthropicUserBlocks(content any) []any {
 						"type": "url", "url": urlStr,
 					}})
 				}
+			case "input_audio":
+				format := ""
+				if ia, ok := m["input_audio"].(map[string]any); ok {
+					format, _ = ia["format"].(string)
+				}
+				note := "[音频附件未发送：Anthropic Messages 协议暂不支持音频输入]"
+				if format != "" {
+					note = "[音频附件（" + format + "）未发送：Anthropic Messages 协议暂不支持音频输入]"
+				}
+				blocks = append(blocks, map[string]any{"type": "text", "text": note})
 			}
 		}
 		return blocks
@@ -437,6 +447,16 @@ func responsesInput(msgs []openai.ChatCompletionMessageParamUnion, system string
 						if u, _ := iu["url"].(string); u != "" {
 							parts = append(parts, map[string]any{"type": "input_image", "image_url": u})
 						}
+					case "input_audio":
+						format := ""
+						if ia, ok := part["input_audio"].(map[string]any); ok {
+							format, _ = ia["format"].(string)
+						}
+						note := "[音频附件未发送：当前 Responses 适配暂不支持音频输入]"
+						if format != "" {
+							note = "[音频附件（" + format + "）未发送：当前 Responses 适配暂不支持音频输入]"
+						}
+						parts = append(parts, map[string]any{"type": "input_text", "text": note})
 					}
 				}
 				input = append(input, map[string]any{"role": "user", "content": parts})

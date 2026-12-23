@@ -8,10 +8,13 @@ import (
 )
 
 // Attachment 是用户随消息提交的一份附件：
-// 图片以 data URL 形式交给支持视觉的模型，文本文件以内嵌文本块加入消息。
+// 图片以 data URL 形式交给支持视觉的模型，音频以 base64 交给支持音频输入的模型，
+// 文本（含 Word 提取正文）以内嵌文本块加入消息。
 type Attachment struct {
 	Name         string
 	ImageDataURL string
+	AudioData    string // base64 编码的音频数据
+	AudioFormat  string // "mp3" / "wav"
 	Text         string
 }
 
@@ -27,7 +30,10 @@ func attachmentDisplay(input string, atts []Attachment) string {
 			}
 		}
 		if len(names) > 0 {
-			display += "\n[附件: " + strings.Join(names, ", ") + "]"
+			if strings.TrimSpace(display) != "" {
+				display += "\n"
+			}
+			display += "[附件: " + strings.Join(names, ", ") + "]"
 		}
 	}
 	return display
@@ -37,21 +43,22 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 	display := attachmentDisplay(input, atts)
 	var text strings.Builder
 	text.WriteString(display)
-	var images []Attachment
+	var images, audios []Attachment
 	for _, a := range atts {
-		if a.ImageDataURL != "" {
+		switch {
+		case a.ImageDataURL != "":
 			images = append(images, a)
-			continue
-		}
-		if a.Text != "" {
+		case a.AudioData != "":
+			audios = append(audios, a)
+		case a.Text != "":
 			fmt.Fprintf(&text, "\n\n<attachment name=%q>\n%s\n</attachment>", a.Name, a.Text)
 		}
 	}
-	if len(images) == 0 {
-		return openai.UserMessage(text.String()), display
-	}
-	if !vision {
+	if len(images) > 0 && !vision {
 		text.WriteString("\n\n[图片附件未发送：当前模型未启用视觉输入，可在设置页模型高级参数中开启]")
+		images = nil
+	}
+	if len(images) == 0 && len(audios) == 0 {
 		return openai.UserMessage(text.String()), display
 	}
 	parts := []openai.ChatCompletionContentPartUnionParam{
@@ -60,6 +67,11 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 	for _, a := range images {
 		parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
 			URL: a.ImageDataURL,
+		}))
+	}
+	for _, a := range audios {
+		parts = append(parts, openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
+			Data: a.AudioData, Format: a.AudioFormat,
 		}))
 	}
 	return openai.UserMessage(parts), display

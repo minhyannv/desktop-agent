@@ -51,3 +51,20 @@ func TestPromptMatchesUserMessage(t *testing.T) {
 		t.Error("unrelated messages should not match")
 	}
 }
+
+func TestBuildUserMessageAttachmentOnlyAndAudio(t *testing.T) {
+	atts := []Attachment{
+		{Name: "clip.wav", AudioData: "QUJD", AudioFormat: "wav"},
+	}
+	msg, display := buildUserMessage("", atts, true)
+	if display != "[附件: clip.wav]" {
+		t.Fatalf("attachment-only display = %q", display)
+	}
+	if msg.OfUser == nil || len(msg.OfUser.Content.OfArrayOfContentParts) != 2 {
+		t.Fatalf("expected text + audio parts, got %+v", msg.OfUser)
+	}
+	audio := msg.OfUser.Content.OfArrayOfContentParts[1].OfInputAudio
+	if audio == nil || audio.InputAudio.Data != "QUJD" || audio.InputAudio.Format != "wav" {
+		t.Fatalf("audio part = %+v", audio)
+	}
+}

@@ -1,7 +1,9 @@
 package backend
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -106,5 +108,61 @@ func TestLoadAttachmentsTextValidationAndLimits(t *testing.T) {
 	// 确保附件结构可序列化（data URL 字段完整）。
 	if _, err := json.Marshal(atts); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func makeTestDocx(t *testing.T, body string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` + body + `</w:body></w:document>`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestLoadAttachmentsDocxAndAudio(t *testing.T) {
+	dir := t.TempDir()
+	docx := filepath.Join(dir, "report.docx")
+	if err := os.WriteFile(docx, makeTestDocx(t, `<w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:p><w:r><w:t>World</w:t></w:r></w:p>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wav := filepath.Join(dir, "clip.wav")
+	wavData := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), bytes.Repeat([]byte{0}, 32)...)
+	if err := os.WriteFile(wav, wavData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	atts, err := loadAttachments([]string{docx, wav})
+	if err != nil {
+		t.Fatalf("load docx/wav: %v", err)
+	}
+	if len(atts) != 2 || atts[0].Text != "Hello\nWorld" {
+		t.Fatalf("docx attachment = %+v", atts)
+	}
+	if atts[1].AudioFormat != "wav" || atts[1].AudioData != base64.StdEncoding.EncodeToString(wavData) {
+		t.Fatalf("audio attachment = %+v", atts[1])
+	}
+	// 旧版 .doc 与伪造音频应给出明确错误。
+	oldDoc := filepath.Join(dir, "old.doc")
+	if err := os.WriteFile(oldDoc, []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAttachments([]string{oldDoc}); err == nil || !strings.Contains(err.Error(), ".docx") {
+		t.Fatalf("legacy .doc error = %v", err)
+	}
+	fakeAudio := filepath.Join(dir, "fake.mp3")
+	if err := os.WriteFile(fakeAudio, []byte("not audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAttachments([]string{fakeAudio}); err == nil {
+		t.Fatal("invalid mp3 should be rejected")
 	}
 }

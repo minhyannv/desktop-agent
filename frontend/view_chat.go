@@ -63,7 +63,6 @@ func (a *chatApp) chatView(c *ui.Context) {
 		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
 		a.todoSection(c)
 		a.slashHint(c)
-		a.attachmentRow(c)
 		a.composer(c)
 		a.contextBar(c)
 	})
@@ -401,44 +400,86 @@ func (a *chatApp) contextBar(c *ui.Context) {
 	})
 }
 
-// attachmentRow 渲染输入框上方的编辑提示、待发送附件与添加附件按钮。
-func (a *chatApp) attachmentRow(c *ui.Context) {
-	t := c.Theme()
-	if a.editingTurn < 0 && len(a.pendingFiles) == 0 {
-		// 仍展示添加入口，保持空会话也能发现附件能力。
-	}
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		if a.editingTurn >= 0 {
-			components.Badge(c, fmt.Sprintf("正在编辑第 %d 回合消息", a.editingTurn+1), components.BadgeOptions{Tone: components.BadgeWarning})
-			if btn := components.Button(c, "取消编辑", components.ButtonGhost); btn.Clicked() {
-				a.editingTurn = -1
-			}
+// composerAccessory 渲染输入框底部左侧的附件/图片/音频按钮与模型选择器。
+func (a *chatApp) composerAccessory(c *ui.Context) {
+	disabled := a.runningNow() || a.editingTurn >= 0
+	ui.Row(c).AlignItems(ui.Center).Gap(space2).MinWidth(0).Children(func() {
+		if btn := components.IconButton(c, lucide.Paperclip(), a.tr("添加附件"), components.IconButtonCompact).
+			Disabled(disabled); btn.Clicked() {
+			a.pickAttachments()
 		}
-		if !a.runningNow() && a.editingTurn < 0 {
-			if btn := components.Button(c, a.tr("添加附件"), components.ButtonGhost); btn.Clicked() {
-				a.pickAttachments()
-			}
+		if btn := components.IconButton(c, lucide.ImagePlus(), a.tr("添加图片"), components.IconButtonCompact).
+			Disabled(disabled); btn.Clicked() {
+			a.pickImages()
 		}
-		for i, p := range a.pendingFiles {
-			i, p := i, p
-			name := filepath.Base(p)
-			ui.Row(c).Gap(space2).AlignItems(ui.Center).Padding(space2, space6).Radius(radiusSM).
-				Background(t.Background.Mix(t.Text, .05)).Children(func() {
-				components.Icon(c, lucide.Paperclip()).Size(12, 12).TextColor(t.TextMuted)
-				components.Text(c, name).FontSize(fontCaption).TextColor(t.TextMuted)
-				if btn := components.IconButton(c, lucide.X(), "移除附件", components.IconButtonPlain); btn.Clicked() {
-					a.pendingFiles = append(a.pendingFiles[:i], a.pendingFiles[i+1:]...)
-				}
-			})
+		if btn := components.IconButton(c, lucide.AudioLines(), a.tr("添加音频"), components.IconButtonCompact).
+			Disabled(disabled); btn.Clicked() {
+			a.pickAudio()
 		}
+		a.modelPickerView(c)
 	})
 }
 
-// pickAttachments 打开多选文件框，把用户选择的本地文件加入待发送附件。
+// composerAttachments 渲染 Composer 上方的编辑提示与待发送附件列表。
+func (a *chatApp) composerAttachments(c *ui.Context) {
+	if a.editingTurn >= 0 {
+		components.Badge(c, fmt.Sprintf("正在编辑第 %d 回合消息", a.editingTurn+1), components.BadgeOptions{Tone: components.BadgeWarning})
+		if btn := components.Button(c, "取消编辑", components.ButtonGhost); btn.Clicked() {
+			a.editingTurn = -1
+		}
+	}
+	for i, p := range a.pendingFiles {
+		i, p := i, p
+		name := filepath.Base(p)
+		res := chat.Attachment(c, chat.AttachmentOptions{
+			Label:       name,
+			RemoveLabel: "移除附件",
+			Icon:        attachmentIcon(p),
+		})
+		if res.Remove {
+			a.pendingFiles = append(a.pendingFiles[:i], a.pendingFiles[i+1:]...)
+		}
+	}
+}
+
+// attachmentIcon 按扩展名给待发送附件选择文件类型图标。
+func attachmentIcon(path string) func() *ui.SVG {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return lucide.Image
+	case ".mp3", ".wav":
+		return lucide.AudioLines
+	default:
+		return lucide.FileText
+	}
+}
+
+// pickAttachments 打开多选文件框，支持文本、图片、Word(.docx) 与音频。
 func (a *chatApp) pickAttachments() {
-	chooseOpenPathsAsync(a, "ui.pickAttachments", mygo.OpenDialogOptions{
-		Title:    "添加附件",
+	a.pickFiles("ui.pickAttachments", a.tr("添加附件"), nil)
+}
+
+// pickImages 只筛选支持的图片格式。
+func (a *chatApp) pickImages() {
+	a.pickFiles("ui.pickImages", a.tr("添加图片"), []mygo.FileFilter{{
+		Name:       "图片",
+		Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "bmp"},
+	}})
+}
+
+// pickAudio 只筛选支持的音频格式（mp3/wav）。
+func (a *chatApp) pickAudio() {
+	a.pickFiles("ui.pickAudio", a.tr("添加音频"), []mygo.FileFilter{{
+		Name:       "音频",
+		Extensions: []string{"mp3", "wav"},
+	}})
+}
+
+func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
+	chooseOpenPathsAsync(a, task, mygo.OpenDialogOptions{
+		Title:    title,
 		Multiple: true,
+		Filters:  filters,
 	}, func(paths []string, err error) {
 		if err != nil {
 			a.showNotice("打开文件选择框失败："+err.Error(), false)
@@ -459,29 +500,49 @@ func (a *chatApp) pickAttachments() {
 				a.pendingFiles = append(a.pendingFiles, p)
 			}
 		}
-		// 图片附件提示：当前模型未启用视觉能力时提醒用户图片不会发送。
-		if len(a.pendingFiles) > 0 {
-			vision := false
-			for _, m := range a.model.models {
-				if m.Name == a.model.activeModel {
-					vision = m.Vision
-					break
-				}
-			}
-			if !vision {
-				for _, p := range a.pendingFiles {
-					ext := strings.ToLower(filepath.Ext(p))
-					if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp" {
-						a.showNotice("当前模型未启用视觉输入，图片附件将不会被发送", false)
-						break
-					}
-				}
-			}
-		}
+		a.warnAttachmentSupport()
 	})
 }
 
-// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。
+// warnAttachmentSupport 在添加附件后提示当前模型不支持的能力。
+func (a *chatApp) warnAttachmentSupport() {
+	if len(a.pendingFiles) == 0 {
+		return
+	}
+	vision := false
+	apiKind := "chat"
+	for _, m := range a.model.models {
+		if m.Name == a.model.activeModel {
+			vision = m.Vision
+			if m.APIKind != "" {
+				apiKind = m.APIKind
+			}
+			break
+		}
+	}
+	hasImage, hasAudio := false, false
+	for _, p := range a.pendingFiles {
+		ext := strings.ToLower(filepath.Ext(p))
+		switch ext {
+		case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+			hasImage = true
+		case ".mp3", ".wav":
+			hasAudio = true
+		}
+	}
+	var warnings []string
+	if hasImage && !vision {
+		warnings = append(warnings, "当前模型未启用视觉输入，图片附件将不会被发送")
+	}
+	if hasAudio && (apiKind == "anthropic" || apiKind == "responses") {
+		warnings = append(warnings, "当前模型协议暂不支持音频输入，音频附件将不会被发送")
+	}
+	if len(warnings) > 0 {
+		a.showNotice(strings.Join(warnings, "；"), false)
+	}
+}
+
+// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。
 func (a *chatApp) startEditTurn(tr *turnRecord) {
 	if a.runningNow() || tr.turnIndex < 0 {
 		return
@@ -593,14 +654,31 @@ func (a *chatApp) composer(c *ui.Context) {
 	if a.runningNow() {
 		placeholder, sendLabel = a.tr("输入补充指令，插入当前回合下一步生效"), a.tr("插入")
 	}
-	res := chat.Composer(c, &a.draft, chat.ComposerOptions{
+	opts := chat.ComposerOptions{
 		Label:       "消息",
 		Placeholder: placeholder,
 		SendLabel:   sendLabel,
 		StopLabel:   a.tr("停止"),
 		Running:     a.runningNow(),
-		Accessory:   a.modelPickerView,
-	})
+		Accessory:   a.composerAccessory,
+	}
+	if a.editingTurn >= 0 || len(a.pendingFiles) > 0 {
+		opts.Attachments = a.composerAttachments
+	}
+	// Composer 只按文本是否为空控制发送按钮；仅带附件时临时注入零宽占位符，
+	// 让发送按钮/Enter 可用，渲染后立即移除，不进入真实草稿与提交内容。
+	draft := a.draft
+	const attachmentOnlySpacer = "\u200b"
+	injected := false
+	if strings.TrimSpace(draft) == "" && len(a.pendingFiles) > 0 && !a.runningNow() && a.editingTurn < 0 {
+		draft = attachmentOnlySpacer
+		injected = true
+	}
+	res := chat.Composer(c, &draft, opts)
+	if injected {
+		draft = strings.TrimPrefix(draft, attachmentOnlySpacer)
+	}
+	a.draft = draft
 	if res.Send {
 		a.send()
 	}
@@ -654,7 +732,10 @@ func (a *chatApp) submitTurn(text string) bool {
 		for _, p := range files {
 			names = append(names, filepath.Base(p))
 		}
-		display += "\n[附件: " + strings.Join(names, ", ") + "]"
+		if strings.TrimSpace(display) != "" {
+			display += "\n"
+		}
+		display += "[附件: " + strings.Join(names, ", ") + "]"
 	}
 	a.appendTurn(display, chat.Waiting)
 	return true
@@ -700,11 +781,12 @@ func (a *chatApp) slashHint(c *ui.Context) {
 // 发送即收起历史抽屉：新消息的回合流紧接着就要渲染，抽屉遮在上面没有意义。
 func (a *chatApp) send() {
 	text := strings.TrimSpace(a.draft)
-	if text == "" {
+	hasFiles := len(a.pendingFiles) > 0
+	if text == "" && !hasFiles {
 		return
 	}
 	if a.runningNow() {
-		if len(a.pendingFiles) > 0 {
+		if hasFiles {
 			a.showNotice("回合运行中不支持附件，请等待结束或移除附件", false)
 			return
 		}
@@ -717,6 +799,9 @@ func (a *chatApp) send() {
 		return
 	}
 	if a.editingTurn >= 0 {
+		if text == "" {
+			return
+		}
 		idx := a.editingTurn
 		a.truncateLocalFromTurn(idx)
 		if err := a.backend.EditAndResend(idx, a.expandSlashInput(text)); err != nil {
@@ -731,9 +816,13 @@ func (a *chatApp) send() {
 		a.session.historyExpanded = false
 		return
 	}
-	// 通过统一引擎提交回合；引擎忙时返回 false，必须给用户反馈而不是静默吞掉输入。
+	// 通过统一引擎提交回合；引擎忙或附件读取失败时返回 false，必须给用户反馈。
 	if !a.submitTurn(text) {
-		a.showNotice("上一回合尚未结束，请稍后再发送", false)
+		if hasFiles {
+			a.showNotice("提交失败：请检查附件格式/大小，或稍后重试", false)
+		} else {
+			a.showNotice("上一回合尚未结束，请稍后再发送", false)
+		}
 		return
 	}
 	a.draft = ""
