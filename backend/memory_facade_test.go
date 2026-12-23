@@ -18,8 +18,8 @@ func TestFacadeListsMainOnlyTools(t *testing.T) {
 			t.Errorf("ListTools 缺少主 Agent 专属工具 %q", name)
 		}
 	}
-	if len(byName) != 26 {
-		t.Errorf("ListTools 工具数 = %d, want 26（新增工具需同步断言）", len(byName))
+	if len(byName) != 25 {
+		t.Errorf("ListTools 工具数 = %d, want 25（新增工具需同步断言）", len(byName))
 	}
 
 	permNames := make(map[string]bool)

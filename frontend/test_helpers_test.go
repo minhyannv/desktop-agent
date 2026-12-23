@@ -767,7 +767,7 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	return app, fake
 }
 
-// ---- 新增能力桩：后台任务 / 文件变更 / 用户命令 / 附件 / 搜索 / 编辑 / 主题 / 备份 ----
+// ---- 新增能力桩：文件变更 / 用户命令 / 附件 / 搜索 / 编辑 / 主题 / 备份 ----
 
 func (f *fakeBackend) SubmitWithFiles(input string, paths []string) bool {
 	if f.submitBusy {
@@ -827,12 +827,6 @@ func (f *fakeBackend) BranchSession(turnIndex int) (string, error) {
 	}
 	return "branch-id", nil
 }
-
-func (f *fakeBackend) ListJobs() []backend.JobInfo { return nil }
-func (f *fakeBackend) JobOutput(id string) (backend.JobInfo, bool) {
-	return backend.JobInfo{}, false
-}
-func (f *fakeBackend) KillJob(id string) bool { return true }
 
 func (f *fakeBackend) ListFileChanges() []backend.FileChange { return nil }
 func (f *fakeBackend) RollbackFileChange(id string) error    { return nil }

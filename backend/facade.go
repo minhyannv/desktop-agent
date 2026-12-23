@@ -16,7 +16,6 @@ import (
 	"desktop-agent/backend/safego"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/textutil"
-	"desktop-agent/backend/tools"
 	"desktop-agent/backend/updatecheck"
 	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
@@ -596,30 +595,6 @@ func (s *System) UsageStats() usage.Snapshot {
 		return usage.Snapshot{Models: map[string]usage.Bucket{}}
 	}
 	return s.usage.Snapshot(s.SessionID())
-}
-
-// ListJobs 返回后台 shell 任务快照。
-func (s *System) ListJobs() []tools.JobInfo {
-	if s.jobs == nil {
-		return []tools.JobInfo{}
-	}
-	return s.jobs.List()
-}
-
-// JobOutput 返回指定后台任务快照。
-func (s *System) JobOutput(id string) (tools.JobInfo, bool) {
-	if s.jobs == nil {
-		return tools.JobInfo{}, false
-	}
-	return s.jobs.Output(id)
-}
-
-// KillJob 终止指定后台任务。
-func (s *System) KillJob(id string) bool {
-	if s.jobs == nil {
-		return false
-	}
-	return s.jobs.Kill(id)
 }
 
 // ListFileChanges 返回工作区文件变更记录（最新在前）。

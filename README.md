@@ -28,10 +28,9 @@
 
 ### 代理能力
 
-- **完整工具集** — 26 个内置工具，按文件执行、网络、定时任务、技能与记忆、协作与上下文分组；同一轮多个工具调用并发执行（`compact` 除外），结果按原顺序回填。MCP 工具动态注册并带 `mcp__{server}__{tool}` 前缀。
+- **完整工具集** — 25 个内置工具，按文件执行、网络、定时任务、技能与记忆、协作与上下文分组；同一轮多个工具调用并发执行（`compact` 除外），结果按原顺序回填。MCP 工具动态注册并带 `mcp__{server}__{tool}` 前缀。
 - **附件与多模态** — 输入框左下角提供附件、图片、音频入口（最多 8 个，原始总大小 ≤20MB）：图片转为 data URL 发给支持视觉的模型，文本与 Word（.docx 自动提取正文）内嵌到消息中，音频（mp3/wav）作为 input_audio 发给 OpenAI 兼容协议；文本按当前模型上下文窗口的约 20% 分配总预算（4KB~128KB），超限自动截断并标注，避免单轮附件撑爆上下文；支持仅带附件不填文字直接发送；当前模型未启用视觉/音频输入或协议不支持音频时会安全降级并提示。
 - **会话全文搜索、编辑与分支** — 历史抽屉支持搜索会话标题与全部回合内容（含工具输出），展示命中片段并跳转；回合支持编辑重发与从任意回合创建分支会话。
-- **后台任务与终端** — `bash` 支持 `background=true` 后台运行并返回任务 ID，`bash_job` 可列出、读取输出与终止任务；侧栏「后台任务」面板实时展示运行状态与输出。
 - **Git 与文件变更审阅** — 内置只读 `git_status` / `git_diff` / `git_log` 工具；`write_file` / `edit_file` 的修改会记录 diff 与修改前备份，侧栏「文件变更」面板可展开 diff 并一键回滚。
 - **自定义斜杠命令** — 用户可在「命令」页新建/编辑/删除自定义 `/命令`（frontmatter + `$ARGUMENTS` / `$1..$N` 占位符），与插件命令一起出现在输入提示中。
 - **用量统计** — 记录每次成功 LLM 调用的输入/输出/缓存 token，展示本会话、今日、累计、按模型（今日/本会话/累计）与最近 30 天历史趋势；支持用量 JSON 导出。
@@ -444,7 +443,6 @@ mygo vet .
 | 分组 | 工具 | 说明 |
 |------|------|------|
 | 文件与执行 | `bash` | 在工作区执行 shell 命令，单次超时 120s，超大输出只保留尾部 |
-| | `bash_job` | 列出、读取输出与终止后台 bash 任务（配合 `bash` 的 `background=true`） |
 | | `read_file` / `write_file` / `edit_file` / `glob` | 工作区文件读写与精确替换、glob 匹配（最多 2000 条，拒绝链接逃逸） |
 | | `git_status` / `git_diff` / `git_log` | 只读查看工作区 git 状态、未提交 diff 与最近提交历史 |
 | 技能与记忆 | `list_skills` / `load_skill` / `load_skill_resource` | 枚举、加载 SKILL.md 与技能资源文件（单资源上限 50MB） |
@@ -456,7 +454,7 @@ mygo vet .
 | 网络 | `web_fetch` / `web_search` / `send_email` | 抓取公开网页 / 联网搜索 / 经已配置 SMTP 发信 |
 | 定时任务 | `create_schedule_task` / `list_schedule_tasks` / `delete_schedule_task` | 创建、列出、删除周期或一次性定时任务 |
 
-工具可用范围：主 Agent 拥有全部 26 个工具，其中 `memory_write`、`ask_user` 仅主 Agent 可用（`memory_read`、`memory_search` 只读工具同时供主 Agent 与定时任务使用）；定时任务 Agent 使用共享工具表 + 只读记忆工具（`memory_read`、`memory_search`，不含 `memory_write`、`ask_user`）；子代理始终不递归、不访问记忆/定时任务，基础工具为工作区工具、`get_current_time`、`send_email`，技能工具与 MCP 工具按访问策略（用户自定义子代理配置 / 插件 `subagentAccess`）开放。设置页关闭某个工具后，它会从提示词和工具池中移除（设置页工具列表覆盖全部内置工具，含主 Agent 专属工具）。
+工具可用范围：主 Agent 拥有全部 25 个工具，其中 `memory_write`、`ask_user` 仅主 Agent 可用（`memory_read`、`memory_search` 只读工具同时供主 Agent 与定时任务使用）；定时任务 Agent 使用共享工具表 + 只读记忆工具（`memory_read`、`memory_search`，不含 `memory_write`、`ask_user`）；子代理始终不递归、不访问记忆/定时任务，基础工具为工作区工具、`get_current_time`、`send_email`，技能工具与 MCP 工具按访问策略（用户自定义子代理配置 / 插件 `subagentAccess`）开放。设置页关闭某个工具后，它会从提示词和工具池中移除（设置页工具列表覆盖全部内置工具，含主 Agent 专属工具）。
 
 ---
 
@@ -509,7 +507,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/` | 组装根：Setup、TurnEngine、System 门面、工作区切换、日志与会话导出、cron 端口适配、视图类型 |
 | `backend/agent/` | Agent 核心循环、系统提示词、工具分发、子代理、会话与压缩恢复、事件 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + 活跃调度）+ 执行器（到点准入 / 重叠 / 超时 / 运行历史） |
-| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 26 个内置工具；`web_http.go` 统一受约束 HTTP 客户端 |
+| `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 25 个内置工具；`web_http.go` 统一受约束 HTTP 客户端 |
 | `backend/config/` | 配置域：模型 / MCP / SMTP / 权限 / 联网搜索 / 时区 / 脚本 hooks / 开关与加载保护 |
 | `backend/mcp/` | MCP 插件系统（stdio / sse / http，官方 SDK，工具池与重连） |
 | `backend/plugin/` | 插件包领域：manifest/扩展解析校验、本地/zip 启停与更新、市场缓存分发、斜杠命令展开、插件 userConfig 与 hooks 解析 |

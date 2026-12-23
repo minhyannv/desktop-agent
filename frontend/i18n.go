@@ -6,7 +6,7 @@ import "strings"
 // 未收录的文案回退中文，保证新增界面不会出现空标签。
 var i18nDict = map[string]string{
 	"协作": "Workspace", "能力": "Capabilities", "设置": "Settings",
-	"对话": "Chat", "定时任务": "Scheduled", "后台任务": "Background Jobs", "文件变更": "File Changes",
+	"对话": "Chat", "定时任务": "Scheduled", "文件变更": "File Changes",
 	"工具": "Tools", "技能": "Skills", "子代理": "Subagents", "插件": "Plugins", "记忆": "Memory", "命令": "Commands",
 	"新建对话": "New Chat", "历史对话": "History", "搜索会话": "Search sessions",
 	"搜索会话标题或消息内容": "Search session titles or messages",
@@ -26,8 +26,7 @@ var i18nDict = map[string]string{
 	"导出备份": "Export backup", "导入备份": "Import backup",
 	"新建命令": "New command", "编辑命令": "Edit command", "命令文件（Markdown + frontmatter）": "Command file (Markdown + frontmatter)",
 	"清空记录": "Clear records", "回滚": "Rollback", "查看 diff": "View diff", "收起 diff": "Hide diff",
-	"展开输出": "Show output", "收起输出": "Hide output", "终止": "Stop", "运行中": "Running", "已完成": "Exited",
-	"已终止": "Killed", "暂无后台任务": "No background jobs", "暂无文件变更": "No file changes", "暂无自定义命令": "No custom commands",
+	"暂无文件变更": "No file changes", "暂无自定义命令": "No custom commands",
 	"新建会话": "New session", "新建技能": "New skill", "新建记忆": "New memory", "新建子代理": "New subagent",
 	"当前": "Current", "关闭": "Close", "重命名": "Rename", "导出会话": "Export", "删除会话": "Delete",
 	"思考过程": "Thinking", "收起": "Collapse", "展开": "Expand", "运行中补充": "Steering",

@@ -56,7 +56,6 @@ func defaultPermissions() PermissionsConfig {
 			"git_status":          PermissionAllow,   // 只读 git 查询
 			"git_diff":            PermissionAllow,
 			"git_log":             PermissionAllow,
-			"bash_job":            PermissionAllow, // 管理已由 bash 审批启动的后台任务
 		},
 	}
 }

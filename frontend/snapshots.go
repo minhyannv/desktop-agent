@@ -107,7 +107,6 @@ type stateSnapshots struct {
 	perm             backend.PermissionSettings // 工具审批配置
 	usage            backend.UsageSnapshot
 	usageSet         bool
-	bgJobs           []backend.JobInfo
 	changes          []backend.FileChange
 	userCommands     []backend.UserCommandInfo
 	modelHealth      []backend.ModelHealthInfo
@@ -137,7 +136,6 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		tools:            nonNilSlice(a.backend.ListTools()),
 		skills:           nonNilSlice(a.backend.ListSkills()),
 		perm:             a.backend.Permissions(),
-		bgJobs:           nonNilSlice(a.backend.ListJobs()),
 		usage:            a.backend.UsageStats(),
 		usageSet:         true,
 		modelHealth:      nonNilSlice(a.backend.ModelHealth()),
@@ -209,9 +207,6 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 			merged[id] = true
 		}
 		a.cron.running = merged
-	}
-	if sn.bgJobs != nil {
-		a.snapshots.jobs = sn.bgJobs
 	}
 	if sn.changes != nil {
 		a.snapshots.changes = sn.changes

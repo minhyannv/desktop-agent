@@ -83,9 +83,6 @@ type CapabilityAPI interface {
 	ListSubagents() []backend.SubagentDef                // 用户自定义具名子代理定义快照（按名称排序）
 	SaveSubagent(def backend.SubagentDef) error          // 新增/覆盖自定义具名子代理并落盘
 	DeleteSubagent(name string) error                    // 删除自定义具名子代理
-	ListJobs() []backend.JobInfo                         // 后台 shell 任务快照
-	JobOutput(id string) (backend.JobInfo, bool)         // 读取单个后台任务输出
-	KillJob(id string) bool                              // 终止后台任务
 	ListFileChanges() []backend.FileChange               // 工作区文件变更记录
 	RollbackFileChange(id string) error                  // 回滚一条文件变更
 	ClearFileChanges()                                   // 清空文件变更记录
@@ -616,7 +613,6 @@ type snapshotsState struct {
 	modelHealth   []backend.ModelHealthInfo // 模型健康状态
 	usage         backend.UsageSnapshot     // token 用量统计快照
 	usageSet      bool
-	jobs          []backend.JobInfo          // 后台 shell 任务快照
 	changes       []backend.FileChange       // 工作区文件变更记录
 	userCommands  []backend.UserCommandInfo  // 用户自定义斜杠命令
 	todos         []backend.Todo             // agent 计划快照（每 2 秒刷新）
@@ -670,7 +666,6 @@ type chatApp struct {
 	lang           string          // 界面语言：zh/en（i18n 文案翻译）
 	pendingFiles   []string        // 待随下一条消息提交的本地附件路径
 	editingTurn    int             // 正在编辑重发的历史回合下标（-1 = 未编辑）
-	jobExpanded    map[string]bool // 后台任务输出展开态
 	changeExpanded map[string]bool // 文件变更 diff 展开态
 	commandEdit    skillEditState  // 用户斜杠命令编辑器状态
 
@@ -808,7 +803,6 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 		subagentsEpoch: 1,
 		sessionEpoch:   1,
 		editingTurn:    -1,
-		jobExpanded:    map[string]bool{},
 		changeExpanded: map[string]bool{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},

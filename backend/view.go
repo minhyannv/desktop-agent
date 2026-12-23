@@ -47,17 +47,6 @@ type SessionSearchHit = session.SearchHit
 type UsageSnapshot = usage.Snapshot
 type UsageBucket = usage.Bucket
 
-// JobInfo 是后台 shell 任务快照。
-type JobInfo = tools.JobInfo
-
-// 后台任务状态常量。
-const (
-	JobStatusRunning = tools.JobStatusRunning
-	JobStatusExited  = tools.JobStatusExited
-	JobStatusFailed  = tools.JobStatusFailed
-	JobStatusKilled  = tools.JobStatusKilled
-)
-
 // FileChange 是一条工作区文件变更记录。
 type FileChange = changes.Change
 

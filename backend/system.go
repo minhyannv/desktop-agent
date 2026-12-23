@@ -54,7 +54,6 @@ type System struct {
 	sw       *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
 	usage    *usage.Store           // token 用量统计
 	changes  *changes.Tracker       // 工作区文件变更审阅与回滚
-	jobs     *tools.JobManager      // 后台 shell 任务
 	secrets  keychain.Store         // 模型 API Key 钥匙串
 	commands *usercommand.Catalog   // 用户自定义斜杠命令
 
@@ -138,9 +137,6 @@ func (s *System) Shutdown() {
 		if s.agent != nil {
 			s.agent.EndSession("prompt_input_exit")
 		}
-		if s.jobs != nil {
-			s.jobs.KillAll()
-		}
 		s.mcp.CloseAll()
 		// 在飞回合已结束（或超时放弃等待），此时关闭记忆库；
 		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
@@ -190,9 +186,8 @@ func Setup(rootCtx context.Context) *System {
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
 	changeTracker := changes.NewTracker(dataDir, log)
-	jobManager := tools.NewJobManager()
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
-	toolReg := setupToolsWithJobs(ws, todoStore, catalog, configToolPorts{cfg: cfg}, jobManager, changeTracker, log)
+	toolReg := setupToolsWithTracker(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
 	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
 	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
@@ -218,7 +213,6 @@ func Setup(rootCtx context.Context) *System {
 		Sessions:  sessions,
 		Subagents: pluginSubagents,
 		Usage:     usageStore,
-		Jobs:      jobManager,
 		Changes:   changeTracker,
 		Log:       log,
 	})
@@ -249,7 +243,6 @@ func Setup(rootCtx context.Context) *System {
 			Sessions:  cronSessions,
 			Subagents: pluginSubagents,
 			Usage:     usageStore,
-			Jobs:      jobManager,
 			Changes:   changeTracker,
 			Log:       log,
 		}, swSvc, pluginHooksProvider(pluginMgr)),
@@ -288,7 +281,6 @@ func Setup(rootCtx context.Context) *System {
 		sw:       swSvc,
 		usage:    usageStore,
 		changes:  changeTracker,
-		jobs:     jobManager,
 		secrets:  secrets,
 		commands: userCommands,
 	}
@@ -364,13 +356,13 @@ func (p configToolPorts) Send(to, subject, body string) error {
 
 // setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
 func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
-	return setupToolsWithJobs(workDir, todoStore, catalog, ports, tools.NewJobManager(), nil, loggers...)
+	return setupToolsWithTracker(workDir, todoStore, catalog, ports, nil, loggers...)
 }
 
-// setupToolsWithJobs 同 setupTools，并注入共享后台任务管理器与文件变更跟踪器。
-func setupToolsWithJobs(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, jobs *tools.JobManager, tracker *changes.Tracker, loggers ...*slog.Logger) *tools.ToolRegistry {
+// setupToolsWithTracker 同 setupTools，并注入文件变更跟踪器。
+func setupToolsWithTracker(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, tracker *changes.Tracker, loggers ...*slog.Logger) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
-	tools.RegisterWorkspaceToolsWithJobs(toolReg, workDir, jobs)
+	tools.RegisterWorkspaceTools(toolReg, workDir)
 	if tracker != nil {
 		if wt, ok := toolReg.Get("write_file").(*tools.WriteFileTool); ok {
 			wt.SetTracker(tracker)

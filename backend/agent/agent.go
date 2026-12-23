@@ -48,8 +48,6 @@ type Params struct {
 
 	// Usage 可选：token 用量统计存储。
 	Usage *usage.Store
-	// Jobs 可选：后台 shell 任务管理器（与主工具表共享）。
-	Jobs *tools.JobManager
 	// Changes 可选：文件变更跟踪器（子代理文件工具记录变更）。
 	Changes *changes.Tracker
 	// ModelOverride 可选：固定使用指定模型（定时任务指定模型）。
@@ -226,7 +224,7 @@ func NewAgent(p Params) *Agent {
 
 	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
 	// 不含 task/todo_write（禁止递归）。技能工具在每次派生子代理时按访问策略构建受限视图。
-	tools.RegisterWorkspaceToolsWithJobs(a.subTools, p.Workspace, p.Jobs)
+	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
 	if p.Changes != nil {
 		if wt, ok := a.subTools.Get("write_file").(*tools.WriteFileTool); ok {
 			wt.SetTracker(p.Changes)
