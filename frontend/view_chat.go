@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -373,8 +374,14 @@ func (a *chatApp) contextBar(c *ui.Context) {
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
 		if hasUsage {
 			b := usage.Session
-			label := fmt.Sprintf("本会话 %d tokens · $%.4f", b.PromptTokens+b.CompletionTokens, b.CostUSD)
-			components.Text(c, label).FontSize(fontCaption).TextColor(t.TextMuted)
+			label := fmt.Sprintf("本会话 %d tokens · 费用 %.4f", b.PromptTokens+b.CompletionTokens, b.CostUSD)
+			color := t.TextMuted
+			if (a.model.sessionBudget > 0 && b.CostUSD > a.model.sessionBudget) ||
+				(a.model.dailyBudget > 0 && usage.Today.CostUSD > a.model.dailyBudget) {
+				label += " · 超出预算"
+				color = t.Danger
+			}
+			components.Text(c, label).FontSize(fontCaption).TextColor(color)
 		}
 		if u.Tokens <= 0 {
 			return
@@ -458,6 +465,25 @@ func (a *chatApp) pickAttachments() {
 				a.pendingFiles = append(a.pendingFiles, p)
 			}
 		}
+		// 图片附件提示：当前模型未启用视觉能力时提醒用户图片不会发送。
+		if len(a.pendingFiles) > 0 {
+			vision := false
+			for _, m := range a.model.models {
+				if m.Name == a.model.activeModel {
+					vision = m.Vision
+					break
+				}
+			}
+			if !vision {
+				for _, p := range a.pendingFiles {
+					ext := strings.ToLower(filepath.Ext(p))
+					if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp" {
+						a.showNotice("当前模型未启用视觉输入，图片附件将不会被发送", false)
+						break
+					}
+				}
+			}
+		}
 	})
 }
 
@@ -501,9 +527,42 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 	if a.model.activeModel == "" {
 		label = "选择模型"
 	}
+	health := make(map[string]backend.ModelHealthInfo, len(a.snapshots.modelHealth))
+	for _, h := range a.snapshots.modelHealth {
+		health[h.Name] = h
+	}
 	opts := make([]chat.Option, 0, len(a.model.models))
 	for _, m := range a.model.models {
-		opts = append(opts, chat.Option{ID: m.Name, Label: m.Name})
+		if m.Disabled {
+			continue
+		}
+		label := m.Name
+		if m.ModelID != "" && m.ModelID != m.Name {
+			label += " (" + m.ModelID + ")"
+		}
+		group := "OpenAI"
+		if m.BaseURL != "" {
+			if u, err := url.Parse(m.BaseURL); err == nil && u.Host != "" {
+				group = u.Host
+			}
+		}
+		if m.APIKind != "" && m.APIKind != "chat" {
+			group += " · " + m.APIKind
+		}
+		detail := ""
+		if m.ContextWindow > 0 {
+			detail = fmt.Sprintf("%dk", m.ContextWindow/1000)
+		}
+		if m.Vision {
+			if detail != "" {
+				detail += " · "
+			}
+			detail += "视觉"
+		}
+		if h, ok := health[m.Name]; ok && h.Unavailable {
+			label += " · 暂不可用"
+		}
+		opts = append(opts, chat.Option{ID: m.Name, Label: label, Group: group, Detail: detail})
 	}
 	res := chat.Picker(c, &a.model.modelPicker, chat.PickerOptions{
 		Label:       label,
@@ -520,7 +579,7 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 
 // selectModel 切换当前模型：失败给出明确原因，成功即时同步 UI 并回读确认。
 func (a *chatApp) selectModel(name string) {
-	if err := a.backend.SetActiveModel(name); err != nil {
+	if err := a.backend.SetSessionModel(name); err != nil {
 		a.showNotice("切换模型失败："+err.Error(), false)
 		return
 	}

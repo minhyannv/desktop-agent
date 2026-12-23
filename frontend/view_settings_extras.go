@@ -75,32 +75,152 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	})
 }
 
-// usagePanel 渲染 token/成本统计：今日、本会话、累计与今日按模型汇总。
-func (a *chatApp) usagePanel(c *ui.Context) {
+// usagePanel 渲染 token/成本统计：今日、本会话、累计、按模型明细、历史趋势与预算。
+func (a *chatApp) usagePanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 	u := a.snapshots.usage
 	settingsCard(c, func() {
 		components.Text(c, a.tr("用量统计")).FontSize(fontBody).Bold()
 		row := func(label string, b backend.UsageBucket) {
-			settingsRow(c, label, fmt.Sprintf("%d 次调用 · 输入 %d / 输出 %d tokens · $%.4f",
-				b.Calls, b.PromptTokens, b.CompletionTokens, b.CostUSD))
+			settingsRow(c, label, fmt.Sprintf("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens · 费用 %.4f",
+				b.Calls, b.PromptTokens, b.CompletionTokens, b.CachedTokens, b.CostUSD))
 		}
 		row("本会话", u.Session)
 		row("今日", u.Today)
 		row("累计", u.Total)
-		if len(u.Models) > 0 {
-			names := make([]string, 0, len(u.Models))
-			for name := range u.Models {
+		// 预算提示。
+		if cfg.DailyBudgetUSD > 0 && u.Today.CostUSD > cfg.DailyBudgetUSD {
+			components.Text(c, fmt.Sprintf("今日费用 %.4f 已超过每日预算 %.4f", u.Today.CostUSD, cfg.DailyBudgetUSD)).
+				FontSize(fontCaption).TextColor(t.Danger)
+		}
+		if cfg.SessionBudgetUSD > 0 && u.Session.CostUSD > cfg.SessionBudgetUSD {
+			components.Text(c, fmt.Sprintf("本会话费用 %.4f 已超过会话预算 %.4f", u.Session.CostUSD, cfg.SessionBudgetUSD)).
+				FontSize(fontCaption).TextColor(t.Danger)
+		}
+		currencyOf := func(name string) string {
+			for _, m := range cfg.Models {
+				if m.Name == name && m.Currency != "" {
+					return m.Currency
+				}
+			}
+			return "USD"
+		}
+		modelSet := map[string]bool{}
+		for name := range u.Models {
+			modelSet[name] = true
+		}
+		for name := range u.ModelTotal {
+			modelSet[name] = true
+		}
+		for name := range u.SessionModels {
+			modelSet[name] = true
+		}
+		if len(modelSet) > 0 {
+			names := make([]string, 0, len(modelSet))
+			for name := range modelSet {
 				names = append(names, name)
 			}
 			sortStrings(names)
+			components.Text(c, "按模型").FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
 			for _, name := range names {
-				b := u.Models[name]
-				settingsRow(c, "今日 · "+name, fmt.Sprintf("%d tokens · $%.4f", b.PromptTokens+b.CompletionTokens, b.CostUSD))
+				today := u.Models[name]
+				total := u.ModelTotal[name]
+				sess := u.SessionModels[name]
+				settingsRow(c, name, fmt.Sprintf("%s · 今日 %d tokens/%.4f · 本会话 %d/%.4f · 累计 %d/%.4f",
+					currencyOf(name), today.PromptTokens+today.CompletionTokens, today.CostUSD,
+					sess.PromptTokens+sess.CompletionTokens, sess.CostUSD,
+					total.PromptTokens+total.CompletionTokens, total.CostUSD))
 			}
 		}
-		components.Text(c, "模型填写输入/输出单价（美元 / 百万 tokens）后自动估算成本；仅统计成功响应。").
+		if len(u.History) > 0 {
+			components.Text(c, "历史趋势（最近 7 天）").FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
+			limit := len(u.History)
+			if limit > 7 {
+				limit = 7
+			}
+			for _, day := range u.History[:limit] {
+				settingsRow(c, day.Date, fmt.Sprintf("%d 次 · %d tokens · %.4f",
+					day.Calls, day.PromptTokens+day.CompletionTokens, day.CostUSD))
+			}
+		}
+		// 预算配置。
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "每日预算").FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
+			components.TextBox(c, &a.settings.usageDailyDraft, components.TextBoxOptions{}).
+				Placeholder("0=不限").Width(100)
+			components.Text(c, "会话预算").FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
+			components.TextBox(c, &a.settings.usageSessionDraft, components.TextBoxOptions{}).
+				Placeholder("0=不限").Width(100)
+			if btn := components.Button(c, "保存预算", components.ButtonOutline); btn.Clicked() {
+				daily, msg := parseOptionalNonNegative(a.settings.usageDailyDraft, "每日预算")
+				if msg != "" {
+					setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, msg, false)
+				} else {
+					session, msg2 := parseOptionalNonNegative(a.settings.usageSessionDraft, "会话预算")
+					if msg2 != "" {
+						setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, msg2, false)
+					} else if err := a.backend.SetUsageBudget(daily, session); err != nil {
+						setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, "保存失败："+err.Error(), false)
+					} else {
+						a.settings.cfg = nil
+						setStatus(&a.settings.usageStatus, &a.settings.usageStatusOK, "已保存预算", true)
+					}
+				}
+			}
+			exportLabel := "导出用量"
+			if a.settings.usageExporting {
+				exportLabel = "导出中…"
+			}
+			if btn := components.Button(c, exportLabel, components.ButtonOutline).Disabled(a.settings.usageExporting); btn.Clicked() {
+				a.exportUsage()
+			}
+			statusLine(c, a.settings.usageStatus, a.settings.usageStatusOK, false)
+		})
+		if a.settings.usageExportPath != "" {
+			components.Text(c, "已导出："+a.settings.usageExportPath).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+		}
+		if a.settings.usageExportErr != "" {
+			components.Text(c, a.settings.usageExportErr).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+		}
+		components.Text(c, "模型填写输入/输出/缓存单价后自动估算成本；仅统计成功响应。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
+	})
+}
+
+// exportUsage 调起保存对话框导出用量统计 JSON。
+func (a *chatApp) exportUsage() {
+	if a.settings.usageExporting {
+		return
+	}
+	a.settings.usageExporting = true
+	chooseSavePathAsync(a, "ui.exportUsage", mygo.SaveDialogOptions{
+		Title:       "导出用量统计",
+		DefaultPath: "desktop-agent-usage.json",
+		ButtonLabel: "导出",
+		Filters:     []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
+	}, func(path string, err error) {
+		if err != nil {
+			a.settings.usageExporting = false
+			a.settings.usageExportErr = "打开保存对话框失败：" + err.Error()
+			return
+		}
+		if path == "" {
+			a.settings.usageExporting = false
+			return
+		}
+		var exportErr error
+		runAsync(a, "ui.exportUsage", func() {
+			exportErr = a.backend.ExportUsage(path)
+		}, func() {
+			a.settings.usageExporting = false
+			if exportErr != nil {
+				a.settings.usageExportErr = "导出失败：" + exportErr.Error()
+				a.settings.usageExportPath = ""
+				return
+			}
+			a.settings.usageExportErr = ""
+			a.settings.usageExportPath = path
+		})
 	})
 }
 

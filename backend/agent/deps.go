@@ -19,6 +19,11 @@ import (
 type ConfigSource interface {
 	LLMInfo() config.LLMInfo
 	IsToolEnabled(name string) bool
+	ModelRoutingInfo() config.ModelRouting
+	SessionModel(sessionID string) string
+	IsModelUnavailable(name string) bool
+	RecordModelSuccess(name string)
+	RecordModelFailure(name, errText string)
 }
 
 // HookRunner 是 Agent 触发的 hook 生命周期面。

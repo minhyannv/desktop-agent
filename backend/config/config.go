@@ -45,6 +45,13 @@ type fileConfig struct {
 	Theme        string `json:"theme,omitempty"`
 	Language     string `json:"language,omitempty"`
 	UpdateSource string `json:"updateSource,omitempty"`
+	// 模型路由与用量预算。
+	UtilityModel     string            `json:"utilityModel,omitempty"`     // 辅助/压缩模型（空=当前模型）
+	SubagentModel    string            `json:"subagentModel,omitempty"`    // 默认子代理模型（空=当前模型）
+	FallbackModels   []string          `json:"fallbackModels,omitempty"`   // 失败回退模型链
+	SessionModels    map[string]string `json:"sessionModels,omitempty"`    // 会话级模型覆盖
+	DailyBudgetUSD   float64           `json:"dailyBudgetUsd,omitempty"`   // 每日预算（0=不限）
+	SessionBudgetUSD float64           `json:"sessionBudgetUsd,omitempty"` // 会话预算（0=不限）
 }
 
 // MarketplaceRecord 是一条已添加插件市场的持久化记录。
@@ -86,6 +93,13 @@ type Config struct {
 	theme          string                      // 界面主题：system/light/dark
 	language       string                      // 界面语言：zh/en
 	updateSource   string                      // 更新检查源地址
+	utilityModel   string                      // 辅助/压缩模型
+	subagentModel  string                      // 默认子代理模型
+	fallbackModels []string                    // 失败回退模型链
+	sessionModels  map[string]string           // 会话级模型覆盖
+	dailyBudget    float64                     // 每日预算
+	sessionBudget  float64                     // 会话预算
+	modelHealth    map[string]modelHealthState // 运行时模型健康状态（不落盘）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -229,6 +243,18 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		theme:          normalizeTheme(f.Theme),
 		language:       normalizeLanguage(f.Language),
 		updateSource:   strings.TrimSpace(f.UpdateSource),
+		utilityModel:   strings.TrimSpace(f.UtilityModel),
+		subagentModel:  strings.TrimSpace(f.SubagentModel),
+		fallbackModels: append([]string(nil), f.FallbackModels...),
+		sessionModels:  make(map[string]string),
+		dailyBudget:    f.DailyBudgetUSD,
+		sessionBudget:  f.SessionBudgetUSD,
+		modelHealth:    make(map[string]modelHealthState),
+	}
+	for sid, mname := range f.SessionModels {
+		if sid != "" && strings.TrimSpace(mname) != "" {
+			cfg.sessionModels[sid] = strings.TrimSpace(mname)
+		}
 	}
 	for name, sc := range f.MCPServers {
 		copyCfg := sc
@@ -334,6 +360,17 @@ func (c *Config) save() error {
 	f.Theme = c.theme
 	f.Language = c.language
 	f.UpdateSource = c.updateSource
+	f.UtilityModel = c.utilityModel
+	f.SubagentModel = c.subagentModel
+	f.FallbackModels = append([]string(nil), c.fallbackModels...)
+	if len(c.sessionModels) > 0 {
+		f.SessionModels = make(map[string]string, len(c.sessionModels))
+		for sid, mname := range c.sessionModels {
+			f.SessionModels[sid] = mname
+		}
+	}
+	f.DailyBudgetUSD = c.dailyBudget
+	f.SessionBudgetUSD = c.sessionBudget
 	for n := range c.enabledPlugins {
 		f.EnabledPlugins = append(f.EnabledPlugins, n)
 	}

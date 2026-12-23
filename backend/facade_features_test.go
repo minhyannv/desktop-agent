@@ -130,3 +130,40 @@ func TestUIAndModelPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestModelRoutingSessionModelAndCronModel(t *testing.T) {
+	sys := newFacadeTestSystem(t, nil)
+	if err := sys.SaveModels([]ModelEntry{
+		{Name: "a", BaseURL: "https://a/v1", APIKey: "ka"},
+		{Name: "b", BaseURL: "https://b/v1", APIKey: "kb"},
+	}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.SetSessionModel("b"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
+	}
+	if got := sys.SessionModel(); got != "b" {
+		t.Errorf("SessionModel = %q, want b", got)
+	}
+	if err := sys.SetModelRouting("b", "b", []string{"b"}); err != nil {
+		t.Fatalf("SetModelRouting: %v", err)
+	}
+	cfg := sys.Config()
+	if cfg.UtilityModel != "b" || cfg.SubagentModel != "b" || len(cfg.FallbackModels) != 1 || cfg.FallbackModels[0] != "b" {
+		t.Errorf("Config routing = %+v", cfg)
+	}
+	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x", Model: "b"})
+	if err != nil {
+		t.Fatalf("CreateCronJob: %v", err)
+	}
+	if job.Model != "b" {
+		t.Errorf("cron job model = %q, want b", job.Model)
+	}
+	usagePath := filepath.Join(t.TempDir(), "usage.json")
+	if err := sys.ExportUsage(usagePath); err != nil {
+		t.Fatalf("ExportUsage: %v", err)
+	}
+	if data, err := os.ReadFile(usagePath); err != nil || !strings.Contains(string(data), "today") {
+		t.Errorf("usage export = %q err=%v", data, err)
+	}
+}

@@ -210,3 +210,29 @@ func diffFloat(a, b float64) float64 {
 	}
 	return b - a
 }
+
+func TestModelTotalSessionModelsAndHistory(t *testing.T) {
+	store := NewStore("")
+	store.Record("s1", "m1", 10, 5, 2, 0.1)
+	store.Record("s1", "m2", 4, 1, 0, 0.05)
+	snap := store.Snapshot("s1")
+	if snap.ModelTotal["m1"].Calls != 1 || snap.ModelTotal["m2"].PromptTokens != 4 {
+		t.Errorf("ModelTotal = %+v", snap.ModelTotal)
+	}
+	if snap.SessionModels["m1"].PromptTokens != 10 || snap.SessionModels["m2"].Calls != 1 {
+		t.Errorf("SessionModels = %+v", snap.SessionModels)
+	}
+	if len(snap.History) != 1 || snap.History[0].Calls != 2 {
+		t.Errorf("History = %+v", snap.History)
+	}
+	// 持久化后仍保留累计按模型与历史。
+	dir := t.TempDir()
+	path := filepath.Join(dir, "usage.json")
+	p := NewStore(path)
+	p.Record("s1", "m1", 1, 1, 0, 0)
+	reloaded := NewStore(path)
+	got := reloaded.Snapshot("s1")
+	if got.ModelTotal["m1"].Calls != 1 || got.SessionModels["m1"].Calls != 1 || len(got.History) == 0 {
+		t.Errorf("reloaded snapshot = %+v", got)
+	}
+}

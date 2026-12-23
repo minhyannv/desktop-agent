@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"strings"
+
+	"desktop-agent/backend/config"
 )
 
 // persistTurnInput 在回合开始把输入消息先行落盘（纯消息快照，不含摘要）。
@@ -38,12 +41,42 @@ func (a *Agent) setSysCtx() {
 	a.llm.RefreshContext(a.updateContext)
 }
 
+// currentLLMInfo 返回当前生效模型：定时任务固定覆盖 > 会话级覆盖 > 全局当前模型。
+func (a *Agent) currentLLMInfo() config.LLMInfo {
+	info := a.cfg.LLMInfo()
+	target := strings.TrimSpace(a.modelOverride)
+	if target == "" {
+		target = a.cfg.SessionModel(a.currentSessionID())
+	}
+	if target == "" || target == info.Model {
+		return info
+	}
+	for _, m := range info.Models {
+		if m.Name == target && !m.Disabled {
+			info.Model = m.Name
+			info.BaseURL = m.BaseURL
+			info.APIKey = m.APIKey
+			info.Active = m
+			break
+		}
+	}
+	return info
+}
+
+// refreshLLMForSession 在会话切换/新建后同步 ModelSelector 的模型快照。
+func (a *Agent) refreshLLMForSession() {
+	if a.cfg == nil {
+		return
+	}
+	a.llm.Switch(a.currentLLMInfo(), a.updateContext)
+}
+
 // ApplyConfig 从配置中心刷新当前选中模型与 API 客户端（热切换）。
 // 进行中的回合使用 Run 开头绑定的回合模型快照，不受影响；
 // 新模型从下一回合开始生效（与设置页提示一致）。子代理/压缩等辅助调用
 // 经 llm.Snapshot 立即使用新快照。
 func (a *Agent) ApplyConfig() {
-	info := a.cfg.LLMInfo()
+	info := a.currentLLMInfo()
 	a.llm.Switch(info, a.updateContext)
 	if !a.turnActive.Load() {
 		a.recoveryState.Reset()

@@ -79,7 +79,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			}
 			in := a.msgsSnapshot()
 			ok := a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
-				return compact.CompactPrefix(a.auxCtx(), a.logger(), st.client, st.model, a.transcriptDir, pre.Instructions, in, reasoningSuppressOpts()...)
+				client, model, opts := a.compactTarget(st)
+				return compact.CompactPrefix(a.auxCtx(), a.logger(), client, model, a.transcriptDir, pre.Instructions, in, opts...)
 			})
 			if !ok {
 				// 摘要失败或没有可压缩前缀：如实告知模型历史未变，不谎报成功
@@ -187,7 +188,7 @@ func bindAgentTools(base *tools.ToolRegistry, todos *plan.Store, reset func()) *
 // assembleToolPool 组装 builtin + MCP 工具为动态池，返回工具定义列表与 MCP handler 映射。
 // builtin 定义只用于请求，执行统一走 a.tools。
 func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
-	if a.cfg != nil && !a.cfg.LLMInfo().Active.SupportsToolCalls() {
+	if a.cfg != nil && !a.currentLLMInfo().Active.SupportsToolCalls() {
 		return nil, map[string]func(ctx context.Context, args map[string]any) string{}
 	}
 	builtinDefs := make([]openai.ChatCompletionToolUnionParam, 0)

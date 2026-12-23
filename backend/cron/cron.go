@@ -44,6 +44,7 @@ type CronJob struct {
 	Cron   string     `json:"cron,omitempty"`   // 周期任务的 cron 表达式（5 字段）
 	OnceAt *time.Time `json:"onceAt,omitempty"` // 一次性任务的绝对执行时刻
 	Prompt string     `json:"prompt"`           // 触发时注入的提示
+	Model  string     `json:"model,omitempty"`  // 可选：任务指定模型（空=跟随当前模型）
 	State  State      `json:"state"`            // 调度生命周期状态
 
 	// —— 运行统计（随任务定义一起持久化，不参与状态判定）——
@@ -63,6 +64,7 @@ type JobSpec struct {
 	Cron   string    // Kind=recurring 时的 cron 表达式
 	OnceAt time.Time // Kind=once 时的绝对执行时刻
 	Prompt string    // 触发时注入的提示
+	Model  string    // 可选：任务指定模型（空=跟随当前模型）
 }
 
 // FireHandle 是调度器向执行器申请一次触发的回执。
@@ -333,6 +335,7 @@ func validateSpec(spec JobSpec) error {
 func applySpec(job *CronJob, spec JobSpec) {
 	job.Kind = spec.Kind
 	job.Prompt = spec.Prompt
+	job.Model = strings.TrimSpace(spec.Model)
 	job.Cron = ""
 	job.OnceAt = nil
 	if spec.Kind == KindOnce {

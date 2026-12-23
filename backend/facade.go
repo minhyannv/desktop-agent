@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/safego"
@@ -75,8 +77,73 @@ func (s *System) DeleteSession(id string) bool {
 		return false
 	}
 	s.hooks.DropSession(id)
+	s.cfg.DropSessionModel(id)
 	s.hooks.SetSession(s.agent.SessionID())
 	return true
+}
+
+// SessionModel 返回当前会话生效模型。
+func (s *System) SessionModel() string {
+	if s.agent == nil || s.cfg == nil {
+		return ""
+	}
+	return s.cfg.SessionModel(s.agent.SessionID())
+}
+
+// SetSessionModel 设置当前会话的模型覆盖（空或等于全局当前模型则清除覆盖）。
+func (s *System) SetSessionModel(name string) error {
+	if s.agent == nil || s.cfg == nil {
+		return fmt.Errorf("代理未初始化")
+	}
+	if err := s.cfg.SetSessionModel(s.agent.SessionID(), name); err != nil {
+		return err
+	}
+	s.agent.ApplyConfig()
+	s.logConfigUpdated("setSessionModel", "session", s.agent.SessionID(), "model", name)
+	return nil
+}
+
+// SetModelRouting 保存辅助模型、默认子代理模型与失败回退链。
+func (s *System) SetModelRouting(utility, subagent string, fallbacks []string) error {
+	if err := s.cfg.SetModelRouting(utility, subagent, fallbacks); err != nil {
+		return err
+	}
+	s.agent.ApplyConfig()
+	s.logConfigUpdated("setModelRouting", "utility", utility, "subagent", subagent, "fallbacks", len(fallbacks))
+	return nil
+}
+
+// ModelHealth 返回模型运行时健康状态快照。
+func (s *System) ModelHealth() []ModelHealthInfo { return s.cfg.ModelHealth() }
+
+// SetUsageBudget 保存每日/会话成本预算（0=不限）。
+func (s *System) SetUsageBudget(daily, session float64) error {
+	if err := s.cfg.SetUsageBudget(daily, session); err != nil {
+		return err
+	}
+	s.logConfigUpdated("setUsageBudget", "daily", daily, "session", session)
+	return nil
+}
+
+// TestModel 用给定模型配置（可未保存）做连通性测试。
+func (s *System) TestModel(entry ModelEntry) error { return probeModel(s.ctx, entry) }
+
+// FetchModelList 从 OpenAI 兼容端点的 /models 拉取模型 ID 列表。
+func (s *System) FetchModelList(entry ModelEntry) ([]string, error) {
+	return fetchModelList(s.ctx, entry)
+}
+
+// ExportUsage 导出当前用量统计快照为 JSON 文件。
+func (s *System) ExportUsage(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("未指定导出路径")
+	}
+	snap := s.UsageStats()
+	data, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fileutil.WriteFile(path, append(data, '\n'))
 }
 
 // RenameSession 重命名会话标题（仅改索引元数据）。标题为空或会话不存在返回 false。
@@ -259,6 +326,8 @@ func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
 	degraded, degradeReason := s.cfg.LoadDegraded()
 	uiPrefs := s.cfg.UIPreferencesInfo()
+	routing := s.cfg.ModelRoutingInfo()
+	budget := s.cfg.UsageBudget()
 	return ConfigInfo{
 		Models:               info.Models,
 		ActiveModel:          info.Model,
@@ -278,6 +347,12 @@ func (s *System) Config() ConfigInfo {
 		Language:             uiPrefs.Language,
 		UpdateSource:         uiPrefs.UpdateSource,
 		KeychainKind:         s.keychainKind(),
+		UtilityModel:         routing.UtilityModel,
+		SubagentModel:        routing.SubagentModel,
+		FallbackModels:       routing.FallbackModels,
+		SessionModel:         s.cfg.SessionModel(s.agent.SessionID()),
+		DailyBudgetUSD:       budget.DailyUSD,
+		SessionBudgetUSD:     budget.SessionUSD,
 	}
 }
 

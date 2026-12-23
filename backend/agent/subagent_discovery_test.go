@@ -63,7 +63,7 @@ func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
 
 	// 空 model 沿用当前主模型（不额外解析配置项）。
 	_, model, modelCfg, err = ag.resolveSubagentLLM(&SubagentDef{})
-	if err != nil || model != "alpha" || modelCfg != nil {
+	if err != nil || model != "alpha" || modelCfg == nil || modelCfg.Name != "alpha" {
 		t.Errorf("默认模型解析不符: model=%q cfg=%+v err=%v", model, modelCfg, err)
 	}
 

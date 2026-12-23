@@ -441,6 +441,9 @@ func (a *chatApp) refreshSessions() {
 	a.sessionEpoch++
 	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
+	if m := a.backend.SessionModel(); m != "" {
+		a.model.activeModel = m
+	}
 }
 
 // rebuildChat 切换会话后重建对话区：按新会话历史重建回合流。

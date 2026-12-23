@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 )
 
@@ -11,9 +12,21 @@ import (
 // 同一个列表可以混用不同供应商的模型，互不共享。
 // 可选生成参数为空（nil / 空串）时不发送，使用端点默认值。
 type ModelConfig struct {
-	Name    string `json:"name"`
+	Name    string `json:"name"`              // 显示名与配置引用键（唯一）
+	ModelID string `json:"modelId,omitempty"` // 发给 API 的模型 ID；留空使用 Name
 	BaseURL string `json:"baseUrl"`
 	APIKey  string `json:"apiKey"`
+
+	// 协议与连接选项。
+	APIKind        string            `json:"apiKind,omitempty"`        // chat（默认）/ responses / azure / anthropic
+	APIVersion     string            `json:"apiVersion,omitempty"`     // Azure OpenAI api-version
+	Headers        map[string]string `json:"headers,omitempty"`        // 自定义请求头
+	ExtraBody      map[string]any    `json:"extraBody,omitempty"`      // 额外 JSON 请求体字段
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"` // 单次请求超时（秒，0=默认）
+	ProxyURL       string            `json:"proxyUrl,omitempty"`       // HTTP/SOCKS5 代理
+	Stream         *bool             `json:"stream,omitempty"`         // 是否使用流式（nil=true）
+	MaxConcurrency int               `json:"maxConcurrency,omitempty"` // 每模型并发上限（0=不限）
+	Disabled       bool              `json:"disabled,omitempty"`       // 从模型选择器/回退链中停用
 
 	Temperature      *float64 `json:"temperature,omitempty"`      // 0-2，采样温度
 	TopP             *float64 `json:"topP,omitempty"`             // 0-1，核采样
@@ -24,12 +37,50 @@ type ModelConfig struct {
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`  // 思考强度：留空不传，none/minimal/low/medium/high/xhigh/max
 
 	// 能力声明：上下文窗口、工具调用、视觉输入与计价（每百万 token 美元）。
-	ContextWindow int     `json:"contextWindow,omitempty"` // 0 = 使用内置默认值
-	Vision        bool    `json:"vision,omitempty"`        // 是否支持图片输入
-	SupportsTools *bool   `json:"supportsTools,omitempty"` // nil = 支持工具调用
-	InputPrice    float64 `json:"inputPrice,omitempty"`    // 输入单价（USD / 1M tokens）
-	OutputPrice   float64 `json:"outputPrice,omitempty"`   // 输出单价（USD / 1M tokens）
-	Keychain      bool    `json:"keychain,omitempty"`      // APIKey 存入系统钥匙串，config.json 不落明文
+	ContextWindow   int     `json:"contextWindow,omitempty"`   // 0 = 使用内置默认值
+	Vision          bool    `json:"vision,omitempty"`          // 是否支持图片输入
+	SupportsTools   *bool   `json:"supportsTools,omitempty"`   // nil = 支持工具调用
+	InputPrice      float64 `json:"inputPrice,omitempty"`      // 输入单价（每 1M tokens）
+	OutputPrice     float64 `json:"outputPrice,omitempty"`     // 输出单价（每 1M tokens）
+	CacheInputPrice float64 `json:"cacheInputPrice,omitempty"` // 缓存输入单价（每 1M tokens；0=沿用输入单价）
+	Currency        string  `json:"currency,omitempty"`        // 计价货币（默认 USD）
+	Keychain        bool    `json:"keychain,omitempty"`        // APIKey 存入系统钥匙串，config.json 不落明文
+
+	// 请求体可选参数。
+	Stop            []string `json:"stop,omitempty"`
+	ResponseFormat  string   `json:"responseFormat,omitempty"`  // "" | text | json_object
+	ToolChoice      string   `json:"toolChoice,omitempty"`      // "" | auto | none | required
+	ReasoningBudget *int     `json:"reasoningBudget,omitempty"` // 推理预算 tokens（可选）
+}
+
+// RequestModel 返回实际发给 API 的模型 ID（未单独设置时回退 Name）。
+func (m ModelConfig) RequestModel() string {
+	if id := strings.TrimSpace(m.ModelID); id != "" {
+		return id
+	}
+	return m.Name
+}
+
+// StreamEnabled 报告是否允许流式输出（未配置时默认开启）。
+func (m ModelConfig) StreamEnabled() bool {
+	return m.Stream == nil || *m.Stream
+}
+
+// 支持的 API 协议类型。
+const (
+	APIKindChat      = "chat"
+	APIKindResponses = "responses"
+	APIKindAzure     = "azure"
+	APIKindAnthropic = "anthropic"
+)
+
+// ValidAPIKind 报告 API 协议类型是否合法（空串按 chat 处理）。
+func ValidAPIKind(kind string) bool {
+	switch kind {
+	case "", APIKindChat, APIKindResponses, APIKindAzure, APIKindAnthropic:
+		return true
+	}
+	return false
 }
 
 // SupportsToolCalls 报告模型是否声明支持工具调用（未声明时默认支持）。
@@ -78,7 +129,51 @@ func cloneModelConfig(m ModelConfig) ModelConfig {
 		v := *m.SupportsTools
 		m.SupportsTools = &v
 	}
+	if m.Stream != nil {
+		v := *m.Stream
+		m.Stream = &v
+	}
+	if m.ReasoningBudget != nil {
+		v := *m.ReasoningBudget
+		m.ReasoningBudget = &v
+	}
+	if len(m.Headers) > 0 {
+		headers := make(map[string]string, len(m.Headers))
+		for k, v := range m.Headers {
+			headers[k] = v
+		}
+		m.Headers = headers
+	}
+	if len(m.ExtraBody) > 0 {
+		m.ExtraBody = cloneAnyMap(m.ExtraBody)
+	}
+	if len(m.Stop) > 0 {
+		m.Stop = append([]string(nil), m.Stop...)
+	}
 	return m
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = cloneAnyValue(v)
+	}
+	return out
+}
+
+func cloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = cloneAnyValue(x[i])
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func finiteFloat(p *float64) bool {
@@ -141,6 +236,61 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 		if !ValidReasoningEffort(m.ReasoningEffort) {
 			return nil, "", fmt.Errorf("模型 %s 的思考强度无效：%s", m.Name, m.ReasoningEffort)
 		}
+		m.ModelID = strings.TrimSpace(m.ModelID)
+		if m.ModelID == "" {
+			m.ModelID = m.Name
+		}
+		m.APIKind = strings.ToLower(strings.TrimSpace(m.APIKind))
+		if m.APIKind == "" {
+			m.APIKind = APIKindChat
+		}
+		if !ValidAPIKind(m.APIKind) {
+			return nil, "", fmt.Errorf("模型 %s 的 API 协议类型无效：%s", m.Name, m.APIKind)
+		}
+		m.APIVersion = strings.TrimSpace(m.APIVersion)
+		m.ProxyURL = strings.TrimSpace(m.ProxyURL)
+		if m.ProxyURL != "" {
+			u, err := url.Parse(m.ProxyURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Host == "" {
+				return nil, "", fmt.Errorf("模型 %s 的代理地址无效：%s", m.Name, m.ProxyURL)
+			}
+		}
+		if m.TimeoutSeconds < 0 || m.TimeoutSeconds > 3600 {
+			return nil, "", fmt.Errorf("模型 %s 的超时秒数需在 0-3600 之间", m.Name)
+		}
+		if m.MaxConcurrency < 0 {
+			return nil, "", fmt.Errorf("模型 %s 的并发上限不能为负数", m.Name)
+		}
+		if len(m.Headers) > 0 {
+			cleanHeaders := make(map[string]string, len(m.Headers))
+			for k, v := range m.Headers {
+				k = strings.TrimSpace(k)
+				if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
+					return nil, "", fmt.Errorf("模型 %s 的请求头 %q 非法", m.Name, k)
+				}
+				cleanHeaders[k] = strings.TrimSpace(v)
+			}
+			m.Headers = cleanHeaders
+		}
+		m.ResponseFormat = strings.ToLower(strings.TrimSpace(m.ResponseFormat))
+		switch m.ResponseFormat {
+		case "", "text", "json_object":
+		default:
+			return nil, "", fmt.Errorf("模型 %s 的 response_format 无效：%s", m.Name, m.ResponseFormat)
+		}
+		m.ToolChoice = strings.ToLower(strings.TrimSpace(m.ToolChoice))
+		switch m.ToolChoice {
+		case "", "auto", "none", "required":
+		default:
+			return nil, "", fmt.Errorf("模型 %s 的 tool_choice 无效：%s", m.Name, m.ToolChoice)
+		}
+		if m.ReasoningBudget != nil && *m.ReasoningBudget < 0 {
+			return nil, "", fmt.Errorf("模型 %s 的推理预算不能为负数", m.Name)
+		}
+		m.Currency = strings.ToUpper(strings.TrimSpace(m.Currency))
+		if m.Currency == "" {
+			m.Currency = "USD"
+		}
 		if m.ContextWindow < 0 {
 			return nil, "", fmt.Errorf("模型 %s 的上下文窗口不能为负数", m.Name)
 		}
@@ -149,6 +299,9 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 		}
 		if !finiteFloat(&m.OutputPrice) || m.OutputPrice < 0 {
 			return nil, "", fmt.Errorf("模型 %s 的输出单价需为非负数字", m.Name)
+		}
+		if !finiteFloat(&m.CacheInputPrice) || m.CacheInputPrice < 0 {
+			return nil, "", fmt.Errorf("模型 %s 的缓存输入单价需为非负数字", m.Name)
 		}
 		out = append(out, cloneModelConfig(m))
 	}
@@ -160,6 +313,11 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 	}
 	if !seen[active] {
 		return nil, "", fmt.Errorf("当前模型 %q 不在列表中", active)
+	}
+	for _, m := range out {
+		if m.Name == active && m.Disabled {
+			return nil, "", fmt.Errorf("当前模型 %q 已被停用，无法设为当前模型", active)
+		}
 	}
 	return out, active, nil
 }
@@ -208,5 +366,6 @@ func (c *Config) SetModels(models []ModelConfig, active string) error {
 	defer c.mu.Unlock()
 	c.models = clean
 	c.active = wantActive
+	c.cleanupModelRoutingLocked()
 	return c.save()
 }

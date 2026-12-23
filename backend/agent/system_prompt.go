@@ -122,8 +122,10 @@ func assembleSystemPrompt(ctx map[string]any) string {
 		sections = append(sections, timeSection)
 	}
 
-	sections = append(sections, fmt.Sprintf("Available tools: %s", strings.Join(enabledTools, ", ")))
-	sections = append(sections, "MCP tools are prefixed mcp__{server}__{tool}.")
+	if len(enabledTools) > 0 {
+		sections = append(sections, fmt.Sprintf("Available tools: %s", strings.Join(enabledTools, ", ")))
+		sections = append(sections, "MCP tools are prefixed mcp__{server}__{tool}.")
+	}
 
 	// 具名子代理目录只在 spawn_subagent 可用时注入；子代理自身不可递归，不会看到。
 	if hasSpawn {
@@ -134,7 +136,7 @@ func assembleSystemPrompt(ctx map[string]any) string {
 
 	// 技能段：有可用技能时注入使用规则 + available_skills XML（adk 风格）。
 	// 技能规则与工具规则同属能力说明，固定排在工作目录/记忆等动态信息之前。
-	if skillsXML, _ := ctx["skills"].(string); skillsXML != "" {
+	if skillsXML, _ := ctx["skills"].(string); skillsXML != "" && len(enabledTools) > 0 {
 		sections = append(sections, skillSection+"\n\n"+skillsXML)
 	}
 
@@ -155,7 +157,7 @@ func assembleSystemPrompt(ctx map[string]any) string {
 	}
 	sections = append(sections, memoryPrompt)
 
-	if mcpServers, _ := ctx["mcp_servers"].([]string); len(mcpServers) > 0 {
+	if mcpServers, _ := ctx["mcp_servers"].([]string); len(mcpServers) > 0 && len(enabledTools) > 0 {
 		sections = append(sections, fmt.Sprintf("Connected MCP servers: %s",
 			strings.Join(mcpServers, ", ")))
 	}
@@ -168,11 +170,14 @@ func assembleSystemPrompt(ctx map[string]any) string {
 // 工具与技能均按配置开关过滤（被禁用的不进入系统提示）。
 func (a *Agent) updateContext() map[string]any {
 	enabledTools := make([]string, 0)
-	for _, name := range a.tools.Names() {
-		if a.cfg != nil && !a.cfg.IsToolEnabled(name) {
-			continue
+	supportsTools := a.cfg == nil || a.currentLLMInfo().Active.SupportsToolCalls()
+	if supportsTools {
+		for _, name := range a.tools.Names() {
+			if a.cfg != nil && !a.cfg.IsToolEnabled(name) {
+				continue
+			}
+			enabledTools = append(enabledTools, name)
 		}
-		enabledTools = append(enabledTools, name)
 	}
 	sort.Strings(enabledTools)
 

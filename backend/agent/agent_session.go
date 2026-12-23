@@ -22,6 +22,7 @@ func (a *Agent) bindSession(id string, msgs []openai.ChatCompletionMessageParamU
 		a.hooks.SetSession(id)
 	}
 	a.restoreTodos(turns)
+	a.refreshLLMForSession()
 }
 
 // loadSession 统一「载入 → 清理悬挂 tool_use → 绑定」三步顺序，返回绑定后的消息历史。

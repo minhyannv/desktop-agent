@@ -77,10 +77,20 @@ func (a *Agent) recordUsageFor(model string, cfg *config.ModelConfig, resp *open
 	if cfg != nil {
 		mc = *cfg
 	} else if a.cfg != nil {
-		mc = a.cfg.LLMInfo().Active
+		mc = a.currentLLMInfo().Active
 	}
-	cost := (float64(u.PromptTokens)*mc.InputPrice + float64(u.CompletionTokens)*mc.OutputPrice) / 1_000_000
-	a.usage.Record(a.currentSessionID(), model, u.PromptTokens, u.CompletionTokens, u.PromptTokensDetails.CachedTokens, cost)
+	cached := u.PromptTokensDetails.CachedTokens
+	if cached > u.PromptTokens {
+		cached = u.PromptTokens
+	}
+	uncached := u.PromptTokens - cached
+	cachePrice := mc.CacheInputPrice
+	if cachePrice <= 0 {
+		cachePrice = mc.InputPrice
+	}
+	cost := (float64(uncached)*mc.InputPrice + float64(cached)*cachePrice +
+		float64(u.CompletionTokens)*mc.OutputPrice) / 1_000_000
+	a.usage.Record(a.currentSessionID(), model, u.PromptTokens, u.CompletionTokens, cached, cost)
 }
 
 // recordUsage 是主循环的统计入口：模型配置取本回合绑定快照。

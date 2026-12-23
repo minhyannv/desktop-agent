@@ -72,7 +72,7 @@ func buildRunTestAgentInParts(t *testing.T, llmURL, dataDir string, ws workspace
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
 	})
-	ag.llm.DisableStreaming() // 测试服务器返回 plain JSON：直接走非流式路径
+	ag.llm.disableStreamingFor(cfg.LLMInfo().Active.Name) // 测试服务器返回 plain JSON：直接走非流式路径
 	ag.Start()
 	return ag, cfg, h
 }

@@ -86,6 +86,21 @@ func (c *Config) ApplyBackup(data []byte) error {
 	c.theme = normalizeTheme(b.Theme)
 	c.language = normalizeLanguage(b.Language)
 	c.updateSource = strings.TrimSpace(b.UpdateSource)
+	c.utilityModel = strings.TrimSpace(b.UtilityModel)
+	c.subagentModel = strings.TrimSpace(b.SubagentModel)
+	c.fallbackModels = append([]string(nil), b.FallbackModels...)
+	if len(b.SessionModels) > 0 {
+		c.sessionModels = make(map[string]string, len(b.SessionModels))
+		for sid, mname := range b.SessionModels {
+			if sid != "" && strings.TrimSpace(mname) != "" {
+				c.sessionModels[sid] = strings.TrimSpace(mname)
+			}
+		}
+	} else {
+		c.sessionModels = make(map[string]string)
+	}
+	c.dailyBudget = b.DailyBudgetUSD
+	c.sessionBudget = b.SessionBudgetUSD
 
 	// 自定义子代理：逐条校验后合并。
 	c.subagents = make(map[string]SubagentDef, len(b.Subagents))
@@ -112,5 +127,6 @@ func (c *Config) ApplyBackup(data []byte) error {
 			c.enabledPlugins[n] = true
 		}
 	}
+	c.cleanupModelRoutingLocked()
 	return c.save()
 }

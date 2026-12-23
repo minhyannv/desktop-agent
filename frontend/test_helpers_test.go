@@ -89,6 +89,12 @@ type fakeBackend struct {
 	exportSessionErr  error                              // ExportSession 固定错误
 	exportSessionID   string                             // 最近一次 ExportSession 会话 ID
 	exportSessionPath string                             // 最近一次 ExportSession 目标路径
+	modelHealth       []backend.ModelHealthInfo
+	modelRoutingSet   [3]any
+	usageBudgetSet    [2]float64
+	usageExportPath   string
+	testModelErr      error
+	fetchedModels     []string
 }
 
 // fakeMCPSave 记录一次 AddMCPServer 调用（编辑测试断言用）。
@@ -732,7 +738,24 @@ func (f *fakeBackend) SubmitWithFiles(input string, paths []string) bool {
 }
 
 func (f *fakeBackend) UsageStats() backend.UsageSnapshot {
-	return backend.UsageSnapshot{Models: map[string]backend.UsageBucket{}}
+	return backend.UsageSnapshot{Models: map[string]backend.UsageBucket{}, ModelTotal: map[string]backend.UsageBucket{}, SessionModels: map[string]backend.UsageBucket{}}
+}
+
+func (f *fakeBackend) ModelHealth() []backend.ModelHealthInfo { return f.modelHealth }
+
+func (f *fakeBackend) SessionModel() string {
+	if f.cfg.SessionModel != "" {
+		return f.cfg.SessionModel
+	}
+	return f.cfg.ActiveModel
+}
+
+func (f *fakeBackend) SetSessionModel(name string) error {
+	if err := f.SetActiveModel(name); err != nil {
+		return err
+	}
+	f.cfg.SessionModel = name
+	return nil
 }
 
 func (f *fakeBackend) SearchSessions(query string) []backend.SessionSearchHit {
@@ -782,3 +805,19 @@ func (f *fakeBackend) CheckUpdate() (backend.UpdateInfo, error) {
 func (f *fakeBackend) DownloadUpdate(url, destPath, sha string) error { return nil }
 func (f *fakeBackend) ExportBackup(path string) error                 { return nil }
 func (f *fakeBackend) ImportBackup(path string) error                 { return nil }
+func (f *fakeBackend) SetModelRouting(utility, subagent string, fallbacks []string) error {
+	f.modelRoutingSet = [3]any{utility, subagent, fallbacks}
+	return nil
+}
+func (f *fakeBackend) SetUsageBudget(daily, session float64) error {
+	f.usageBudgetSet = [2]float64{daily, session}
+	return nil
+}
+func (f *fakeBackend) ExportUsage(path string) error {
+	f.usageExportPath = path
+	return nil
+}
+func (f *fakeBackend) TestModel(entry backend.ModelEntry) error { return f.testModelErr }
+func (f *fakeBackend) FetchModelList(entry backend.ModelEntry) ([]string, error) {
+	return append([]string(nil), f.fetchedModels...), nil
+}

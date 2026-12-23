@@ -69,6 +69,7 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 // 表达式/时刻输入与实时预览、触发内容输入。
 // 占位文案由调用方传入：新建面板带示例引导，编辑面板保持简洁。
 func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *string, exprPH, promptPH string) {
+	t := c.Theme()
 	once := d.kind == backend.CronKindOnce
 	a.cronTypeSelect(c, d)
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
@@ -82,6 +83,11 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 	})
 	components.TextBox(c, prompt, components.TextBoxOptions{}).
 		Placeholder(promptPH).FillWidth()
+	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+		components.Text(c, "模型").FontSize(fontCaption).TextColor(t.TextMuted)
+		components.TextBox(c, &d.model, components.TextBoxOptions{}).
+			Placeholder("可选：指定模型名，留空跟随当前模型").Width(280)
+	})
 }
 
 // cronCreatePanel 渲染新建面板（仅展开时占地方）。
@@ -182,7 +188,7 @@ func (a *chatApp) saveCronEdit(j backend.CronJob) {
 	delete(a.cron.editErr, j.ID)
 	delete(a.cron.editDraft, j.ID)
 	a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-		u.Kind, u.Cron, u.OnceAt, u.Prompt = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt
+		u.Kind, u.Cron, u.OnceAt, u.Prompt, u.Model = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt, spec.Model
 	})
 	a.pollSnapshotsAsync()
 	a.showNotice("定时任务已更新", true)
@@ -203,7 +209,8 @@ func newCronEditDraft(j backend.CronJob) *cronEditDraft {
 
 // cronKindDraft 是定时任务类型的 UI 草稿（新建与编辑共用）。
 type cronKindDraft struct {
-	kind string // "recurring" | "once"
+	kind  string // "recurring" | "once"
+	model string // 可选：任务指定模型（空=跟随当前模型）
 }
 
 // newCronKindDraft 按当前任务类型构造编辑草稿。
@@ -212,7 +219,7 @@ func newCronKindDraft(j backend.CronJob) *cronKindDraft {
 	if kind != backend.CronKindOnce {
 		kind = backend.CronKindRecurring
 	}
-	return &cronKindDraft{kind: kind}
+	return &cronKindDraft{kind: kind, model: strings.TrimSpace(j.Model)}
 }
 
 // toJobSpec 把类型草稿与输入转换为后端 JobSpec：
@@ -231,9 +238,9 @@ func (d cronKindDraft) toJobSpec(expr, prompt string) (backend.JobSpec, error) {
 		if !ok {
 			return backend.JobSpec{}, fmt.Errorf("无法解析时刻 %q，请用 2026-11-25 22:00 格式", expr)
 		}
-		return backend.JobSpec{Kind: backend.CronKindOnce, OnceAt: at, Prompt: prompt}, nil
+		return backend.JobSpec{Kind: backend.CronKindOnce, OnceAt: at, Prompt: prompt, Model: strings.TrimSpace(d.model)}, nil
 	}
-	return backend.JobSpec{Kind: backend.CronKindRecurring, Cron: expr, Prompt: prompt}, nil
+	return backend.JobSpec{Kind: backend.CronKindRecurring, Cron: expr, Prompt: prompt, Model: strings.TrimSpace(d.model)}, nil
 }
 
 // defaultCronKindDraft 是新建表单的默认类型。

@@ -22,7 +22,6 @@ import (
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 )
 
 // Params 是创建 Agent 的全部依赖（组装根 backend.Setup 构造）。
@@ -53,6 +52,8 @@ type Params struct {
 	Jobs *tools.JobManager
 	// Changes 可选：文件变更跟踪器（子代理文件工具记录变更）。
 	Changes *changes.Tracker
+	// ModelOverride 可选：固定使用指定模型（定时任务指定模型）。
+	ModelOverride string
 
 	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
 	// 所有工具调用都不经 UI 审批通道，需要确认即安全拒绝，绝不弹窗阻塞。
@@ -86,6 +87,8 @@ type Agent struct {
 	unattended      bool                // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
 	recoveryState   *recovery.State     // 错误恢复状态（自带互斥锁）
 	usage           *usage.Store        // token/成本统计（可选）
+	limiter         *modelLimiter       // 每模型并发上限
+	modelOverride   string              // 固定模型覆盖（定时任务指定模型）
 	roundsSinceTodo atomic.Int32        // 距上次 todo 更新的轮数（nag 计数器）
 	onEvent         func(AgentEvent)    // 事件回调（UI 实时展示用；nil 不通知）
 	onEventMu       sync.Mutex          // onEvent 读写锁（跨 goroutine Emit）
@@ -142,11 +145,7 @@ const (
 // 不存在全局默认连接参数），供主代理、记忆系统与配置热切换共用，
 // 保证解析结果只有一处构建逻辑。
 func NewLLMClient(baseURL, apiKey string) openai.Client {
-	opts := []option.RequestOption{option.WithAPIKey(apiKey)}
-	if baseURL != "" {
-		opts = append(opts, option.WithBaseURL(baseURL))
-	}
-	return openai.NewClient(opts...)
+	return NewModelClient(config.ModelConfig{BaseURL: baseURL, APIKey: apiKey})
 }
 
 // currentWorkDir 返回当前工作区目录（未注入 Provider 时为空串）。
@@ -176,6 +175,8 @@ func NewAgent(p Params) *Agent {
 		recoveryState:     &recovery.State{},
 		workspace:         p.Workspace,
 		usage:             p.Usage,
+		limiter:           newModelLimiter(),
+		modelOverride:     p.ModelOverride,
 		unattended:        p.Unattended,
 		fixedSessionID:    p.SessionID,
 		fixedSessionTitle: p.SessionTitle,

@@ -30,6 +30,7 @@ type ChatAPI interface {
 	Cancel()                                           // 请求中断当前进行中的回合（幂等）
 	ContextUsage() backend.ContextUsage                // 上下文占用快照（token 估算 + 压缩状态）
 	UsageStats() backend.UsageSnapshot                 // token/成本统计快照
+	ModelHealth() []backend.ModelHealthInfo            // 模型运行时健康状态
 	HistoryTurns() []backend.TurnSummary               // 跨重启持久化的回合摘要（恢复对话展示）
 	SetOnEvent(fn func(backend.AgentEvent))            // 注册事件回调（唯一事件通道）
 	SetPermissionAsker(fn backend.PermissionAsker)     // 注册权限确认通道（未注册时后端安全拒绝）
@@ -45,6 +46,8 @@ type SessionAPI interface {
 	ExportSession(id, path string) error                    // 把指定会话导出为 Markdown 到用户选定路径
 	DeleteSession(id string) bool                           // 删除会话
 	SearchSessions(query string) []backend.SessionSearchHit // 会话全文搜索
+	SessionModel() string                                   // 当前会话生效模型
+	SetSessionModel(name string) error                      // 设置当前会话模型覆盖
 	EditAndResend(turnIndex int, input string) error        // 编辑历史消息并重新提交
 	BranchSession(turnIndex int) (string, error)            // 从指定回合创建分支会话
 	ListTodos() []backend.Todo                              // agent 计划快照（todo_write 写入，按会话隔离）
@@ -123,6 +126,11 @@ type SettingsAPI interface {
 	DownloadUpdate(url, destPath, sha string) error
 	ExportBackup(path string) error
 	ImportBackup(path string) error
+	SetModelRouting(utility, subagent string, fallbacks []string) error
+	SetUsageBudget(daily, session float64) error
+	ExportUsage(path string) error
+	TestModel(entry backend.ModelEntry) error
+	FetchModelList(entry backend.ModelEntry) ([]string, error)
 }
 
 type PluginAPI interface {
@@ -266,7 +274,17 @@ type toolsPanelState struct {
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
-	tab                   int    // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	tab                   int              // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	modelTest             map[int]string   // 模型连通性测试/拉取状态（行索引 → 文本）
+	modelFetch            map[int][]string // 拉取到的模型列表（行索引 → 模型 ID）
+	modelFetchSel         map[int]string   // 拉取列表选择值
+	usageDailyDraft       string           // 每日预算草稿
+	usageSessionDraft     string           // 会话预算草稿
+	usageStatus           string
+	usageStatusOK         bool
+	usageExporting        bool
+	usageExportPath       string
+	usageExportErr        string
 	themeDraft            string // 主题草稿：system/light/dark
 	langDraft             string // 界面语言草稿：zh/en
 	uiStatus              string
@@ -574,15 +592,18 @@ type noticeState struct {
 // modelState：模型选择状态（全部主线程读写；models/activeModel 每轮
 // 快照从 Config() 同步，选择器切换经 syncConfigNow 即时回读）。
 type modelState struct {
-	models      []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
-	activeModel string               // 当前选中模型名（输入框左下角选择器显示）
-	modelPicker chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
+	models        []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
+	activeModel   string               // 当前选中模型名（输入框左下角选择器显示）
+	dailyBudget   float64              // 每日成本预算（0=不限）
+	sessionBudget float64              // 会话成本预算（0=不限）
+	modelPicker   chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
 }
 
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
 // 写入，各面板渲染只读）。列表滚动与搜索过滤在 lists，开关图在 toggles。
 type snapshotsState struct {
-	usage         backend.UsageSnapshot // token/成本统计快照
+	modelHealth   []backend.ModelHealthInfo // 模型健康状态
+	usage         backend.UsageSnapshot     // token/成本统计快照
 	usageSet      bool
 	jobs          []backend.JobInfo          // 后台 shell 任务快照
 	changes       []backend.FileChange       // 工作区文件变更记录
@@ -791,6 +812,11 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			tab:        "builtin",
 			connecting: map[string]bool{},
 		},
+		settings: settingsState{
+			modelTest:     map[int]string{},
+			modelFetch:    map[int][]string{},
+			modelFetchSel: map[int]string{},
+		},
 		toggles: toggleState{
 			toolOn:    newToggleSet(map[string]*bool{}),
 			skillOn:   newToggleSet(map[string]*bool{}),
@@ -816,6 +842,10 @@ func Run(bk Backend) error {
 	applyThemeSource(cfg.Theme)
 	app.lang = cfg.Language
 	app.model.models, app.model.activeModel = cfg.Models, cfg.ActiveModel
+	if cfg.SessionModel != "" {
+		app.model.activeModel = cfg.SessionModel
+	}
+	app.model.dailyBudget, app.model.sessionBudget = cfg.DailyBudgetUSD, cfg.SessionBudgetUSD
 	app.workspace.current = cfg.WorkDir
 	if app.workspace.recent = bk.RecentWorkspaces(); app.workspace.recent == nil {
 		app.workspace.recent = []string{}
@@ -870,6 +900,10 @@ func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
 	a.lang = cfg.Language
 	a.model.models, a.model.activeModel = cfg.Models, cfg.ActiveModel
+	if cfg.SessionModel != "" {
+		a.model.activeModel = cfg.SessionModel
+	}
+	a.model.dailyBudget, a.model.sessionBudget = cfg.DailyBudgetUSD, cfg.SessionBudgetUSD
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）
 	a.pollSnapshotsAsync()
 }

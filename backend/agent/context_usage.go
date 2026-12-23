@@ -19,7 +19,7 @@ type ContextUsage struct {
 // 未声明时沿用 compact.ContextLimit。
 func (a *Agent) contextLimitBytes() int {
 	if a.cfg != nil {
-		if w := a.cfg.LLMInfo().Active.ContextWindow; w > 0 {
+		if w := a.currentLLMInfo().Active.ContextWindow; w > 0 {
 			limit := int(int64(w) * 4 * 60 / 100)
 			if limit > 0 {
 				return limit

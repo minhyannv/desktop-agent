@@ -108,6 +108,7 @@ type stateSnapshots struct {
 	bgJobs         []backend.JobInfo
 	changes        []backend.FileChange
 	userCommands   []backend.UserCommandInfo
+	modelHealth    []backend.ModelHealthInfo
 }
 
 // nonNilSlice 把后端可能返回的 nil 空列表归一为非 nil 空切片：
@@ -137,6 +138,7 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		bgJobs:      nonNilSlice(a.backend.ListJobs()),
 		usage:       a.backend.UsageStats(),
 		usageSet:    true,
+		modelHealth: nonNilSlice(a.backend.ModelHealth()),
 	}
 	switch nav {
 	case "chat":
@@ -216,6 +218,9 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	if sn.usageSet {
 		a.snapshots.usage = sn.usage
 		a.snapshots.usageSet = true
+	}
+	if sn.modelHealth != nil {
+		a.snapshots.modelHealth = sn.modelHealth
 	}
 	if sn.tools != nil && !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
 		a.snapshots.tools = sn.tools

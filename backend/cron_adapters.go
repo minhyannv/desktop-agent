@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"strings"
 
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/cron"
@@ -59,6 +60,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 需要与下面「独立 Hook 系统」双保险 —— 子代理的工具调用走同一套 hooks，
 	// 但 UI 的 asker 是全局单例，只靠「不注册 asker」无法覆盖所有路径。
 	p.Unattended = true
+	p.ModelOverride = strings.TrimSpace(job.Model)
 
 	// 独立 Hook 系统：保留审批/日志/大输出防护，但不注册 UI asker ——
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：

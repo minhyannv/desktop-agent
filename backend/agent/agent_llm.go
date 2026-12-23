@@ -21,13 +21,71 @@ import (
 // 流式优先：增量经 EventTextDelta 上报，成功后以 EventTextCommit 定稿；每次尝试换新 StreamID，前端据此丢弃失败轮预览。
 // 端点不支持流式时永久降级为非流式 New，当次仍用非流式补齐，不丢这一轮。
 func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
-	cfg := st.modelConfig
-	maxTokens := requestMaxTokens(cfg, a.recoveryState.HasEscalated())
+	candidates := a.modelCandidates(st)
+	var lastErr error
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		resp, err := a.callLLMWithCandidate(ctx, st, cand, system, requestMessages, toolDefs)
+		if err == nil {
+			if a.cfg != nil {
+				a.cfg.RecordModelSuccess(cand.cfg.Name)
+			}
+			if cand.cfg.Name != st.model {
+				a.logger().Info("model fallback succeeded", "from", st.model, "to", cand.cfg.Name)
+				st.model = cand.cfg.Name
+				st.modelConfig = cand.cfg
+				st.client = cand.client
+			}
+			a.recordUsageFor(cand.cfg.Name, &cand.cfg, resp)
+			return resp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || recovery.IsPromptTooLongErr(err) {
+			return nil, err
+		}
+		if a.cfg != nil {
+			a.cfg.RecordModelFailure(cand.cfg.Name, err.Error())
+		}
+		a.logger().Warn("model call failed", "model", cand.cfg.Name, "error", err)
+	}
+	if lastErr == nil {
+		lastErr = errNoModel
+	}
+	return nil, lastErr
+}
 
-	model, client := st.model, st.client
+// callLLMWithCandidate 对单个候选模型发起请求（流式优先，失败降级非流式；
+// anthropic / responses 协议走原生非流式适配器）。
+func (a *Agent) callLLMWithCandidate(ctx context.Context, st *turnState, cand modelCandidate,
+	system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
+	cfg := cand.cfg
+	release, err := a.limiter.acquire(ctx, cfg.Name, cfg.MaxConcurrency)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	maxTokens := requestMaxTokens(cfg, a.recoveryState.HasEscalated())
+	kind := strings.ToLower(strings.TrimSpace(cfg.APIKind))
+	if kind == config.APIKindAnthropic || kind == config.APIKindResponses {
+		resp, err := recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
+			return callRawModel(ctx, cfg, system, requestMessages, toolDefs, maxTokens)
+		})
+		if err != nil {
+			return nil, err
+		}
+		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
+		a.commitModelOutput(st, streamID, resp, extractReasoningMessage(resp.RawJSON()))
+		return resp, nil
+	}
+
+	client := cand.client
+	modelName := candidateModel(cand)
 	return recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
 		params := openai.ChatCompletionNewParams{
-			Model: openai.ChatModel(model),
+			Model: openai.ChatModel(modelName),
 			Messages: append(
 				[]openai.ChatCompletionMessageParamUnion{openai.SystemMessage(system)},
 				requestMessages...,
@@ -39,35 +97,28 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 		opts := modelRequestOptions(cfg)
 
 		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
-		if !a.llm.StreamDisabled() {
+		if cfg.StreamEnabled() && !a.llm.streamDisabledFor(cfg.Name) {
 			streamParams := params
 			streamParams.StreamOptions = openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}
 			resp, reasoning, err := a.streamCompletion(ctx, client, streamParams, opts, streamID)
 			if err == nil {
 				a.commitModelOutput(st, streamID, resp, reasoning)
-				a.recordUsage(st, resp)
 				return resp, nil
 			}
-			// 取消与瞬态错误交给 withRetry；下一次尝试换新 StreamID，
-			// 前端据此丢弃本轮只发了一半的预览文本。
 			if ctx.Err() != nil || recovery.IsTransient(err) {
 				return nil, err
 			}
-			// 只有端点确实不支持流式才永久降级。
-			// 密钥错误（401）、断网、临时 SSE 解析错误等一次性故障不关闭流式，
-			// 当次仍用非流式补齐这一轮；ApplyConfig 复位后重新尝试。
 			if streamUnsupported(err) {
-				a.llm.DisableStreaming()
-				a.logger().Warn("streaming unavailable, falling back to non-streaming", "error", err)
+				a.llm.disableStreamingFor(cfg.Name)
+				a.logger().Warn("streaming unavailable, falling back to non-streaming", "model", cfg.Name, "error", err)
 			} else {
-				a.logger().Warn("streaming attempt failed, retrying non-streaming for this call", "error", err)
+				a.logger().Warn("streaming attempt failed, retrying non-streaming for this call", "model", cfg.Name, "error", err)
 			}
 		}
 
 		resp, err := client.Chat.Completions.New(ctx, params, opts...)
 		if err == nil {
 			a.commitModelOutput(st, streamID, resp, extractReasoningMessage(resp.RawJSON()))
-			a.recordUsage(st, resp)
 		}
 		return resp, err
 	})
@@ -112,16 +163,31 @@ func applyModelParams(params *openai.ChatCompletionNewParams, cfg config.ModelCo
 // 留空不发送任何思考参数（由端点默认行为决定）；选择强度时同时发送
 // Ollama / vLLM / llama.cpp 兼容的 reasoning_effort 与 enable_thinking。
 func modelRequestOptions(cfg config.ModelConfig) []option.RequestOption {
-	effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort))
-	if effort == "" || !config.ValidReasoningEffort(effort) {
-		return nil
+	var opts []option.RequestOption
+	if effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); effort != "" && config.ValidReasoningEffort(effort) {
+		opts = append(opts,
+			option.WithJSONSet("reasoning_effort", effort),
+			option.WithJSONSet("chat_template_kwargs", map[string]any{"enable_thinking": effort != "none"}),
+		)
 	}
-	return []option.RequestOption{
-		option.WithJSONSet("reasoning_effort", effort),
-		option.WithJSONSet("chat_template_kwargs", map[string]any{
-			"enable_thinking": effort != "none",
-		}),
+	if len(cfg.Stop) > 0 {
+		opts = append(opts, option.WithJSONSet("stop", cfg.Stop))
 	}
+	if cfg.ResponseFormat != "" {
+		opts = append(opts, option.WithJSONSet("response_format", map[string]any{"type": cfg.ResponseFormat}))
+	}
+	if cfg.ToolChoice != "" {
+		opts = append(opts, option.WithJSONSet("tool_choice", cfg.ToolChoice))
+	}
+	if cfg.ReasoningBudget != nil && *cfg.ReasoningBudget > 0 {
+		opts = append(opts, option.WithJSONSet("reasoning_budget", *cfg.ReasoningBudget))
+	}
+	for k, v := range cfg.ExtraBody {
+		if strings.TrimSpace(k) != "" {
+			opts = append(opts, option.WithJSONSet(k, v))
+		}
+	}
+	return opts
 }
 
 // streamUnsupported 判断错误是否来自「端点不支持流式」。
@@ -263,4 +329,31 @@ func (a *Agent) printToolArgs(args string) {
 		return
 	}
 	a.logger().Info("tool: args", "args", string(pretty))
+}
+
+// compactTarget 返回上下文压缩使用的模型目标：配置了辅助模型时使用辅助模型，
+// 否则沿用当前回合绑定的模型；默认抑制思考输出以节省 token。
+func (a *Agent) compactTarget(st *turnState) (openai.Client, string, []option.RequestOption) {
+	cfg := st.modelConfig
+	client := st.client
+	if a.cfg != nil {
+		if utilName := a.cfg.ModelRoutingInfo().UtilityModel; utilName != "" {
+			info := a.cfg.LLMInfo()
+			for _, m := range info.Models {
+				if m.Name == utilName && !m.Disabled {
+					cfg = m
+					client = NewModelClient(m)
+					break
+				}
+			}
+		}
+	}
+	if cfg.Name != st.modelConfig.Name || cfg.ReasoningEffort != "" {
+		opts := modelRequestOptions(cfg)
+		if strings.TrimSpace(cfg.ReasoningEffort) == "" {
+			opts = append(reasoningSuppressOpts(), opts...)
+		}
+		return client, cfg.RequestModel(), opts
+	}
+	return client, cfg.RequestModel(), reasoningSuppressOpts()
 }

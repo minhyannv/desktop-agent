@@ -70,28 +70,40 @@ func (a *Agent) subagentHasTimeTool() bool {
 //     （未配置该名称时报错，而不是把名字硬塞给当前端点的 client）；
 //   - def.Model 为空：沿用当前主模型快照（modelCfg 为 nil，保持默认子代理轻量参数）。
 func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *config.ModelConfig, error) {
-	if def != nil && strings.TrimSpace(def.Model) != "" {
-		name := strings.TrimSpace(def.Model)
-		if a.cfg == nil {
-			// 无配置源（单测/零值 Agent）：仅覆盖模型名。
-			client, _ := a.llm.Snapshot()
-			return client, name, nil, nil
+	if a.cfg == nil {
+		client, model := a.llm.Snapshot()
+		if def != nil && strings.TrimSpace(def.Model) != "" {
+			return client, strings.TrimSpace(def.Model), nil, nil
 		}
+		return client, model, nil, nil
+	}
+	target := ""
+	if def != nil {
+		target = strings.TrimSpace(def.Model)
+	}
+	if target == "" {
+		target = strings.TrimSpace(a.cfg.ModelRoutingInfo().SubagentModel)
+	}
+	if target != "" {
 		info := a.cfg.LLMInfo()
 		for i := range info.Models {
-			if info.Models[i].Name == name {
+			if info.Models[i].Name == target && !info.Models[i].Disabled {
 				m := info.Models[i]
-				return NewLLMClient(m.BaseURL, m.APIKey), m.Name, &m, nil
+				return NewModelClient(m), m.Name, &m, nil
 			}
 		}
-		names := make([]string, 0, len(info.Models))
-		for _, m := range info.Models {
-			names = append(names, m.Name)
+		if def != nil && strings.TrimSpace(def.Model) != "" {
+			names := make([]string, 0, len(info.Models))
+			for _, m := range info.Models {
+				names = append(names, m.Name)
+			}
+			return openai.Client{}, "", nil, fmt.Errorf("unknown model %q (configured: %s)", target, strings.Join(names, ", "))
 		}
-		return openai.Client{}, "", nil, fmt.Errorf("unknown model %q (configured: %s)", name, strings.Join(names, ", "))
 	}
-	client, model := a.llm.Snapshot()
-	return client, model, nil, nil
+	// 默认继承当前生效模型（含采样参数、上下文窗口、工具/视觉能力与计价）。
+	info := a.currentLLMInfo()
+	m := info.Active
+	return NewModelClient(m), m.Name, &m, nil
 }
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
@@ -177,32 +189,56 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 			endStatus, endText = toolEndError, "子代理模型配置错误: "+llmErr.Error()
 			return "Subagent error: " + llmErr.Error()
 		}
-		if modelCfg != nil && maxTokens == 8000 {
-			if n := requestMaxTokens(*modelCfg, false); n > 0 {
-				maxTokens = n
+		if modelCfg != nil {
+			if !escalated && modelCfg.MaxTokens != nil && *modelCfg.MaxTokens > 0 {
+				maxTokens = int64(*modelCfg.MaxTokens)
 			}
+			if escalated && maxTokens < recovery.EscalatedMaxTokens {
+				maxTokens = recovery.EscalatedMaxTokens
+			}
+			subMessages = trimSubagentMessages(subMessages, *modelCfg)
+		}
+		roundTools := toolDefs
+		if modelCfg != nil && !modelCfg.SupportsToolCalls() {
+			roundTools = nil
 		}
 		params := openai.ChatCompletionNewParams{
-			Model:     openai.ChatModel(model),
+			Model:     openai.ChatModel(subagentRequestModel(model, modelCfg)),
 			Messages:  subMessages,
-			Tools:     toolDefs,
+			Tools:     roundTools,
 			MaxTokens: openai.Int(maxTokens),
 		}
 		reqOpts := reasoningSuppressOpts()
 		if modelCfg != nil {
-			// 具名子代理显式选择了已配置模型：使用该模型自己的地址/Key 与采样参数；
-			// 配置了思考强度时按其执行，否则保持子代理默认的抑制思考轻量请求。
 			applyModelParams(&params, *modelCfg)
 			if strings.TrimSpace(modelCfg.ReasoningEffort) != "" {
 				reqOpts = modelRequestOptions(*modelCfg)
+			} else {
+				reqOpts = append(reasoningSuppressOpts(), modelRequestOptions(*modelCfg)...)
 			}
 		}
-
+		limit := 0
+		if modelCfg != nil {
+			limit = modelCfg.MaxConcurrency
+		}
+		release, lerr := a.limiter.acquire(ctx, model, limit)
+		if lerr != nil {
+			return "Subagent cancelled by user."
+		}
 		subCtx := ctx
 		// 与主循环同款重试防护：429/5xx/超时需指数退避，单次瞬态错误不该失败整个子任务。
-		resp, err := recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
-			return client.Chat.Completions.New(subCtx, params, reqOpts...)
-		})
+		var resp *openai.ChatCompletion
+		var err error
+		if modelCfg != nil && (modelCfg.APIKind == config.APIKindAnthropic || modelCfg.APIKind == config.APIKindResponses) {
+			resp, err = recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
+				return callRawModel(subCtx, *modelCfg, subSystem, subMessages, roundTools, maxTokens)
+			})
+		} else {
+			resp, err = recovery.WithRetry(subCtx, func() (*openai.ChatCompletion, error) {
+				return client.Chat.Completions.New(subCtx, params, reqOpts...)
+			})
+		}
+		release()
 		if err != nil {
 			if cancelled() {
 				return "Subagent cancelled by user."
@@ -219,9 +255,13 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 
 		msg := resp.Choices[0].Message
 		ctxTokens := (compact.EstimateSize(subMessages) + 3) / 4
+		limitNote := ""
+		if modelCfg != nil && modelCfg.ContextWindow > 0 {
+			limitNote = fmt.Sprintf(" / %dk", modelCfg.ContextWindow/1000)
+		}
 		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Text:   textutil.TruncateStr(msg.Content, 160),
-			Detail: fmt.Sprintf("第 %d/30 轮 · 上下文约 %d tokens", turn+1, ctxTokens)})
+			Detail: fmt.Sprintf("第 %d/30 轮 · 上下文约 %d%s tokens", turn+1, ctxTokens, limitNote)})
 		if resp.Choices[0].FinishReason == "length" {
 			// 撞输出上限：先升级 max_tokens 重试原请求（不保留截断输出）；
 			// 升级后仍截断则保留可续写正文并注入续写提示（丢弃损坏的 tool_calls），
@@ -445,4 +485,43 @@ func (a *Agent) runSubagentToolCall(
 	a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 		Status: toolEventStatus(status), Text: preview})
 	return output
+}
+
+// subagentRequestModel 返回子代理请求使用的 API 模型 ID。
+func subagentRequestModel(name string, cfg *config.ModelConfig) string {
+	if cfg != nil {
+		return cfg.RequestModel()
+	}
+	return name
+}
+
+// trimSubagentMessages 在子代理上下文超过模型窗口 60% 时裁剪旧消息：
+// 保留 system 与首条 user 消息，丢弃中间旧对话，只保留最近若干条，
+// 裁剪起点落在非 tool 消息上，避免产生孤儿 tool result。
+func trimSubagentMessages(msgs []openai.ChatCompletionMessageParamUnion, cfg config.ModelConfig) []openai.ChatCompletionMessageParamUnion {
+	if cfg.ContextWindow <= 0 {
+		return msgs
+	}
+	limit := int(int64(cfg.ContextWindow) * 4 * 60 / 100)
+	if compact.EstimateSize(msgs) <= limit {
+		return msgs
+	}
+	if len(msgs) <= 5 {
+		return msgs
+	}
+	cut := len(msgs) - 6
+	for cut < len(msgs) && msgs[cut].OfTool != nil {
+		cut++
+	}
+	if cut >= len(msgs)-1 {
+		return msgs
+	}
+	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs)-cut+2)
+	out = append(out, msgs[0])
+	if len(msgs) > 1 {
+		out = append(out, msgs[1])
+	}
+	out = append(out, openai.UserMessage("[earlier subagent context trimmed to fit the model context window]"))
+	out = append(out, msgs[cut:]...)
+	return out
 }

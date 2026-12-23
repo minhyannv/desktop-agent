@@ -18,6 +18,7 @@ type createScheduleTaskParams struct {
 	At     string `json:"at"`
 	Cron   string `json:"cron"`
 	Prompt string `json:"prompt"`
+	Model  string `json:"model,omitempty"`
 }
 
 // CreateScheduleTaskTool 实现 create_schedule_task 工具。
@@ -50,6 +51,7 @@ func (t *CreateScheduleTaskTool) Definition() openai.ChatCompletionToolUnionPara
 			"at":     map[string]string{"type": "string", "description": "Required when kind is 'once': absolute local time, e.g. 2026-11-25 22:00."},
 			"cron":   map[string]string{"type": "string", "description": "Required when kind is 'recurring': 5-field cron expression (minute hour day month weekday)."},
 			"prompt": map[string]string{"type": "string", "description": "Prompt to inject when the task fires."},
+			"model":  map[string]string{"type": "string", "description": "Optional configured model name to run this task with; omit to use the current model."},
 		},
 		"required": []string{"kind", "prompt"},
 	})
@@ -79,7 +81,7 @@ func (t *CreateScheduleTaskTool) Execute(args string) (string, ToolStatus) {
 		return "Error: 'prompt' must be a non-empty prompt to run when the task fires", ToolStatusError
 	}
 
-	spec := cron.JobSpec{Prompt: a.Prompt}
+	spec := cron.JobSpec{Prompt: a.Prompt, Model: strings.TrimSpace(a.Model)}
 	switch cron.Kind(strings.TrimSpace(a.Kind)) {
 	case cron.KindOnce:
 		at, err := parseAtTime(a.At)

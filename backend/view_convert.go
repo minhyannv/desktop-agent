@@ -52,6 +52,7 @@ func toCronJob(j cron.CronJob) CronJob {
 		Kind:     string(j.Kind),
 		Cron:     j.Cron,
 		Prompt:   j.Prompt,
+		Model:    j.Model,
 		State:    string(j.State),
 		LastRun:  j.LastRun,
 		RunCount: j.RunCount,
@@ -77,5 +78,6 @@ func fromJobSpec(spec JobSpec) cron.JobSpec {
 		Cron:   spec.Cron,
 		OnceAt: spec.OnceAt,
 		Prompt: spec.Prompt,
+		Model:  spec.Model,
 	}
 }

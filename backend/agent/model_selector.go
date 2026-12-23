@@ -2,7 +2,6 @@ package agent
 
 import (
 	"sync"
-	"sync/atomic"
 
 	"desktop-agent/backend/config"
 
@@ -16,13 +15,14 @@ type ModelSelector struct {
 	client         openai.Client
 	model          string
 	sysCtx         map[string]any
-	streamDisabled atomic.Bool
+	streamDisabled map[string]bool
 }
 
 func newModelSelector(info config.LLMInfo) ModelSelector {
 	return ModelSelector{
-		client: NewLLMClient(info.BaseURL, info.APIKey),
-		model:  info.Model,
+		client:         NewModelClient(info.Active),
+		model:          info.Model,
+		streamDisabled: make(map[string]bool),
 	}
 }
 
@@ -38,10 +38,12 @@ func (m *ModelSelector) Snapshot() (openai.Client, string) {
 func (m *ModelSelector) Switch(info config.LLMInfo, deriveContext func() map[string]any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.client = NewLLMClient(info.BaseURL, info.APIKey)
+	m.client = NewModelClient(info.Active)
 	m.model = info.Model
 	m.sysCtx = deriveContext()
-	m.streamDisabled.Store(false)
+	if m.streamDisabled == nil {
+		m.streamDisabled = make(map[string]bool)
+	}
 }
 
 // RefreshContext 重新派生系统提示上下文（工具/技能/MCP 开关变化后调用）。
@@ -56,14 +58,4 @@ func (m *ModelSelector) SystemPrompt() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return assembleSystemPrompt(m.sysCtx)
-}
-
-// StreamDisabled 报告端点是否已被判定为不支持流式。
-func (m *ModelSelector) StreamDisabled() bool {
-	return m.streamDisabled.Load()
-}
-
-// DisableStreaming 标记端点不支持流式：本回合降级非流式，后续直接走非流式。
-func (m *ModelSelector) DisableStreaming() {
-	m.streamDisabled.Store(true)
 }

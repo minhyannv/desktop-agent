@@ -209,6 +209,9 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		if s := fmtNextRun(j.NextRun); s != "" {
 			meta = append(meta, "下次运行 "+s)
 		}
+		if j.Model != "" {
+			meta = append(meta, "模型 "+j.Model)
+		}
 		if j.RunCount > 0 {
 			meta = append(meta, fmt.Sprintf("已运行 %d 次", j.RunCount))
 		}

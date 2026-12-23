@@ -101,7 +101,7 @@ func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
 // prepareTurn 完成回合起点的三件绑定：输入入史、模型快照、恢复态复位。
 // 返回 false 表示回合未真正开始（未配置模型），此时不注册清理用的 defer。
 func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, display string, atts []Attachment) bool {
-	llm := a.cfg.LLMInfo()
+	llm := a.currentLLMInfo()
 	// 空地址会让客户端静默打到 api.openai.com 默认端点，白等连接超时才报英文网络错误。
 	if llm.Model == "" {
 		a.msgsAppend(openai.UserMessage(userInput))
@@ -116,7 +116,7 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, displ
 	a.persistTurnInput()
 	st.model = llm.Model
 	st.modelConfig = llm.Active
-	st.client = NewLLMClient(llm.BaseURL, llm.APIKey)
+	st.client = NewModelClient(llm.Active)
 
 	// 升级/续写/应急裁剪均为回合内手段，不跨回合泄漏。
 	a.recoveryState.ResetTurnScopes()
