@@ -25,6 +25,10 @@ import (
 // 并重建对话流，再经快照通道补拉。
 // switchToChat 为 true 时先切回对话页（快捷键路径）。
 func (a *chatApp) newSessionAction(switchToChat bool) {
+	if a.blockingModalOpen() || a.ordinaryDialogOpenExcept("") {
+		a.showNotice("请先关闭当前弹窗", false)
+		return
+	}
 	if a.backend.NewSession() == "" {
 		a.showNotice("新建对话失败：回合仍在进行", false)
 		return
@@ -117,13 +121,13 @@ func (a *chatApp) historyList(c *ui.Context) {
 	if len(a.session.sessions) > 0 {
 		ui.Box(c).FillWidth().Padding(0, space20, space14, space20).Children(func() {
 			components.TextBox(c, &a.session.search, components.TextBoxOptions{LeadingIcon: lucide.Search()}).
-				Placeholder(a.tr("搜索会话标题或消息内容")).Label(a.tr("搜索会话")).FillWidth()
+				Placeholder(a.tr("搜索会话标题或消息内容")).Label(a.tr("搜索会话")).FillWidth().
+				OnChange(func() { a.ensureSessionSearch(strings.TrimSpace(a.session.search)) })
 		})
 	}
 	ui.Box(c).FillWidth().Height(1).Background(t.Border)
 
 	q := strings.TrimSpace(a.session.search)
-	a.ensureSessionSearch(q)
 	components.ScrollView(c, components.ScrollViewOptions{}).
 		FillWidth().Grow(1).Padding(space12, space14, space20, space14).Gap(space8).Children(func() {
 		if len(a.session.sessions) == 0 {
@@ -131,7 +135,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 			return
 		}
 		if q != "" {
-			if a.session.searchQuery != q {
+			if a.session.searchQuery != q || !a.session.searchDone {
 				components.Text(c, "搜索中…").FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 				return
 			}
@@ -156,10 +160,12 @@ func (a *chatApp) ensureSessionSearch(q string) {
 		return
 	}
 	a.session.searchQuery = q
+	a.session.searchDone = false
 	a.session.searchSeq++
 	seq := a.session.searchSeq
 	if q == "" {
 		a.session.searchHits = nil
+		a.session.searchDone = true
 		return
 	}
 	var hits []backend.SessionSearchHit
@@ -170,6 +176,7 @@ func (a *chatApp) ensureSessionSearch(q string) {
 			return
 		}
 		a.session.searchHits = hits
+		a.session.searchDone = true
 	})
 }
 
@@ -252,6 +259,9 @@ func (a *chatApp) sessionRow(c *ui.Context, s backend.SessionMeta, current bool)
 						a.exportSession(s.ID, s.Title)
 					}
 					if m.Item("重命名").Chosen() {
+						if a.rejectOtherOrdinaryDialog("rename") {
+							return
+						}
 						a.session.renameID = s.ID
 						a.session.renameTitle = s.Title
 						a.session.renameOpen = true
@@ -288,6 +298,11 @@ func (a *chatApp) deleteSessionAction(id, name string) {
 			if !a.backend.DeleteSession(id) {
 				a.showNotice("删除失败：会话不存在或回合仍在进行", false)
 				return
+			}
+			delete(a.session.drafts, id)
+			if id == a.session.sessionID {
+				a.draft = ""
+				a.pendingFiles = nil
 			}
 			a.refreshSessions() // 后端可能已自动切换会话
 			a.pollSnapshotsAsync()
@@ -432,8 +447,44 @@ func (a *chatApp) syncSessionID(id string) {
 	if id == "" || id == a.session.sessionID {
 		return
 	}
+	a.rememberCurrentDraft()
 	a.session.sessionID = id
 	a.rebuildChat()
+	a.restoreSessionDraft(id)
+}
+
+// rememberCurrentDraft 把当前会话未发送的输入与附件按会话 ID 暂存；
+// 空草稿删除记录，避免切走再切回残留旧内容。
+func (a *chatApp) rememberCurrentDraft() {
+	id := a.session.sessionID
+	if id == "" {
+		return
+	}
+	if a.session.drafts == nil {
+		a.session.drafts = map[string]sessionDraft{}
+	}
+	if a.draft == "" && len(a.pendingFiles) == 0 {
+		delete(a.session.drafts, id)
+		return
+	}
+	a.session.drafts[id] = sessionDraft{text: a.draft, files: append([]string(nil), a.pendingFiles...)}
+}
+
+// restoreSessionDraft 恢复目标会话上次未发送的输入与附件；没有记录则清空输入区。
+func (a *chatApp) restoreSessionDraft(id string) {
+	if a.session.drafts == nil {
+		a.draft = ""
+		a.pendingFiles = nil
+		return
+	}
+	draft, ok := a.session.drafts[id]
+	if !ok {
+		a.draft = ""
+		a.pendingFiles = nil
+		return
+	}
+	a.draft = draft.text
+	a.pendingFiles = append([]string(nil), draft.files...)
 }
 
 // refreshSessions 立即刷新会话列表并同步当前会话（按钮回调路径，不等轮询）。

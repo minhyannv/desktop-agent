@@ -458,6 +458,9 @@ func (a *chatApp) marketplaceCard(c *ui.Context, mk backend.MarketplaceInfo) {
 
 // openMarketAdd 打开添加市场对话框。
 func (a *chatApp) openMarketAdd() {
+	if a.rejectOtherOrdinaryDialog("marketAdd") {
+		return
+	}
 	a.marketAdd.open = true
 	a.marketAdd.err = ""
 }
@@ -623,6 +626,9 @@ func (a *chatApp) marketAddDialog(c *ui.Context) {
 
 // openPluginConfig 打开插件配置对话框：后台读取字段声明与当前值。
 func (a *chatApp) openPluginConfig(name string) {
+	if a.rejectOtherOrdinaryDialog("pluginConfig") {
+		return
+	}
 	gen := a.pluginConfig.gen + 1
 	a.pluginConfig = pluginConfigState{open: true, plugin: name, loading: true, gen: gen}
 	var info backend.PluginConfigInfo
@@ -635,6 +641,7 @@ func (a *chatApp) openPluginConfig(name string) {
 		}
 		a.pluginConfig.loading = false
 		if err != nil {
+			a.pluginConfig.loadFailed = true
 			a.pluginConfig.err = "读取配置失败：" + err.Error()
 			return
 		}
@@ -782,7 +789,7 @@ func parsePluginConfigScalar(typ, raw string) (any, error) {
 // savePluginConfig 收集表单值并按字段类型转换为后端配置值。
 func (a *chatApp) savePluginConfig() {
 	st := &a.pluginConfig
-	if st.saving || st.loading {
+	if st.saving || st.loading || st.loadFailed {
 		return
 	}
 	if a.pluginBusy {
@@ -1014,7 +1021,7 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 			}
 			dialogActions(c,
 				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: st.saving, onClick: func() { st.open = false }},
-				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: st.saving || a.pluginBusy,
+				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: st.saving || a.pluginBusy || st.loadFailed,
 					onClick: a.savePluginConfig},
 			)
 		})

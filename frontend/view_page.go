@@ -38,6 +38,14 @@ const searchBoxWidth = 280
 
 // listSearch 渲染列表页统一的搜索框：位于页头下方，宽度一致。
 func listSearch(c *ui.Context, value *string, placeholder string) {
-	components.TextBox(c, value, components.TextBoxOptions{}).
+	listSearchOnChange(c, value, placeholder, nil)
+}
+
+// listSearchOnChange 同 listSearch，并在输入变化后触发 onChange（用于异步搜索）。
+func listSearchOnChange(c *ui.Context, value *string, placeholder string, onChange func()) {
+	box := components.TextBox(c, value, components.TextBoxOptions{}).
 		Placeholder(placeholder).Width(searchBoxWidth)
+	if onChange != nil {
+		box = box.OnChange(onChange)
+	}
 }

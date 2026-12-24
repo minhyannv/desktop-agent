@@ -45,6 +45,10 @@ type fakeBackend struct {
 
 	plugins          []backend.PluginInfo                // ListPlugins 背景数据
 	pluginListCalls  int                                 // ListPlugins 调用计数（页面裁剪测试用）
+	userCommands     map[string]backend.UserCommand      // GetUserCommand 背景数据
+	userCommandInfos []backend.UserCommandInfo           // ListUserCommands 快照
+	userCommandSaves []string                            // SaveUserCommand 调用记录
+	fileChanges      []backend.FileChange                // ListFileChanges 快照
 	pluginInstallDir string                              // InstallPluginDir 最近一次路径
 	pluginImportZip  string                              // ImportPluginZip 最近一次路径
 	pluginSet        []fakePluginSet                     // SetPluginEnabled 调用记录
@@ -89,6 +93,8 @@ type fakeBackend struct {
 	mcpListCalls      int                                // ListMCPServers() 调用计数
 	memoryCalls       int                                // ListMemories() 调用计数
 	memories          []backend.MemorySummary            // ListMemories 返回值
+	memoryEntries     map[string]backend.MemoryEntry     // GetMemory 背景数据
+	memoryWrites      []backend.MemoryEntry              // WriteMemory 调用记录
 	memorySearchHits  []backend.MemorySummary            // SearchMemories 返回值
 	memorySearchQuery string                             // SearchMemories 最近一次查询
 	memDisabled       bool                               // 记忆功能总开关（true = 已关闭）
@@ -257,10 +263,14 @@ func (f *fakeBackend) SetMemoryEnabled(enabled bool) error {
 }
 
 func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
-	return backend.MemoryEntry{}, false
+	entry, ok := f.memoryEntries[title]
+	return entry, ok
 }
 
-func (f *fakeBackend) WriteMemory(title, body string) error { return nil }
+func (f *fakeBackend) WriteMemory(title, body string) error {
+	f.memoryWrites = append(f.memoryWrites, backend.MemoryEntry{Title: title, Body: body})
+	return nil
+}
 
 func (f *fakeBackend) DeleteMemory(title string) error { return nil }
 
@@ -828,16 +838,29 @@ func (f *fakeBackend) BranchSession(turnIndex int) (string, error) {
 	return "branch-id", nil
 }
 
-func (f *fakeBackend) ListFileChanges() []backend.FileChange { return nil }
-func (f *fakeBackend) RollbackFileChange(id string) error    { return nil }
-func (f *fakeBackend) ClearFileChanges()                     {}
-
-func (f *fakeBackend) ListUserCommands() []backend.UserCommandInfo { return nil }
-func (f *fakeBackend) GetUserCommand(name string) (backend.UserCommand, bool) {
-	return backend.UserCommand{}, false
+func (f *fakeBackend) ListFileChanges() []backend.FileChange {
+	return append([]backend.FileChange(nil), f.fileChanges...)
 }
-func (f *fakeBackend) SaveUserCommand(srcName, content string) error { return nil }
-func (f *fakeBackend) DeleteUserCommand(name string) error           { return nil }
+func (f *fakeBackend) RollbackFileChange(id string) error { return nil }
+func (f *fakeBackend) ClearFileChanges()                  {}
+
+func (f *fakeBackend) ListUserCommands() []backend.UserCommandInfo {
+	return append([]backend.UserCommandInfo(nil), f.userCommandInfos...)
+}
+func (f *fakeBackend) GetUserCommand(name string) (backend.UserCommand, bool) {
+	cmd, ok := f.userCommands[name]
+	return cmd, ok
+}
+
+func (f *fakeBackend) SaveUserCommand(srcName, content string) error {
+	f.userCommandSaves = append(f.userCommandSaves, srcName+"|"+content)
+	return nil
+}
+
+func (f *fakeBackend) DeleteUserCommand(name string) error {
+	delete(f.userCommands, name)
+	return nil
+}
 
 func (f *fakeBackend) SetTheme(theme string) error      { return nil }
 func (f *fakeBackend) SetLanguage(lang string) error    { return nil }

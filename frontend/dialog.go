@@ -422,6 +422,7 @@ type formDialogOptions struct {
 	bodyPlaceholder string            // 正文占位文案
 	errMsg          string            // 就地错误（空 = 不渲染）
 	saving          bool              // 保存进行中：禁用保存按钮并展示进行态
+	saveDisabled    bool              // 额外禁用保存（如编辑时正文尚未加载完成）
 	onSave          func()            // 「保存」回调
 }
 
@@ -455,7 +456,7 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: opts.saving, onClick: func() {
 					*opts.open = false
 				}},
-				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: opts.saving, onClick: opts.onSave},
+				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: opts.saving || opts.saveDisabled, onClick: opts.onSave},
 			)
 		})
 	})

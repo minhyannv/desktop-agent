@@ -59,7 +59,14 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 				a.settings.hookAddOpen = !a.settings.hookAddOpen
 				if a.settings.hookAddOpen {
 					a.settings.hookEditing = false // 新增与编辑互斥展开
+					a.settings.hookEdit = hookDraft{}
+					a.settings.hookEditErr = ""
 					a.settings.hookAddErr = ""
+					wasDefault := hookDraftIsDefault(a.settings.hookAdd)
+					initHookDraftDefaults(&a.settings.hookAdd)
+					if wasDefault {
+						a.setSettingsBaseline("hooks") // 仅补默认值不算未保存修改
+					}
 				}
 			}
 		})
@@ -135,17 +142,29 @@ func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 	})
 }
 
-// hookForm 渲染新增/编辑共用的 hook 表单：事件、命令、参数、匹配（仅工具事件）、
-// Shell、失败策略与超时；错误就地展示，操作行带主操作与取消。
-func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, actionLabel string,
-	onSave, onCancel func(), errText string) {
-	t := c.Theme()
+// initHookDraftDefaults 为新 hook 草稿补齐默认事件与失败策略。
+func initHookDraftDefaults(draft *hookDraft) {
 	if draft.event == "" {
 		draft.event = "PreToolUse"
 	}
 	if draft.onFailure == "" {
 		draft.onFailure = backend.ScriptHookFailureBlock
 	}
+}
+
+// hookDraftIsDefault 判断草稿是否尚未填写任何有效内容（仅默认值或全空）。
+func hookDraftIsDefault(d hookDraft) bool {
+	return (d.event == "" || d.event == "PreToolUse") &&
+		(d.onFailure == "" || d.onFailure == backend.ScriptHookFailureBlock) &&
+		d.command == "" && d.args == "" && d.matcher == "" && !d.shell && d.timeout == ""
+}
+
+// hookForm 渲染新增/编辑共用的 hook 表单：事件、命令、参数、匹配（仅工具事件）、
+// Shell、失败策略与超时；错误就地展示，操作行带主操作与取消。
+// 草稿默认值在打开表单（事件回调）时补齐，渲染阶段保持只读。
+func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, actionLabel string,
+	onSave, onCancel func(), errText string) {
+	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).
 		Background(t.Background.Mix(t.Text, .04)).Gap(controlGap).Children(func() {
 		components.Text(c, title).FontSize(fontBody).Bold()
@@ -288,6 +307,9 @@ func (a *chatApp) startHookEdit(i int) {
 	a.settings.hookEdit = hookDraftFromConfig(a.settings.hooksDraft[i])
 	a.settings.hookEditErr = ""
 	a.settings.hookAddOpen = false
+	a.settings.hookAdd = hookDraft{}
+	a.settings.hookAddErr = ""
+	a.setSettingsBaseline("hooks") // 打开编辑表单本身不算未保存修改
 }
 
 // cancelHookEdit 收起编辑表单并丢弃草稿与错误。
@@ -295,6 +317,7 @@ func (a *chatApp) cancelHookEdit() {
 	a.settings.hookEditing = false
 	a.settings.hookEdit = hookDraft{}
 	a.settings.hookEditErr = ""
+	a.setSettingsBaseline("hooks")
 }
 
 // syncHooks 用保存后的后端快照回填列表草稿并收起编辑态，同时写入回执。
@@ -304,6 +327,7 @@ func (a *chatApp) syncHooks(msg string, ok bool) {
 	a.settings.hookEdit = hookDraft{}
 	a.settings.hookEditErr = ""
 	a.settings.hooksStatus, a.settings.hooksStatusOK = msg, ok
+	a.setSettingsBaseline("hooks")
 }
 
 // submitHookAdd 校验并追加一条 hook：后端失败保留表单草稿与错误，成功后收起并回填。

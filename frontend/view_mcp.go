@@ -29,6 +29,9 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 			a.toolPanel.addOpen = !a.toolPanel.addOpen
 			if a.toolPanel.addOpen {
 				a.toolPanel.editing = "" // 新增与编辑互斥展开，避免两份表单同时出现
+				if a.toolPanel.draft.transport == "" {
+					a.toolPanel.draft.transport = "stdio"
+				}
 			}
 		}
 	})
@@ -41,7 +44,12 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	if len(a.snapshots.mcps) == 0 {
 		if !a.toolPanel.addOpen {
 			emptyState(c, lucide.Boxes(), "暂无 MCP 服务器", "添加服务器后即可把外部工具接入对话。",
-				"添加服务器", func() { a.toolPanel.addOpen = true })
+				"添加服务器", func() {
+					a.toolPanel.addOpen = true
+					if a.toolPanel.draft.transport == "" {
+						a.toolPanel.draft.transport = "stdio"
+					}
+				})
 		}
 		return
 	}
@@ -78,6 +86,7 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
 	connecting := a.toolPanel.connecting[s.Name]
+	togglePending := a.toolPanel.togglePending[s.Name]
 	pluginProvided := s.Plugin != ""
 	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
 		// 第一行：名称、传输/来源徽标与状态徽标；尾部是启用开关和删除（插件服务器隐藏）。
@@ -94,9 +103,13 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			a.mcpConnBadge(c, s)
 			if !pluginProvided {
 				components.Switch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
-					components.SwitchOptions{HideLabel: true, Compact: true})
+					components.SwitchOptions{HideLabel: true, Compact: true}).Disabled(togglePending)
 				cardMenuButton(c, func(m *ui.Menu) {
 					if m.Item("编辑").Chosen() {
+						if a.toolPanel.togglePending[s.Name] {
+							a.showNotice("MCP 服务器操作进行中，请稍候", false)
+							return
+						}
 						cfg, ok := a.backend.GetMCPServerConfig(s.Name)
 						if !ok {
 							a.showNotice("读取 MCP 配置失败：服务器不存在", false)
@@ -127,7 +140,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				}
 				// 连接/断开（异步执行，完成后回主线程经快照通道刷新）。
 				if s.Connected {
-					if btn := components.Button(c, "断开", components.ButtonGhost); btn.Clicked() {
+					if btn := components.Button(c, "断开", components.ButtonGhost).Disabled(togglePending); btn.Clicked() {
 						name := s.Name
 						a.invalidateMCPConnect(name)
 						runAsync(a, "ui.mcpDisconnect", func() {
@@ -141,7 +154,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					if s.LastError != "" {
 						label = "重试"
 					}
-					if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
+					if btn := components.Button(c, label, components.ButtonGhost).Disabled(togglePending); btn.Clicked() {
 						a.connectMCPServerAsync(s.Name, false, "")
 					}
 				}
@@ -184,6 +197,10 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				})
 			}
 			a.toggles.mcpOn.commit(s.Name, func(on bool) error {
+				if a.toolPanel.togglePending[s.Name] {
+					a.showNotice("MCP 服务器操作进行中，请稍候", false)
+					return fmt.Errorf("MCP 服务器操作进行中")
+				}
 				// 禁用会同步断开连接（可能等 stdio 子进程退出数秒），统一放后台执行；
 				// 同步提交开关值，失败在完成回调里回滚并提示。
 				a.toggleMCPServerAsync(s.Name, on)
@@ -197,11 +214,11 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 // stdio 的命令/参数/环境变量，或 sse/http 的 URL/HTTP 头。
 func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName bool) {
 	t := c.Theme()
-	// 草稿零值为空串，首次打开时归一为 stdio，避免误判为远程模式。
-	if draft.transport == "" {
-		draft.transport = "stdio"
+	transport := draft.transport
+	if transport == "" {
+		transport = "stdio"
 	}
-	remote := draft.transport != "stdio"
+	remote := transport != "stdio"
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 		components.Text(c, "传输").FontSize(fontCaption).TextColor(t.TextMuted)
 		sel := components.NativeSelect(c, &draft.transport,
@@ -341,7 +358,7 @@ func (a *chatApp) submitMCPAdd() {
 		a.toolPanel.draftErr = err.Error()
 		return
 	}
-	a.toolPanel.draft = mcpServerDraft{}
+	a.toolPanel.draft = mcpServerDraft{transport: "stdio"}
 	a.toolPanel.draftErr = ""
 	a.pollSnapshotsAsync()
 }
@@ -382,6 +399,19 @@ func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
 	if a.toolPanel.toggleSeq == nil {
 		a.toolPanel.toggleSeq = make(map[string]uint64)
 	}
+	if a.toolPanel.togglePending == nil {
+		a.toolPanel.togglePending = make(map[string]bool)
+	}
+	if a.toolPanel.mcpMinSeq == nil {
+		a.toolPanel.mcpMinSeq = make(map[string]uint64)
+	}
+	if a.toolPanel.togglePending[name] {
+		return
+	}
+	a.toolPanel.togglePending[name] = true
+	if a.win != nil {
+		a.win.Update(func() {}) // 立即重绘以禁用该服务器的重复切换
+	}
 	seq := a.toolPanel.toggleSeq[name] + 1
 	a.toolPanel.toggleSeq[name] = seq
 	var toggleErr error
@@ -391,6 +421,9 @@ func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
 		if a.toolPanel.toggleSeq[name] != seq {
 			return
 		}
+		delete(a.toolPanel.togglePending, name)
+		// 旧快照（发起于本次操作落地前）不得把开关写回旧值；下一次快照序号才被采信。
+		a.toolPanel.mcpMinSeq[name] = a.snapshotSeq.Load() + 1
 		if toggleErr != nil {
 			a.toggles.mcpOn.rollback(name, !on)
 			a.showNotice("MCP 开关保存失败："+toggleErr.Error(), false)

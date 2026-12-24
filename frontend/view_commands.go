@@ -33,7 +33,14 @@ func (a *chatApp) commandsView(c *ui.Context) {
 			FillWidth().Grow(1).Gap(space8).Children(func() {
 			for _, cmd := range cmds {
 				cmd := cmd
-				capabilityCard(c, "/"+cmd.Name, cmd.Description, false, func(c *ui.Context) {
+				desc := cmd.Description
+				if cmd.ArgumentHint != "" {
+					if desc != "" {
+						desc += "\n"
+					}
+					desc += "参数提示：" + cmd.ArgumentHint
+				}
+				capabilityCard(c, "/"+cmd.Name, desc, false, func(c *ui.Context) {
 					cardMenuButton(c, func(m *ui.Menu) {
 						if m.Item("编辑").Chosen() {
 							a.openCommandEdit(false, cmd.Name)
@@ -49,9 +56,6 @@ func (a *chatApp) commandsView(c *ui.Context) {
 						}
 					})
 				})
-				if cmd.ArgumentHint != "" {
-					components.Text(c, "参数提示："+cmd.ArgumentHint).FontSize(fontCaption).TextColor(t.TextMuted)
-				}
 			}
 		})
 	})
@@ -60,22 +64,37 @@ func (a *chatApp) commandsView(c *ui.Context) {
 const commandTemplate = "---\nname: my-command\ndescription: 一句话说明这个命令做什么\nargument-hint: \"[参数]\"\n---\n\n请处理以下内容：$ARGUMENTS"
 
 func (a *chatApp) openCommandEdit(isNew bool, name string) {
-	if keep := a.commandEdit.body != "" && a.commandEdit.body != commandTemplate; keep &&
+	if a.rejectOtherOrdinaryDialog("command") {
+		return
+	}
+	if keep := !a.commandEdit.loadFailed && (a.commandEdit.loading || (a.commandEdit.body != "" && a.commandEdit.body != commandTemplate)); keep &&
 		a.commandEdit.isNew == isNew && a.commandEdit.name == name {
+		if a.commandEdit.saving {
+			a.commandEdit.gen++
+			a.commandEdit.saving = false
+		}
 		a.commandEdit.open = true
 		return
 	}
-	a.commandEdit = skillEditState{open: true, isNew: isNew, name: name}
+	gen := a.commandEdit.gen + 1
+	a.commandEdit = skillEditState{open: true, isNew: isNew, name: name, gen: gen}
 	if isNew {
 		a.commandEdit.body = commandTemplate
 		return
 	}
+	a.commandEdit.loading = true
 	var loaded backend.UserCommand
 	var ok bool
 	runAsync(a, "ui.commandLoad", func() {
 		loaded, ok = a.backend.GetUserCommand(name)
 	}, func() {
-		if !ok || a.commandEdit.isNew || a.commandEdit.name != name {
+		if a.commandEdit.gen != gen || a.commandEdit.isNew || a.commandEdit.name != name {
+			return
+		}
+		a.commandEdit.loading = false
+		if !ok {
+			a.commandEdit.loadFailed = true
+			a.commandEdit.err = "读取命令失败：命令不存在或无法读取"
 			return
 		}
 		if a.commandEdit.body == "" {
@@ -85,7 +104,7 @@ func (a *chatApp) openCommandEdit(isNew bool, name string) {
 }
 
 func (a *chatApp) saveCommand() {
-	if a.commandEdit.saving {
+	if a.commandEdit.saving || a.commandEdit.loading || a.commandEdit.loadFailed {
 		return
 	}
 	srcName := ""
@@ -93,19 +112,29 @@ func (a *chatApp) saveCommand() {
 		srcName = a.commandEdit.name
 	}
 	body := a.commandEdit.body
+	gen := a.commandEdit.gen
 	a.commandEdit.saving = true
 	var err error
 	runAsync(a, "ui.commandSave", func() {
 		err = a.backend.SaveUserCommand(srcName, body)
 	}, func() {
-		a.commandEdit.saving = false
+		sameGen := a.commandEdit.gen == gen
+		if sameGen {
+			a.commandEdit.saving = false
+		}
 		if err != nil {
-			a.commandEdit.err = "保存失败：" + err.Error()
+			if sameGen && a.commandEdit.open {
+				a.commandEdit.err = "保存失败：" + err.Error()
+			} else {
+				a.showNotice("保存命令失败："+err.Error(), false)
+			}
 			return
 		}
-		a.commandEdit.open = false
-		a.commandEdit.err = ""
-		a.commandEdit.body = ""
+		if sameGen && a.commandEdit.open {
+			a.commandEdit.open = false
+			a.commandEdit.err = ""
+			a.commandEdit.body = ""
+		}
 		a.showNotice("命令已保存", true)
 		a.pollSnapshotsAsync()
 	})
@@ -119,14 +148,19 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 	if !a.commandEdit.isNew {
 		title = a.tr("编辑命令")
 	}
+	bodyPlaceholder := "---\nname: my-command\ndescription: ...\n---\n\n提示词正文"
+	if a.commandEdit.loading {
+		bodyPlaceholder = "正在加载命令文件…"
+	}
 	a.formDialog(c, formDialogOptions{
 		open:            &a.commandEdit.open,
 		title:           title,
 		body:            &a.commandEdit.body,
 		bodyLabel:       a.tr("命令文件（Markdown + frontmatter）"),
-		bodyPlaceholder: "---\nname: my-command\ndescription: ...\n---\n\n提示词正文",
+		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.commandEdit.err,
 		saving:          a.commandEdit.saving,
+		saveDisabled:    a.commandEdit.loading || a.commandEdit.loadFailed,
 		onSave:          a.saveCommand,
 	})
 }

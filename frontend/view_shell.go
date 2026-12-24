@@ -71,6 +71,40 @@ func (a *chatApp) blockingModalOpen() bool {
 	return a.perm.pending != nil || a.askUser.pending != nil || a.confirm.pending != nil
 }
 
+// ordinaryDialogOpenExcept 报告除 keep 外是否还有普通弹窗打开；
+// 普通弹窗共用一套遮罩，同一时刻只允许一个，避免叠层与遮挡。
+func (a *chatApp) ordinaryDialogOpenExcept(keep string) bool {
+	dialogs := []struct {
+		name string
+		open bool
+	}{
+		{"settings", a.settings.open},
+		{"skill", a.skillEdit.open},
+		{"memory", a.memEdit.open},
+		{"command", a.commandEdit.open},
+		{"subagent", a.subagentEdit.open},
+		{"marketAdd", a.marketAdd.open},
+		{"pluginConfig", a.pluginConfig.open},
+		{"workspace", a.workspace.open},
+		{"rename", a.session.renameOpen},
+	}
+	for _, d := range dialogs {
+		if d.name != keep && d.open {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectOtherOrdinaryDialog 在已有其他普通弹窗打开时给出提示并返回 true。
+func (a *chatApp) rejectOtherOrdinaryDialog(keep string) bool {
+	if !a.ordinaryDialogOpenExcept(keep) {
+		return false
+	}
+	a.showNotice("请先关闭当前弹窗", false)
+	return true
+}
+
 // noticeToast 以悬浮 Toast 展示限时提示（成功/失败反馈）。外层容器穿透点击，
 // 提示本体可点击关闭；无提示或已过期时不渲染。清空只在主线程发生。
 func (a *chatApp) noticeToast(c *ui.Context) {

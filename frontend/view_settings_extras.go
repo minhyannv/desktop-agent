@@ -32,7 +32,7 @@ var themeOptions = []components.NativeSelectOption[string]{
 
 var languageOptions = []components.NativeSelectOption[string]{
 	{Value: "zh", Label: "简体中文"},
-	{Value: "en", Label: "English"},
+	{Value: "en", Label: "English（Preview · 部分页面仍为中文）"},
 }
 
 // uiPreferencesPanel 渲染主题与界面语言设置。
@@ -46,7 +46,7 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context, cfg backend.ConfigInfo) {
 			components.Text(c, a.tr("语言")).FontSize(fontSmall).TextColor(t.TextMuted).Width(60)
 			components.NativeSelect(c, &a.settings.langDraft, languageOptions).Trigger.Label("界面语言")
 		})
-		components.Text(c, "主题切换立即生效；语言设置会用于导航与核心界面文案。").
+		components.Text(c, "主题切换立即生效；English 目前为预览翻译，部分细节页面与动态提示仍显示中文。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		settingsActionRow(c, a.settings.uiStatus, a.settings.uiStatusOK, func() {
 			if btn := components.Button(c, a.tr("保存"), components.ButtonPrimary); btn.Clicked() {
@@ -68,7 +68,11 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context, cfg backend.ConfigInfo) {
 				applyThemeSource(theme)
 				a.lang = lang
 				a.settings.cfg = nil
+				a.setSettingsBaseline("uiPrefs")
 				setStatus(&a.settings.uiStatus, &a.settings.uiStatusOK, "已保存", true)
+				if lang == "en" {
+					a.showNotice("English 为预览翻译，部分页面与提示仍显示中文", true)
+				}
 				a.pollSnapshotsAsync()
 			}
 		})
@@ -205,6 +209,7 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, "保存失败："+err.Error(), false)
 				} else {
 					a.settings.cfg = nil
+					a.setSettingsBaseline("updateSource")
 					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, "已保存更新源", true)
 				}
 			}
@@ -326,6 +331,19 @@ func (a *chatApp) exportBackup() {
 	})
 }
 
+// afterBackupImported 在导入成功后重建配置草稿、同步主题/模型并展示回执。
+// 全量重建草稿必须在写回执之前完成，否则 initCfgDraft 会清掉刚写入的备份状态。
+func (a *chatApp) afterBackupImported() {
+	a.settings.loaded = false
+	a.syncConfigNow()
+	cfg := a.backend.Config()
+	a.initCfgDraft(cfg)
+	if a.win != nil { // 测试路径无原生窗口，跳过跨线程主题应用
+		applyThemeSource(cfg.Theme)
+	}
+	setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "备份已导入", true)
+}
+
 func (a *chatApp) importBackup() {
 	chooseOpenPathAsync(a, "ui.importBackup", mygo.OpenDialogOptions{
 		Title:   "导入备份",
@@ -348,12 +366,7 @@ func (a *chatApp) importBackup() {
 				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "导入失败："+importErr.Error(), false)
 				return
 			}
-			a.settings.cfg = nil
-			a.settings.loaded = false
-			a.syncConfigNow()
-			applyThemeSource(a.backend.Config().Theme)
-			a.pollSnapshotsAsync()
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "备份已导入", true)
+			a.afterBackupImported()
 		})
 	})
 }

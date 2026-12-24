@@ -18,6 +18,7 @@ func TestMemoryViewFullTextSearch(t *testing.T) {
 	}}
 	app.snapshots.memories = fake.memories
 	app.lists.memSearch = "驼峰"
+	app.ensureMemorySearch("驼峰")
 
 	tt := ui.NewTester(app.view, 1000, 700)
 	if fake.memorySearchQuery != "驼峰" {

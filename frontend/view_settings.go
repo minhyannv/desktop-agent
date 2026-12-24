@@ -97,6 +97,15 @@ func (a *chatApp) openSettings() {
 		a.showNotice("请先处理当前确认，再打开设置", false)
 		return
 	}
+	if a.settings.open {
+		return // 已打开时再次触发（如 Ctrl+,）不得丢弃未保存草稿
+	}
+	if a.rejectOtherOrdinaryDialog("settings") {
+		return
+	}
+	if a.session.historyExpanded {
+		a.session.historyExpanded = false // 设置与历史抽屉不同时叠层
+	}
 	a.settings.cfg = nil
 	a.settings.loaded = false
 	a.settings.open = true
@@ -141,6 +150,8 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 	frameDialog(c, &a.settings.open, dialogXL, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, "设置", func() { a.settings.open = false })
+			components.Text(c, "带「保存」按钮的设置需点击保存后生效；审批下拉与 Hook 增删即时生效；关闭前会提示未保存修改。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
 			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
 			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
 			// 实际原文件（含密钥）仍完好但本次进程不可写。
@@ -187,12 +198,82 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			})
 		})
 	})
+	// X / Esc / 遮罩点击都会把 open 置 false；若有未保存草稿，恢复打开并二次确认放弃修改。
+	if !a.settings.open && a.settingsDirty() {
+		a.settings.open = true
+		a.askConfirm("关闭设置", "仍有未保存的修改，关闭后这些修改将丢失。", "放弃修改", func() {
+			a.settings.open = false
+		})
+	}
+}
+
+func (a *chatApp) settingsDraftFingerprints() map[string]string {
+	return map[string]string{
+		"models":        fmt.Sprintf("%#v", a.settings.draft),
+		"smtp":          fmt.Sprintf("%#v|%s", a.settings.smtpDraft, a.settings.smtpPortDraft),
+		"sensitiveWord": fmt.Sprintf("%v", a.settings.swDraft),
+		"memory":        fmt.Sprintf("%v", a.settings.memEnabledDraft),
+		"webSearch":     fmt.Sprintf("%#v|%s", a.settings.webSearchDraft, a.settings.webSearchResultsDraft),
+		"timezone":      a.settings.timezoneDraft,
+		"uiPrefs":       a.settings.themeDraft + "|" + a.settings.langDraft,
+		"updateSource":  a.settings.updateSourceDraft,
+		"hooks":         fmt.Sprintf("%#v|%#v|%#v", a.settings.hooksDraft, a.settings.hookAdd, a.settings.hookEdit),
+	}
+}
+
+// setSettingsBaseline 记录指定面板（空 = 全部）当前草稿指纹为“已保存”基线。
+func (a *chatApp) setSettingsBaseline(panels ...string) {
+	current := a.settingsDraftFingerprints()
+	if a.settings.baseline == nil {
+		a.settings.baseline = map[string]string{}
+	}
+	if len(panels) == 0 {
+		for k, v := range current {
+			a.settings.baseline[k] = v
+		}
+		return
+	}
+	for _, p := range panels {
+		if v, ok := current[p]; ok {
+			a.settings.baseline[p] = v
+		}
+	}
+}
+
+// settingsDirty 报告设置弹窗是否存在尚未保存的草稿修改。
+func (a *chatApp) settingsDirty() bool {
+	if len(a.settings.baseline) == 0 {
+		return false
+	}
+	current := a.settingsDraftFingerprints()
+	for k, saved := range a.settings.baseline {
+		if cur, ok := current[k]; ok && cur != saved {
+			return true
+		}
+	}
+	return false
 }
 
 // initCfgDraft 从后端配置快照重建设置页草稿。
 // panels 为空 = 全量重建（首次打开 / 用户点重置）；否则只重建指定面板，
 // 保存一个面板时不能把其它面板尚未保存的编辑内容一起冲掉。
 func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
+	if len(panels) == 0 {
+		// 全量重建同时清理上一次打开遗留的各面板回执，避免重开后仍显示旧“已保存”。
+		a.settings.status = ""
+		a.settings.smtpStatus = ""
+		a.settings.swStatus = ""
+		a.settings.wsStatus = ""
+		a.settings.tzStatus = ""
+		a.settings.memStatus = ""
+		a.settings.permStatus = ""
+		a.settings.uiStatus = ""
+		a.settings.updateStatus = ""
+		a.settings.backupStatus = ""
+		a.settings.usageExportPath = ""
+		a.settings.usageExportErr = ""
+		a.settings.hooksStatus = ""
+	}
 	want := func(p string) bool {
 		if len(panels) == 0 {
 			return true
@@ -228,13 +309,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 		a.settings.themeDraft = cfg.Theme
 		a.settings.langDraft = cfg.Language
 		a.settings.updateSourceDraft = cfg.UpdateSource
-		if len(panels) == 0 {
-			a.settings.uiStatus = ""
-			a.settings.updateStatus = ""
-			a.settings.backupStatus = ""
-			a.settings.usageExportPath = ""
-			a.settings.usageExportErr = ""
-		}
 	}
 	if want("hooks") {
 		a.settings.hooksDraft = a.backend.ScriptHooks()
@@ -249,6 +323,7 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 		}
 	}
 	a.settings.loaded = true
+	a.setSettingsBaseline(panels...)
 }
 
 // refreshCfgPanel 保存成功后只回显该面板的规范化值，保留其它面板的草稿。

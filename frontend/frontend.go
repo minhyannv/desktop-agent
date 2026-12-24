@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -261,20 +262,24 @@ type mcpServerDraft struct {
 
 // toolsPanelState：工具面板状态（子标签、MCP 连接态与新增/编辑服务器草稿）。
 type toolsPanelState struct {
-	tab        string            // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
-	connecting map[string]bool   // 正在连接中的 MCP 服务器（key: 服务器名）
-	connectSeq map[string]uint64 // 每个服务器最近一次连接请求的序号：旧请求完成后不清理新请求状态
-	toggleSeq  map[string]uint64 // 每个服务器最近一次开关请求的序号：旧请求完成后不回滚新状态
-	addOpen    bool              // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
-	draft      mcpServerDraft    // 新增表单草稿
-	draftErr   string            // 新增表单校验失败原因（成功后清空）
-	editing    string            // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
-	editDraft  mcpServerDraft    // 编辑表单草稿
-	editErr    string            // 编辑表单校验/保存失败原因（成功后清空）
+	tab           string            // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
+	connecting    map[string]bool   // 正在连接中的 MCP 服务器（key: 服务器名）
+	connectSeq    map[string]uint64 // 每个服务器最近一次连接请求的序号：旧请求完成后不清理新请求状态
+	toggleSeq     map[string]uint64 // 每个服务器最近一次开关请求的序号：旧请求完成后不回滚新状态
+	togglePending map[string]bool   // 开关请求进行中（禁用重复切换，避免并发写配置）
+	mcpMinSeq     map[string]uint64 // 每个服务器可采信快照的最小序号：作废旧快照覆盖乐观开关
+	addOpen       bool              // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
+	draft         mcpServerDraft    // 新增表单草稿
+	draftErr      string            // 新增表单校验失败原因（成功后清空）
+	editing       string            // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
+	editDraft     mcpServerDraft    // 编辑表单草稿
+	editErr       string            // 编辑表单校验/保存失败原因（成功后清空）
 }
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
+	// 普通弹窗状态：含未保存修改时关闭需二次确认，避免静默丢草稿。
+	baseline              map[string]string   // 各设置面板已保存/已初始化草稿指纹
 	tab                   int                 // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
 	modelTest             map[uint64]string   // 模型连通性测试/拉取状态（稳定行 ID → 文本）
 	modelFetch            map[uint64][]string // 拉取到的模型列表（稳定行 ID → 模型 ID）
@@ -342,29 +347,33 @@ type settingsState struct {
 	open                  bool                // 设置弹窗是否打开（全局浮层）
 }
 
-// skillEditState：技能新建/编辑对话框状态。
+// skillEditState：技能/命令新建/编辑对话框状态。
 // 用户直接编辑完整 SKILL.md（frontmatter + 正文），不分字段填写；
 // 校验由后端做（严格 agentskills.io 规范），错误文案就地展示。
 type skillEditState struct {
-	open   bool
-	isNew  bool   // true = 新建；false = 编辑已有
-	name   string // 编辑已有时的原技能名（重命名时用它删旧目录）
-	body   string // 完整 SKILL.md 内容（含 frontmatter）
-	err    string // 校验错误/保存失败原因
-	saving bool   // 后台保存进行中（防重复提交）
-	gen    uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
+	open       bool
+	isNew      bool   // true = 新建；false = 编辑已有
+	name       string // 编辑已有时的原技能名（重命名时用它删旧目录）
+	body       string // 完整 SKILL.md 内容（含 frontmatter）
+	err        string // 校验错误/保存失败原因
+	loading    bool   // 正在读取既有内容（读取完成前禁用保存，避免覆盖/为空）
+	loadFailed bool   // 读取失败：关闭重开可重试
+	saving     bool   // 后台保存进行中（防重复提交）
+	gen        uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
 // memEditState：记忆新建/编辑对话框状态。
 type memEditState struct {
-	open   bool
-	isNew  bool
-	target string // 编辑已有时的目标标题（标题即标识，用于拦截过期的异步加载结果）
-	title  string
-	body   string
-	err    string
-	saving bool   // 后台保存进行中（防重复提交）
-	gen    uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
+	open       bool
+	isNew      bool
+	target     string // 编辑已有时的目标标题（标题即标识，用于拦截过期的异步加载结果）
+	title      string
+	body       string
+	err        string
+	loading    bool   // 正在读取既有记忆正文（读取完成前禁止保存，避免覆盖为空）
+	loadFailed bool   // 读取失败：关闭重开可重试，期间禁止保存
+	saving     bool   // 后台保存进行中（防重复提交）
+	gen        uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
 // memSearchState 是记忆页全文搜索的异步状态：query 对应的 hits 到达后展示，
@@ -378,17 +387,18 @@ type memSearchState struct {
 
 // pluginConfigState：插件 userConfig 编辑对话框状态。
 type pluginConfigState struct {
-	open    bool
-	plugin  string
-	fields  []backend.PluginConfigField
-	values  map[string]*string          // 非布尔字段输入值（sensitive 初始为空 = 保持原值）
-	bools   map[string]*bool            // 布尔字段开关指针
-	multi   map[string]map[string]*bool // multiple+options 字段：选项 → 勾选指针
-	err     string
-	loading bool
-	saving  bool
-	gen     uint64 // 对话框会话代际：过期异步加载/保存回调不得改写新打开的配置窗口
-	saveSeq uint64 // 当前保存请求序号：同一窗口内也只采信最后一次保存的回包
+	open       bool
+	plugin     string
+	fields     []backend.PluginConfigField
+	values     map[string]*string          // 非布尔字段输入值（sensitive 初始为空 = 保持原值）
+	bools      map[string]*bool            // 布尔字段开关指针
+	multi      map[string]map[string]*bool // multiple+options 字段：选项 → 勾选指针
+	err        string
+	loading    bool // 读取配置声明与当前值中
+	loadFailed bool // 读取配置失败：禁止保存空表单覆盖原配置
+	saving     bool
+	gen        uint64 // 对话框会话代际：过期异步加载/保存回调不得改写新打开的配置窗口
+	saveSeq    uint64 // 当前保存请求序号：同一窗口内也只采信最后一次保存的回包
 }
 
 // subagentEditState：自定义子代理新建/编辑对话框状态。
@@ -575,17 +585,25 @@ func (s *selectSet) replace(on map[string]string) {
 	}
 }
 
+// sessionDraft 是单个会话尚未发送的输入区草稿：切会话时保留并恢复。
+type sessionDraft struct {
+	text  string
+	files []string
+}
+
 // sessionState：会话状态 —— 会话列表、当前会话与历史抽屉（全部主线程
 // 读写；sessionID 以后端 SessionID() 为权威来源，经快照通道对齐）。
 type sessionState struct {
 	sessions        []backend.SessionMeta      // 会话列表（每 2 秒刷新，更新时间倒序）
+	drafts          map[string]sessionDraft    // 按会话保存未发送草稿与附件
 	searchHits      []backend.SessionSearchHit // 全文搜索结果
-	searchQuery     string                     // 搜索结果对应的查询词
+	searchQuery     string                     // 最近一次搜索请求的查询词
+	searchDone      bool                       // searchQuery 的结果是否已到达（区分「搜索中」与「无匹配」）
 	searchSeq       uint64                     // 搜索请求序号
 	sessionID       string                     // 当前会话 ID（以后端 SessionID() 为权威来源同步）
 	historyExpanded bool                       // 历史抽屉打开意图
 	historyOpen     bool                       // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
-	search          string                     // 历史抽屉搜索词（按标题过滤，忽略大小写）
+	search          string                     // 历史抽屉搜索词（全文搜索标题与消息，忽略大小写）
 	renameOpen      bool                       // 重命名浮层开关
 	renameID        string                     // 待重命名会话 ID
 	renameTitle     string                     // 重命名草稿
@@ -676,6 +694,7 @@ type chatApp struct {
 	// 只应用序号更大的快照。
 	snapshotSeq      atomic.Uint64 // 快照发起计数（事件/快照定序用）
 	snapshotFetching atomic.Bool   // 单飞：上一轮后台拉取未结束时跳过本轮
+	snapshotRerun    atomic.Bool   // 拉取进行中收到新请求：完成后立即补拉一轮
 	appliedSeq       uint64        // 已应用的最大序号（仅主线程读写）
 
 	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
@@ -815,9 +834,13 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			editErr:   map[string]string{},
 			draftOpts: defaultCronKindDraft(),
 		},
+		session: sessionState{drafts: map[string]sessionDraft{}},
 		toolPanel: toolsPanelState{
-			tab:        "builtin",
-			connecting: map[string]bool{},
+			tab:           "builtin",
+			connecting:    map[string]bool{},
+			togglePending: map[string]bool{},
+			mcpMinSeq:     map[string]uint64{},
+			draft:         mcpServerDraft{transport: "stdio"},
 		},
 		settings: settingsState{
 			modelTest:     map[uint64]string{},
@@ -899,6 +922,13 @@ func Run(bk Backend) error {
 func (a *chatApp) setNav(id string) {
 	a.nav = id
 	a.navForPoll.Store(id)
+	if id == "memory" {
+		// 输入框文本可能已在别处被清空/改写：进入记忆页时按当前关键词补跑一次搜索。
+		q := strings.TrimSpace(a.lists.memSearch)
+		if q != "" && (a.memSearch.query != q || !a.memSearch.done) {
+			a.ensureMemorySearch(q)
+		}
+	}
 	a.pollSnapshotsAsync()
 }
 

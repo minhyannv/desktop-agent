@@ -481,6 +481,35 @@ func (a *chatApp) removeModelRow(i int) {
 	delete(a.settings.modelAsyncSeq, removedID)
 }
 
+// applyModelPreset 把预设模板能力与连接默认值写入目标模型行（选择预设时调用）。
+func applyModelPreset(r *modelDraftRow) {
+	if r == nil || r.preset == "" {
+		return
+	}
+	if mp := findModelPreset(r.preset); mp != nil {
+		if strings.TrimSpace(r.name) == "" {
+			r.name = mp.ID
+		}
+		if mp.ModelID != "" {
+			r.modelID = mp.ModelID
+		}
+		r.baseURL = mp.BaseURL
+		if mp.ContextWindow > 0 {
+			r.contextWindow = strconv.Itoa(mp.ContextWindow)
+		}
+		r.vision = mp.Vision
+		r.supportsTools = mp.SupportsTools
+		if mp.ID == "anthropic" {
+			r.apiKind = "anthropic"
+		} else if mp.ID == "azure" {
+			r.apiKind = "azure"
+		} else {
+			r.apiKind = "chat"
+		}
+	}
+	r.preset = ""
+}
+
 // modelAdvancedSummary 汇总折叠状态下的高级参数：只列已填写的项，
 // 全部留空时显示「全部默认」。
 func modelAdvancedSummary(r modelDraftRow) string {
@@ -581,29 +610,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 					components.Text(c, "预设").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
 					sel := components.NativeSelect(c, &r.preset, modelPresetOptions)
 					sel.Trigger.Label("模型预设 " + r.name).Width(230)
-					if r.preset != "" {
-						if mp := findModelPreset(r.preset); mp != nil {
-							if strings.TrimSpace(r.name) == "" {
-								r.name = mp.ID
-							}
-							if mp.ModelID != "" {
-								r.modelID = mp.ModelID
-							}
-							r.baseURL = mp.BaseURL
-							if mp.ContextWindow > 0 {
-								r.contextWindow = strconv.Itoa(mp.ContextWindow)
-							}
-							r.vision = mp.Vision
-							r.supportsTools = mp.SupportsTools
-							if mp.ID == "anthropic" {
-								r.apiKind = "anthropic"
-							} else if mp.ID == "azure" {
-								r.apiKind = "azure"
-							} else {
-								r.apiKind = "chat"
-							}
-						}
-						r.preset = ""
+					if sel.Changed() {
+						applyModelPreset(r)
 					}
 					if r.current {
 						components.Text(c, "● 当前模型").FontSize(fontCaption).TextColor(t.Accent)
@@ -783,7 +791,9 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 
 		settingsActionRow(c, a.settings.status, a.settings.statusOK, func() {
 			if btn := components.Button(c, "重置", components.ButtonOutline); btn.Clicked() {
-				a.settings.loaded = false
+				cfg := a.backend.Config()
+				a.settings.cfg = &cfg
+				a.initCfgDraft(cfg)
 				setStatus(&a.settings.status, &a.settings.statusOK, "已恢复为当前生效配置", true)
 			}
 			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {

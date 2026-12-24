@@ -188,6 +188,7 @@ func TestMemorySearchEmptySnapshotShowsHits(t *testing.T) {
 	app, fake := newTestApp("memory")
 	fake.memorySearchHits = []backend.MemorySummary{{Title: "命中", Preview: "正文"}}
 	app.lists.memSearch = "关键词"
+	app.ensureMemorySearch("关键词")
 
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "命中", true)
@@ -199,6 +200,7 @@ func TestMemorySearchEmptySnapshotShowsHits(t *testing.T) {
 func TestMemorySearchNoMatchShowsNoMatchState(t *testing.T) {
 	app, _ := newTestApp("memory")
 	app.lists.memSearch = "不存在"
+	app.ensureMemorySearch("不存在")
 
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "没有匹配的记忆", true)

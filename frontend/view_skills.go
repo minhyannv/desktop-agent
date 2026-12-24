@@ -80,7 +80,10 @@ func (a *chatApp) skillsView(c *ui.Context) {
 // 拉取既有完整内容（含 frontmatter）。
 // Esc/取消收起不清草稿：重开同一目标且仍有草稿时直接恢复，避免误按丢内容。
 func (a *chatApp) openSkillEdit(isNew bool, name string) {
-	if keep := a.skillEdit.body != "" && a.skillEdit.body != skillTemplate; keep &&
+	if a.rejectOtherOrdinaryDialog("skill") {
+		return
+	}
+	if keep := !a.skillEdit.loadFailed && (a.skillEdit.loading || (a.skillEdit.body != "" && a.skillEdit.body != skillTemplate)); keep &&
 		a.skillEdit.isNew == isNew && a.skillEdit.name == name {
 		if a.skillEdit.saving {
 			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新输入的草稿。
@@ -96,25 +99,32 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	a.skillEdit.name = name
 	a.skillEdit.body = ""
 	a.skillEdit.err = ""
+	a.skillEdit.loading = false
+	a.skillEdit.loadFailed = false
 	a.skillEdit.saving = false
 	if isNew {
 		a.skillEdit.body = skillTemplate
 	} else {
-		// GetSkill 读磁盘，不能阻塞 UI 主线程；回包时确认用户仍停在
-		// 同一个编辑目标，避免快速切换后把上一个技能内容写进当前草稿。
+		// GetSkill 读磁盘，不能阻塞 UI 主线程；加载期间展示加载态并禁用保存。
+		a.skillEdit.loading = true
 		var loaded backend.Skill
 		var ok bool
 		runAsync(a, "ui.skillLoad", func() {
 			loaded, ok = a.backend.GetSkill(name)
 		}, func() {
-			if a.skillEdit.gen != gen || a.skillEdit.isNew || a.skillEdit.name != name || !ok {
+			if a.skillEdit.gen != gen || a.skillEdit.isNew || a.skillEdit.name != name {
 				return
 			}
-			// 加载窗口内用户已开始编辑：不覆盖草稿。
-			if a.skillEdit.body != "" {
+			a.skillEdit.loading = false
+			if !ok {
+				a.skillEdit.loadFailed = true
+				a.skillEdit.err = "读取技能失败：技能不存在或无法读取"
 				return
 			}
-			a.skillEdit.body = loaded.Content
+			// 加载窗口内用户已开始输入：不覆盖草稿。
+			if a.skillEdit.body == "" {
+				a.skillEdit.body = loaded.Content
+			}
 		})
 	}
 	a.skillEdit.open = true
@@ -127,7 +137,7 @@ const skillTemplate = "---\nname: my-skill\ndescription: 一句话说明这个�
 // 撞名/校验错误就地展示；改名（内容里的 name 与原技能名不同）由
 // 后端先写新目录再删旧目录完成。
 func (a *chatApp) saveSkill() {
-	if a.skillEdit.saving {
+	if a.skillEdit.saving || a.skillEdit.loading || a.skillEdit.loadFailed {
 		return
 	}
 	srcName := ""
@@ -209,14 +219,19 @@ func (a *chatApp) skillDialog(c *ui.Context) {
 	if !a.skillEdit.isNew {
 		title = "编辑技能"
 	}
+	bodyPlaceholder := "---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）"
+	if a.skillEdit.loading {
+		bodyPlaceholder = "正在加载技能内容…"
+	}
 	a.formDialog(c, formDialogOptions{
 		open:            &a.skillEdit.open,
 		title:           title,
 		body:            &a.skillEdit.body,
 		bodyLabel:       "SKILL.md",
-		bodyPlaceholder: "---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）",
+		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.skillEdit.err,
 		saving:          a.skillEdit.saving,
+		saveDisabled:    a.skillEdit.loading || a.skillEdit.loadFailed,
 		onSave:          a.saveSkill,
 	})
 }

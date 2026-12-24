@@ -18,7 +18,6 @@ import (
 func (a *chatApp) memoryView(c *ui.Context) {
 	t := c.Theme()
 	q := strings.TrimSpace(a.lists.memSearch)
-	a.ensureMemorySearch(q)
 	memories := a.snapshots.memories
 	searchReady := q != "" && a.memSearch.done && a.memSearch.query == q
 	if searchReady {
@@ -47,7 +46,9 @@ func (a *chatApp) memoryView(c *ui.Context) {
 			})
 		}
 
-		listSearch(c, &a.lists.memSearch, "搜索标题或正文")
+		listSearchOnChange(c, &a.lists.memSearch, "搜索标题或正文", func() {
+			a.ensureMemorySearch(strings.TrimSpace(a.lists.memSearch))
+		})
 
 		if q != "" && !searchReady {
 			components.Text(c, "搜索中…").FontSize(fontCaption).TextColor(t.TextMuted)
@@ -56,7 +57,10 @@ func (a *chatApp) memoryView(c *ui.Context) {
 		if len(memories) == 0 {
 			if q != "" {
 				emptyState(c, lucide.Brain(), "没有匹配的记忆", "换个关键词试试，或清空搜索。",
-					"清空搜索", func() { a.lists.memSearch = "" })
+					"清空搜索", func() {
+						a.lists.memSearch = ""
+						a.ensureMemorySearch("")
+					})
 			} else {
 				emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
 					"新建记忆", func() { a.openMemEdit(true, "") })
@@ -94,7 +98,7 @@ func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
 							a.showNotice("删除失败："+err.Error(), false)
 							return
 						}
-						a.resetMemorySearch()
+						a.refreshMemorySearchAfterMutation()
 						a.pollSnapshotsAsync()
 					})
 				}
@@ -132,7 +136,7 @@ func (a *chatApp) ensureMemorySearch(q string) {
 	})
 }
 
-// resetMemorySearch 作废进行中的搜索结果，让下一次渲染按当前搜索词重新查询。
+// resetMemorySearch 作废进行中的搜索结果，让下一次搜索按当前搜索词重新查询。
 func (a *chatApp) resetMemorySearch() {
 	a.memSearch.query = ""
 	a.memSearch.hits = nil
@@ -140,11 +144,23 @@ func (a *chatApp) resetMemorySearch() {
 	a.memSearch.seq++
 }
 
+// refreshMemorySearchAfterMutation 在记忆增删改后作废旧结果，并在搜索框仍有
+// 关键词时立即重跑一次搜索（搜索由输入回调/动作触发，不在视图渲染里启动）。
+func (a *chatApp) refreshMemorySearchAfterMutation() {
+	a.resetMemorySearch()
+	if q := strings.TrimSpace(a.lists.memSearch); q != "" {
+		a.ensureMemorySearch(q)
+	}
+}
+
 // openMemEdit 打开记忆编辑器：新建时字段清空；编辑时从后端拉取既有内容。
 // 标题即标识，target 就是被编辑记忆的标题。
 // Esc/取消收起不清草稿：重开同一目标且仍有草稿时直接恢复，避免误按丢内容。
 func (a *chatApp) openMemEdit(isNew bool, target string) {
-	if keep := a.memEdit.title != "" || a.memEdit.body != ""; keep &&
+	if a.rejectOtherOrdinaryDialog("memory") {
+		return
+	}
+	if keep := (a.memEdit.title != "" || a.memEdit.body != "") && !a.memEdit.loadFailed; keep &&
 		a.memEdit.isNew == isNew && a.memEdit.target == target {
 		if a.memEdit.saving {
 			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新开的草稿。
@@ -161,22 +177,34 @@ func (a *chatApp) openMemEdit(isNew bool, target string) {
 	a.memEdit.title = ""
 	a.memEdit.body = ""
 	a.memEdit.err = ""
+	a.memEdit.loading = false
+	a.memEdit.loadFailed = false
 	a.memEdit.saving = false
 	if !isNew {
+		// 标题即标识：先填入唯一确定的标题，读取正文期间 UI 不会出现空白只读标题。
+		a.memEdit.title = target
+		a.memEdit.loading = true
 		var loaded backend.MemoryEntry
 		var ok bool
 		runAsync(a, "ui.memoryLoad", func() {
 			loaded, ok = a.backend.GetMemory(target)
 		}, func() {
-			if a.memEdit.gen != gen || a.memEdit.isNew || a.memEdit.target != target || !ok {
+			if a.memEdit.gen != gen || a.memEdit.isNew || a.memEdit.target != target {
 				return
 			}
-			// 加载窗口内用户已开始输入：不覆盖草稿。
-			if a.memEdit.title != "" || a.memEdit.body != "" {
+			a.memEdit.loading = false
+			if !ok {
+				a.memEdit.loadFailed = true
+				a.memEdit.err = "读取记忆失败：记忆不存在或无法读取"
 				return
 			}
-			a.memEdit.title = loaded.Title
-			a.memEdit.body = loaded.Body
+			if a.memEdit.title == "" {
+				a.memEdit.title = loaded.Title
+			}
+			// 加载窗口内用户已开始输入正文：保留草稿，不覆盖。
+			if a.memEdit.body == "" {
+				a.memEdit.body = loaded.Body
+			}
 		})
 	}
 	a.memEdit.open = true
@@ -184,7 +212,7 @@ func (a *chatApp) openMemEdit(isNew bool, target string) {
 
 // saveMemory 提交记忆编辑：校验标题，新建/覆盖均经后端写盘并重建索引。
 func (a *chatApp) saveMemory() {
-	if a.memEdit.saving {
+	if a.memEdit.saving || a.memEdit.loading || a.memEdit.loadFailed {
 		return
 	}
 	title, body := strings.TrimSpace(a.memEdit.title), a.memEdit.body
@@ -216,7 +244,7 @@ func (a *chatApp) saveMemory() {
 			// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 			a.memEdit.title, a.memEdit.body = "", ""
 		}
-		a.resetMemorySearch()
+		a.refreshMemorySearchAfterMutation()
 		a.pollSnapshotsAsync()
 	})
 }
@@ -229,6 +257,10 @@ func (a *chatApp) memDialog(c *ui.Context) {
 	title := "新建记忆"
 	if !a.memEdit.isNew {
 		title = "编辑记忆"
+	}
+	bodyPlaceholder := "记忆正文（markdown）"
+	if a.memEdit.loading {
+		bodyPlaceholder = "正在加载记忆正文…"
 	}
 	a.formDialog(c, formDialogOptions{
 		open:  &a.memEdit.open,
@@ -244,9 +276,10 @@ func (a *chatApp) memDialog(c *ui.Context) {
 		},
 		body:            &a.memEdit.body,
 		bodyLabel:       "正文",
-		bodyPlaceholder: "记忆正文（markdown）",
+		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.memEdit.err,
 		saving:          a.memEdit.saving,
+		saveDisabled:    a.memEdit.loading || a.memEdit.loadFailed,
 		onSave:          a.saveMemory,
 	})
 }

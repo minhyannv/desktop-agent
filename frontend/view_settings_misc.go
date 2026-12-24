@@ -47,6 +47,10 @@ func (a *chatApp) saveSensitiveWord() {
 		setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "保存失败："+err.Error(), false)
 		return
 	}
+	if a.settings.cfg != nil {
+		a.settings.cfg.SensitiveWordEnabled = a.settings.swDraft
+	}
+	a.setSettingsBaseline("sensitiveWord")
 	setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "已保存（即时生效）", true)
 }
 
@@ -87,6 +91,7 @@ func (a *chatApp) saveMemoryEnabled() {
 	if a.settings.cfg != nil {
 		a.settings.cfg.MemoryEnabled = draft
 	}
+	a.setSettingsBaseline("memory")
 	a.pollSnapshotsAsync()
 }
 

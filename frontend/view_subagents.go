@@ -122,6 +122,9 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		a.showNotice("子代理操作进行中，请稍候", false)
 		return
 	}
+	if a.rejectOtherOrdinaryDialog("subagent") {
+		return
+	}
 	gen := a.subagentEdit.gen + 1
 	st := subagentEditState{open: true, isNew: isNew, originalName: name, gen: gen}
 	if isNew {

@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"reflect"
+	"strings"
 	"time"
 
 	"desktop-agent/backend"
@@ -19,24 +20,43 @@ func (a *chatApp) pollSnapshotsAsync() {
 		return
 	}
 	// 单飞：快照包含多个文件读取（运行历史等），慢盘/大量任务时
-	// 2 秒 tick 会不断叠加 goroutine 与重复 IO。上一轮未完成就跳过，
-	// 下一 tick 会再次尝试；序号机制继续处理已发起请求的乱序回包。
+	// 2 秒 tick 会不断叠加 goroutine 与重复 IO。上一轮未完成时记下补拉请求，
+	// 完成后在 UI 主线程立即再拉一轮，避免切页/保存刷新被丢掉。
 	if !a.snapshotFetching.CompareAndSwap(false, true) {
+		a.snapshotRerun.Store(true)
 		return
 	}
 	pluginsEpoch := a.pluginsEpoch
 	subagentsEpoch := a.subagentsEpoch
 	sessionEpoch := a.sessionEpoch
+	nav := a.currentNav()
 	safego.Go("ui.snapshot", func() {
-		defer a.snapshotFetching.Store(false)
+		completed := false
+		defer func() {
+			if !completed {
+				a.snapshotFetching.Store(false)
+			}
+		}()
 		seq := a.snapshotSeq.Add(1)
-		sn := a.fetchStateSnapshots(a.currentNav())
+		sn := a.fetchStateSnapshots(nav)
 		sn.seq = seq
 		sn.pluginsEpoch = pluginsEpoch
 		sn.subagentsEpoch = subagentsEpoch
 		sn.sessionEpoch = sessionEpoch
-		win.Update(func() { a.applyStateSnapshots(sn) })
+		completed = true
+		win.Update(func() {
+			a.applyStateSnapshots(sn)
+			a.finishSnapshotFetch()
+		})
 	})
+}
+
+// finishSnapshotFetch 结束后台拉取并处理积压的补拉请求（UI 主线程调用）。
+func (a *chatApp) finishSnapshotFetch() {
+	a.snapshotFetching.Store(false)
+	if a.snapshotRerun.Swap(false) {
+		a.pollSnapshotsAsync()
+	}
 }
 
 // minimizedPollEvery 是窗口最小化时的降频间隔（tick 数，2 秒 tick 下约 16 秒）。
@@ -71,10 +91,12 @@ func (a *chatApp) statePoller() {
 	skip := 0
 	for range t.C {
 		win := a.win
-		if win != nil && !pollAllowed(win.IsVisible(), win.IsMinimized(), &skip) {
+		if win == nil || !pollAllowed(win.IsVisible(), win.IsMinimized(), &skip) {
 			continue
 		}
-		a.pollSnapshotsAsync()
+		// 轮询在后台 goroutine 触发；把快照发起切回 UI 主线程，
+		// 避免后台读取主线程维护的配置/会话代际。
+		win.Update(func() { a.pollSnapshotsAsync() })
 	}
 }
 
@@ -141,6 +163,9 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		modelHealth:      nonNilSlice(a.backend.ModelHealth()),
 		memoryEnabled:    a.backend.MemoryEnabled(),
 		memoryEnabledSet: true,
+		// 侧栏徽标始终展示全局数字：变更与自定义命令是内存快照，每轮都取。
+		changes:      nonNilSlice(a.backend.ListFileChanges()),
+		userCommands: nonNilSlice(a.backend.ListUserCommands()),
 	}
 	switch nav {
 	case "chat":
@@ -161,10 +186,6 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
 	case "memory":
 		sn.memories = nonNilSlice(a.backend.ListMemories())
-	case "changes":
-		sn.changes = nonNilSlice(a.backend.ListFileChanges())
-	case "commands":
-		sn.userCommands = nonNilSlice(a.backend.ListUserCommands())
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
 		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
@@ -230,7 +251,7 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	}
 	if sn.mcps != nil && !reflect.DeepEqual(a.snapshots.mcps, sn.mcps) {
 		a.snapshots.mcps = sn.mcps
-		a.rebuildMCPToggles(sn.mcps)
+		a.rebuildMCPToggles(sn.mcps, sn.seq)
 	}
 	if sn.skills != nil && !reflect.DeepEqual(a.snapshots.skills, sn.skills) {
 		a.snapshots.skills = sn.skills
@@ -290,11 +311,47 @@ func (a *chatApp) rebuildToolToggles(list []backend.ToolInfo) {
 		func(t backend.ToolInfo) bool { return t.Enabled }))
 }
 
-// rebuildMCPToggles 重建 MCP 服务器级与逐工具开关图（mcps 快照变化时）。
-func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus) {
+// rebuildMCPToggles 按最新 MCP 快照校正服务器级与逐工具开关图。
+// 复用已有 *bool 指针保持 Switch 绑定稳定；开关请求进行中或快照序号早于
+// 最近一次开关完成时，保留本地乐观值，避免在途旧快照把用户操作闪回旧值。
+func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus, seq uint64) {
 	on, toolOn := buildMCPToggles(servers)
-	a.toggles.mcpOn.replace(on)
-	a.toggles.mcpToolOn.replace(toolOn)
+	serverOf := func(key string) string {
+		if i := strings.IndexByte(key, '|'); i >= 0 {
+			return key[:i]
+		}
+		return key
+	}
+	reconcile := func(set *toggleSet, expected map[string]*bool) {
+		if set.on == nil {
+			set.on = make(map[string]*bool, len(expected))
+		}
+		if set.sent == nil {
+			set.sent = make(map[string]bool, len(expected))
+		}
+		for key, want := range expected {
+			server := serverOf(key)
+			keepLocal := a.toolPanel.togglePending[server] || seq < a.toolPanel.mcpMinSeq[server]
+			if p, ok := set.on[key]; ok && p != nil {
+				if !keepLocal {
+					*p = *want
+					set.sent[key] = *want
+				}
+				continue
+			}
+			v := *want
+			set.on[key] = &v
+			set.sent[key] = v
+		}
+		for key := range set.on {
+			if _, ok := expected[key]; !ok {
+				delete(set.on, key)
+				delete(set.sent, key)
+			}
+		}
+	}
+	reconcile(&a.toggles.mcpOn, on)
+	reconcile(&a.toggles.mcpToolOn, toolOn)
 }
 
 // rebuildSkillToggles 重建技能开关图（skills 快照变化时）。

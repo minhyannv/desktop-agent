@@ -34,8 +34,9 @@ func TestHistoryDrawerShowsSessionCardsAndActions(t *testing.T) {
 	for _, gone := range []string{"导出会话", "重命名", "删除该会话"} {
 		expectLabel(t, tt, gone, false) // 低频操作收进「⋯」菜单，卡片行不再常驻
 	}
-	// 搜索过滤：命中项保留，未命中项消失。
+	// 搜索过滤：命中项保留，未命中项消失（模拟输入框变化触发搜索）。
 	app.session.search = "另一个"
+	app.ensureSessionSearch("另一个")
 	tt = ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(contentTheme(c))
 		app.view(c)
@@ -44,6 +45,7 @@ func TestHistoryDrawerShowsSessionCardsAndActions(t *testing.T) {
 	expectLabel(t, tt, "当前会话标题", false)
 	// 点击当前会话标题：直接收起抽屉（清空搜索后重建视图）。
 	app.session.search = ""
+	app.ensureSessionSearch("")
 	tt = ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(contentTheme(c))
 		app.view(c)

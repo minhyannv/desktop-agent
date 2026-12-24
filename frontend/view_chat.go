@@ -355,8 +355,8 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 		return
 	}
 	if btn := components.Button(c, a.tr("重试"), components.ButtonGhost); btn.Clicked() {
-		if strings.TrimSpace(a.draft) != "" {
-			a.showNotice("输入框还有未发送内容，请先发送或清空后再重试", false)
+		if strings.TrimSpace(a.draft) != "" || len(a.pendingFiles) > 0 {
+			a.showNotice("输入框还有未发送内容或附件，请先发送或清空后再重试", false)
 			return
 		}
 		input, hasAtt := splitAttachmentMarker(tr.prompt)
@@ -494,6 +494,8 @@ func (a *chatApp) pickAudio() {
 	}})
 }
 
+const maxPendingFiles = 8
+
 func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 	chooseOpenPathsAsync(a, task, mygo.OpenDialogOptions{
 		Title:    title,
@@ -504,29 +506,54 @@ func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 			a.showNotice("打开文件选择框失败："+err.Error(), false)
 			return
 		}
-		for _, p := range paths {
-			if p == "" || len(a.pendingFiles) >= 8 {
-				continue
-			}
-			dup := false
-			for _, old := range a.pendingFiles {
-				if old == p {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				a.pendingFiles = append(a.pendingFiles, p)
-			}
+		if parts := a.addPendingFiles(paths); len(parts) > 0 {
+			a.showNotice(strings.Join(parts, "；"), false)
 		}
-		a.warnAttachmentSupport()
 	})
 }
 
-// warnAttachmentSupport 在添加附件后提示当前模型不支持的能力。
-func (a *chatApp) warnAttachmentSupport() {
+// addPendingFiles 把系统文件框选择的路径加入待发送附件，返回需要提示用户的问题与
+// 当前模型能力降级提示（上限超出、旧版 .doc、视觉/音频不支持等）。
+func (a *chatApp) addPendingFiles(paths []string) []string {
+	overflow, rejected := false, 0
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(p), ".doc") {
+			rejected++
+			continue // 后端不支持旧版 .doc，提前拒绝避免到发送时才报错
+		}
+		if len(a.pendingFiles) >= maxPendingFiles {
+			overflow = true
+			continue
+		}
+		dup := false
+		for _, old := range a.pendingFiles {
+			if old == p {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			a.pendingFiles = append(a.pendingFiles, p)
+		}
+	}
+	var parts []string
+	if overflow {
+		parts = append(parts, fmt.Sprintf("附件最多 %d 个，已忽略超出部分", maxPendingFiles))
+	}
+	if rejected > 0 {
+		parts = append(parts, "不支持旧版 .doc 附件，请另存为 .docx 或文本文件")
+	}
+	parts = append(parts, a.attachmentCapabilityWarnings()...)
+	return parts
+}
+
+// attachmentCapabilityWarnings 返回当前模型不支持已选附件能力的提示列表。
+func (a *chatApp) attachmentCapabilityWarnings() []string {
 	if len(a.pendingFiles) == 0 {
-		return
+		return nil
 	}
 	vision, audio := false, false
 	apiKind := "chat"
@@ -559,9 +586,17 @@ func (a *chatApp) warnAttachmentSupport() {
 	} else if hasAudio && !audio {
 		warnings = append(warnings, "当前模型未启用音频输入，音频附件将不会被发送")
 	}
-	if len(warnings) > 0 {
-		a.showNotice(strings.Join(warnings, "；"), false)
+	return warnings
+}
+
+// warnAttachmentSupport 在添加附件或切换模型后提示当前模型不支持的能力。
+func (a *chatApp) warnAttachmentSupport() bool {
+	warnings := a.attachmentCapabilityWarnings()
+	if len(warnings) == 0 {
+		return false
 	}
+	a.showNotice(strings.Join(warnings, "；"), false)
+	return true
 }
 
 // splitAttachmentMarker 拆分本地展示用 prompt 末尾的附件标记，返回原始输入与是否含附件。
@@ -580,10 +615,17 @@ func (a *chatApp) startEditTurn(tr *turnRecord) {
 	if a.runningNow() || tr.turnIndex < 0 {
 		return
 	}
-	prompt, _ := splitAttachmentMarker(tr.prompt)
+	if strings.TrimSpace(a.draft) != "" || len(a.pendingFiles) > 0 {
+		a.showNotice("输入框还有未发送内容或附件，请先发送或清空后再编辑", false)
+		return
+	}
+	prompt, hasAtt := splitAttachmentMarker(tr.prompt)
 	a.editingTurn = tr.turnIndex
 	a.pendingFiles = nil
 	a.draft = prompt
+	if hasAtt {
+		a.showNotice("该回合包含附件，编辑重发不会携带原附件；如需带附件请取消编辑后重新发送", false)
+	}
 }
 
 // branchFromTurn 从指定回合创建分支会话并切换过去。
@@ -669,10 +711,12 @@ func (a *chatApp) selectModel(name string) {
 		return
 	}
 	a.syncConfigNow()
-	if a.runningNow() {
-		a.showNotice("已切换到 "+name+"，当前回合继续用原模型，下一回合生效", true)
-	} else {
-		a.showNotice("已切换模型："+name, true)
+	if !a.warnAttachmentSupport() {
+		if a.runningNow() {
+			a.showNotice("已切换到 "+name+"，当前回合继续用原模型，下一回合生效", true)
+		} else {
+			a.showNotice("已切换模型："+name, true)
+		}
 	}
 }
 

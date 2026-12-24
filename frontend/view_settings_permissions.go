@@ -106,6 +106,7 @@ func (a *chatApp) commitPermission(target string) {
 	case err != nil:
 		setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "保存失败："+err.Error(), false)
 	case changed:
+		a.setSettingsBaseline("permissions")
 		setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "已保存并写入配置文件，下一次工具调用生效", true)
 	}
 }
