@@ -99,6 +99,24 @@ func ValidReasoningEffort(s string) bool {
 	return reasoningEffortValues[strings.ToLower(strings.TrimSpace(s))]
 }
 
+// ValidResponseFormat 报告响应格式取值是否合法（大小写/空白不敏感）。
+func ValidResponseFormat(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "text", "json_object":
+		return true
+	}
+	return false
+}
+
+// ValidToolChoice 报告工具选择取值是否合法（大小写/空白不敏感）。
+func ValidToolChoice(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "auto", "none", "required":
+		return true
+	}
+	return false
+}
+
 // cloneModelConfig 深拷贝可选指针字段，避免配置快照与调用方共享可变指针。
 func cloneModelConfig(m ModelConfig) ModelConfig {
 	if m.Temperature != nil {
@@ -196,101 +214,110 @@ func hasModel(models []ModelConfig, name string) bool {
 	return false
 }
 
-// normalizeModels 校验并规范化整份列表：去首尾空白、禁空名、禁重名，
-// BaseURL 可选（不填默认 OpenAI 官方地址），APIKey 必填；
+// NormalizeModelConfig 校验并规范化单条模型配置：去首尾空白、补齐默认值
+// 并校验各可选参数的取值区间。前端表单与配置保存共用同一套规则。
+func NormalizeModelConfig(m ModelConfig) (ModelConfig, error) {
+	m.Name = strings.TrimSpace(m.Name)
+	if m.Name == "" {
+		return ModelConfig{}, fmt.Errorf("模型名称不能为空")
+	}
+	m.BaseURL = strings.TrimSpace(m.BaseURL)
+	m.APIKey = strings.TrimSpace(m.APIKey)
+	if m.APIKey == "" && !m.Keychain {
+		return ModelConfig{}, fmt.Errorf("模型 %s 缺少 API Key", m.Name)
+	}
+	if !finiteFloat(m.Temperature) || (m.Temperature != nil && (*m.Temperature < 0 || *m.Temperature > 2)) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 temperature 需为 0-2 的数字", m.Name)
+	}
+	if !finiteFloat(m.TopP) || (m.TopP != nil && (*m.TopP < 0 || *m.TopP > 1)) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 top_p 需为 0-1 的数字", m.Name)
+	}
+	if m.MaxTokens != nil && *m.MaxTokens <= 0 {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 max_tokens 需为正整数", m.Name)
+	}
+	if !finiteFloat(m.FrequencyPenalty) || (m.FrequencyPenalty != nil && (*m.FrequencyPenalty < -2 || *m.FrequencyPenalty > 2)) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 frequency_penalty 需为 -2~2 的数字", m.Name)
+	}
+	if !finiteFloat(m.PresencePenalty) || (m.PresencePenalty != nil && (*m.PresencePenalty < -2 || *m.PresencePenalty > 2)) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 presence_penalty 需为 -2~2 的数字", m.Name)
+	}
+	m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
+	if !ValidReasoningEffort(m.ReasoningEffort) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的思考强度无效：%s", m.Name, m.ReasoningEffort)
+	}
+	m.ModelID = strings.TrimSpace(m.ModelID)
+	if m.ModelID == "" {
+		m.ModelID = m.Name
+	}
+	m.APIKind = strings.ToLower(strings.TrimSpace(m.APIKind))
+	if m.APIKind == "" {
+		m.APIKind = APIKindChat
+	}
+	if !ValidAPIKind(m.APIKind) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 API 协议类型无效：%s", m.Name, m.APIKind)
+	}
+	m.APIVersion = strings.TrimSpace(m.APIVersion)
+	m.ProxyURL = strings.TrimSpace(m.ProxyURL)
+	if m.ProxyURL != "" {
+		u, err := url.Parse(m.ProxyURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Host == "" {
+			return ModelConfig{}, fmt.Errorf("模型 %s 的代理地址无效：%s", m.Name, m.ProxyURL)
+		}
+	}
+	if m.TimeoutSeconds < 0 || m.TimeoutSeconds > 3600 {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的超时秒数需在 0-3600 之间", m.Name)
+	}
+	if m.MaxConcurrency < 0 {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的并发上限不能为负数", m.Name)
+	}
+	if len(m.Headers) > 0 {
+		cleanHeaders := make(map[string]string, len(m.Headers))
+		for k, v := range m.Headers {
+			k = strings.TrimSpace(k)
+			if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
+				return ModelConfig{}, fmt.Errorf("模型 %s 的请求头 %q 非法", m.Name, k)
+			}
+			cleanHeaders[k] = strings.TrimSpace(v)
+		}
+		m.Headers = cleanHeaders
+	}
+	m.ResponseFormat = strings.ToLower(strings.TrimSpace(m.ResponseFormat))
+	if !ValidResponseFormat(m.ResponseFormat) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 response_format 无效：%s", m.Name, m.ResponseFormat)
+	}
+	m.ToolChoice = strings.ToLower(strings.TrimSpace(m.ToolChoice))
+	if !ValidToolChoice(m.ToolChoice) {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的 tool_choice 无效：%s", m.Name, m.ToolChoice)
+	}
+	if m.ReasoningBudget != nil && *m.ReasoningBudget < 0 {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的推理预算不能为负数", m.Name)
+	}
+	if m.ContextWindow < 0 {
+		return ModelConfig{}, fmt.Errorf("模型 %s 的上下文窗口不能为负数", m.Name)
+	}
+	return cloneModelConfig(m), nil
+}
+
+// normalizeModels 校验并规范化整份列表：禁空名、禁重名、逐条规范化；
 // active 为空时取第一个，active 不在列表里直接报错（避免选中一个无法调用的模型）。
 // 返回新切片，不修改入参。
 func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string, error) {
 	out := make([]ModelConfig, 0, len(models))
 	seen := make(map[string]bool, len(models))
-	for _, m := range models {
-		m.Name = strings.TrimSpace(m.Name)
-		if m.Name == "" {
+	for _, raw := range models {
+		name := strings.TrimSpace(raw.Name)
+		if name == "" {
 			return nil, "", fmt.Errorf("模型名称不能为空")
 		}
-		if seen[m.Name] {
-			return nil, "", fmt.Errorf("模型名称重复：%s", m.Name)
+		if seen[name] {
+			return nil, "", fmt.Errorf("模型名称重复：%s", name)
 		}
-		seen[m.Name] = true
-		m.BaseURL = strings.TrimSpace(m.BaseURL)
-		m.APIKey = strings.TrimSpace(m.APIKey)
-		if m.APIKey == "" && !m.Keychain {
-			return nil, "", fmt.Errorf("模型 %s 缺少 API Key", m.Name)
+		seen[name] = true
+		m, err := NormalizeModelConfig(raw)
+		if err != nil {
+			return nil, "", err
 		}
-		if !finiteFloat(m.Temperature) || (m.Temperature != nil && (*m.Temperature < 0 || *m.Temperature > 2)) {
-			return nil, "", fmt.Errorf("模型 %s 的 temperature 需为 0-2 的数字", m.Name)
-		}
-		if !finiteFloat(m.TopP) || (m.TopP != nil && (*m.TopP < 0 || *m.TopP > 1)) {
-			return nil, "", fmt.Errorf("模型 %s 的 top_p 需为 0-1 的数字", m.Name)
-		}
-		if m.MaxTokens != nil && *m.MaxTokens <= 0 {
-			return nil, "", fmt.Errorf("模型 %s 的 max_tokens 需为正整数", m.Name)
-		}
-		if !finiteFloat(m.FrequencyPenalty) || (m.FrequencyPenalty != nil && (*m.FrequencyPenalty < -2 || *m.FrequencyPenalty > 2)) {
-			return nil, "", fmt.Errorf("模型 %s 的 frequency_penalty 需为 -2~2 的数字", m.Name)
-		}
-		if !finiteFloat(m.PresencePenalty) || (m.PresencePenalty != nil && (*m.PresencePenalty < -2 || *m.PresencePenalty > 2)) {
-			return nil, "", fmt.Errorf("模型 %s 的 presence_penalty 需为 -2~2 的数字", m.Name)
-		}
-		m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
-		if !ValidReasoningEffort(m.ReasoningEffort) {
-			return nil, "", fmt.Errorf("模型 %s 的思考强度无效：%s", m.Name, m.ReasoningEffort)
-		}
-		m.ModelID = strings.TrimSpace(m.ModelID)
-		if m.ModelID == "" {
-			m.ModelID = m.Name
-		}
-		m.APIKind = strings.ToLower(strings.TrimSpace(m.APIKind))
-		if m.APIKind == "" {
-			m.APIKind = APIKindChat
-		}
-		if !ValidAPIKind(m.APIKind) {
-			return nil, "", fmt.Errorf("模型 %s 的 API 协议类型无效：%s", m.Name, m.APIKind)
-		}
-		m.APIVersion = strings.TrimSpace(m.APIVersion)
-		m.ProxyURL = strings.TrimSpace(m.ProxyURL)
-		if m.ProxyURL != "" {
-			u, err := url.Parse(m.ProxyURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Host == "" {
-				return nil, "", fmt.Errorf("模型 %s 的代理地址无效：%s", m.Name, m.ProxyURL)
-			}
-		}
-		if m.TimeoutSeconds < 0 || m.TimeoutSeconds > 3600 {
-			return nil, "", fmt.Errorf("模型 %s 的超时秒数需在 0-3600 之间", m.Name)
-		}
-		if m.MaxConcurrency < 0 {
-			return nil, "", fmt.Errorf("模型 %s 的并发上限不能为负数", m.Name)
-		}
-		if len(m.Headers) > 0 {
-			cleanHeaders := make(map[string]string, len(m.Headers))
-			for k, v := range m.Headers {
-				k = strings.TrimSpace(k)
-				if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
-					return nil, "", fmt.Errorf("模型 %s 的请求头 %q 非法", m.Name, k)
-				}
-				cleanHeaders[k] = strings.TrimSpace(v)
-			}
-			m.Headers = cleanHeaders
-		}
-		m.ResponseFormat = strings.ToLower(strings.TrimSpace(m.ResponseFormat))
-		switch m.ResponseFormat {
-		case "", "text", "json_object":
-		default:
-			return nil, "", fmt.Errorf("模型 %s 的 response_format 无效：%s", m.Name, m.ResponseFormat)
-		}
-		m.ToolChoice = strings.ToLower(strings.TrimSpace(m.ToolChoice))
-		switch m.ToolChoice {
-		case "", "auto", "none", "required":
-		default:
-			return nil, "", fmt.Errorf("模型 %s 的 tool_choice 无效：%s", m.Name, m.ToolChoice)
-		}
-		if m.ReasoningBudget != nil && *m.ReasoningBudget < 0 {
-			return nil, "", fmt.Errorf("模型 %s 的推理预算不能为负数", m.Name)
-		}
-		if m.ContextWindow < 0 {
-			return nil, "", fmt.Errorf("模型 %s 的上下文窗口不能为负数", m.Name)
-		}
-		out = append(out, cloneModelConfig(m))
+		out = append(out, m)
 	}
 	if len(out) == 0 {
 		return nil, "", fmt.Errorf("至少保留一个模型")

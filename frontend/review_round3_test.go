@@ -27,16 +27,16 @@ func TestSessionSearchShowsPendingState(t *testing.T) {
 	app.session.sessionID = "s1"
 	app.session.historyExpanded = true
 	app.session.search = "关键词"
-	app.session.searchQuery = "关键词"
-	app.session.searchDone = false
-	app.session.searchHits = []backend.SessionSearchHit{{SessionID: "s1", Title: "上次命中的旧标题", Field: "message", TurnIndex: -1}}
+	app.session.query = "关键词"
+	app.session.done = false
+	app.session.hits = []backend.SessionSearchHit{{SessionID: "s1", Title: "上次命中的旧标题", Field: "message", TurnIndex: -1}}
 
 	tt := renderChatView(app, 900, 700)
 	expectLabel(t, tt, "搜索中…", true)
 	expectLabel(t, tt, "上次命中的旧标题", false)
 
-	app.session.searchDone = true
-	app.session.searchHits = []backend.SessionSearchHit{{SessionID: "s1", Title: "本次命中的新标题", Field: "message", TurnIndex: 0, Snippet: "片段"}}
+	app.session.done = true
+	app.session.hits = []backend.SessionSearchHit{{SessionID: "s1", Title: "本次命中的新标题", Field: "message", TurnIndex: 0, Snippet: "片段"}}
 	tt = renderChatView(app, 900, 700)
 	expectLabel(t, tt, "本次命中的新标题", true)
 	expectLabel(t, tt, "搜索中…", false)

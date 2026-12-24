@@ -23,6 +23,11 @@ type SubagentDef struct {
 
 var subagentNameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
 
+// ValidSubagentName 报告子代理名称是否符合命名规则（小写字母/数字/连字符，1-64 位）。
+func ValidSubagentName(name string) bool {
+	return subagentNameRe.MatchString(name)
+}
+
 const (
 	maxSubagentPromptBytes = 64 << 10
 	maxSubagentDescRunes   = 500
@@ -60,7 +65,7 @@ func normalizeSubagentDef(def SubagentDef) (SubagentDef, error) {
 	if name == "" {
 		return SubagentDef{}, fmt.Errorf("子代理名称不能为空")
 	}
-	if !subagentNameRe.MatchString(name) {
+	if !ValidSubagentName(name) {
 		return SubagentDef{}, fmt.Errorf("子代理名称 %q 非法：仅允许小写字母、数字与连字符，长度 1-64", name)
 	}
 	def.Name = name

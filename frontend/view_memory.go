@@ -19,7 +19,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	t := c.Theme()
 	q := strings.TrimSpace(a.lists.memSearch)
 	memories := a.snapshots.memories
-	searchReady := q != "" && a.memSearch.done && a.memSearch.query == q
+	searchReady := a.memSearch.ready(q)
 	if searchReady {
 		memories = a.memSearch.hits
 	}
@@ -112,36 +112,21 @@ func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
 // ensureMemorySearch 在搜索词变化时异步执行全文搜索（窗口未就绪时同步）。
 // 结果带关键词与序号校验，过期回包直接丢弃。
 func (a *chatApp) ensureMemorySearch(q string) {
-	if q == a.memSearch.query {
-		return
-	}
-	a.memSearch.query = q
-	a.memSearch.done = false
-	a.memSearch.seq++
-	seq := a.memSearch.seq
-	if q == "" {
-		a.memSearch.hits = nil
-		a.memSearch.done = true
+	token, search := a.memSearch.begin(q)
+	if !search {
 		return
 	}
 	var hits []backend.MemorySummary
 	runAsync(a, "ui.memorySearch", func() {
 		hits = a.backend.SearchMemories(q)
 	}, func() {
-		if a.memSearch.seq != seq || a.memSearch.query != q {
-			return
-		}
-		a.memSearch.hits = hits
-		a.memSearch.done = true
+		a.memSearch.complete(token, q, hits)
 	})
 }
 
 // resetMemorySearch 作废进行中的搜索结果，让下一次搜索按当前搜索词重新查询。
 func (a *chatApp) resetMemorySearch() {
-	a.memSearch.query = ""
-	a.memSearch.hits = nil
-	a.memSearch.done = false
-	a.memSearch.seq++
+	a.memSearch.reset()
 }
 
 // refreshMemorySearchAfterMutation 在记忆增删改后作废旧结果，并在搜索框仍有
@@ -157,21 +142,20 @@ func (a *chatApp) refreshMemorySearchAfterMutation() {
 // 标题即标识，target 就是被编辑记忆的标题。
 // Esc/取消收起不清草稿：重开同一目标且仍有草稿时直接恢复，避免误按丢内容。
 func (a *chatApp) openMemEdit(isNew bool, target string) {
-	if a.rejectOtherOrdinaryDialog("memory") {
+	if a.rejectOtherOrdinaryDialog(dialogMemory) {
 		return
 	}
 	if keep := (a.memEdit.title != "" || a.memEdit.body != "") && !a.memEdit.loadFailed; keep &&
 		a.memEdit.isNew == isNew && a.memEdit.target == target {
 		if a.memEdit.saving {
 			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新开的草稿。
-			a.memEdit.gen++
+			a.memEdit.gen.invalidate()
 			a.memEdit.saving = false
 		}
 		a.memEdit.open = true
 		return
 	}
-	a.memEdit.gen++
-	gen := a.memEdit.gen
+	gen := a.memEdit.gen.next()
 	a.memEdit.isNew = isNew
 	a.memEdit.target = target
 	a.memEdit.title = ""
@@ -189,7 +173,7 @@ func (a *chatApp) openMemEdit(isNew bool, target string) {
 		runAsync(a, "ui.memoryLoad", func() {
 			loaded, ok = a.backend.GetMemory(target)
 		}, func() {
-			if a.memEdit.gen != gen || a.memEdit.isNew || a.memEdit.target != target {
+			if !a.memEdit.gen.current(gen) || a.memEdit.isNew || a.memEdit.target != target {
 				return
 			}
 			a.memEdit.loading = false
@@ -220,13 +204,13 @@ func (a *chatApp) saveMemory() {
 		a.memEdit.err = "标题不能为空"
 		return
 	}
-	gen := a.memEdit.gen
+	gen := a.memEdit.gen.value()
 	a.memEdit.saving = true
 	var err error
 	runAsync(a, "ui.memorySave", func() {
 		err = a.backend.WriteMemory(title, body)
 	}, func() {
-		sameGen := a.memEdit.gen == gen
+		sameGen := a.memEdit.gen.current(gen)
 		if sameGen {
 			a.memEdit.saving = false
 		}

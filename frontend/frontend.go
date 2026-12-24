@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -15,154 +14,8 @@ import (
 	shell "github.com/oneo-me/onevra/source/shells/sidebar"
 
 	"desktop-agent/backend"
-	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
-	"desktop-agent/backend/textutil"
 )
-
-// 前端按领域定义后端端口（接口定义在消费方）：ChatAPI 对话回合、
-// SessionAPI 会话与计划、CronAPI 定时任务、CapabilityAPI 工具/MCP/技能/记忆、
-// SettingsAPI 运行时配置。backend.System 实现全部角色；测试可整体替换，
-// 新页面也可只依赖所需角色接口。
-type ChatAPI interface {
-	Submit(input string) bool                          // 提交用户输入开始回合；忙时返回 false
-	SubmitWithFiles(input string, paths []string) bool // 带本地附件提交回合
-	Steer(input string) error                          // 向进行中的回合插入引导消息；不可插入时返回原因
-	Cancel()                                           // 请求中断当前进行中的回合（幂等）
-	ContextUsage() backend.ContextUsage                // 上下文占用快照（token 估算 + 压缩状态）
-	UsageStats() backend.UsageSnapshot                 // token 用量统计快照
-	ModelHealth() []backend.ModelHealthInfo            // 模型运行时健康状态
-	HistoryTurns() []backend.TurnSummary               // 跨重启持久化的回合摘要（恢复对话展示）
-	SetOnEvent(fn func(backend.AgentEvent))            // 注册事件回调（唯一事件通道）
-	SetPermissionAsker(fn backend.PermissionAsker)     // 注册权限确认通道（未注册时后端安全拒绝）
-	SetUserAsker(fn backend.UserAsker)                 // 注册用户提问通道（未注册时 ask_user 自动降级）
-}
-
-type SessionAPI interface {
-	ListSessions() []backend.SessionMeta                    // 会话列表（按更新时间倒序）
-	SessionID() string                                      // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                                     // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool                           // 切换会话（重置并加载目标会话历史）
-	RenameSession(id, title string) bool                    // 重命名会话标题（空标题/不存在返回 false）
-	ExportSession(id, path string) error                    // 把指定会话导出为 Markdown 到用户选定路径
-	DeleteSession(id string) bool                           // 删除会话
-	SearchSessions(query string) []backend.SessionSearchHit // 会话全文搜索
-	SessionModel() string                                   // 当前会话生效模型
-	SetSessionModel(name string) error                      // 设置当前会话模型覆盖
-	EditAndResend(turnIndex int, input string) error        // 编辑历史消息并重新提交
-	BranchSession(turnIndex int) (string, error)            // 从指定回合创建分支会话
-	ListTodos() []backend.Todo                              // agent 计划快照（todo_write 写入，按会话隔离）
-}
-
-type CronAPI interface {
-	ListCronJobs() []backend.CronJob                             // cron 任务快照
-	CreateCronJob(spec backend.JobSpec) (backend.CronJob, error) // 创建定时任务
-	UpdateCronJob(id string, spec backend.JobSpec) error         // 修改定时任务（保 ID；调度定义/内容）
-	DeleteCronJob(id string) bool                                // 删除定时任务（不存在返回 false）
-	CronRuns(jobID string) []backend.CronRunRecord               // 定时任务运行历史（新的在前；独立会话执行的落盘记录）
-	CronRunning() map[string]bool                                // 正在执行的定时任务 ID 集合（运行态权威来源）
-	RunCronNow(jobID string) bool                                // 手动触发一次定时任务（与到点触发同路径）
-	PauseCronJob(id string, paused bool) bool                    // 停用/启用定时任务（落盘持久化）
-	CancelCronRun(jobID string) bool                             // 取消任务正在执行中的运行
-}
-
-type CapabilityAPI interface {
-	ListTools() []backend.ToolInfo                       // 内置工具快照
-	ListMCPServers() []backend.MCPServerStatus           // MCP 服务器状态快照
-	ListSkills() []backend.SkillEntry                    // 技能快照
-	ListMemories() []backend.MemorySummary               // 记忆摘要快照（列表轻量加载，正文按需读取）
-	SearchMemories(query string) []backend.MemorySummary // 按关键词全文搜索记忆（标题+正文）
-	GetMemory(title string) (backend.MemoryEntry, bool)  // 按标题读取单条记忆（编辑用）
-	WriteMemory(title, body string) error                // 新建/覆盖记忆（同标题原地覆盖）
-	DeleteMemory(title string) error                     // 按标题删除记忆
-	GetSkill(name string) (backend.Skill, bool)          // 读取单个技能完整内容（编辑用）
-	WriteSkill(srcName, content string) error            // 写入完整 SKILL.md（校验错误返回给 UI）
-	ImportSkillZip(zipPath string) (string, error)       // 从 zip 导入技能（返回技能名）
-	DeleteSkill(name string) error                       // 删除技能
-	ConnectMCPServer(name string) string                 // 连接一个 MCP 服务器（同步；空串=成功，非空=失败原因）
-	DisconnectMCPServer(name string)                     // 断开一个 MCP 服务器连接（幂等）
-	ListSubagents() []backend.SubagentDef                // 用户自定义具名子代理定义快照（按名称排序）
-	SaveSubagent(def backend.SubagentDef) error          // 新增/覆盖自定义具名子代理并落盘
-	DeleteSubagent(name string) error                    // 删除自定义具名子代理
-	ListFileChanges() []backend.FileChange               // 工作区文件变更记录
-	RollbackFileChange(id string) error                  // 回滚一条文件变更
-	ClearFileChanges()                                   // 清空文件变更记录
-	ListUserCommands() []backend.UserCommandInfo         // 用户自定义斜杠命令
-	GetUserCommand(name string) (backend.UserCommand, bool)
-	SaveUserCommand(srcName, content string) error
-	DeleteUserCommand(name string) error
-}
-
-type SettingsAPI interface {
-	Config() backend.ConfigInfo // 配置快照（含当前工作目录）
-	// SwitchWorkspace 切换当前工作目录（校验存在、排除数据目录、回合/任务运行中拒绝）
-	SwitchWorkspace(dir string) error
-	// RecentWorkspaces 返回最近使用过的工作目录（最近在前，不含当前目录）
-	RecentWorkspaces() []string
-	ExportLogs(path string) error                                                                           // 把日志文件夹打包为 zip 写入用户选定路径
-	SetActiveModel(name string) error                                                                       // 切换当前模型
-	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
-	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 send_email 工具使用的 SMTP 配置
-	ScriptHooks() []backend.ScriptHookConfig                                                                // 用户脚本 hook 配置快照（按配置顺序）
-	SetScriptHooks(list []backend.ScriptHookConfig) error                                                   // 整体替换用户脚本 hook 列表（下一次事件触发生效）
-	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
-	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
-	MemoryEnabled() bool                                                                                    // 记忆功能总开关当前状态
-	SetMemoryEnabled(enabled bool) error                                                                    // 更新记忆功能总开关并落盘
-	SetTimezone(name string) error                                                                          // 更新时区配置（空 = 跟随系统；get_current_time 使用）
-	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
-	Permissions() backend.PermissionSettings                                                                // 工具审批配置快照（默认/越过工作区/按工具）
-	SetPermissionMode(target, mode string) error                                                            // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）
-	SetSkillEnabled(name string, enabled bool) error                                                        // 技能开关
-	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关
-	SetMCPServerEnabled(name string, enabled bool) error                                                    // MCP 服务器开关
-	SetMCPToolEnabled(server, tool string, enabled bool) error                                              // 服务器内单个 MCP 工具开关
-	GetMCPServerConfig(name string) (backend.MCPServerConfig, bool)                                         // 读取单个 MCP 服务器完整配置（编辑回填用）
-	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器
-	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
-	SetTheme(theme string) error
-	SetLanguage(lang string) error
-	SetUpdateSource(url string) error
-	CheckUpdate() (backend.UpdateInfo, error)
-	DownloadUpdate(url, destPath, sha string) error
-	ExportBackup(path string) error
-	ImportBackup(path string) error
-	SetModelRouting(utility, subagent string, fallbacks []string) error
-	ExportUsage(path string) error
-	TestModel(entry backend.ModelEntry) error
-	FetchModelList(entry backend.ModelEntry) ([]string, error)
-}
-
-type PluginAPI interface {
-	ListPlugins() []backend.PluginInfo                // 已安装插件快照（含加载失败条目）
-	InstallPluginDir(path string) (string, error)     // 安装本地插件目录（不自动启用）
-	ImportPluginZip(zipPath string) (string, error)   // 导入插件 zip（不自动启用）
-	SetPluginEnabled(name string, enabled bool) error // 启用/停用插件（技能/MCP/hooks 随之挂载或卸载）
-	RemovePlugin(name string) error                   // 移除插件（启用中的先停用）
-	// 斜杠命令：已启用插件提供的命令列表与输入展开。
-	ListSlashCommands() []backend.SlashCommandInfo
-	ExpandSlashCommand(input string) (string, bool)
-	// 插件 userConfig 配置表单读写。
-	GetPluginConfig(name string) (backend.PluginConfigInfo, error)
-	SetPluginConfig(name string, values map[string]any) error
-	// 插件市场：列表、添加、移除、刷新与从市场安装插件。
-	ListMarketplaces() []backend.MarketplaceInfo
-	AddMarketplace(source string) (string, error)
-	RemoveMarketplace(name string) error
-	RefreshMarketplace(name string) error
-	InstallMarketplacePlugin(market, pluginName string) (string, error)
-	UpdateMarketplacePlugin(market, pluginName string) (string, error)
-}
-
-// Backend 是 chatApp 依赖的完整后端能力组合。
-type Backend interface {
-	ChatAPI
-	SessionAPI
-	CronAPI
-	CapabilityAPI
-	PluginAPI
-	SettingsAPI
-}
 
 // convEntry 是对话流中的一项：一个回合或一条系统提示。
 type convEntry struct {
@@ -226,20 +79,20 @@ type workspaceState struct {
 
 // cronPanelState：定时任务面板状态（任务快照、运行态、历史与新建/编辑草稿）。
 type cronPanelState struct {
-	jobs        []backend.CronJob
-	runs        map[string][]backend.CronRunRecord // 运行历史缓存（jobID → 最新在前）
-	running     map[string]bool                    // 运行中任务（后端快照 ∪ 事件/点击乐观态）
-	pending     map[string]bool                    // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
-	runningSeq  uint64                             // 最近一次运行态事件的快照序号；更早快照不覆盖运行态
-	jobsSeq     uint64                             // 最近一次任务定义乐观更新的快照序号；更早快照不覆盖任务状态
-	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
-	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
-	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
-	createOpen  bool                               // 新建面板是否展开（默认折叠）
-	draftExpr   string                             // 新建：cron 表达式或执行时刻
-	draftPrompt string                             // 新建：触发内容
-	draftOpts   cronKindDraft                      // 新建：任务类型草稿
-	err         string                             // 创建失败原因（成功后清空）
+	jobs           []backend.CronJob
+	runs           map[string][]backend.CronRunRecord // 运行历史缓存（jobID → 最新在前）
+	running        map[string]bool                    // 运行中任务（后端快照 ∪ 事件/点击乐观态）
+	pending        map[string]bool                    // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
+	runningBarrier snapshotBarrier                    // 最近一次运行态事件的快照序号屏障；更早快照不覆盖运行态
+	jobsBarrier    snapshotBarrier                    // 最近一次任务定义乐观更新的快照序号屏障；更早快照不覆盖任务状态
+	expanded       map[string]bool                    // 运行历史展开态（jobID → 展开）
+	editDraft      map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
+	editErr        map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
+	createOpen     bool                               // 新建面板是否展开（默认折叠）
+	draftExpr      string                             // 新建：cron 表达式或执行时刻
+	draftPrompt    string                             // 新建：触发内容
+	draftOpts      cronKindDraft                      // 新建：任务类型草稿
+	err            string                             // 创建失败原因（成功后清空）
 }
 
 // cronEditDraft 是编辑已有任务的完整草稿：类型、表达式/时刻与内容。
@@ -260,31 +113,88 @@ type mcpServerDraft struct {
 	transport string // 传输类型：stdio（默认）/ sse / http
 }
 
-// toolsPanelState：工具面板状态（子标签、MCP 连接态与新增/编辑服务器草稿）。
+// mcpRuntime 是单个 MCP 服务器的运行时并发状态：连接中、请求代际与
+// 快照采信下界集中持有，避免多张并行的 map 各自初始化与清理。
+type mcpRuntime struct {
+	connecting    bool       // 正在连接中
+	connectSeq    requestSeq // 最近一次连接请求代际：旧请求完成后不清理新请求状态
+	toggleSeq     requestSeq // 最近一次开关请求代际：旧请求完成后不回滚新状态
+	togglePending bool       // 开关请求进行中（禁用重复切换，避免并发写配置）
+	minSeq        uint64     // 可采信快照的最小序号：作废旧快照覆盖乐观开关
+}
+
+// toolsPanelState：工具面板状态（子标签、MCP 运行时态与新增/编辑服务器草稿）。
 type toolsPanelState struct {
-	tab           string            // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
-	connecting    map[string]bool   // 正在连接中的 MCP 服务器（key: 服务器名）
-	connectSeq    map[string]uint64 // 每个服务器最近一次连接请求的序号：旧请求完成后不清理新请求状态
-	toggleSeq     map[string]uint64 // 每个服务器最近一次开关请求的序号：旧请求完成后不回滚新状态
-	togglePending map[string]bool   // 开关请求进行中（禁用重复切换，避免并发写配置）
-	mcpMinSeq     map[string]uint64 // 每个服务器可采信快照的最小序号：作废旧快照覆盖乐观开关
-	addOpen       bool              // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
-	draft         mcpServerDraft    // 新增表单草稿
-	draftErr      string            // 新增表单校验失败原因（成功后清空）
-	editing       string            // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
-	editDraft     mcpServerDraft    // 编辑表单草稿
-	editErr       string            // 编辑表单校验/保存失败原因（成功后清空）
+	tab       string                 // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
+	mcp       map[string]*mcpRuntime // 每个 MCP 服务器的运行时状态（按需创建）
+	addOpen   bool                   // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
+	draft     mcpServerDraft         // 新增表单草稿
+	draftErr  string                 // 新增表单校验失败原因（成功后清空）
+	editing   string                 // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
+	editDraft mcpServerDraft         // 编辑表单草稿
+	editErr   string                 // 编辑表单校验/保存失败原因（成功后清空）
+}
+
+// runtime 返回指定服务器的运行时状态（缺失时创建）。
+func (p *toolsPanelState) runtime(name string) *mcpRuntime {
+	if p.mcp == nil {
+		p.mcp = make(map[string]*mcpRuntime)
+	}
+	rt := p.mcp[name]
+	if rt == nil {
+		rt = &mcpRuntime{}
+		p.mcp[name] = rt
+	}
+	return rt
+}
+
+// mcpConnecting 报告指定服务器是否正在连接。
+func (p *toolsPanelState) mcpConnecting(name string) bool {
+	rt := p.mcp[name]
+	return rt != nil && rt.connecting
+}
+
+// mcpTogglePending 报告指定服务器是否有开关请求进行中。
+func (p *toolsPanelState) mcpTogglePending(name string) bool {
+	rt := p.mcp[name]
+	return rt != nil && rt.togglePending
+}
+
+// mcpSnapshotBlocked 报告指定服务器的快照是否应保留本地乐观值。
+func (p *toolsPanelState) mcpSnapshotBlocked(name string, seq uint64) bool {
+	rt := p.mcp[name]
+	return rt != nil && (rt.togglePending || seq < rt.minSeq)
+}
+
+// settingsBaseline 记录各设置面板已保存/已初始化的草稿副本；修改草稿不会
+// 影响基线，dirty 检测按字段逐面板比较。
+type settingsBaseline struct {
+	recorded      map[string]bool
+	models        cfgDraft
+	smtp          backend.SMTPConfig
+	smtpPort      string
+	sensitiveWord bool
+	memory        bool
+	webSearch     backend.WebSearchConfig
+	webSearchMax  string
+	timezone      string
+	theme         string
+	lang          string
+	updateSource  string
+	hooks         []backend.ScriptHookConfig
+	hookAdd       hookDraft
+	hookEdit      hookDraft
 }
 
 // settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
 type settingsState struct {
 	// 普通弹窗状态：含未保存修改时关闭需二次确认，避免静默丢草稿。
-	baseline              map[string]string   // 各设置面板已保存/已初始化草稿指纹
-	tab                   int                 // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
-	modelTest             map[uint64]string   // 模型连通性测试/拉取状态（稳定行 ID → 文本）
-	modelFetch            map[uint64][]string // 拉取到的模型列表（稳定行 ID → 模型 ID）
-	modelRowSeq           uint64              // 模型行稳定 ID 递增序列（不随草稿重建归零）
-	modelAsyncSeq         map[uint64]uint64   // 每行异步请求序号：过期回包按 ID+序号丢弃
+	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
+	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	modelTest             map[uint64]string    // 模型连通性测试/拉取状态（稳定行 ID → 文本）
+	modelFetch            map[uint64][]string  // 拉取到的模型列表（稳定行 ID → 模型 ID）
+	modelRowSeq           uint64               // 模型行稳定 ID 递增序列（不随草稿重建归零）
+	modelActions          requestGuard[uint64] // 每行异步请求代际：过期回包按 ID+代际丢弃
 	usageExporting        bool
 	usageExportPath       string
 	usageExportErr        string
@@ -352,14 +262,14 @@ type settingsState struct {
 // 校验由后端做（严格 agentskills.io 规范），错误文案就地展示。
 type skillEditState struct {
 	open       bool
-	isNew      bool   // true = 新建；false = 编辑已有
-	name       string // 编辑已有时的原技能名（重命名时用它删旧目录）
-	body       string // 完整 SKILL.md 内容（含 frontmatter）
-	err        string // 校验错误/保存失败原因
-	loading    bool   // 正在读取既有内容（读取完成前禁用保存，避免覆盖/为空）
-	loadFailed bool   // 读取失败：关闭重开可重试
-	saving     bool   // 后台保存进行中（防重复提交）
-	gen        uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
+	isNew      bool       // true = 新建；false = 编辑已有
+	name       string     // 编辑已有时的原技能名（重命名时用它删旧目录）
+	body       string     // 完整 SKILL.md 内容（含 frontmatter）
+	err        string     // 校验错误/保存失败原因
+	loading    bool       // 正在读取既有内容（读取完成前禁用保存，避免覆盖/为空）
+	loadFailed bool       // 读取失败：关闭重开可重试
+	saving     bool       // 后台保存进行中（防重复提交）
+	gen        requestSeq // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
 // memEditState：记忆新建/编辑对话框状态。
@@ -370,19 +280,10 @@ type memEditState struct {
 	title      string
 	body       string
 	err        string
-	loading    bool   // 正在读取既有记忆正文（读取完成前禁止保存，避免覆盖为空）
-	loadFailed bool   // 读取失败：关闭重开可重试，期间禁止保存
-	saving     bool   // 后台保存进行中（防重复提交）
-	gen        uint64 // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
-}
-
-// memSearchState 是记忆页全文搜索的异步状态：query 对应的 hits 到达后展示，
-// seq 拦截乱序回包，避免旧关键词结果覆盖新关键词。
-type memSearchState struct {
-	query string
-	hits  []backend.MemorySummary
-	done  bool // 当前 query 的结果是否已到达（区分「搜索中」与「没有匹配」）
-	seq   uint64
+	loading    bool       // 正在读取既有记忆正文（读取完成前禁止保存，避免覆盖为空）
+	loadFailed bool       // 读取失败：关闭重开可重试，期间禁止保存
+	saving     bool       // 后台保存进行中（防重复提交）
+	gen        requestSeq // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
 // pluginConfigState：插件 userConfig 编辑对话框状态。
@@ -397,8 +298,8 @@ type pluginConfigState struct {
 	loading    bool // 读取配置声明与当前值中
 	loadFailed bool // 读取配置失败：禁止保存空表单覆盖原配置
 	saving     bool
-	gen        uint64 // 对话框会话代际：过期异步加载/保存回调不得改写新打开的配置窗口
-	saveSeq    uint64 // 当前保存请求序号：同一窗口内也只采信最后一次保存的回包
+	gen        requestSeq // 对话框会话代际：过期异步加载/保存回调不得改写新打开的配置窗口
+	saveSeq    requestSeq // 当前保存请求代际：同一窗口内也只采信最后一次保存的回包
 }
 
 // subagentEditState：自定义子代理新建/编辑对话框状态。
@@ -417,8 +318,8 @@ type subagentEditState struct {
 	prompt       string
 	err          string
 	saving       bool
-	gen          uint64
-	saveSeq      uint64
+	gen          requestSeq
+	saveSeq      requestSeq
 }
 
 // marketAddState：添加插件市场对话框状态。
@@ -444,147 +345,6 @@ type askUserDialogState struct {
 	focus   uint64                  // FocusBind 目标值；每次打开递增以请求输入框聚焦
 }
 
-// toggleState：工具/技能/MCP 开关图（applyStateSnapshots 统一重建；
-// 帧内变化经 toggleSet.commit 即时提交后端）。
-type toggleState struct {
-	toolOn    toggleSet // 内置工具开关
-	skillOn   toggleSet // 技能开关
-	mcpOn     toggleSet // MCP 服务器开关
-	mcpToolOn toggleSet // MCP 服务器内逐工具开关（key: 服务器|工具名）
-	pluginOn  toggleSet // 插件启用开关
-}
-
-// toggleSet 是一组「名字 → 开关指针」的即时绑定状态。
-// on 是渲染用的稳定指针（跨帧复用，避免每帧新建指针破坏 Switch 绑定），
-// sent 是已提交值，两者差异即一次用户操作。
-type toggleSet struct {
-	on   map[string]*bool
-	sent map[string]bool
-}
-
-// newToggleSet 用初始开关图构造，sent 与 on 一致（首帧不算变化）。
-func newToggleSet(on map[string]*bool) toggleSet {
-	return toggleSet{on: on, sent: ptrBoolMap(on)}
-}
-
-// ptr 返回名字对应的稳定开关指针（缺失时按默认值创建）。
-func (t *toggleSet) ptr(key string, def bool) *bool {
-	if t.on == nil {
-		t.on = make(map[string]*bool)
-	}
-	if t.sent == nil {
-		t.sent = make(map[string]bool)
-	}
-	if p, ok := t.on[key]; ok && p != nil {
-		return p
-	}
-	v := def
-	t.on[key] = &v
-	t.sent[key] = def
-	return &v
-}
-
-// commit 检测开关相对已提交值的变化并提交：先调用 set，成功后才更新 sent；
-// 同步失败时把指针回拨到已提交值（异步路径由调用方经 rollback 回滚）。
-func (t *toggleSet) commit(key string, set func(bool) error) (changed bool, err error) {
-	p, ok := t.on[key]
-	if !ok || p == nil {
-		return false, nil
-	}
-	if t.sent == nil {
-		t.sent = make(map[string]bool)
-	}
-	prev, hadSent := t.sent[key]
-	if !hadSent {
-		prev = false
-	}
-	next := *p
-	if next == prev {
-		return false, nil
-	}
-	if err := set(next); err != nil {
-		*p = prev
-		t.sent[key] = prev
-		return true, err
-	}
-	// set 可能在同步路径内已回滚（例如窗口未就绪时 runAsync 同步执行），
-	// 仅在指针仍停留在本次提交值时记录已提交状态。
-	if *p == next {
-		t.sent[key] = next
-	}
-	return true, nil
-}
-
-// rollback 把指定开关及其已提交值回滚到给定状态（异步提交失败时调用）。
-func (t *toggleSet) rollback(key string, value bool) {
-	if t.on == nil {
-		t.on = make(map[string]*bool)
-	}
-	if t.sent == nil {
-		t.sent = make(map[string]bool)
-	}
-	t.sent[key] = value
-	if p, ok := t.on[key]; ok && p != nil {
-		*p = value
-		return
-	}
-	v := value
-	t.on[key] = &v
-}
-
-// replace 用新快照整体替换开关图（on 重建、sent 同步）。
-func (t *toggleSet) replace(on map[string]*bool) {
-	t.on = on
-	t.sent = ptrBoolMap(on)
-}
-
-// selectSet 是一组「键 → 下拉选项值」的即时绑定状态（NativeSelect 绑定稳定指针，
-// 跨帧复用），与 toggleSet 同构：on 为渲染用的指针，sent 为已提交值，两者差异即一次用户操作。
-type selectSet struct {
-	on   map[string]*string
-	sent map[string]string
-}
-
-// ptr 返回 key 对应的稳定指针（缺失时按默认值创建）。
-func (s *selectSet) ptr(key, def string) *string {
-	if s.on == nil {
-		s.on, s.sent = make(map[string]*string), make(map[string]string)
-	}
-	if p, ok := s.on[key]; ok && p != nil {
-		return p
-	}
-	v := def
-	s.on[key] = &v
-	s.sent[key] = def
-	return &v
-}
-
-// commit 检测选项相对已提交值的变化并提交，changed 报告本次是否有变化；
-// 提交失败时把指针拨回已提交值，界面不停留在未生效的选项上。
-func (s *selectSet) commit(key string, set func(string) error) (changed bool, err error) {
-	p, ok := s.on[key]
-	if !ok || p == nil || *p == s.sent[key] {
-		return false, nil
-	}
-	if err := set(*p); err != nil {
-		*p = s.sent[key]
-		return true, err
-	}
-	s.sent[key] = *p
-	return true, nil
-}
-
-// replace 用新快照整体替换选项图（on 重建、sent 同步）。
-func (s *selectSet) replace(on map[string]string) {
-	s.on = make(map[string]*string, len(on))
-	s.sent = make(map[string]string, len(on))
-	for k, v := range on {
-		v := v
-		s.on[k] = &v
-		s.sent[k] = v
-	}
-}
-
 // sessionDraft 是单个会话尚未发送的输入区草稿：切会话时保留并恢复。
 type sessionDraft struct {
 	text  string
@@ -594,19 +354,16 @@ type sessionDraft struct {
 // sessionState：会话状态 —— 会话列表、当前会话与历史抽屉（全部主线程
 // 读写；sessionID 以后端 SessionID() 为权威来源，经快照通道对齐）。
 type sessionState struct {
-	sessions        []backend.SessionMeta      // 会话列表（每 2 秒刷新，更新时间倒序）
-	drafts          map[string]sessionDraft    // 按会话保存未发送草稿与附件
-	searchHits      []backend.SessionSearchHit // 全文搜索结果
-	searchQuery     string                     // 最近一次搜索请求的查询词
-	searchDone      bool                       // searchQuery 的结果是否已到达（区分「搜索中」与「无匹配」）
-	searchSeq       uint64                     // 搜索请求序号
-	sessionID       string                     // 当前会话 ID（以后端 SessionID() 为权威来源同步）
-	historyExpanded bool                       // 历史抽屉打开意图
-	historyOpen     bool                       // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
-	search          string                     // 历史抽屉搜索词（全文搜索标题与消息，忽略大小写）
-	renameOpen      bool                       // 重命名浮层开关
-	renameID        string                     // 待重命名会话 ID
-	renameTitle     string                     // 重命名草稿
+	sessions                              []backend.SessionMeta   // 会话列表（每 2 秒刷新，更新时间倒序）
+	drafts                                map[string]sessionDraft // 按会话保存未发送草稿与附件
+	searchState[backend.SessionSearchHit]                         // 全文搜索结果与搜索中状态
+	sessionID                             string                  // 当前会话 ID（以后端 SessionID() 为权威来源同步）
+	historyExpanded                       bool                    // 历史抽屉打开意图
+	historyOpen                           bool                    // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
+	search                                string                  // 历史抽屉搜索词（全文搜索标题与消息，忽略大小写）
+	renameOpen                            bool                    // 重命名浮层开关
+	renameID                              string                  // 待重命名会话 ID
+	renameTitle                           string                  // 重命名草稿
 }
 
 // noticeState：全局提示条状态（showNotice 置位、noticeBar 渲染，
@@ -692,10 +449,9 @@ type chatApp struct {
 	// 快照序号：切页补拉、配置同步、定时轮询与 cron 事件即时刷新是并发
 	// goroutine，各自经 win.Update 回主线程；旧快照可能后到并覆盖新值。
 	// 只应用序号更大的快照。
-	snapshotSeq      atomic.Uint64 // 快照发起计数（事件/快照定序用）
+	snapClock        snapshotClock // 快照发起序号与已应用序号
 	snapshotFetching atomic.Bool   // 单飞：上一轮后台拉取未结束时跳过本轮
 	snapshotRerun    atomic.Bool   // 拉取进行中收到新请求：完成后立即补拉一轮
-	appliedSeq       uint64        // 已应用的最大序号（仅主线程读写）
 
 	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
 	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
@@ -726,90 +482,16 @@ type chatApp struct {
 	settings     settingsState
 	skillEdit    skillEditState
 	memEdit      memEditState
-	memSearch    memSearchState
+	memSearch    searchState[backend.MemorySummary]
 	subagentEdit subagentEditState
 	pluginConfig pluginConfigState
 	marketAdd    marketAddState
 	subagentBusy bool
 	// 本地 mutation 代际（主线程读写）：发起于变更前的在途快照不得覆盖本地状态。
-	pluginsEpoch   uint64
-	subagentsEpoch uint64
-	sessionEpoch   uint64
-	toggles        toggleState
-	desktop        desktopState    // 托盘、全局快捷键、快速提问窗口与通知
-	quick          quickInputState // 快速提问草稿与焦点状态
-}
-
-// logger 返回注入的日志器（未注入时回退进程默认日志器）。
-func (a *chatApp) logger() *slog.Logger { return logkit.Or(a.log) }
-
-// 全局提示的显示时长：成功短一些，失败更长（错误需要读完）。
-const (
-	noticeSuccessTTL = 5 * time.Second
-	noticeErrorTTL   = 9 * time.Second
-)
-
-// showNotice 设置一条全局提示（主线程调用；视图层按 TTL 自动收起）。
-func (a *chatApp) showNotice(text string, ok bool) {
-	a.notice.notice, a.notice.noticeAt, a.notice.noticeOK = text, time.Now(), ok
-}
-
-// noticeTTL 返回当前提示的显示时长。
-func (a *chatApp) noticeTTL() time.Duration {
-	if a.notice.noticeOK {
-		return noticeSuccessTTL
-	}
-	return noticeErrorTTL
-}
-
-// clipText 按 rune 截断长文本，用于活动记录与列表预览。
-func clipText(s string, max int) string {
-	trimmed := textutil.TruncateStr(s, max)
-	if trimmed == s {
-		return s
-	}
-	return trimmed + "…"
-}
-
-// runAsync 把可能阻塞的 UI 操作放后台执行，完成后经 win.Update 回到主线程；
-// 窗口未就绪（测试路径）时同步执行 work 与 done。
-func runAsync(a *chatApp, task string, work, done func()) {
-	win := a.win
-	if win == nil {
-		work()
-		done()
-		return
-	}
-	safego.Go(task, func() {
-		work()
-		win.Update(done)
-	})
-}
-
-// fmtTime 统一绝对时间格式：当年省略年份，跨年带年份。
-func fmtTime(t time.Time) string {
-	if t.Year() == time.Now().Year() {
-		return t.Format("01-02 15:04")
-	}
-	return t.Format("2006-01-02 15:04")
-}
-
-// fmtRelative 相对时间：7 天内用「x 前」（会话列表等场景更直观），
-// 更早回退到绝对时间。
-func fmtRelative(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "刚刚"
-	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(d.Hours()))
-	case d < 7*24*time.Hour:
-		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
-	default:
-		return fmtTime(t)
-	}
+	epochs  mutationEpochs
+	toggles toggleState
+	desktop desktopState    // 托盘、全局快捷键、快速提问窗口与通知
+	quick   quickInputState // 快速提问草稿与焦点状态
 }
 
 // newChatApp 构造带完整初始状态的 chatApp：全部 map 在此统一初始化，
@@ -818,9 +500,7 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
 		backend:        bk,
 		nav:            "chat",
-		pluginsEpoch:   1,
-		subagentsEpoch: 1,
-		sessionEpoch:   1,
+		epochs:         mutationEpochs{plugins: 1, subagents: 1, session: 1},
 		editingTurn:    -1,
 		changeExpanded: map[string]bool{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
@@ -836,17 +516,14 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 		},
 		session: sessionState{drafts: map[string]sessionDraft{}},
 		toolPanel: toolsPanelState{
-			tab:           "builtin",
-			connecting:    map[string]bool{},
-			togglePending: map[string]bool{},
-			mcpMinSeq:     map[string]uint64{},
-			draft:         mcpServerDraft{transport: "stdio"},
+			tab:   "builtin",
+			mcp:   map[string]*mcpRuntime{},
+			draft: mcpServerDraft{transport: "stdio"},
 		},
 		settings: settingsState{
 			modelTest:     map[uint64]string{},
 			modelFetch:    map[uint64][]string{},
 			modelAdvanced: map[uint64]bool{},
-			modelAsyncSeq: map[uint64]uint64{},
 		},
 		toggles: toggleState{
 			toolOn:    newToggleSet(map[string]*bool{}),

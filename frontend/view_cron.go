@@ -239,10 +239,10 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 					if btn := components.Button(c, "立即运行", components.ButtonSecondary); btn.Clicked() {
 						if a.backend.RunCronNow(j.ID) {
 							// 乐观置位运行态：后台触发到 EventCronFire 之间有窗口。
-							// 记入 pending 并推进 runningSeq，补拉快照不会把刚点亮的态抹掉。
+							// 记入 pending 并推进运行态屏障，补拉快照不会把刚点亮的态抹掉。
 							a.cron.pending[j.ID] = true
 							a.cron.running[j.ID] = true
-							a.cron.runningSeq = a.snapshotSeq.Load()
+							a.cron.runningBarrier.mark(a.snapClock.latest())
 							a.pollSnapshotsAsync()
 						} else {
 							a.showNotice("触发失败：任务可能已被删除", false)
@@ -377,7 +377,7 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 func (a *chatApp) clearCronRunState(id string) {
 	delete(a.cron.running, id)
 	delete(a.cron.pending, id)
-	a.cron.runningSeq = a.snapshotSeq.Load()
+	a.cron.runningBarrier.mark(a.snapClock.latest())
 }
 
 // updateJobLocal 乐观更新本地任务快照行（启停/编辑即时生效，
@@ -387,7 +387,7 @@ func (a *chatApp) updateJobLocal(id string, fn func(*backend.CronJob)) {
 		if a.cron.jobs[i].ID == id {
 			fn(&a.cron.jobs[i])
 			// 记下乐观态对应的快照序号：更早的在途快照不得覆盖它。
-			a.cron.jobsSeq = a.snapshotSeq.Load()
+			a.cron.jobsBarrier.mark(a.snapClock.latest())
 			return
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 // fakeBackend 是 Backend 端口的测试替身：记录关键调用，未覆盖的方法返回零值或固定值。
 type fakeBackend struct {
+	noopBackend
 	submitted     []string
 	steerCalls    []string
 	steerErr      error
@@ -161,16 +162,12 @@ func (f *fakeBackend) Steer(input string) error {
 	return f.steerErr
 }
 
-func (f *fakeBackend) ContextUsage() backend.ContextUsage { return backend.ContextUsage{} }
-
 func (f *fakeBackend) ListSessions() []backend.SessionMeta {
 	f.sessionCalls++
 	return append([]backend.SessionMeta(nil), f.sessions...)
 }
 
 func (f *fakeBackend) SessionID() string { return f.sessionID }
-
-func (f *fakeBackend) NewSession() string { return "" }
 
 func (fake *fakeBackend) SwitchSession(id string) bool { return true }
 
@@ -228,8 +225,6 @@ func (f *fakeBackend) CronRuns(jobID string) []backend.CronRunRecord {
 
 func (f *fakeBackend) RunCronNow(jobID string) bool { return true }
 
-func (f *fakeBackend) CronRunning() map[string]bool { return nil }
-
 func (f *fakeBackend) PauseCronJob(id string, paused bool) bool {
 	f.pausedJobs[id] = paused
 	return true
@@ -241,8 +236,6 @@ func (f *fakeBackend) ListMCPServers() []backend.MCPServerStatus {
 	f.mcpListCalls++
 	return append([]backend.MCPServerStatus(nil), f.mcps...)
 }
-
-func (f *fakeBackend) ListSkills() []backend.SkillEntry { return nil }
 
 func (f *fakeBackend) ListMemories() []backend.MemorySummary {
 	f.memoryCalls++
@@ -271,14 +264,6 @@ func (f *fakeBackend) WriteMemory(title, body string) error {
 	f.memoryWrites = append(f.memoryWrites, backend.MemoryEntry{Title: title, Body: body})
 	return nil
 }
-
-func (f *fakeBackend) DeleteMemory(title string) error { return nil }
-
-func (f *fakeBackend) SetOnEvent(fn func(backend.AgentEvent)) {}
-
-func (f *fakeBackend) SetPermissionAsker(fn backend.PermissionAsker) {}
-
-func (f *fakeBackend) SetUserAsker(fn backend.UserAsker) {}
 
 func (f *fakeBackend) Config() backend.ConfigInfo {
 	f.configCalls++
@@ -443,10 +428,6 @@ func (f *fakeBackend) SetScriptHooks(list []backend.ScriptHookConfig) error {
 	return nil
 }
 
-func (f *fakeBackend) Cancel() {}
-
-func (f *fakeBackend) SetToolEnabled(name string, enabled bool) error { return nil }
-
 func (f *fakeBackend) Permissions() backend.PermissionSettings { return f.perm }
 
 func (f *fakeBackend) SetPermissionMode(target, mode string) error {
@@ -472,17 +453,9 @@ func (f *fakeBackend) SetPermissionMode(target, mode string) error {
 	return nil
 }
 
-func (f *fakeBackend) SetSkillEnabled(name string, enabled bool) error { return nil }
-
-func (f *fakeBackend) SetSensitiveWordEnabled(enabled bool) error { return nil }
-
 func (f *fakeBackend) SetMCPServerEnabled(name string, enabled bool) error {
 	f.mcpToggles = append(f.mcpToggles, fakeMCPToggle{name: name, enabled: enabled})
 	return f.mcpToggleErr
-}
-
-func (f *fakeBackend) SetMCPToolEnabled(server, tool string, enabled bool) error {
-	return nil
 }
 
 func (f *fakeBackend) GetSkill(name string) (backend.Skill, bool) {
@@ -513,10 +486,6 @@ func (f *fakeBackend) WriteSkill(srcName, content string) error {
 		delete(f.existingSkills, srcName)
 	}
 	return nil
-}
-
-func (f *fakeBackend) ImportSkillZip(zipPath string) (string, error) {
-	return "", nil
 }
 
 func (f *fakeBackend) DeleteSkill(name string) error {
@@ -841,9 +810,6 @@ func (f *fakeBackend) BranchSession(turnIndex int) (string, error) {
 func (f *fakeBackend) ListFileChanges() []backend.FileChange {
 	return append([]backend.FileChange(nil), f.fileChanges...)
 }
-func (f *fakeBackend) RollbackFileChange(id string) error { return nil }
-func (f *fakeBackend) ClearFileChanges()                  {}
-
 func (f *fakeBackend) ListUserCommands() []backend.UserCommandInfo {
 	return append([]backend.UserCommandInfo(nil), f.userCommandInfos...)
 }
@@ -862,15 +828,9 @@ func (f *fakeBackend) DeleteUserCommand(name string) error {
 	return nil
 }
 
-func (f *fakeBackend) SetTheme(theme string) error      { return nil }
-func (f *fakeBackend) SetLanguage(lang string) error    { return nil }
-func (f *fakeBackend) SetUpdateSource(url string) error { return nil }
 func (f *fakeBackend) CheckUpdate() (backend.UpdateInfo, error) {
 	return backend.UpdateInfo{}, nil
 }
-func (f *fakeBackend) DownloadUpdate(url, destPath, sha string) error { return nil }
-func (f *fakeBackend) ExportBackup(path string) error                 { return nil }
-func (f *fakeBackend) ImportBackup(path string) error                 { return nil }
 func (f *fakeBackend) SetModelRouting(utility, subagent string, fallbacks []string) error {
 	f.modelRoutingSet = [3]any{utility, subagent, fallbacks}
 	return nil

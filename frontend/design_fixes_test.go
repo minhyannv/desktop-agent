@@ -236,7 +236,7 @@ func TestMCPPendingToggleIgnoresStaleSnapshots(t *testing.T) {
 	}
 	// 本地乐观关闭，操作尚在进行中；旧快照（带其他字段变化）到达。
 	*p = false
-	app.toolPanel.togglePending["srv"] = true
+	app.toolPanel.runtime("srv").togglePending = true
 	app.applyStateSnapshots(stateSnapshots{seq: 2, mcps: []backend.MCPServerStatus{
 		{Name: "srv", Enabled: true, Connected: true},
 	}})
@@ -245,8 +245,8 @@ func TestMCPPendingToggleIgnoresStaleSnapshots(t *testing.T) {
 	}
 
 	// 请求完成：之后序号不足的快照不得把开关写回旧值；足够新的快照才采信后端值。
-	delete(app.toolPanel.togglePending, "srv")
-	app.toolPanel.mcpMinSeq["srv"] = 4
+	app.toolPanel.runtime("srv").togglePending = false
+	app.toolPanel.runtime("srv").minSeq = 4
 	app.applyStateSnapshots(stateSnapshots{seq: 3, mcps: []backend.MCPServerStatus{
 		{Name: "srv", Enabled: true, Connected: false},
 	}})

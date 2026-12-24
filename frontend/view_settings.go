@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"reflect"
 
 	"github.com/egoist/mygo/ui"
 
@@ -100,7 +101,7 @@ func (a *chatApp) openSettings() {
 	if a.settings.open {
 		return // 已打开时再次触发（如 Ctrl+,）不得丢弃未保存草稿
 	}
-	if a.rejectOtherOrdinaryDialog("settings") {
+	if a.rejectOtherOrdinaryDialog(dialogSettings) {
 		return
 	}
 	if a.session.historyExpanded {
@@ -207,49 +208,126 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 	}
 }
 
-func (a *chatApp) settingsDraftFingerprints() map[string]string {
-	return map[string]string{
-		"models":        fmt.Sprintf("%#v", a.settings.draft),
-		"smtp":          fmt.Sprintf("%#v|%s", a.settings.smtpDraft, a.settings.smtpPortDraft),
-		"sensitiveWord": fmt.Sprintf("%v", a.settings.swDraft),
-		"memory":        fmt.Sprintf("%v", a.settings.memEnabledDraft),
-		"webSearch":     fmt.Sprintf("%#v|%s", a.settings.webSearchDraft, a.settings.webSearchResultsDraft),
-		"timezone":      a.settings.timezoneDraft,
-		"uiPrefs":       a.settings.themeDraft + "|" + a.settings.langDraft,
-		"updateSource":  a.settings.updateSourceDraft,
-		"hooks":         fmt.Sprintf("%#v|%#v|%#v", a.settings.hooksDraft, a.settings.hookAdd, a.settings.hookEdit),
+// cloneCfgDraft 深拷贝模型草稿（models 切片与后续编辑隔离）。
+func cloneCfgDraft(d cfgDraft) cfgDraft {
+	out := d
+	if d.models != nil {
+		out.models = append([]modelDraftRow{}, d.models...)
 	}
+	return out
 }
 
-// setSettingsBaseline 记录指定面板（空 = 全部）当前草稿指纹为“已保存”基线。
-func (a *chatApp) setSettingsBaseline(panels ...string) {
-	current := a.settingsDraftFingerprints()
-	if a.settings.baseline == nil {
-		a.settings.baseline = map[string]string{}
+// cloneScriptHooks 深拷贝 hook 列表（含每条的 Args 切片），避免基线被草稿修改污染。
+func cloneScriptHooks(list []backend.ScriptHookConfig) []backend.ScriptHookConfig {
+	if list == nil {
+		return nil
 	}
-	if len(panels) == 0 {
-		for k, v := range current {
-			a.settings.baseline[k] = v
+	out := make([]backend.ScriptHookConfig, len(list))
+	for i, h := range list {
+		out[i] = h
+		if h.Args != nil {
+			out[i].Args = append([]string{}, h.Args...)
 		}
-		return
+	}
+	return out
+}
+
+// touchSettingsBaselinePanel 判断本次基线更新是否覆盖指定面板。
+func touchSettingsBaselinePanel(panels []string, panel string) bool {
+	if len(panels) == 0 {
+		return true
 	}
 	for _, p := range panels {
-		if v, ok := current[p]; ok {
-			a.settings.baseline[p] = v
+		if p == panel {
+			return true
 		}
+	}
+	return false
+}
+
+// setSettingsBaseline 记录指定面板（空 = 全部）当前草稿快照为“已保存”基线。
+func (a *chatApp) setSettingsBaseline(panels ...string) {
+	b := &a.settings.baseline
+	if b.recorded == nil {
+		b.recorded = map[string]bool{}
+	}
+	touch := func(panel string) bool { return touchSettingsBaselinePanel(panels, panel) }
+	if touch("models") {
+		b.models = cloneCfgDraft(a.settings.draft)
+		b.recorded["models"] = true
+	}
+	if touch("smtp") {
+		b.smtp = a.settings.smtpDraft
+		b.smtpPort = a.settings.smtpPortDraft
+		b.recorded["smtp"] = true
+	}
+	if touch("sensitiveWord") {
+		b.sensitiveWord = a.settings.swDraft
+		b.recorded["sensitiveWord"] = true
+	}
+	if touch("memory") {
+		b.memory = a.settings.memEnabledDraft
+		b.recorded["memory"] = true
+	}
+	if touch("webSearch") {
+		b.webSearch = a.settings.webSearchDraft
+		b.webSearchMax = a.settings.webSearchResultsDraft
+		b.recorded["webSearch"] = true
+	}
+	if touch("timezone") {
+		b.timezone = a.settings.timezoneDraft
+		b.recorded["timezone"] = true
+	}
+	if touch("uiPrefs") {
+		b.theme, b.lang = a.settings.themeDraft, a.settings.langDraft
+		b.recorded["uiPrefs"] = true
+	}
+	if touch("updateSource") {
+		b.updateSource = a.settings.updateSourceDraft
+		b.recorded["updateSource"] = true
+	}
+	if touch("hooks") {
+		b.hooks = cloneScriptHooks(a.settings.hooksDraft)
+		b.hookAdd = a.settings.hookAdd
+		b.hookEdit = a.settings.hookEdit
+		b.recorded["hooks"] = true
 	}
 }
 
 // settingsDirty 报告设置弹窗是否存在尚未保存的草稿修改。
 func (a *chatApp) settingsDirty() bool {
-	if len(a.settings.baseline) == 0 {
+	b := &a.settings.baseline
+	if len(b.recorded) == 0 {
 		return false
 	}
-	current := a.settingsDraftFingerprints()
-	for k, saved := range a.settings.baseline {
-		if cur, ok := current[k]; ok && cur != saved {
-			return true
-		}
+	changed := func(panel string, diff bool) bool { return b.recorded[panel] && diff }
+	if changed("models", !reflect.DeepEqual(a.settings.draft, b.models)) {
+		return true
+	}
+	if changed("smtp", a.settings.smtpDraft != b.smtp || a.settings.smtpPortDraft != b.smtpPort) {
+		return true
+	}
+	if changed("sensitiveWord", a.settings.swDraft != b.sensitiveWord) {
+		return true
+	}
+	if changed("memory", a.settings.memEnabledDraft != b.memory) {
+		return true
+	}
+	if changed("webSearch", a.settings.webSearchDraft != b.webSearch || a.settings.webSearchResultsDraft != b.webSearchMax) {
+		return true
+	}
+	if changed("timezone", a.settings.timezoneDraft != b.timezone) {
+		return true
+	}
+	if changed("uiPrefs", a.settings.themeDraft != b.theme || a.settings.langDraft != b.lang) {
+		return true
+	}
+	if changed("updateSource", a.settings.updateSourceDraft != b.updateSource) {
+		return true
+	}
+	if changed("hooks", !reflect.DeepEqual(a.settings.hooksDraft, b.hooks) ||
+		a.settings.hookAdd != b.hookAdd || a.settings.hookEdit != b.hookEdit) {
+		return true
 	}
 	return false
 }

@@ -98,7 +98,7 @@ func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1", Text: "开始"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
 		Status: backend.CronStatusCompleted, Text: "完成"})
-	seqAtEnd := app.snapshotSeq.Load()
+	seqAtEnd := app.snapClock.latest()
 
 	// 在途旧快照（序号不晚于结束事件）携带 stale 的 running=true。
 	app.applyStateSnapshots(stateSnapshots{
@@ -334,8 +334,8 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 func TestJobLocalUpdateBlocksStaleSnapshot(t *testing.T) {
 	app, _ := newTestApp("cron")
 	app.cron.jobs = []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}
-	app.snapshotSeq.Store(2)
-	app.appliedSeq = 1
+	app.snapClock.issued.Store(2)
+	app.snapClock.applied = 1
 	app.updateJobLocal("j1", func(u *backend.CronJob) { u.State = backend.CronStateActive })
 	if app.cron.jobs[0].State != backend.CronStateActive {
 		t.Fatal("乐观更新未生效")
@@ -360,7 +360,7 @@ func TestClearCronRunStateRemovesPending(t *testing.T) {
 	app.cron.running["j1"] = true
 	app.cron.pending["j1"] = true
 	app.clearCronRunState("j1")
-	app.applyStateSnapshots(stateSnapshots{seq: app.snapshotSeq.Add(1), cronRunning: map[string]bool{}})
+	app.applyStateSnapshots(stateSnapshots{seq: app.snapClock.next(), cronRunning: map[string]bool{}})
 	if app.cron.running["j1"] || app.cron.pending["j1"] {
 		t.Error("删除后的运行态被快照合并复活")
 	}

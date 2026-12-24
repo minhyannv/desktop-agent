@@ -80,21 +80,20 @@ func (a *chatApp) skillsView(c *ui.Context) {
 // 拉取既有完整内容（含 frontmatter）。
 // Esc/取消收起不清草稿：重开同一目标且仍有草稿时直接恢复，避免误按丢内容。
 func (a *chatApp) openSkillEdit(isNew bool, name string) {
-	if a.rejectOtherOrdinaryDialog("skill") {
+	if a.rejectOtherOrdinaryDialog(dialogSkill) {
 		return
 	}
 	if keep := !a.skillEdit.loadFailed && (a.skillEdit.loading || (a.skillEdit.body != "" && a.skillEdit.body != skillTemplate)); keep &&
 		a.skillEdit.isNew == isNew && a.skillEdit.name == name {
 		if a.skillEdit.saving {
 			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新输入的草稿。
-			a.skillEdit.gen++
+			a.skillEdit.gen.invalidate()
 			a.skillEdit.saving = false
 		}
 		a.skillEdit.open = true
 		return
 	}
-	a.skillEdit.gen++
-	gen := a.skillEdit.gen
+	gen := a.skillEdit.gen.next()
 	a.skillEdit.isNew = isNew
 	a.skillEdit.name = name
 	a.skillEdit.body = ""
@@ -112,7 +111,7 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 		runAsync(a, "ui.skillLoad", func() {
 			loaded, ok = a.backend.GetSkill(name)
 		}, func() {
-			if a.skillEdit.gen != gen || a.skillEdit.isNew || a.skillEdit.name != name {
+			if !a.skillEdit.gen.current(gen) || a.skillEdit.isNew || a.skillEdit.name != name {
 				return
 			}
 			a.skillEdit.loading = false
@@ -145,13 +144,13 @@ func (a *chatApp) saveSkill() {
 		srcName = a.skillEdit.name
 	}
 	body := a.skillEdit.body
-	gen := a.skillEdit.gen
+	gen := a.skillEdit.gen.value()
 	a.skillEdit.saving = true
 	var err error
 	runAsync(a, "ui.skillSave", func() {
 		err = a.backend.WriteSkill(srcName, body)
 	}, func() {
-		sameGen := a.skillEdit.gen == gen
+		sameGen := a.skillEdit.gen.current(gen)
 		if sameGen {
 			a.skillEdit.saving = false
 		}

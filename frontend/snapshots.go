@@ -26,9 +26,9 @@ func (a *chatApp) pollSnapshotsAsync() {
 		a.snapshotRerun.Store(true)
 		return
 	}
-	pluginsEpoch := a.pluginsEpoch
-	subagentsEpoch := a.subagentsEpoch
-	sessionEpoch := a.sessionEpoch
+	pluginsEpoch := a.epochs.plugins
+	subagentsEpoch := a.epochs.subagents
+	sessionEpoch := a.epochs.session
 	nav := a.currentNav()
 	safego.Go("ui.snapshot", func() {
 		completed := false
@@ -37,7 +37,7 @@ func (a *chatApp) pollSnapshotsAsync() {
 				a.snapshotFetching.Store(false)
 			}
 		}()
-		seq := a.snapshotSeq.Add(1)
+		seq := a.snapClock.next()
 		sn := a.fetchStateSnapshots(nav)
 		sn.seq = seq
 		sn.pluginsEpoch = pluginsEpoch
@@ -199,36 +199,23 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 
 // applyStateSnapshots 把快照写入 UI 状态（含开关图重建），只能在 UI 主线程调用。
 // 按序号丢弃旧快照；开关提交是即时的，此处覆盖不会丢用户操作。
-// nil 列表/可选字段表示本轮未拉取，沿用缓存；开关图相关项（tools/mcps/skills/perm）
-// 未变化时跳过重建，保持 *bool 指针跨帧稳定。
+// 各领域按代际与序号屏障分别采信，nil 列表/可选字段表示本轮未拉取，沿用缓存。
 func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
-	if sn.seq < a.appliedSeq {
+	if !a.snapClock.accept(sn.seq) {
 		return
 	}
-	a.appliedSeq = sn.seq
-	sessionFresh := sn.sessionEpoch == 0 || sn.sessionEpoch == a.sessionEpoch
-	if sn.todos != nil && sessionFresh {
-		a.snapshots.todos = sn.todos
-	}
-	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
-	if sn.jobs != nil && sn.seq > a.cron.jobsSeq {
-		a.cron.jobs = sn.jobs
-	}
-	if sn.cronRuns != nil { // nil 表示本轮未拉取，沿用缓存
-		a.cron.runs = sn.cronRuns
-	}
-	if sn.cronRunning != nil && sn.seq > a.cron.runningSeq {
-		// 只采信晚于最近一次运行态事件的快照；在途旧快照不得把
-		// 刚结束的任务写回「运行中」。已发 fire 未发 end 的乐观态始终保留。
-		merged := make(map[string]bool, len(sn.cronRunning)+len(a.cron.pending))
-		for id := range sn.cronRunning {
-			merged[id] = true
-		}
-		for id := range a.cron.pending {
-			merged[id] = true
-		}
-		a.cron.running = merged
-	}
+	a.applyCoreSnapshots(sn)
+	a.applyCronSnapshot(sn)
+	a.applySessionSnapshot(sn)
+	a.applyToolSnapshots(sn)
+	a.applyPluginSnapshots(sn)
+	a.applySubagentSnapshot(sn)
+	a.applyMemorySnapshot(sn)
+	a.applySettingsSnapshot(sn)
+}
+
+// applyCoreSnapshots 应用与本地乐观态无关的轻量快照字段。
+func (a *chatApp) applyCoreSnapshots(sn stateSnapshots) {
 	if sn.changes != nil {
 		a.snapshots.changes = sn.changes
 	}
@@ -245,6 +232,50 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	if sn.memoryEnabledSet {
 		a.snapshots.memoryEnabled = sn.memoryEnabled
 	}
+}
+
+// applyCronSnapshot 应用定时任务定义、运行历史与运行态；乐观更新后的旧快照不得回滚。
+func (a *chatApp) applyCronSnapshot(sn stateSnapshots) {
+	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
+	if sn.jobs != nil && a.cron.jobsBarrier.accepts(sn.seq) {
+		a.cron.jobs = sn.jobs
+	}
+	if sn.cronRuns != nil { // nil 表示本轮未拉取，沿用缓存
+		a.cron.runs = sn.cronRuns
+	}
+	if sn.cronRunning != nil && a.cron.runningBarrier.accepts(sn.seq) {
+		// 只采信晚于最近一次运行态事件的快照；在途旧快照不得把
+		// 刚结束的任务写回「运行中」。已发 fire 未发 end 的乐观态始终保留。
+		merged := make(map[string]bool, len(sn.cronRunning)+len(a.cron.pending))
+		for id := range sn.cronRunning {
+			merged[id] = true
+		}
+		for id := range a.cron.pending {
+			merged[id] = true
+		}
+		a.cron.running = merged
+	}
+}
+
+// applySessionSnapshot 应用待办、上下文占用与会话快照；本地会话变更后的旧快照不得覆盖。
+func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
+	if !epochFresh(sn.sessionEpoch, a.epochs.session) {
+		return
+	}
+	if sn.todos != nil {
+		a.snapshots.todos = sn.todos
+	}
+	if sn.ctxUsageSet {
+		a.ctxUsage = sn.ctxUsage
+	}
+	if sn.sessions != nil {
+		a.session.sessions = sn.sessions
+	}
+	a.syncSessionID(sn.sessionID)
+}
+
+// applyToolSnapshots 应用内置工具、MCP 与技能快照；内容未变化时跳过重建以保持开关指针稳定。
+func (a *chatApp) applyToolSnapshots(sn stateSnapshots) {
 	if sn.tools != nil && !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
 		a.snapshots.tools = sn.tools
 		a.rebuildToolToggles(sn.tools)
@@ -257,8 +288,14 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 		a.snapshots.skills = sn.skills
 		a.rebuildSkillToggles(sn.skills)
 	}
-	pluginSnapshotFresh := sn.pluginsEpoch == 0 || sn.pluginsEpoch == a.pluginsEpoch
-	if sn.plugins != nil && pluginSnapshotFresh {
+}
+
+// applyPluginSnapshots 应用插件、市场与斜杠命令快照；本地插件操作后的旧代际快照不得覆盖。
+func (a *chatApp) applyPluginSnapshots(sn stateSnapshots) {
+	if !epochFresh(sn.pluginsEpoch, a.epochs.plugins) {
+		return
+	}
+	if sn.plugins != nil {
 		if !reflect.DeepEqual(a.snapshots.plugins, sn.plugins) {
 			a.snapshots.plugins = sn.plugins
 			a.rebuildPluginToggles(sn.plugins)
@@ -267,30 +304,33 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 			a.reconcilePluginToggles(sn.plugins)
 		}
 	}
-	if sn.marketplaces != nil && pluginSnapshotFresh {
+	if sn.marketplaces != nil {
 		a.snapshots.marketplaces = sn.marketplaces
 	}
-	if sn.slashCommands != nil && pluginSnapshotFresh {
+	if sn.slashCommands != nil {
 		a.snapshots.slashCommands = sn.slashCommands
 	}
-	if sn.subagents != nil && (sn.subagentsEpoch == 0 || sn.subagentsEpoch == a.subagentsEpoch) {
+}
+
+// applySubagentSnapshot 应用自定义子代理快照；本地保存/删除后的旧代际快照不得覆盖。
+func (a *chatApp) applySubagentSnapshot(sn stateSnapshots) {
+	if sn.subagents != nil && epochFresh(sn.subagentsEpoch, a.epochs.subagents) {
 		a.snapshots.subagents = sn.subagents
 	}
+}
+
+// applyMemorySnapshot 应用记忆摘要快照。
+func (a *chatApp) applyMemorySnapshot(sn stateSnapshots) {
 	if sn.memories != nil {
 		a.snapshots.memories = sn.memories
 	}
-	if sn.ctxUsageSet && sessionFresh {
-		a.ctxUsage = sn.ctxUsage
-	}
+}
+
+// applySettingsSnapshot 应用工具审批配置快照，变化时重建下拉绑定。
+func (a *chatApp) applySettingsSnapshot(sn stateSnapshots) {
 	if !reflect.DeepEqual(a.settings.perm, sn.perm) {
 		a.settings.perm = sn.perm
 		a.settings.permSel.replace(permSelectValues(sn.perm))
-	}
-	if sessionFresh {
-		if sn.sessions != nil {
-			a.session.sessions = sn.sessions
-		}
-		a.syncSessionID(sn.sessionID)
 	}
 }
 
@@ -331,7 +371,7 @@ func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus, seq uint6
 		}
 		for key, want := range expected {
 			server := serverOf(key)
-			keepLocal := a.toolPanel.togglePending[server] || seq < a.toolPanel.mcpMinSeq[server]
+			keepLocal := a.toolPanel.mcpSnapshotBlocked(server, seq)
 			if p, ok := set.on[key]; ok && p != nil {
 				if !keepLocal {
 					*p = *want

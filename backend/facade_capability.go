@@ -1,0 +1,157 @@
+package backend
+
+import (
+	"fmt"
+	"sort"
+
+	"desktop-agent/backend/agent"
+)
+
+func (s *System) ListTools() []ToolInfo {
+	infos := s.allToolInfos()
+	for i := range infos {
+		infos[i].Enabled = s.cfg.IsToolEnabled(infos[i].Name)
+	}
+	return infos
+}
+
+// allToolInfos 合并共享工具表与主 Agent 工具表（去重，按名称排序）。
+func (s *System) allToolInfos() []ToolInfo {
+	byName := make(map[string]ToolInfo)
+	for _, info := range s.tools.Snapshot() {
+		byName[info.Name] = info
+	}
+	if s.agent != nil {
+		for _, info := range s.agent.ToolInfos() {
+			byName[info.Name] = info
+		}
+	}
+	out := make([]ToolInfo, 0, len(byName))
+	for _, info := range byName {
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ListMCPServers 返回全部已配置 MCP 服务器的状态快照（按名称排序）。
+func (s *System) ListMCPServers() []MCPServerStatus {
+	return s.mcp.ServerStatuses()
+}
+
+// ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
+func (s *System) ListSkills() []SkillEntry { return s.skills.Entries() }
+
+// ListSubagents 返回全部用户自定义具名子代理定义（按名称排序）。
+func (s *System) ListSubagents() []SubagentDef {
+	if s.cfg == nil {
+		return []SubagentDef{}
+	}
+	out := s.cfg.Subagents()
+	if out == nil {
+		return []SubagentDef{}
+	}
+	return out
+}
+
+// SaveSubagent 新增或按名称覆盖一条用户自定义子代理定义并落盘。
+func (s *System) SaveSubagent(def SubagentDef) error {
+	if s.cfg == nil {
+		return fmt.Errorf("配置未初始化")
+	}
+	if err := s.cfg.SaveSubagent(def); err != nil {
+		return err
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logConfigUpdated("saveSubagent", "subagent", def.Name)
+	return nil
+}
+
+// DeleteSubagent 删除一条用户自定义子代理定义并落盘。
+func (s *System) DeleteSubagent(name string) error {
+	if s.cfg == nil {
+		return fmt.Errorf("配置未初始化")
+	}
+	if err := s.cfg.DeleteSubagent(name); err != nil {
+		return err
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logConfigUpdated("deleteSubagent", "subagent", name)
+	return nil
+}
+
+// ListMemories 返回全部记忆的轻量摘要（最近更新在前；正文经 GetMemory 按需读取）。
+func (s *System) ListMemories() []MemorySummary { return s.memory.ListSummaries() }
+
+// GetMemory 按标题返回单条记忆的完整内容（编辑用）。
+func (s *System) GetMemory(title string) (MemoryEntry, bool) {
+	return s.memory.GetMemory(title)
+}
+
+// SearchMemories 按关键词全文搜索记忆（标题与正文，BM25 宽松模式，最多 50 条）。
+func (s *System) SearchMemories(query string) []MemorySummary {
+	return s.memory.SearchMemories(query, 50)
+}
+
+// MemoryEnabled 返回记忆功能总开关当前状态。
+func (s *System) MemoryEnabled() bool { return s.cfg.MemoryEnabled() }
+
+// SetMemoryEnabled 更新记忆功能总开关并落盘。
+// 先切内存（主代理与 cron 共享同一 MemorySystem，即时生效）再落盘：
+// 写盘失败时本进程内已生效，与 SetSensitiveWordEnabled 同口径。
+func (s *System) SetMemoryEnabled(enabled bool) error {
+	s.memory.SetEnabled(enabled)
+	err := s.cfg.SetMemoryEnabled(enabled)
+	// 写盘失败时内存开关也已生效，上下文必须同步刷新，避免系统提示残留旧索引/旧提示。
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	if err != nil {
+		return err
+	}
+	s.logConfigUpdated("setMemoryEnabled", "enabled", enabled)
+	return nil
+}
+
+// WriteMemory 新建或覆盖一条记忆（UI 编辑入口）。
+// 标题即标识：同标题原地覆盖，要换标题只能删旧建新。
+// 成功后刷新系统提示上下文：记忆索引变化即时反映到下一回合。
+func (s *System) WriteMemory(title, body string) error {
+	if err := s.memory.SaveMemory(title, body); err != nil {
+		return err
+	}
+	// 成功后才记日志：写失败时不得谎报成功。
+	s.logger().Info("memory written", "title", title)
+	s.agent.RefreshContext()
+	return nil
+}
+
+// DeleteMemory 按标题删除一条记忆（UI 编辑入口）。
+// 成功后刷新系统提示上下文（同 WriteMemory）。
+func (s *System) DeleteMemory(title string) error {
+	if err := s.memory.DeleteMemory(title); err != nil {
+		return err
+	}
+	// 成功后才记日志：删除失败时不得谎报成功。
+	s.logger().Info("memory deleted", "title", title)
+	s.agent.RefreshContext()
+	return nil
+}
+
+// SetOnEvent 注册 agent 回合事件回调（见 agent.Agent.SetOnEvent）。
+func (s *System) SetOnEvent(fn func(AgentEvent)) {
+	if fn == nil {
+		s.agent.SetOnEvent(nil)
+		return
+	}
+	s.agent.SetOnEvent(func(e agent.AgentEvent) { fn(toAgentEvent(e)) })
+}
+
+// Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
+func (s *System) Cancel() { s.engine.Cancel() }
+
+// Config 返回 UI 展示用的配置快照。

@@ -133,7 +133,7 @@ func TestMCPToggleDisableSuccessInvalidatesConnect(t *testing.T) {
 	app, fake := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
 	app.applyStateSnapshots(stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{{Name: "srv", Enabled: true}}})
-	app.toolPanel.connecting["srv"] = true
+	app.toolPanel.runtime("srv").connecting = true
 	p := app.toggles.mcpOn.ptr("srv", false)
 	*p = false
 	changed, err := app.toggles.mcpOn.commit("srv", func(on bool) error {
@@ -146,7 +146,7 @@ func TestMCPToggleDisableSuccessInvalidatesConnect(t *testing.T) {
 	if *p || app.toggles.mcpOn.sent["srv"] {
 		t.Errorf("开关应落为 false: ptr=%v sent=%v", *p, app.toggles.mcpOn.sent["srv"])
 	}
-	if app.toolPanel.connecting["srv"] {
+	if app.toolPanel.mcpConnecting("srv") {
 		t.Error("禁用成功后应清理连接中状态")
 	}
 	if len(fake.mcpToggles) != 1 || fake.mcpToggles[0].enabled {

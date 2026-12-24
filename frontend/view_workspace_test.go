@@ -15,7 +15,7 @@ func TestSwitchWorkspaceUpdatesState(t *testing.T) {
 	app.workspace.current = "/work/a"
 	app.workspace.recent = []string{"/work/old"}
 	app.workspace.open = true
-	app.snapshotSeq.Store(3) // 模拟点击前已发起、序号为 3 的在途快照
+	app.snapClock.issued.Store(3) // 模拟点击前已发起、序号为 3 的在途快照
 
 	app.switchWorkspace("/work/b")
 	if len(fake.switchCalls) != 1 || fake.switchCalls[0] != "/work/b" {

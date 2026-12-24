@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -254,28 +253,8 @@ func hookDraftFromConfig(cfg backend.ScriptHookConfig) hookDraft {
 // 校验规则需与 backend/config/script_hooks.go normalizeScriptHook 保持一致：
 // 前端负责即时提示且更严格（拒绝越界超时），后端负责最终兜底（越界收敛/默认）。
 func parseHookDraft(d hookDraft) (backend.ScriptHookConfig, error) {
-	event := strings.TrimSpace(d.event)
-	if event == "" {
+	if strings.TrimSpace(d.event) == "" {
 		return backend.ScriptHookConfig{}, fmt.Errorf("请选择事件")
-	}
-	command := strings.TrimSpace(d.command)
-	if command == "" {
-		return backend.ScriptHookConfig{}, fmt.Errorf("命令不能为空")
-	}
-	matcher := strings.TrimSpace(d.matcher)
-	if matcher != "" && matcher != "*" {
-		if _, err := regexp.Compile(matcher); err != nil {
-			return backend.ScriptHookConfig{}, fmt.Errorf("匹配正则非法：%v", err)
-		}
-	}
-	failure := backend.ScriptHookFailureBlock
-	switch strings.TrimSpace(d.onFailure) {
-	case "", backend.ScriptHookFailureBlock:
-		failure = backend.ScriptHookFailureBlock
-	case backend.ScriptHookFailureAllow:
-		failure = backend.ScriptHookFailureAllow
-	default:
-		return backend.ScriptHookConfig{}, fmt.Errorf("未知失败策略 %q（支持 block / allow）", d.onFailure)
 	}
 	timeout := 0
 	if s := strings.TrimSpace(d.timeout); s != "" {
@@ -286,15 +265,23 @@ func parseHookDraft(d hookDraft) (backend.ScriptHookConfig, error) {
 		}
 		timeout = n
 	}
-	return backend.ScriptHookConfig{
-		Event:          event,
-		Command:        command,
+	cfg, err := backend.NormalizeScriptHookConfig(backend.ScriptHookConfig{
+		Event:          d.event,
+		Command:        d.command,
 		Args:           splitArgs(strings.TrimSpace(d.args)),
-		Matcher:        matcher,
+		Matcher:        d.matcher,
 		Shell:          d.shell,
-		OnFailure:      failure,
+		OnFailure:      d.onFailure,
 		TimeoutSeconds: timeout,
-	}, nil
+	})
+	if err != nil {
+		return backend.ScriptHookConfig{}, err
+	}
+	// 前端约定空超时保持 0（保存时由后端按默认 10 秒落盘）。
+	if timeout == 0 {
+		cfg.TimeoutSeconds = 0
+	}
+	return cfg, nil
 }
 
 // startHookEdit 展开某条 hook 的行内编辑表单（与新增表单互斥）。

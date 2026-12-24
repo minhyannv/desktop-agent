@@ -328,7 +328,7 @@ func TestStalePluginSnapshotIgnoredAfterLocalMutation(t *testing.T) {
 	ptr := app.toggles.pluginOn.ptr("demo", false)
 	*ptr = true
 	app.toggles.pluginOn.sent["demo"] = true
-	app.pluginsEpoch++ // 模拟本地启停/安装/市场操作推进代际
+	app.epochs.plugins++ // 模拟本地启停/安装/市场操作推进代际
 	app.applyStateSnapshots(stateSnapshots{
 		seq: 2, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: 1,
 	})
@@ -337,7 +337,7 @@ func TestStalePluginSnapshotIgnoredAfterLocalMutation(t *testing.T) {
 	}
 	// 新代际快照应正常应用。
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 3, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: app.pluginsEpoch,
+		seq: 3, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: app.epochs.plugins,
 	})
 	if *ptr {
 		t.Error("新代际快照应把开关校正为后端状态")
@@ -348,7 +348,7 @@ func TestStalePluginSnapshotIgnoredAfterLocalMutation(t *testing.T) {
 func TestStaleSubagentAndSessionSnapshotsIgnored(t *testing.T) {
 	app, _ := newTestApp("subagents")
 	app.applyStateSnapshots(stateSnapshots{seq: 1, subagents: []backend.SubagentDef{{Name: "old"}}, subagentsEpoch: 1})
-	app.subagentsEpoch++
+	app.epochs.subagents++
 	app.snapshots.subagents = []backend.SubagentDef{{Name: "new"}}
 	app.applyStateSnapshots(stateSnapshots{seq: 2, subagents: []backend.SubagentDef{{Name: "old"}}, subagentsEpoch: 1})
 	if len(app.snapshots.subagents) != 1 || app.snapshots.subagents[0].Name != "new" {
@@ -357,7 +357,7 @@ func TestStaleSubagentAndSessionSnapshotsIgnored(t *testing.T) {
 
 	app.session.sessionID = "s2"
 	app.session.sessions = []backend.SessionMeta{{ID: "s2"}}
-	app.sessionEpoch++
+	app.epochs.session++
 	app.applyStateSnapshots(stateSnapshots{
 		seq: 3, sessions: []backend.SessionMeta{{ID: "s1"}}, sessionID: "s1", sessionEpoch: 1,
 	})

@@ -44,17 +44,7 @@ func (a *chatApp) view(c *ui.Context) {
 	})
 	// 普通弹窗在有阻断式弹窗时暂停渲染：它们会与权限/提问/确认形成双重模态，
 	// 互相抢焦点并遮挡。保留 open 状态，阻断弹窗关闭后原样恢复。
-	if !a.blockingModalOpen() {
-		a.renameSessionDialog(c)
-		a.skillDialog(c)
-		a.commandDialog(c)
-		a.memDialog(c)
-		a.subagentDialog(c)
-		a.marketAddDialog(c)
-		a.pluginConfigDialog(c)
-		a.workspaceDialog(c)
-		a.settingsDialog(c)
-	}
+	a.renderOrdinaryDialogs(c)
 	// 阻断式弹窗最后渲染，保证永远在最上层：它们会阻塞回合 goroutine，
 	// 被设置等弹窗盖住会让用户看不到请求、回合卡死。
 	a.permissionDialog(c)
@@ -69,40 +59,6 @@ func (a *chatApp) view(c *ui.Context) {
 // 模型提问、危险操作确认）。这类弹窗独占最上层，普通弹窗在它们存在期间暂停。
 func (a *chatApp) blockingModalOpen() bool {
 	return a.perm.pending != nil || a.askUser.pending != nil || a.confirm.pending != nil
-}
-
-// ordinaryDialogOpenExcept 报告除 keep 外是否还有普通弹窗打开；
-// 普通弹窗共用一套遮罩，同一时刻只允许一个，避免叠层与遮挡。
-func (a *chatApp) ordinaryDialogOpenExcept(keep string) bool {
-	dialogs := []struct {
-		name string
-		open bool
-	}{
-		{"settings", a.settings.open},
-		{"skill", a.skillEdit.open},
-		{"memory", a.memEdit.open},
-		{"command", a.commandEdit.open},
-		{"subagent", a.subagentEdit.open},
-		{"marketAdd", a.marketAdd.open},
-		{"pluginConfig", a.pluginConfig.open},
-		{"workspace", a.workspace.open},
-		{"rename", a.session.renameOpen},
-	}
-	for _, d := range dialogs {
-		if d.name != keep && d.open {
-			return true
-		}
-	}
-	return false
-}
-
-// rejectOtherOrdinaryDialog 在已有其他普通弹窗打开时给出提示并返回 true。
-func (a *chatApp) rejectOtherOrdinaryDialog(keep string) bool {
-	if !a.ordinaryDialogOpenExcept(keep) {
-		return false
-	}
-	a.showNotice("请先关闭当前弹窗", false)
-	return true
 }
 
 // noticeToast 以悬浮 Toast 展示限时提示（成功/失败反馈）。外层容器穿透点击，

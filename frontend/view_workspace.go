@@ -59,7 +59,7 @@ func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 
 // openWorkspaceDialog 打开工作目录切换弹窗，并同步当前目录与最近目录。
 func (a *chatApp) openWorkspaceDialog() {
-	if a.rejectOtherOrdinaryDialog("workspace") {
+	if a.rejectOtherOrdinaryDialog(dialogWorkspace) {
 		return
 	}
 	cfg := a.backend.Config()

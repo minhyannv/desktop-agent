@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -13,10 +12,6 @@ import (
 
 	"desktop-agent/backend"
 )
-
-// subagentNamePattern 与 backend/config/subagents.go 的校验保持一致：
-// 小写字母/数字/连字符，首尾非连字符，长度 1-64。
-var subagentNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
 
 // subagentsView 渲染「子代理」面板：用户自定义具名子代理列表、搜索与新建入口。
 // 插件提供的子代理仍在插件页随插件安装/启停；此处只编辑用户配置的定义。
@@ -122,11 +117,12 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		a.showNotice("子代理操作进行中，请稍候", false)
 		return
 	}
-	if a.rejectOtherOrdinaryDialog("subagent") {
+	if a.rejectOtherOrdinaryDialog(dialogSubagent) {
 		return
 	}
-	gen := a.subagentEdit.gen + 1
-	st := subagentEditState{open: true, isNew: isNew, originalName: name, gen: gen}
+	oldGen := a.subagentEdit.gen
+	oldGen.next()
+	st := subagentEditState{open: true, isNew: isNew, originalName: name, gen: oldGen}
 	if isNew {
 		a.subagentEdit = st
 		return
@@ -309,7 +305,7 @@ func (a *chatApp) saveSubagent() {
 			st.err = "名称不能为空"
 			return
 		}
-		if !subagentNamePattern.MatchString(name) {
+		if !backend.ValidSubagentName(name) {
 			st.err = "名称非法：仅允许小写字母、数字与连字符，长度 1-64"
 			return
 		}
@@ -331,19 +327,18 @@ func (a *chatApp) saveSubagent() {
 		AllMCPServers: st.allMCP,
 		AllSkills:     st.allSkills,
 	}
-	gen := st.gen
-	saveSeq := st.saveSeq + 1
-	st.saveSeq = saveSeq
+	gen := st.gen.value()
+	saveSeq := st.saveSeq.next()
 	st.saving = true
 	st.err = ""
 	a.subagentBusy = true
-	a.subagentsEpoch++
+	a.epochs.subagents++
 	var err error
 	runAsync(a, "ui.subagentSave", func() {
 		err = a.backend.SaveSubagent(def)
 	}, func() {
 		a.subagentBusy = false
-		baseMatch := a.subagentEdit.gen == gen && a.subagentEdit.saveSeq == saveSeq
+		baseMatch := a.subagentEdit.gen.current(gen) && a.subagentEdit.saveSeq.current(saveSeq)
 		if baseMatch {
 			a.subagentEdit.saving = false
 		}
@@ -356,7 +351,7 @@ func (a *chatApp) saveSubagent() {
 			return
 		}
 		if baseMatch && a.subagentEdit.open {
-			a.subagentEdit = subagentEditState{gen: gen, saveSeq: saveSeq}
+			a.subagentEdit = subagentEditState{gen: a.subagentEdit.gen, saveSeq: a.subagentEdit.saveSeq}
 		}
 		a.upsertSubagentSnapshot(def)
 		a.showNotice("已保存子代理："+name, true)
@@ -371,7 +366,7 @@ func (a *chatApp) deleteSubagentAsync(name string) {
 		return
 	}
 	a.subagentBusy = true
-	a.subagentsEpoch++
+	a.epochs.subagents++
 	var err error
 	runAsync(a, "ui.subagentDelete", func() {
 		err = a.backend.DeleteSubagent(name)
@@ -382,7 +377,9 @@ func (a *chatApp) deleteSubagentAsync(name string) {
 			return
 		}
 		if a.subagentEdit.open && !a.subagentEdit.isNew && a.subagentEdit.originalName == name {
-			a.subagentEdit = subagentEditState{gen: a.subagentEdit.gen + 1}
+			gen := a.subagentEdit.gen
+			gen.invalidate()
+			a.subagentEdit = subagentEditState{gen: gen}
 		}
 		a.removeSubagentSnapshot(name)
 		a.showNotice("已删除子代理："+name, true)

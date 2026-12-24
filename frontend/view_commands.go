@@ -64,20 +64,21 @@ func (a *chatApp) commandsView(c *ui.Context) {
 const commandTemplate = "---\nname: my-command\ndescription: 一句话说明这个命令做什么\nargument-hint: \"[参数]\"\n---\n\n请处理以下内容：$ARGUMENTS"
 
 func (a *chatApp) openCommandEdit(isNew bool, name string) {
-	if a.rejectOtherOrdinaryDialog("command") {
+	if a.rejectOtherOrdinaryDialog(dialogCommand) {
 		return
 	}
 	if keep := !a.commandEdit.loadFailed && (a.commandEdit.loading || (a.commandEdit.body != "" && a.commandEdit.body != commandTemplate)); keep &&
 		a.commandEdit.isNew == isNew && a.commandEdit.name == name {
 		if a.commandEdit.saving {
-			a.commandEdit.gen++
+			a.commandEdit.gen.invalidate()
 			a.commandEdit.saving = false
 		}
 		a.commandEdit.open = true
 		return
 	}
-	gen := a.commandEdit.gen + 1
-	a.commandEdit = skillEditState{open: true, isNew: isNew, name: name, gen: gen}
+	oldGen := a.commandEdit.gen
+	gen := oldGen.next()
+	a.commandEdit = skillEditState{open: true, isNew: isNew, name: name, gen: oldGen}
 	if isNew {
 		a.commandEdit.body = commandTemplate
 		return
@@ -88,7 +89,7 @@ func (a *chatApp) openCommandEdit(isNew bool, name string) {
 	runAsync(a, "ui.commandLoad", func() {
 		loaded, ok = a.backend.GetUserCommand(name)
 	}, func() {
-		if a.commandEdit.gen != gen || a.commandEdit.isNew || a.commandEdit.name != name {
+		if !a.commandEdit.gen.current(gen) || a.commandEdit.isNew || a.commandEdit.name != name {
 			return
 		}
 		a.commandEdit.loading = false
@@ -112,13 +113,13 @@ func (a *chatApp) saveCommand() {
 		srcName = a.commandEdit.name
 	}
 	body := a.commandEdit.body
-	gen := a.commandEdit.gen
+	gen := a.commandEdit.gen.value()
 	a.commandEdit.saving = true
 	var err error
 	runAsync(a, "ui.commandSave", func() {
 		err = a.backend.SaveUserCommand(srcName, body)
 	}, func() {
-		sameGen := a.commandEdit.gen == gen
+		sameGen := a.commandEdit.gen.current(gen)
 		if sameGen {
 			a.commandEdit.saving = false
 		}

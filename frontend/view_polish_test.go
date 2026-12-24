@@ -262,7 +262,7 @@ func TestMCPEditPrefillsAndSaves(t *testing.T) {
 	if len(fake.mcpConnects) != 1 || fake.mcpConnects[0] != "filesystem" {
 		t.Errorf("已连接服务器保存后应自动重新连接: %v", fake.mcpConnects)
 	}
-	if app.toolPanel.connecting["filesystem"] {
+	if app.toolPanel.mcpConnecting("filesystem") {
 		t.Error("重连完成后应清理连接中状态")
 	}
 	if !app.notice.noticeOK || !strings.Contains(app.notice.notice, "重新连接") {
@@ -290,7 +290,7 @@ func TestMCPEditReconnectFailureKeepsRetry(t *testing.T) {
 	if len(fake.mcpDisconnected) != 1 || len(fake.mcpConnects) != 1 {
 		t.Fatalf("保存后应先断开再重连，disconnect=%v connect=%v", fake.mcpDisconnected, fake.mcpConnects)
 	}
-	if app.toolPanel.connecting["filesystem"] {
+	if app.toolPanel.mcpConnecting("filesystem") {
 		t.Error("失败后应清理连接中状态")
 	}
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "握手超时") {

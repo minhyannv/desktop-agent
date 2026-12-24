@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // MCP 传输类型常量。
@@ -28,6 +29,58 @@ type MCPServerConfig struct {
 // ValidTransport 报告传输类型是否是受支持的显式取值。
 func ValidTransport(transport string) bool {
 	return transport == TransportStdio || transport == TransportSSE || transport == TransportHTTP
+}
+
+// ValidateMCPServerConfig 校验 MCP 服务器的传输类型与必填字段（名称由调用方校验）。
+func ValidateMCPServerConfig(sc MCPServerConfig) error {
+	if !ValidTransport(sc.Transport) {
+		return fmt.Errorf("不支持的 MCP 传输类型：%q", sc.Transport)
+	}
+	if sc.Transport == TransportStdio {
+		if strings.TrimSpace(sc.Command) == "" {
+			return fmt.Errorf("stdio 模式需要填写命令")
+		}
+	} else if strings.TrimSpace(sc.URL) == "" {
+		return fmt.Errorf("远程模式需要填写服务器 URL")
+	}
+	return nil
+}
+
+// ParseMCPHeadersText 解析多行 HTTP 头草稿（每行一条 "Key: Value"）：
+// 空行跳过；无冒号或 Key 为空的行返回错误。前端表单与后端配置共用。
+func ParseMCPHeadersText(s string) (map[string]string, error) {
+	headers := map[string]string{}
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		k, v, found := strings.Cut(line, ":")
+		if !found || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("HTTP 头格式应为 Key: Value，当前为 %q", line)
+		}
+		headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return headers, nil
+}
+
+// ParseMCPEnvText 解析多行环境变量草稿（每行一条 "KEY=VALUE"）：
+// 空行跳过；无等号或 KEY 为空的行返回错误。只切第一个等号，
+// VALUE 里允许再出现 "="（如 base64 / URL 查询串）。
+func ParseMCPEnvText(s string) ([]string, error) {
+	var env []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		k, v, found := strings.Cut(line, "=")
+		if !found || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("环境变量格式应为 KEY=VALUE，当前为 %q", line)
+		}
+		env = append(env, strings.TrimSpace(k)+"="+strings.TrimSpace(v))
+	}
+	return env, nil
 }
 
 // cloneMCPServerConfig 返回配置值的深拷贝（切片与 Headers map 均独立）。
@@ -132,15 +185,8 @@ func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 	if name == "" {
 		return fmt.Errorf("服务器名称不能为空")
 	}
-	if !ValidTransport(sc.Transport) {
-		return fmt.Errorf("不支持的 MCP 传输类型：%q", sc.Transport)
-	}
-	if sc.Transport == TransportStdio {
-		if sc.Command == "" {
-			return fmt.Errorf("stdio 模式需要填写命令")
-		}
-	} else if sc.URL == "" {
-		return fmt.Errorf("远程模式需要填写服务器 URL")
+	if err := ValidateMCPServerConfig(sc); err != nil {
+		return err
 	}
 	sc = cloneMCPServerConfig(sc)
 	c.mu.Lock()

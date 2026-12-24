@@ -135,15 +135,15 @@ func (a *chatApp) historyList(c *ui.Context) {
 			return
 		}
 		if q != "" {
-			if a.session.searchQuery != q || !a.session.searchDone {
+			if !a.session.ready(q) {
 				components.Text(c, "搜索中…").FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 				return
 			}
-			if len(a.session.searchHits) == 0 {
+			if len(a.session.hits) == 0 {
 				emptyState(c, lucide.BotMessageSquare(), "没有匹配的消息", "换个关键词试试，或清空搜索框。", "", nil)
 				return
 			}
-			for _, hit := range a.session.searchHits {
+			for _, hit := range a.session.hits {
 				a.searchHitRow(c, hit)
 			}
 			return
@@ -156,27 +156,15 @@ func (a *chatApp) historyList(c *ui.Context) {
 
 // ensureSessionSearch 在搜索词变化时异步执行全文搜索（窗口未就绪时同步）。
 func (a *chatApp) ensureSessionSearch(q string) {
-	if q == a.session.searchQuery {
-		return
-	}
-	a.session.searchQuery = q
-	a.session.searchDone = false
-	a.session.searchSeq++
-	seq := a.session.searchSeq
-	if q == "" {
-		a.session.searchHits = nil
-		a.session.searchDone = true
+	token, search := a.session.searchState.begin(q)
+	if !search {
 		return
 	}
 	var hits []backend.SessionSearchHit
 	runAsync(a, "ui.sessionSearch", func() {
 		hits = a.backend.SearchSessions(q)
 	}, func() {
-		if a.session.searchSeq != seq || a.session.searchQuery != q {
-			return
-		}
-		a.session.searchHits = hits
-		a.session.searchDone = true
+		a.session.searchState.complete(token, q, hits)
 	})
 }
 
@@ -259,7 +247,7 @@ func (a *chatApp) sessionRow(c *ui.Context, s backend.SessionMeta, current bool)
 						a.exportSession(s.ID, s.Title)
 					}
 					if m.Item("重命名").Chosen() {
-						if a.rejectOtherOrdinaryDialog("rename") {
+						if a.rejectOtherOrdinaryDialog(dialogRename) {
 							return
 						}
 						a.session.renameID = s.ID
@@ -489,7 +477,7 @@ func (a *chatApp) restoreSessionDraft(id string) {
 
 // refreshSessions 立即刷新会话列表并同步当前会话（按钮回调路径，不等轮询）。
 func (a *chatApp) refreshSessions() {
-	a.sessionEpoch++
+	a.epochs.session++
 	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
 	if m := a.backend.SessionModel(); m != "" {

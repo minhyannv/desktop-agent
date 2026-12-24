@@ -367,12 +367,12 @@ func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 		// 记入 pending，后续旧快照也不能把乐观态抹掉。
 		a.cron.pending[ev.Tool] = true
 		a.cron.running[ev.Tool] = true
-		a.cron.runningSeq = a.snapshotSeq.Load()
+		a.cron.runningBarrier.mark(a.snapClock.latest())
 		a.pollSnapshotsAsync()
 	case backend.EventCronEnd:
 		delete(a.cron.pending, ev.Tool)
 		delete(a.cron.running, ev.Tool)
-		a.cron.runningSeq = a.snapshotSeq.Load()
+		a.cron.runningBarrier.mark(a.snapClock.latest())
 		// 结果即时落地：运行历史、运行次数经快照通道刷新。
 		// 定时任务不发桌面系统通知，用户直接在定时任务页查看结果与历史。
 		a.pollSnapshotsAsync()
