@@ -27,7 +27,7 @@ func userMessageText(m openai.ChatCompletionMessageParamUnion) string {
 }
 
 // promptMatchesUserMessage 判断回合摘要里的展示 prompt 是否对应用户消息文本：
-// 附件回合的展示 prompt 是消息文本的前缀（后接内嵌文本附件块）。
+// 兼容旧会话中展示 prompt 作为消息文本前缀的情况。
 func promptMatchesUserMessage(prompt, msgText string) bool {
 	return msgText == prompt || strings.HasPrefix(msgText, prompt+"\n") || strings.HasPrefix(msgText, prompt+"\n\n")
 }

@@ -162,8 +162,6 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 						components.Text(c, "能力").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
 						components.Switch(c, &r.vision, "支持图片输入", components.SwitchOptions{HideLabel: true, Compact: true})
 						components.Text(c, "视觉输入").FontSize(fontCaption).TextColor(t.TextMuted)
-						components.Switch(c, &r.audio, "支持音频输入", components.SwitchOptions{HideLabel: true, Compact: true})
-						components.Text(c, "音频输入").FontSize(fontCaption).TextColor(t.TextMuted)
 						components.Switch(c, &r.supportsTools, "支持工具调用", components.SwitchOptions{HideLabel: true, Compact: true})
 						components.Text(c, "工具调用").FontSize(fontCaption).TextColor(t.TextMuted)
 						components.Switch(c, &r.streamEnabled, "启用流式输出", components.SwitchOptions{HideLabel: true, Compact: true})

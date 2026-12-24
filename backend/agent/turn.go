@@ -37,8 +37,8 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 	a.RunWithAttachments(ctx, userInput, nil)
 }
 
-// RunWithAttachments 执行一个带附件的回合：atts 为已读取的附件
-// （图片 data URL 或文本内容），展示与落档 prompt 自动附带附件名。
+// RunWithAttachments 执行一个带图片附件的回合：atts 为已读取的图片附件
+// （data URL），展示与落档 prompt 自动附带文件名。
 func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts []Attachment) {
 	display := attachmentDisplay(userInput, atts)
 	// 回合期间共享持有当前工作区：Root.Switch 以 TryLock 独占切换，运行中返回忙。
@@ -113,7 +113,7 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, displ
 		a.failTurn(st, "尚未配置模型，请在设置页添加")
 		return false
 	}
-	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision, llm.Active.Audio)
+	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision)
 	a.msgsAppend(userMsg)
 	// 入史后立即落盘，此后崩溃也能恢复用户输入。
 	a.persistTurnInput()

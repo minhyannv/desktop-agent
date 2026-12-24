@@ -40,7 +40,6 @@ type modelDraftRow struct {
 	reasoningEffort  string
 	contextWindow    string
 	vision           bool
-	audio            bool
 	supportsTools    bool
 	streamEnabled    bool
 	disabled         bool
@@ -188,7 +187,6 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			reasoningEffort:  m.ReasoningEffort,
 			contextWindow:    formatOptionalPositive(m.ContextWindow),
 			vision:           m.Vision,
-			audio:            m.Audio,
 			supportsTools:    m.SupportsTools == nil || *m.SupportsTools,
 			streamEnabled:    streamOn,
 			disabled:         m.Disabled,
@@ -520,9 +518,6 @@ func modelAdvancedSummary(r modelDraftRow) string {
 	if r.vision {
 		parts = append(parts, "视觉")
 	}
-	if r.audio {
-		parts = append(parts, "音频")
-	}
 	if !r.supportsTools {
 		parts = append(parts, "不支持工具")
 	}
@@ -703,7 +698,6 @@ func buildModelEntryFromRow(r modelDraftRow) (backend.ModelEntry, string) {
 		ReasoningEffort:  r.reasoningEffort,
 		ContextWindow:    ctx,
 		Vision:           r.vision,
-		Audio:            r.audio,
 		SupportsTools:    supportsTools,
 		APIKind:          r.apiKind,
 		APIVersion:       r.apiVersion,

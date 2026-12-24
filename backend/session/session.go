@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"desktop-agent/backend/fileutil"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/plan"
@@ -52,12 +53,188 @@ type SessionMeta struct {
 	UpdatedAt int64  `json:"updatedAt"` // 最后更新时间（Unix 秒）
 }
 
-// snapshot 是「消息 + 回合摘要」的整体落盘格式。
+// snapshot 是旧版「消息 + 回合摘要」的整体落盘格式，仅用于读取迁移前的 session.json。
 // Messages 保留原始 JSON，加载时按消息结构解码并回填 SDK 未建模的扩展字段
 // （如 Anthropic thinking block signature），避免保存-恢复后丢失。
 type snapshot struct {
 	Messages []json.RawMessage `json:"messages"`
 	Turns    []TurnSummary     `json:"turns"`
+}
+
+const (
+	// sessionLogName 是新增量日志文件；每行一条 message 或 turn 记录。
+	sessionLogName = "session.jsonl"
+	// legacySessionName 是旧版整份快照文件，只读兼容，首次写入时迁移为日志。
+	legacySessionName = "session.json"
+
+	recordTypeMessage = "message"
+	recordTypeTurn    = "turn"
+)
+
+// logRecord 是 session.jsonl 的一行：Data 保留原始 JSON，避免消息往返时丢扩展字段。
+type logRecord struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
+}
+
+// parsedSessionLog 是日志文件的一次完整解析结果。
+// messages/turns 保留逐条原始 JSON 供增量前缀比对，turnSummaries 供调用方直接使用。
+type parsedSessionLog struct {
+	messages      []string
+	turns         []string
+	turnSummaries []TurnSummary
+	needsRewrite  bool // 尾行不完整或缺少换行：下次写入整文件重写清理
+}
+
+// sessionCache 是某个会话已落盘内容的内存基线，用于判断下一次 Save 能否只追加增量。
+type sessionCache struct {
+	messages     []string
+	turns        []string
+	needsRewrite bool
+}
+
+// writeLogRecord 把一条记录编码为单行 JSONL 追加到 buf。
+func writeLogRecord(buf *bytes.Buffer, typ, raw string) {
+	buf.WriteString(`{"type":"`)
+	buf.WriteString(typ)
+	buf.WriteString(`","data":`)
+	buf.WriteString(raw)
+	buf.WriteString("}\n")
+}
+
+// parseSessionLog 逐行解析日志。崩溃可能留下没有换行的半行尾记录：
+// 只容忍最后一行缺换行的解析失败并将其忽略（保留此前完整记录），
+// 同时置 needsRewrite 让下次 Save 整文件重写清理；其余任何损坏都返回错误。
+func parseSessionLog(data []byte) (parsedSessionLog, error) {
+	var out parsedSessionLog
+	rest := data
+	for len(rest) > 0 {
+		nl := bytes.IndexByte(rest, '\n')
+		hasNewline := nl >= 0
+		var line []byte
+		if hasNewline {
+			line = rest[:nl]
+		} else {
+			line = rest
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			if !hasNewline {
+				out.needsRewrite = true
+				break
+			}
+			rest = rest[nl+1:]
+			continue
+		}
+		var rec logRecord
+		perr := json.Unmarshal(trimmed, &rec)
+		var turn TurnSummary
+		if perr == nil {
+			switch rec.Type {
+			case recordTypeMessage:
+				if len(rec.Data) == 0 || !json.Valid(rec.Data) {
+					perr = fmt.Errorf("消息记录缺少有效 data")
+				}
+			case recordTypeTurn:
+				if len(rec.Data) == 0 {
+					perr = fmt.Errorf("回合记录缺少 data")
+				} else {
+					perr = json.Unmarshal(rec.Data, &turn)
+				}
+			default:
+				perr = fmt.Errorf("未知记录类型 %q", rec.Type)
+			}
+		}
+		if perr != nil {
+			if !hasNewline {
+				out.needsRewrite = true
+				break
+			}
+			return parsedSessionLog{}, perr
+		}
+		switch rec.Type {
+		case recordTypeMessage:
+			out.messages = append(out.messages, string(rec.Data))
+		case recordTypeTurn:
+			out.turns = append(out.turns, string(rec.Data))
+			out.turnSummaries = append(out.turnSummaries, turn)
+		}
+		if !hasNewline {
+			// 最后一行内容完整但缺少换行：先纳入，下次写入重写补换行，避免追加粘行。
+			out.needsRewrite = true
+			break
+		}
+		rest = rest[nl+1:]
+	}
+	return out, nil
+}
+
+// decodeLoggedMessages 把日志里的消息 JSON 解码为 SDK 消息并保留扩展字段。
+func decodeLoggedMessages(rawJSON []string) ([]openai.ChatCompletionMessageParamUnion, error) {
+	if rawJSON == nil {
+		return nil, nil
+	}
+	raws := make([]json.RawMessage, len(rawJSON))
+	for i, raw := range rawJSON {
+		raws[i] = json.RawMessage(raw)
+	}
+	return decodeSnapshotMessages(raws)
+}
+
+// decodeLegacySnapshot 解析旧版 session.json。
+func decodeLegacySnapshot(data []byte) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary, error) {
+	var snap snapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return nil, nil, err
+	}
+	msgs, err := decodeSnapshotMessages(snap.Messages)
+	if err != nil {
+		return nil, nil, err
+	}
+	return msgs, snap.Turns, nil
+}
+
+// isPrefixExtension 判断 next 是否只是在 prev 之后追加，没有改写或截断已有条目。
+func isPrefixExtension(prev, next []string) bool {
+	if len(next) < len(prev) {
+		return false
+	}
+	for i := range prev {
+		if prev[i] != next[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func marshalMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]string, error) {
+	if msgs == nil {
+		return nil, nil
+	}
+	out := make([]string, len(msgs))
+	for i, m := range msgs {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = string(raw)
+	}
+	return out, nil
+}
+
+func marshalTurns(turns []TurnSummary) ([]string, error) {
+	if turns == nil {
+		return nil, nil
+	}
+	out := make([]string, len(turns))
+	for i, t := range turns {
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = string(raw)
+	}
+	return out, nil
 }
 
 // isAssistantParamKnownField 列出 SDK ChatCompletionAssistantMessageParam 已建模字段。
@@ -105,11 +282,12 @@ func decodeSnapshotMessages(raws []json.RawMessage) ([]openai.ChatCompletionMess
 }
 
 // Store 管理多会话持久化（.sessions/ 根目录）。
-// 全部 Agent 共享同一实例：mu 保护 index.json 的跨 Agent 读-改-写。
+// 全部 Agent 共享同一实例：mu 保护 index.json 与降级状态，ioMu 串行化会话文件读写与增量基线缓存。
 type Store struct {
-	dir string
-	mu  sync.Mutex
-	log *slog.Logger // 注入日志器
+	dir  string
+	mu   sync.Mutex
+	ioMu sync.Mutex
+	log  *slog.Logger // 注入日志器
 	// index 是 index.json 的内存快照。UI 每 2 秒轮询会话列表，每次读文件既慢又会与写侧争用，写入成功后同步更新缓存。
 	index       []SessionMeta
 	indexLoaded bool
@@ -117,11 +295,18 @@ type Store struct {
 	// 置降级标志禁止相应的 Save / writeIndex，直到 Recover* 成功。
 	indexDegraded   bool
 	sessionDegraded map[string]bool
+	// cache 保存每个会话已落盘的逐条 JSON，供 Save 计算可追加前缀（仅由 ioMu 保护）。
+	cache map[string]*sessionCache
 }
 
 // NewStore 创建会话存储。
 func NewStore(dir string, loggers ...*slog.Logger) *Store {
-	return &Store{dir: dir, log: logkit.Or(loggers...), sessionDegraded: make(map[string]bool)}
+	return &Store{
+		dir:             dir,
+		log:             logkit.Or(loggers...),
+		sessionDegraded: make(map[string]bool),
+		cache:           make(map[string]*sessionCache),
+	}
 }
 
 // logger 返回注入的日志器；未注入时回退默认日志器。
@@ -338,39 +523,75 @@ func (s *Store) DeleteIndex(id string) bool {
 	return found
 }
 
+// handleCorruptSession 备份损坏原文并标记会话降级（调用方必须持有 ioMu）。
+func (s *Store) handleCorruptSession(id, path string, data []byte, cause error) {
+	reason := fmt.Sprintf("会话文件解析失败（%v）", cause)
+	if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
+		s.logger().Error("session: backup corrupt session failed", "path", path, "error", berr)
+		reason += fmt.Sprintf("，且原文备份失败（%v）", berr)
+	}
+	delete(s.cache, id)
+	s.markSessionDegraded(id, reason)
+}
+
 // Load 从目录读取会话历史（消息 + 回合摘要）。
-// 只读整体快照 session.json，缺失、损坏时按空会话处理（不阻塞启动）。
+// 优先读取增量日志 session.jsonl；没有日志时兼容旧版 session.json。
+// 缺失、损坏时按空会话处理（不阻塞启动），损坏时置降级阻止后续覆盖。
 func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
 	if !validSessionID(id) {
 		return nil, nil
 	}
-	path := filepath.Join(s.dir, id, "session.json")
-	data, err := os.ReadFile(path)
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	return s.loadSessionLocked(id)
+}
+
+func (s *Store) loadSessionLocked(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
+	dir := filepath.Join(s.dir, id)
+	logPath := filepath.Join(dir, sessionLogName)
+	data, err := os.ReadFile(logPath)
+	if err == nil {
+		parsed, perr := parseSessionLog(data)
+		if perr == nil {
+			var msgs []openai.ChatCompletionMessageParamUnion
+			msgs, perr = decodeLoggedMessages(parsed.messages)
+			if perr == nil {
+				s.cache[id] = &sessionCache{
+					messages:     parsed.messages,
+					turns:        parsed.turns,
+					needsRewrite: parsed.needsRewrite,
+				}
+				return msgs, parsed.turnSummaries
+			}
+		}
+		s.handleCorruptSession(id, logPath, data, perr)
+		return nil, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", err))
+		return nil, nil
+	}
+	delete(s.cache, id)
+
+	legacyPath := filepath.Join(dir, legacySessionName)
+	data, err = os.ReadFile(legacyPath)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", err))
 		}
 		return nil, nil
 	}
-	var snap snapshot
-	var msgs []openai.ChatCompletionMessageParamUnion
-	uerr := json.Unmarshal(data, &snap)
-	if uerr == nil {
-		msgs, uerr = decodeSnapshotMessages(snap.Messages)
-	}
+	msgs, turns, uerr := decodeLegacySnapshot(data)
 	if uerr != nil {
-		reason := fmt.Sprintf("会话文件解析失败（%v）", uerr)
-		if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
-			s.logger().Error("session: backup corrupt session failed", "path", path, "error", berr)
-			reason += fmt.Sprintf("，且原文备份失败（%v）", berr)
-		}
-		s.markSessionDegraded(id, reason)
+		s.handleCorruptSession(id, legacyPath, data, uerr)
 		return nil, nil
 	}
-	return msgs, snap.Turns
+	return msgs, turns
 }
 
-// Save 把会话历史整体写入目录（0600 + 原子替换）。
+// Save 增量持久化会话历史。
+// 以之前落盘的逐条 JSON 为基线：若本次只是在末尾追加消息/回合，则只把新增记录追加到 session.jsonl；
+// 截断（编辑消息）、压缩改写前缀、分支新建或旧格式迁移时整文件原子重写，避免日志无限膨胀或残留旧内容。
 func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []TurnSummary) error {
 	if !validSessionID(id) {
 		return fmt.Errorf("会话 ID 非法：%q", id)
@@ -378,22 +599,120 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	if s.degradedSession(id) {
 		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
 	}
-	var rawMsgs []json.RawMessage
-	if msgs != nil {
-		rawMsgs = make([]json.RawMessage, len(msgs))
-		for i, m := range msgs {
-			raw, err := json.Marshal(m)
-			if err != nil {
-				return err
-			}
-			rawMsgs[i] = raw
-		}
-	}
-	data, err := json.Marshal(snapshot{Messages: rawMsgs, Turns: turns})
+	newMsgs, err := marshalMessages(msgs)
 	if err != nil {
 		return err
 	}
-	return fileutil.WriteFile(filepath.Join(s.dir, id, "session.json"), append(data, '\n'))
+	newTurns, err := marshalTurns(turns)
+	if err != nil {
+		return err
+	}
+
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	if s.degradedSession(id) {
+		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
+	}
+	if s.cache == nil {
+		s.cache = make(map[string]*sessionCache)
+	}
+	dir := filepath.Join(s.dir, id)
+	logPath := filepath.Join(dir, sessionLogName)
+	legacyPath := filepath.Join(dir, legacySessionName)
+
+	cache := s.cache[id]
+	fileExists := false
+	if cache != nil {
+		if _, statErr := os.Stat(logPath); statErr == nil {
+			fileExists = true
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", statErr))
+			return fmt.Errorf("会话 %s 读取失败：%w", id, statErr)
+		} else {
+			delete(s.cache, id)
+			cache = nil
+		}
+	}
+	if !fileExists {
+		data, readErr := os.ReadFile(logPath)
+		if readErr == nil {
+			fileExists = true
+			if cache == nil {
+				parsed, perr := parseSessionLog(data)
+				if perr == nil {
+					_, perr = decodeLoggedMessages(parsed.messages)
+				}
+				if perr != nil {
+					s.handleCorruptSession(id, logPath, data, perr)
+					return fmt.Errorf("会话 %s 文件损坏，已阻止写盘以免覆盖原文件", id)
+				}
+				cache = &sessionCache{
+					messages:     parsed.messages,
+					turns:        parsed.turns,
+					needsRewrite: parsed.needsRewrite,
+				}
+				s.cache[id] = cache
+			}
+		} else if !errors.Is(readErr, fs.ErrNotExist) {
+			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", readErr))
+			return fmt.Errorf("会话 %s 读取失败：%w", id, readErr)
+		} else {
+			// 新会话或旧格式迁移：若存在旧版 session.json，先确认其可读，避免删除损坏原文。
+			if legacyData, lerr := os.ReadFile(legacyPath); lerr == nil {
+				if _, _, derr := decodeLegacySnapshot(legacyData); derr != nil {
+					s.handleCorruptSession(id, legacyPath, legacyData, derr)
+					return fmt.Errorf("会话 %s 旧文件损坏，已阻止写盘以免覆盖原文件", id)
+				}
+			} else if !errors.Is(lerr, fs.ErrNotExist) {
+				s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", lerr))
+				return fmt.Errorf("会话 %s 读取失败：%w", id, lerr)
+			}
+		}
+	}
+
+	canAppend := fileExists && cache != nil && !cache.needsRewrite &&
+		isPrefixExtension(cache.messages, newMsgs) && isPrefixExtension(cache.turns, newTurns)
+	if canAppend {
+		var buf bytes.Buffer
+		for _, raw := range newMsgs[len(cache.messages):] {
+			writeLogRecord(&buf, recordTypeMessage, raw)
+		}
+		for _, raw := range newTurns[len(cache.turns):] {
+			writeLogRecord(&buf, recordTypeTurn, raw)
+		}
+		if buf.Len() == 0 {
+			return nil
+		}
+		if err := fileutil.AppendFile(logPath, buf.Bytes()); err != nil {
+			// 失败时丢弃基线，下次 Save 重新读盘判断是否需要修复尾行或整写。
+			delete(s.cache, id)
+			return err
+		}
+		s.cache[id] = &sessionCache{
+			messages: append([]string(nil), newMsgs...),
+			turns:    append([]string(nil), newTurns...),
+		}
+		return nil
+	}
+
+	var buf bytes.Buffer
+	for _, raw := range newMsgs {
+		writeLogRecord(&buf, recordTypeMessage, raw)
+	}
+	for _, raw := range newTurns {
+		writeLogRecord(&buf, recordTypeTurn, raw)
+	}
+	if err := fileutil.WriteFile(logPath, buf.Bytes()); err != nil {
+		return err
+	}
+	if err := os.Remove(legacyPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.logger().Warn("session: remove legacy session file failed", "path", legacyPath, "error", err)
+	}
+	s.cache[id] = &sessionCache{
+		messages: append([]string(nil), newMsgs...),
+		turns:    append([]string(nil), newTurns...),
+	}
+	return nil
 }
 
 // RecoverSession 在用户修复会话文件后校验并解除降级，文件仍不可读时保持降级，保证 Save 继续被拒绝。
@@ -401,17 +720,30 @@ func (s *Store) RecoverSession(id string) error {
 	if !validSessionID(id) {
 		return fmt.Errorf("会话 ID 非法：%q", id)
 	}
-	data, err := os.ReadFile(filepath.Join(s.dir, id, "session.json"))
-	if err != nil {
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	dir := filepath.Join(s.dir, id)
+	logPath := filepath.Join(dir, sessionLogName)
+	if data, err := os.ReadFile(logPath); err == nil {
+		parsed, perr := parseSessionLog(data)
+		if perr == nil {
+			_, perr = decodeLoggedMessages(parsed.messages)
+		}
+		if perr != nil {
+			return perr
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
+	} else {
+		data, lerr := os.ReadFile(filepath.Join(dir, legacySessionName))
+		if lerr != nil {
+			return lerr
+		}
+		if _, _, derr := decodeLegacySnapshot(data); derr != nil {
+			return derr
+		}
 	}
-	var snap snapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return err
-	}
-	if _, err := decodeSnapshotMessages(snap.Messages); err != nil {
-		return err
-	}
+	delete(s.cache, id)
 	s.mu.Lock()
 	delete(s.sessionDegraded, id)
 	s.mu.Unlock()
@@ -443,6 +775,9 @@ func (s *Store) Remove(id string) {
 	if !validSessionID(id) {
 		return
 	}
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	delete(s.cache, id)
 	s.mu.Lock()
 	delete(s.sessionDegraded, id)
 	s.mu.Unlock()

@@ -55,6 +55,38 @@ func TestWriteFileIsAtomicAndPrivate(t *testing.T) {
 	}
 }
 
+func TestAppendFilePersistsAndRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "session.jsonl")
+	if err := AppendFile(path, []byte("line1\n")); err != nil {
+		t.Fatalf("首次追加失败: %v", err)
+	}
+	if err := AppendFile(path, []byte("line2\n")); err != nil {
+		t.Fatalf("再次追加失败: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "line1\nline2\n" {
+		t.Fatalf("追加内容不对: %q, err=%v", data, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != FilePerm {
+			t.Errorf("文件权限 = %o, want %o", info.Mode().Perm(), FilePerm)
+		}
+	}
+	// 目标为目录时打开失败，原目录不受影响。
+	target := filepath.Join(dir, "as-dir")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendFile(target, []byte("x")); err == nil {
+		t.Error("目标是目录时应返回错误")
+	}
+}
+
 func TestWriteFileReturnsErrorOnUnwritableTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "as-dir")

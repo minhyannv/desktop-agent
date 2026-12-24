@@ -6,11 +6,42 @@ import (
 	"testing"
 )
 
-// 会话快照损坏时按空会话继续，但下一次保存不得覆盖原文件。
+// 会话日志损坏时按空会话继续，但下一次保存不得覆盖原文件。
 func TestCorruptSessionRefusesOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStore(dir)
-	path := filepath.Join(dir, "c1", "session.json")
+	path := filepath.Join(dir, "c1", sessionLogName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Load("c1")
+	if err := s.Save("c1", nil, nil); err == nil {
+		t.Error("损坏的会话文件应拒绝覆盖")
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != "{broken\n" {
+		t.Errorf("原文件被覆盖: %q", data)
+	}
+	valid := `{"type":"message","data":{"role":"user","content":"hi"}}` + "\n"
+	if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecoverSession("c1"); err != nil {
+		t.Fatalf("修复后应可恢复: %v", err)
+	}
+	if err := s.Save("c1", nil, nil); err != nil {
+		t.Errorf("恢复后应可正常保存: %v", err)
+	}
+}
+
+// 旧版 session.json 损坏时同样按空会话继续并禁止覆盖。
+func TestCorruptLegacySessionRefusesOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	path := filepath.Join(dir, "c1", legacySessionName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -19,20 +50,11 @@ func TestCorruptSessionRefusesOverwrite(t *testing.T) {
 	}
 	s.Load("c1")
 	if err := s.Save("c1", nil, nil); err == nil {
-		t.Error("损坏的会话快照应拒绝覆盖")
+		t.Error("损坏的旧版会话文件应拒绝覆盖")
 	}
 	data, _ := os.ReadFile(path)
 	if string(data) != "{broken" {
 		t.Errorf("原文件被覆盖: %q", data)
-	}
-	if err := os.WriteFile(path, []byte(`{"messages":[],"turns":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecoverSession("c1"); err != nil {
-		t.Fatalf("修复后应可恢复: %v", err)
-	}
-	if err := s.Save("c1", nil, nil); err != nil {
-		t.Errorf("恢复后应可正常保存: %v", err)
 	}
 }
 

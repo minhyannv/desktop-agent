@@ -112,13 +112,13 @@ func TestAppendContinuationPromptMergesUser(t *testing.T) {
 	}
 }
 
-// 末尾多模态 user（图片/音频）续写时也应合并进文本部分，保留媒体 parts。
+// 末尾多模态 user（图片）续写时也应合并进文本部分，保留图片 parts。
 func TestAppendContinuationPromptMergesMultimodalUser(t *testing.T) {
 	ag := &Agent{}
 	ag.bindSession(session.NewSessionID(), nil, nil)
 	mm, _ := buildUserMessage("看这张图", []Attachment{
 		{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA"},
-	}, true, false)
+	}, true)
 	ag.msgsAppend(mm)
 	ag.appendContinuationPrompt()
 	msgs := ag.msgsSnapshot()

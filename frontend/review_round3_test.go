@@ -70,7 +70,7 @@ func TestEditTurnDoesNotClobberPendingAttachments(t *testing.T) {
 	tr := app.appendTurn("历史问题", chat.Completed)
 	tr.turnIndex = 0
 	app.currentTurn = nil
-	app.pendingFiles = []string{"/tmp/unsent.txt"}
+	app.pendingFiles = []string{"/tmp/unsent.png"}
 
 	tt := renderChatView(app, 1000, 700)
 	if err := tt.Click("编辑"); err != nil {
@@ -79,7 +79,7 @@ func TestEditTurnDoesNotClobberPendingAttachments(t *testing.T) {
 	if app.editingTurn != -1 {
 		t.Errorf("有未发送附件时不应进入编辑态: editingTurn=%d", app.editingTurn)
 	}
-	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/unsent.txt" {
+	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/unsent.png" {
 		t.Errorf("未发送附件不应被清空: %v", app.pendingFiles)
 	}
 }

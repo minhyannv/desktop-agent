@@ -365,9 +365,9 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 			return
 		}
 		if hasAtt {
-			// 历史恢复的回合只有展示标记、没有附件路径：填回原始文本，提示重新添加附件。
+			// 历史恢复的回合只有展示标记、没有附件路径：填回原始文本，提示重新添加图片。
 			a.draft = input
-			a.showNotice("该回合包含附件，已填回原始文本，请重新添加附件后发送", false)
+			a.showNotice("该回合包含图片附件，已填回原始文本，请重新添加图片后发送", false)
 			return
 		}
 		a.draft = input

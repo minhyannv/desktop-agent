@@ -1,10 +1,7 @@
 package backend
 
 import (
-	"archive/zip"
 	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,13 +10,14 @@ import (
 
 func TestLoadAttachmentsIgnoresBlankPathsInLimit(t *testing.T) {
 	dir := t.TempDir()
+	pngData := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("rest")...)
+	png := filepath.Join(dir, "f.png")
+	if err := os.WriteFile(png, pngData, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	paths := make([]string, 0, maxAttachments+2)
 	for i := 0; i < maxAttachments; i++ {
-		p := filepath.Join(dir, "f.txt")
-		if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, p)
+		paths = append(paths, png)
 	}
 	paths = append(paths, "", "   ")
 	atts, err := loadAttachments(paths)
@@ -30,9 +28,9 @@ func TestLoadAttachmentsIgnoresBlankPathsInLimit(t *testing.T) {
 		t.Fatalf("attachments = %d, want %d", len(atts), maxAttachments)
 	}
 	// 超过上限（真实路径）仍应拒绝。
-	paths = append(paths[:maxAttachments], paths[0])
+	paths = append(paths[:maxAttachments], png)
 	if _, err := loadAttachments(paths); err == nil {
-		t.Error("超过附件上限应报错")
+		t.Error("超过图片附件上限应报错")
 	}
 }
 
@@ -58,13 +56,6 @@ func TestLoadAttachmentsValidatesImageMagic(t *testing.T) {
 	if _, err := loadAttachments([]string{fake}); err == nil || !strings.Contains(err.Error(), "扩展名") {
 		t.Fatalf("伪造扩展名应报错, got %v", err)
 	}
-	mismatch := filepath.Join(dir, "mismatch.png")
-	if err := os.WriteFile(mismatch, pngData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadAttachments([]string{mismatch}); err != nil {
-		t.Fatalf("png 内容配 png 扩展名应通过: %v", err)
-	}
 	renamed := filepath.Join(dir, "renamed.jpg")
 	if err := os.WriteFile(renamed, pngData, 0o600); err != nil {
 		t.Fatal(err)
@@ -74,125 +65,39 @@ func TestLoadAttachmentsValidatesImageMagic(t *testing.T) {
 	}
 }
 
-func TestLoadAttachmentsTextValidationAndLimits(t *testing.T) {
+// 仅支持图片；文本、Word、音频等非图片文件直接拒绝。
+func TestLoadAttachmentsRejectsNonImages(t *testing.T) {
 	dir := t.TempDir()
-	bad := filepath.Join(dir, "bad.txt")
-	if err := os.WriteFile(bad, []byte{0xff, 0xfe, 0x00}, 0o600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"notes.txt", "report.docx", "clip.wav", "clip.mp3"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadAttachments([]string{p})
+		if err == nil || !strings.Contains(err.Error(), "仅支持图片") {
+			t.Errorf("%s 应被拒绝并提示仅支持图片: %v", name, err)
+		}
 	}
-	if _, err := loadAttachments([]string{bad}); err == nil {
-		t.Error("非法 UTF-8 / NUL 文本应拒绝")
-	}
-	nul := filepath.Join(dir, "nul.txt")
-	if err := os.WriteFile(nul, []byte("abc\x00def"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadAttachments([]string{nul}); err == nil {
-		t.Error("含 NUL 的文本应拒绝")
-	}
-	large := filepath.Join(dir, "large.txt")
-	if err := os.WriteFile(large, bytes.Repeat([]byte("a"), maxTextAttach+1), 0o600); err != nil {
+}
+
+func TestLoadAttachmentsImageSizeAndTotalLimits(t *testing.T) {
+	dir := t.TempDir()
+	header := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	large := filepath.Join(dir, "large.png")
+	if err := os.WriteFile(large, bytes.Repeat(header, maxImageBytes/len(header)+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadAttachments([]string{large}); err == nil || !strings.Contains(err.Error(), "超过") {
-		t.Fatalf("超限文本应拒绝, got %v", err)
+		t.Fatalf("单张超限应拒绝, got %v", err)
 	}
-	ok := filepath.Join(dir, "ok.txt")
-	if err := os.WriteFile(ok, []byte("你好\n"), 0o600); err != nil {
+	// 三张 8MB 图片合计超过 20MB 总上限。
+	big := filepath.Join(dir, "big.png")
+	data := make([]byte, 8<<20)
+	copy(data, header)
+	if err := os.WriteFile(big, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	atts, err := loadAttachments([]string{ok})
-	if err != nil || len(atts) != 1 || atts[0].Text != "你好\n" {
-		t.Fatalf("附件 = %+v err=%v", atts, err)
-	}
-	// 确保附件结构可序列化（data URL 字段完整）。
-	if _, err := json.Marshal(atts); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func makeTestDocx(t *testing.T, body string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create("word/document.xml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Write([]byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` + body + `</w:body></w:document>`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func TestLoadAttachmentsDocxAndAudio(t *testing.T) {
-	dir := t.TempDir()
-	docx := filepath.Join(dir, "report.docx")
-	if err := os.WriteFile(docx, makeTestDocx(t, `<w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:p><w:r><w:t>World</w:t></w:r></w:p>`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wav := filepath.Join(dir, "clip.wav")
-	wavData := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), bytes.Repeat([]byte{0}, 32)...)
-	if err := os.WriteFile(wav, wavData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	atts, err := loadAttachments([]string{docx, wav})
-	if err != nil {
-		t.Fatalf("load docx/wav: %v", err)
-	}
-	if len(atts) != 2 || atts[0].Text != "Hello\nWorld" {
-		t.Fatalf("docx attachment = %+v", atts)
-	}
-	if atts[1].AudioFormat != "wav" || atts[1].AudioData != base64.StdEncoding.EncodeToString(wavData) {
-		t.Fatalf("audio attachment = %+v", atts[1])
-	}
-	// 旧版 .doc 与伪造音频应给出明确错误。
-	oldDoc := filepath.Join(dir, "old.doc")
-	if err := os.WriteFile(oldDoc, []byte("legacy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadAttachments([]string{oldDoc}); err == nil || !strings.Contains(err.Error(), ".docx") {
-		t.Fatalf("legacy .doc error = %v", err)
-	}
-	fakeAudio := filepath.Join(dir, "fake.mp3")
-	if err := os.WriteFile(fakeAudio, []byte("not audio"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadAttachments([]string{fakeAudio}); err == nil {
-		t.Fatal("invalid mp3 should be rejected")
-	}
-}
-
-func TestAttachmentTextBudgetTruncatesByContextWindow(t *testing.T) {
-	dir := t.TempDir()
-	big := filepath.Join(dir, "big.txt")
-	if err := os.WriteFile(big, bytes.Repeat([]byte("a"), 16<<10), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	small := filepath.Join(dir, "small.txt")
-	if err := os.WriteFile(small, []byte("tiny"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// 4096 tokens 的窗口：文本总预算 = 4096*4*20% = 3276 字节。
-	atts, err := loadAttachmentsWithContext([]string{big, small}, 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
-	budget := attachmentTextBudget(4096)
-	if len(atts[0].Text) > budget {
-		t.Fatalf("big text len = %d, budget = %d", len(atts[0].Text), budget)
-	}
-	if !strings.Contains(atts[0].Text, "附件内容已截断") {
-		t.Fatalf("truncated text missing marker: %q", atts[0].Text[len(atts[0].Text)-120:])
-	}
-	if atts[1].Text != "tiny" {
-		t.Fatalf("short file should keep full text: %q", atts[1].Text)
-	}
-	if total := len(atts[0].Text) + len(atts[1].Text); total > budget {
-		t.Fatalf("total text = %d exceeds budget %d", total, budget)
+	if _, err := loadAttachments([]string{big, big, big}); err == nil || !strings.Contains(err.Error(), "总大小") {
+		t.Fatalf("总大小超限应拒绝, got %v", err)
 	}
 }

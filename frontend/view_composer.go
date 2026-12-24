@@ -56,21 +56,13 @@ func (a *chatApp) contextBar(c *ui.Context) {
 	})
 }
 
-// composerAccessory 渲染输入框底部左侧的附件/图片/音频按钮与模型选择器。
+// composerAccessory 渲染输入框底部左侧的图片按钮与模型选择器。
 func (a *chatApp) composerAccessory(c *ui.Context) {
 	disabled := a.runningNow() || a.editingTurn >= 0
 	ui.Row(c).AlignItems(ui.Center).Gap(space2).MinWidth(0).Children(func() {
-		if btn := components.IconButton(c, lucide.Paperclip(), a.tr("添加附件"), components.IconButtonCompact).
-			Disabled(disabled); btn.Clicked() {
-			a.pickAttachments()
-		}
 		if btn := components.IconButton(c, lucide.ImagePlus(), a.tr("添加图片"), components.IconButtonCompact).
 			Disabled(disabled); btn.Clicked() {
 			a.pickImages()
-		}
-		if btn := components.IconButton(c, lucide.AudioLines(), a.tr("添加音频"), components.IconButtonCompact).
-			Disabled(disabled); btn.Clicked() {
-			a.pickAudio()
 		}
 		a.modelPickerView(c)
 	})
@@ -89,30 +81,13 @@ func (a *chatApp) composerAttachments(c *ui.Context) {
 		name := filepath.Base(p)
 		res := chat.Attachment(c, chat.AttachmentOptions{
 			Label:       name,
-			RemoveLabel: "移除附件",
-			Icon:        attachmentIcon(p),
+			RemoveLabel: "移除图片",
+			Icon:        lucide.Image,
 		})
 		if res.Remove {
 			a.pendingFiles = append(a.pendingFiles[:i], a.pendingFiles[i+1:]...)
 		}
 	}
-}
-
-// attachmentIcon 按扩展名给待发送附件选择文件类型图标。
-func attachmentIcon(path string) func() *ui.SVG {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
-		return lucide.Image
-	case ".mp3", ".wav":
-		return lucide.AudioLines
-	default:
-		return lucide.FileText
-	}
-}
-
-// pickAttachments 打开多选文件框，支持文本、图片、Word(.docx) 与音频。
-func (a *chatApp) pickAttachments() {
-	a.pickFiles("ui.pickAttachments", a.tr("添加附件"), nil)
 }
 
 // pickImages 只筛选支持的图片格式。
@@ -123,15 +98,16 @@ func (a *chatApp) pickImages() {
 	}})
 }
 
-// pickAudio 只筛选支持的音频格式（mp3/wav）。
-func (a *chatApp) pickAudio() {
-	a.pickFiles("ui.pickAudio", a.tr("添加音频"), []mygo.FileFilter{{
-		Name:       "音频",
-		Extensions: []string{"mp3", "wav"},
-	}})
-}
-
 const maxPendingFiles = 8
+
+// isImageAttachmentExt 判断路径是否属于支持的图片扩展名。
+func isImageAttachmentExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return true
+	}
+	return false
+}
 
 func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 	chooseOpenPathsAsync(a, task, mygo.OpenDialogOptions{
@@ -149,17 +125,13 @@ func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 	})
 }
 
-// addPendingFiles 把系统文件框选择的路径加入待发送附件，返回需要提示用户的问题与
-// 当前模型能力降级提示（上限超出、旧版 .doc、视觉/音频不支持等）。
+// addPendingFiles 把系统文件框选择的路径加入待发送图片列表（非图片直接忽略），
+// 返回需要提示用户的问题（数量超限或模型不支持视觉等）。
 func (a *chatApp) addPendingFiles(paths []string) []string {
-	overflow, rejected := false, 0
+	overflow := false
 	for _, p := range paths {
-		if p == "" {
+		if p == "" || !isImageAttachmentExt(p) {
 			continue
-		}
-		if strings.EqualFold(filepath.Ext(p), ".doc") {
-			rejected++
-			continue // 后端不支持旧版 .doc，提前拒绝避免到发送时才报错
 		}
 		if len(a.pendingFiles) >= maxPendingFiles {
 			overflow = true
@@ -178,55 +150,31 @@ func (a *chatApp) addPendingFiles(paths []string) []string {
 	}
 	var parts []string
 	if overflow {
-		parts = append(parts, fmt.Sprintf("附件最多 %d 个，已忽略超出部分", maxPendingFiles))
-	}
-	if rejected > 0 {
-		parts = append(parts, "不支持旧版 .doc 附件，请另存为 .docx 或文本文件")
+		parts = append(parts, fmt.Sprintf("图片最多 %d 个，已忽略超出部分", maxPendingFiles))
 	}
 	parts = append(parts, a.attachmentCapabilityWarnings()...)
 	return parts
 }
 
-// attachmentCapabilityWarnings 返回当前模型不支持已选附件能力的提示列表。
+// attachmentCapabilityWarnings 返回当前模型不支持已选图片能力的提示列表。
 func (a *chatApp) attachmentCapabilityWarnings() []string {
 	if len(a.pendingFiles) == 0 {
 		return nil
 	}
-	vision, audio := false, false
-	apiKind := "chat"
+	vision := false
 	for _, m := range a.model.models {
 		if m.Name == a.model.activeModel {
 			vision = m.Vision
-			audio = m.Audio
-			if m.APIKind != "" {
-				apiKind = m.APIKind
-			}
 			break
 		}
 	}
-	hasImage, hasAudio := false, false
-	for _, p := range a.pendingFiles {
-		ext := strings.ToLower(filepath.Ext(p))
-		switch ext {
-		case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
-			hasImage = true
-		case ".mp3", ".wav":
-			hasAudio = true
-		}
+	if vision {
+		return nil
 	}
-	var warnings []string
-	if hasImage && !vision {
-		warnings = append(warnings, "当前模型未启用视觉输入，图片附件将不会被发送")
-	}
-	if hasAudio && (apiKind == "anthropic" || apiKind == "responses") {
-		warnings = append(warnings, "当前模型协议暂不支持音频输入，音频附件将不会被发送")
-	} else if hasAudio && !audio {
-		warnings = append(warnings, "当前模型未启用音频输入，音频附件将不会被发送")
-	}
-	return warnings
+	return []string{"当前模型未启用视觉输入，图片附件将不会被发送"}
 }
 
-// warnAttachmentSupport 在添加附件或切换模型后提示当前模型不支持的能力。
+// warnAttachmentSupport 在添加图片或切换模型后提示当前模型不支持的视觉能力。
 func (a *chatApp) warnAttachmentSupport() bool {
 	warnings := a.attachmentCapabilityWarnings()
 	if len(warnings) == 0 {
@@ -533,7 +481,7 @@ func (a *chatApp) send() {
 	// 通过统一引擎提交回合；引擎忙或附件读取失败时返回 false，必须给用户反馈。
 	if !a.submitTurn(text) {
 		if hasFiles {
-			a.showNotice("提交失败：请检查附件格式/大小，或稍后重试", false)
+			a.showNotice("提交失败：请检查图片格式/大小，或稍后重试", false)
 		} else {
 			a.showNotice("上一回合尚未结束，请稍后再发送", false)
 		}

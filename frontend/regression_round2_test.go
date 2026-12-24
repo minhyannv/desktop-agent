@@ -32,7 +32,7 @@ func TestBranchFromTurnFailureOnlyReportsError(t *testing.T) {
 func TestRetryRestoresPendingFiles(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.draft = "分析附件"
-	app.pendingFiles = []string{"/tmp/notes.txt"}
+	app.pendingFiles = []string{"/tmp/notes.png"}
 	app.send()
 	if len(fake.submitted) != 1 {
 		t.Fatalf("首次提交次数 = %d", len(fake.submitted))
@@ -49,7 +49,7 @@ func TestRetryRestoresPendingFiles(t *testing.T) {
 	if len(fake.submitted) != 2 {
 		t.Fatalf("重试提交次数 = %d, want 2: %v", len(fake.submitted), fake.submitted)
 	}
-	if got := fake.submitted[1]; got != "分析附件 [files:/tmp/notes.txt]" {
+	if got := fake.submitted[1]; got != "分析附件 [files:/tmp/notes.png]" {
 		t.Errorf("重试提交 = %q, want 附件一并恢复", got)
 	}
 	if strings.Contains(fake.submitted[1], "[附件:") {
@@ -57,11 +57,11 @@ func TestRetryRestoresPendingFiles(t *testing.T) {
 	}
 }
 
-// 历史恢复的回合只有附件标记、没有附件路径：重试只填回原始文本并提示重新添加附件。
+// 历史恢复的回合只有附件标记、没有附件路径：重试只填回原始文本并提示重新添加图片。
 func TestRetryRestoredAttachmentMarkerFillsTextWithoutSending(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt: "分析附件\n[附件: notes.txt]", Final: "", Result: "error", Error: "网络错误",
+		Prompt: "分析附件\n[附件: notes.png]", Final: "", Result: "error", Error: "网络错误",
 	}}
 	app.restoreHistory()
 
@@ -75,8 +75,8 @@ func TestRetryRestoredAttachmentMarkerFillsTextWithoutSending(t *testing.T) {
 	if app.draft != "分析附件" {
 		t.Errorf("草稿应填回原始文本（不含标记），got %q", app.draft)
 	}
-	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "重新添加附件") {
-		t.Errorf("应提示重新添加附件: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "重新添加图片") {
+		t.Errorf("应提示重新添加图片: %q ok=%v", app.notice.notice, app.notice.noticeOK)
 	}
 }
 
@@ -207,45 +207,26 @@ func TestMemorySearchNoMatchShowsNoMatchState(t *testing.T) {
 	expectLabel(t, tt, "暂无记忆", false)
 }
 
-// 未启用音频输入的模型添加音频附件时给出降级警告。
-func TestWarnAttachmentAudioUnsupported(t *testing.T) {
-	app, _ := newTestApp("chat")
-	app.model.models = []backend.ModelEntry{{Name: "m1"}}
-	app.model.activeModel = "m1"
-	app.pendingFiles = []string{"/tmp/clip.wav"}
-	app.warnAttachmentSupport()
-	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "未启用音频输入") {
-		t.Errorf("音频能力警告 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
-	}
-
-	app.notice = noticeState{}
-	app.model.models = []backend.ModelEntry{{Name: "m1", Audio: true}}
-	app.warnAttachmentSupport()
-	if app.notice.notice != "" {
-		t.Errorf("已启用音频输入不应警告: %q", app.notice.notice)
-	}
-}
-
-// 模型草稿的音频能力开关保存到 ModelEntry，并参与变更比较。
-func TestModelRowAudioCapabilityRoundTrip(t *testing.T) {
+// 模型草稿的视觉能力开关保存到 ModelEntry，并参与变更比较。
+func TestModelRowVisionCapabilityRoundTrip(t *testing.T) {
 	row := modelDraftRow{
 		name: "m", baseURL: "https://example.com/v1", apiKey: "k",
-		audio: true, supportsTools: true, streamEnabled: true,
+		vision: true, supportsTools: true, streamEnabled: true,
 	}
 	entry, reason := buildModelEntryFromRow(row)
 	if reason != "" {
 		t.Fatalf("buildModelEntryFromRow: %s", reason)
 	}
-	if !entry.Audio {
-		t.Fatal("音频能力应写入 ModelEntry")
+	if !entry.Vision {
+		t.Fatal("视觉能力应写入 ModelEntry")
 	}
-	row.audio = false
+	row.vision = false
 	entry2, reason := buildModelEntryFromRow(row)
 	if reason != "" {
 		t.Fatalf("buildModelEntryFromRow: %s", reason)
 	}
 	if sameModelEntry(entry, entry2) {
-		t.Error("音频能力差异应使模型条目比较不相等")
+		t.Error("视觉能力差异应使模型条目比较不相等")
 	}
 }
 

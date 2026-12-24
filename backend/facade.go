@@ -185,10 +185,9 @@ func (s *System) BranchSession(turnIndex int) (string, error) {
 	return id, nil
 }
 
-// SubmitWithFiles 读取用户选择的附件并提交回合（图片转 data URL，文本内嵌，
-// 音频/Word 按协议能力处理；附件总大小与文本内容受当前模型上下文预算约束）。
+// SubmitWithFiles 读取用户选择的图片附件并提交回合（图片转 data URL），仅支持图片。
 func (s *System) SubmitWithFiles(input string, paths []string) bool {
-	atts, err := loadAttachmentsWithContext(paths, s.attachmentContextWindow())
+	atts, err := loadAttachments(paths)
 	if err != nil {
 		s.logger().Warn("attachments: load failed", "error", err)
 		return false
@@ -197,22 +196,6 @@ func (s *System) SubmitWithFiles(input string, paths []string) bool {
 		return s.engine.Submit(input)
 	}
 	return s.engine.SubmitWithAttachments(input, atts)
-}
-
-// attachmentContextWindow 返回当前会话生效模型声明的上下文窗口；
-// 未配置时返回 0，交由附件预算使用保守默认值。
-func (s *System) attachmentContextWindow() int {
-	if s == nil || s.cfg == nil || s.agent == nil {
-		return 0
-	}
-	info := s.cfg.LLMInfo()
-	target := s.cfg.SessionModel(s.agent.SessionID())
-	for _, m := range info.Models {
-		if m.Name == target {
-			return m.ContextWindow
-		}
-	}
-	return info.Active.ContextWindow
 }
 
 // UsageStats 返回 token 用量统计快照（按当前会话、今日、累计与今日按模型）。

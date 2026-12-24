@@ -508,7 +508,7 @@ func TestSendWhileRunningSteersCurrentTurn(t *testing.T) {
 func TestComposerAttachmentIconsAndAttachmentOnlySend(t *testing.T) {
 	app, fake := newTestApp("chat")
 	tt := ui.NewTester(app.view, 900, 640)
-	for _, label := range []string{"添加附件", "添加图片", "添加音频", "模型：m1"} {
+	for _, label := range []string{"添加图片", "模型：m1"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("composer accessory missing %q: %v", label, tt.Texts())
 		}

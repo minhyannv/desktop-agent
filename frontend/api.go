@@ -8,7 +8,7 @@ import "desktop-agent/backend"
 // 新页面也可只依赖所需角色接口。
 type ChatAPI interface {
 	Submit(input string) bool                          // 提交用户输入开始回合；忙时返回 false
-	SubmitWithFiles(input string, paths []string) bool // 带本地附件提交回合
+	SubmitWithFiles(input string, paths []string) bool // 带本地图片附件提交回合
 	Steer(input string) error                          // 向进行中的回合插入引导消息；不可插入时返回原因
 	Cancel()                                           // 请求中断当前进行中的回合（幂等）
 	ContextUsage() backend.ContextUsage                // 上下文占用快照（token 估算 + 压缩状态）

@@ -39,10 +39,9 @@ type ModelConfig struct {
 	Seed             *int64   `json:"seed,omitempty"`             // 随机种子
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`  // 思考强度：留空不传，none/minimal/low/medium/high/xhigh/max
 
-	// 能力声明：上下文窗口、工具调用、视觉与音频输入。
+	// 能力声明：上下文窗口、工具调用与视觉输入。
 	ContextWindow int   `json:"contextWindow,omitempty"` // 0 = 使用内置默认值
 	Vision        bool  `json:"vision,omitempty"`        // 是否支持图片输入
-	Audio         bool  `json:"audio,omitempty"`         // 是否支持音频输入
 	SupportsTools *bool `json:"supportsTools,omitempty"` // nil = 支持工具调用
 	Keychain      bool  `json:"keychain,omitempty"`      // APIKey 存入系统钥匙串，config.json 不落明文
 

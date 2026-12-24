@@ -1,6 +1,7 @@
 package fileutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,61 @@ func WriteFile(path string, data []byte) error {
 		return err
 	}
 	return AtomicWrite(path, data, FilePerm)
+}
+
+// AppendFile 在应用数据文件末尾追加内容（不存在时创建，权限 0600，写完 fsync）。
+// 用于会话事件日志的逐条追加：写入或同步失败时回滚到追加前长度，避免留下半条记录。
+func AppendFile(path string, data []byte) error {
+	if err := MkdirAll(filepath.Dir(path)); err != nil {
+		return err
+	}
+	_, statErr := os.Stat(path)
+	existed := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, FilePerm)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	oldSize := info.Size()
+	rollback := func() {
+		_ = f.Truncate(oldSize)
+		_ = f.Sync()
+	}
+	fail := func(werr error) error {
+		rollback()
+		_ = f.Close()
+		if !existed {
+			_ = os.Remove(path)
+		}
+		return werr
+	}
+	if err := f.Chmod(FilePerm); err != nil {
+		return fail(err)
+	}
+	for len(data) > 0 {
+		n, werr := f.Write(data)
+		if werr != nil {
+			return fail(werr)
+		}
+		data = data[n:]
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if !existed {
+		syncDir(filepath.Dir(path))
+	}
+	return nil
 }
 
 // AtomicWrite 原子写入：同目录临时文件（初始 0600）→ 写入 → fsync → 按 perm 设权 → close → rename 替换目标 → 同步父目录。

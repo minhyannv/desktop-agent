@@ -149,22 +149,22 @@ func TestSessionDraftsPreservedPerSession(t *testing.T) {
 	}
 }
 
-// 附件数量超限、旧版 .doc 与模型能力不匹配都应给出明确提示；切换模型后重新校验。
+// 图片数量超限、非图片与模型能力不匹配都应给出明确提示；切换模型后重新校验。
 func TestAttachmentValidationAndModelSwitchWarning(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1", Vision: true}, {Name: "m2"}}
 	fake.cfg.ActiveModel = "m1"
 	app.syncConfigNow()
 
-	parts := app.addPendingFiles([]string{"/tmp/old.doc"})
-	if len(app.pendingFiles) != 0 || len(parts) == 0 || !strings.Contains(strings.Join(parts, "；"), ".doc") {
-		t.Errorf("旧版 .doc 应被拒绝并提示: files=%v parts=%v", app.pendingFiles, parts)
+	parts := app.addPendingFiles([]string{"/tmp/notes.txt", "/tmp/clip.wav"})
+	if len(app.pendingFiles) != 0 {
+		t.Errorf("非图片应直接忽略: files=%v parts=%v", app.pendingFiles, parts)
 	}
 	for i := 0; i < maxPendingFiles+2; i++ {
-		parts = app.addPendingFiles([]string{"/tmp/note" + strings.Repeat("x", i+1) + ".txt"})
+		parts = app.addPendingFiles([]string{"/tmp/pic" + strings.Repeat("x", i+1) + ".png"})
 	}
 	if len(app.pendingFiles) != maxPendingFiles || !strings.Contains(strings.Join(parts, "；"), "最多") {
-		t.Errorf("超出附件上限应截断并提示: files=%d parts=%v", len(app.pendingFiles), parts)
+		t.Errorf("超出图片上限应截断并提示: files=%d parts=%v", len(app.pendingFiles), parts)
 	}
 
 	app.pendingFiles = []string{"/tmp/pic.png"}
@@ -185,7 +185,7 @@ func TestEditTurnWithAttachmentShowsWarning(t *testing.T) {
 		t.Errorf("应进入编辑态并去掉附件标记: editing=%d draft=%q", app.editingTurn, app.draft)
 	}
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "不会携带原附件") {
-		t.Errorf("应提示编辑重发不携带原附件: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+		t.Errorf("应提示编辑重发不携带原图片附件: %q ok=%v", app.notice.notice, app.notice.noticeOK)
 	}
 }
 

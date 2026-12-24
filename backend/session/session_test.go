@@ -12,7 +12,7 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
-// session.json 是权威整体快照：恢复必须使用同一份一致的消息与回合摘要，
+// session.jsonl 是权威日志：恢复必须使用同一份一致的消息与回合摘要，
 // 目录里的无关残留文件不参与读取。
 func TestSnapshotIsAuthoritative(t *testing.T) {
 	s := NewStore(t.TempDir())
@@ -27,17 +27,17 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	if err := s.Save(id, msgs, turns); err != nil {
 		t.Fatalf("持久化失败: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(s.dir, id, "session.json")); err != nil {
-		t.Fatalf("应写出整体快照: %v", err)
+	if _, err := os.Stat(filepath.Join(s.dir, id, sessionLogName)); err != nil {
+		t.Fatalf("应写出增量日志: %v", err)
 	}
 
-	// 模拟残留垃圾文件：读取必须只认 session.json。
+	// 模拟残留垃圾文件：读取必须只认 session.jsonl。
 	if err := os.WriteFile(filepath.Join(s.dir, id, "messages.jsonl"), []byte("{broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gotMsgs, gotTurns := s.Load(id)
 	if len(gotMsgs) != 1 || len(gotTurns) != 1 {
-		t.Fatalf("应从 session.json 恢复一致快照，msgs=%d turns=%d", len(gotMsgs), len(gotTurns))
+		t.Fatalf("应从 session.jsonl 恢复一致快照，msgs=%d turns=%d", len(gotMsgs), len(gotTurns))
 	}
 	if gotTurns[0].Final != "答案" || len(gotTurns[0].Steps) != 1 || len(gotTurns[0].Todos) != 1 {
 		t.Errorf("回合摘要不一致: %+v", gotTurns[0])
@@ -49,11 +49,11 @@ func TestLoadCorruptSessionBackupFailureStillDegrades(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStore(dir)
 	id := NewSessionID()
-	path := filepath.Join(dir, id, "session.json")
+	path := filepath.Join(dir, id, sessionLogName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("{broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	blocker := path + ".corrupt"
@@ -68,7 +68,7 @@ func TestLoadCorruptSessionBackupFailureStillDegrades(t *testing.T) {
 		t.Fatal("备份失败仍应保持降级并拒绝覆盖")
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || string(data) != "{broken" {
+	if err != nil || string(data) != "{broken\n" {
 		t.Errorf("原文件不应被覆盖: %q, %v", data, err)
 	}
 }
