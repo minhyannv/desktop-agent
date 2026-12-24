@@ -37,8 +37,8 @@
 
 - **name**：kebab-case（小写字母/数字/连字符，长度 1–64，禁止连续连字符）；安装目录名必须与 manifest `name` 一致。MCP 服务器名不能包含连续下划线 `__`（保留作插件命名空间分隔符）。
 - **技能**：默认扫描 `skills/`（每个含 `SKILL.md` 的子目录）与根目录 `SKILL.md`，`skills` 字段可追加文件/目录路径。SKILL.md 按 agentskills.io 规则校验，插件内技能重名或与用户技能撞名时报错。
-- **MCP 服务器**：默认读取 `.mcp.json` 与 `mcp.json`（后者覆盖同名），`mcpServers` 可为配置文件路径/路径数组或内联映射。支持 stdio / sse / http；stdio 自动补 `CLAUDE_PLUGIN_ROOT` 与 `CLAUDE_PLUGIN_DATA` 环境变量。
-- **hooks**：默认 `hooks/hooks.json`，并兼容 manifest `hooks` 与 `extensions.com.openai.hooks`。支持 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`；不支持的 Claude 事件（如 Notification）跳过并计入告警。每条命令可选 `matcher`、`timeout`（秒，默认 10，上限 300）、`args`、`shell`（默认 `true`；false 时直接 exec 不经过 shell）、`onFailure`（`block` 默认 / `allow`）。插件 hooks 与配置页脚本 hooks 共用同一套规范化与平台 shell 参数校验（Windows 下含 `%`/换行的 shell 参数在加载期即拒绝）。
+- **MCP 服务器**：默认读取 `.mcp.json` 与 `mcp.json`（后者覆盖同名），`mcpServers` 可为配置文件路径/路径数组或内联映射。传输类型取 `type`（`stdio` / `sse` / `http`，缺省按 `command`/`url` 推断），`env` 为字符串值的对象映射；stdio 自动补 `CLAUDE_PLUGIN_ROOT` 与 `CLAUDE_PLUGIN_DATA` 环境变量。版本号须为字符串。
+- **hooks**：默认 `hooks/hooks.json`（JSON 文件须以顶层 `"hooks"` 字段包裹事件映射，内联 manifest `hooks` 直接写事件映射），另支持 manifest `hooks` 与 `extensions.com.openai.hooks`。支持 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`；不支持的 Claude 事件（如 Notification）跳过并计入告警。每条命令可选 `matcher`、`timeout`（秒，默认 10，上限 300）、`args`、`shell`（默认 `true`；false 时直接 exec 不经过 shell）、`onFailure`（`block` 默认 / `allow`）。插件 hooks 与配置页脚本 hooks 共用同一套规范化与平台 shell 参数校验（Windows 下含 `%`/换行的 shell 参数在加载期即拒绝）。
 - **斜杠命令**：默认扫描 `commands/*.md`，`commands` 字段追加路径；frontmatter 可选 `name`（缺省取文件名，非法或重复报错）、`description`、`argument-hint`；正文支持 `$ARGUMENTS` / `${ARGUMENTS}` / `$1..$N` 与 `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}` / `${PLUGIN_DATA}` / `${user_config.KEY}`。占位符按单次扫描展开，用户参数与配置值不会被二次展开；模板无占位符时参数追加到末尾。
 - **具名子代理**：默认扫描 `agents/*.md`，`agents` 字段追加路径；frontmatter 支持 `name`（缺省文件名）、`description`（上限 500 字符）、`tools`（逗号/空白分隔，支持 Claude 工具名别名如 `Read`→`read_file`、`Bash`→`bash`，支持 `*` 后缀通配）、`model`；正文为系统提示前缀。
 - **userConfig 字段类型**：`string` / `number` / `boolean` / `directory` / `file`；支持 `title`、`description`、`default`、`required`、`sensitive`、`multiple`、`options`（`enum` 也接受）。敏感值不向界面回显，留空保存表示保持原值；敏感多选全部取消不提交（保持原值）。展开后的敏感值不会出现在错误信息或插件快照展示的 hooks/MCP 命令中（统一替换为 `[REDACTED]`）。
@@ -79,7 +79,7 @@
 
 支持的来源类型：
 
-- `local` / 字符串相对路径：`./plugins/alpha`、`plugins/alpha`（必须留在市场缓存目录内）；也可写 `{"source":"local","path":"..."}` 或 `{"source":"./plugins/alpha"}`。
+- `local` / 字符串相对路径：`./plugins/alpha`、`plugins/alpha`（必须留在市场缓存目录内）；也可写 `{"source":"local","path":"..."}`。
 - `github`：`{"source":"github","repo":"owner/repo","ref":"main","path":"sub"}`。
 - `git`：`{"source":"git","url":"https://host/repo.git","ref":"v1","path":"sub"}`。
 - `url`：`{"source":"url","url":"https://host/plugin.zip","path":"sub"}`（`.zip` 下载解压，否则按 Git 克隆）。

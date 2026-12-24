@@ -202,13 +202,7 @@ func parsePluginSourceObject(obj map[string]any) (pluginSource, error) {
 		}
 		return ""
 	}
-	rawSource := str("source")
-	kind := strings.ToLower(rawSource)
-	if kind == "" {
-		if a := str("kind"); a != "" {
-			kind = strings.ToLower(a)
-		}
-	}
+	kind := strings.ToLower(str("source"))
 	src := pluginSource{
 		Path:    str("path"),
 		URL:     str("url"),
@@ -218,11 +212,8 @@ func parsePluginSourceObject(obj map[string]any) (pluginSource, error) {
 		Version: str("version"),
 	}
 	switch kind {
-	case "", "local", "path":
+	case "local":
 		if src.Path == "" {
-			src.Path = kind // 空串交由下方统一报错
-		}
-		if src.Path == "" || src.Path == "local" || src.Path == "path" {
 			return pluginSource{}, fmt.Errorf("本地来源缺少 path")
 		}
 		src.Kind = "local"
@@ -242,7 +233,7 @@ func parsePluginSourceObject(obj map[string]any) (pluginSource, error) {
 		}
 		src.Kind = "git"
 		return src, nil
-	case "url", "zip":
+	case "url":
 		if src.URL == "" {
 			return pluginSource{}, fmt.Errorf("url 来源缺少 url")
 		}
@@ -262,12 +253,6 @@ func parsePluginSourceObject(obj map[string]any) (pluginSource, error) {
 		src.Kind = "npm"
 		return src, nil
 	default:
-		// 兼容 {"source":"./plugins/x"} 这类把路径写在 source 的写法。
-		if strings.HasPrefix(rawSource, "./") || strings.HasPrefix(rawSource, "../") || strings.HasPrefix(rawSource, "/") {
-			src.Kind = "local"
-			src.Path = rawSource
-			return src, nil
-		}
 		return pluginSource{}, fmt.Errorf("不支持的 source 类型 %q", kind)
 	}
 }

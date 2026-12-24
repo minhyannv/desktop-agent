@@ -500,7 +500,8 @@ func (a *chatApp) rebuildChat() {
 // Result/Error 还原失败与取消状态；Steps/Notices/Todos 还原工具步骤、
 // 系统提示行与计划快照，避免重启后只剩光秃秃的 Prompt/Final。
 func (a *chatApp) restoreHistory() {
-	for _, ts := range a.backend.HistoryTurns() {
+	turns := a.backend.HistoryTurns()
+	for _, ts := range turns {
 		// 回合内系统提示行在回合卡之前（与实时事件顺序一致）。
 		for _, line := range ts.Notices {
 			a.entries = append(a.entries, convEntry{system: line})
@@ -530,9 +531,9 @@ func (a *chatApp) restoreHistory() {
 			tr.status = chat.Cancelled
 			tr.stopNote = "回合已被用户中断"
 		}
-		if ts.Todos != nil { // nil = 落盘数据无计划，不覆盖当前计划
-			a.snapshots.todos = append([]backend.Todo(nil), ts.Todos...)
-		}
+	}
+	if len(turns) > 0 {
+		a.snapshots.todos = append([]backend.Todo(nil), turns[len(turns)-1].Todos...)
 	}
 	a.currentTurn = nil // 恢复的全部是已结束回合
 }

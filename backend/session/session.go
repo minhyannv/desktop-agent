@@ -53,19 +53,9 @@ type SessionMeta struct {
 	UpdatedAt int64  `json:"updatedAt"` // 最后更新时间（Unix 秒）
 }
 
-// snapshot 是旧版「消息 + 回合摘要」的整体落盘格式，仅用于读取迁移前的 session.json。
-// Messages 保留原始 JSON，加载时按消息结构解码并回填 SDK 未建模的扩展字段
-// （如 Anthropic thinking block signature），避免保存-恢复后丢失。
-type snapshot struct {
-	Messages []json.RawMessage `json:"messages"`
-	Turns    []TurnSummary     `json:"turns"`
-}
-
 const (
-	// sessionLogName 是新增量日志文件；每行一条 message 或 turn 记录。
+	// sessionLogName 是增量日志文件；每行一条 message 或 turn 记录。
 	sessionLogName = "session.jsonl"
-	// legacySessionName 是旧版整份快照文件，只读兼容，首次写入时迁移为日志。
-	legacySessionName = "session.json"
 
 	recordTypeMessage = "message"
 	recordTypeTurn    = "turn"
@@ -178,20 +168,7 @@ func decodeLoggedMessages(rawJSON []string) ([]openai.ChatCompletionMessageParam
 	for i, raw := range rawJSON {
 		raws[i] = json.RawMessage(raw)
 	}
-	return decodeSnapshotMessages(raws)
-}
-
-// decodeLegacySnapshot 解析旧版 session.json。
-func decodeLegacySnapshot(data []byte) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary, error) {
-	var snap snapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return nil, nil, err
-	}
-	msgs, err := decodeSnapshotMessages(snap.Messages)
-	if err != nil {
-		return nil, nil, err
-	}
-	return msgs, snap.Turns, nil
+	return decodeSessionMessages(raws)
 }
 
 // isPrefixExtension 判断 next 是否只是在 prev 之后追加，没有改写或截断已有条目。
@@ -247,8 +224,9 @@ func isAssistantParamKnownField(key string) bool {
 	}
 }
 
-// decodeSnapshotMessages 解码会话消息并保留 assistant 消息的未知扩展字段。
-func decodeSnapshotMessages(raws []json.RawMessage) ([]openai.ChatCompletionMessageParamUnion, error) {
+// decodeSessionMessages 解码会话消息并保留 assistant 消息的未知扩展字段
+// （如 Anthropic thinking block signature），避免保存-恢复后丢失。
+func decodeSessionMessages(raws []json.RawMessage) ([]openai.ChatCompletionMessageParamUnion, error) {
 	if raws == nil {
 		return nil, nil
 	}
@@ -534,8 +512,7 @@ func (s *Store) handleCorruptSession(id, path string, data []byte, cause error) 
 	s.markSessionDegraded(id, reason)
 }
 
-// Load 从目录读取会话历史（消息 + 回合摘要）。
-// 优先读取增量日志 session.jsonl；没有日志时兼容旧版 session.json。
+// Load 从目录读取会话历史（消息 + 回合摘要），只读取增量日志 session.jsonl。
 // 缺失、损坏时按空会话处理（不阻塞启动），损坏时置降级阻止后续覆盖。
 func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
 	if !validSessionID(id) {
@@ -572,26 +549,12 @@ func (s *Store) loadSessionLocked(id string) ([]openai.ChatCompletionMessagePara
 		return nil, nil
 	}
 	delete(s.cache, id)
-
-	legacyPath := filepath.Join(dir, legacySessionName)
-	data, err = os.ReadFile(legacyPath)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", err))
-		}
-		return nil, nil
-	}
-	msgs, turns, uerr := decodeLegacySnapshot(data)
-	if uerr != nil {
-		s.handleCorruptSession(id, legacyPath, data, uerr)
-		return nil, nil
-	}
-	return msgs, turns
+	return nil, nil
 }
 
 // Save 增量持久化会话历史。
 // 以之前落盘的逐条 JSON 为基线：若本次只是在末尾追加消息/回合，则只把新增记录追加到 session.jsonl；
-// 截断（编辑消息）、压缩改写前缀、分支新建或旧格式迁移时整文件原子重写，避免日志无限膨胀或残留旧内容。
+// 截断（编辑消息）、压缩改写前缀或分支新建时整文件原子重写，避免日志无限膨胀或残留旧内容。
 func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []TurnSummary) error {
 	if !validSessionID(id) {
 		return fmt.Errorf("会话 ID 非法：%q", id)
@@ -618,7 +581,6 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	}
 	dir := filepath.Join(s.dir, id)
 	logPath := filepath.Join(dir, sessionLogName)
-	legacyPath := filepath.Join(dir, legacySessionName)
 
 	cache := s.cache[id]
 	fileExists := false
@@ -656,17 +618,6 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 		} else if !errors.Is(readErr, fs.ErrNotExist) {
 			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", readErr))
 			return fmt.Errorf("会话 %s 读取失败：%w", id, readErr)
-		} else {
-			// 新会话或旧格式迁移：若存在旧版 session.json，先确认其可读，避免删除损坏原文。
-			if legacyData, lerr := os.ReadFile(legacyPath); lerr == nil {
-				if _, _, derr := decodeLegacySnapshot(legacyData); derr != nil {
-					s.handleCorruptSession(id, legacyPath, legacyData, derr)
-					return fmt.Errorf("会话 %s 旧文件损坏，已阻止写盘以免覆盖原文件", id)
-				}
-			} else if !errors.Is(lerr, fs.ErrNotExist) {
-				s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", lerr))
-				return fmt.Errorf("会话 %s 读取失败：%w", id, lerr)
-			}
 		}
 	}
 
@@ -705,9 +656,6 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	if err := fileutil.WriteFile(logPath, buf.Bytes()); err != nil {
 		return err
 	}
-	if err := os.Remove(legacyPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.logger().Warn("session: remove legacy session file failed", "path", legacyPath, "error", err)
-	}
 	s.cache[id] = &sessionCache{
 		messages: append([]string(nil), newMsgs...),
 		turns:    append([]string(nil), newTurns...),
@@ -724,24 +672,16 @@ func (s *Store) RecoverSession(id string) error {
 	defer s.ioMu.Unlock()
 	dir := filepath.Join(s.dir, id)
 	logPath := filepath.Join(dir, sessionLogName)
-	if data, err := os.ReadFile(logPath); err == nil {
-		parsed, perr := parseSessionLog(data)
-		if perr == nil {
-			_, perr = decodeLoggedMessages(parsed.messages)
-		}
-		if perr != nil {
-			return perr
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	data, err := os.ReadFile(logPath)
+	if err != nil {
 		return err
-	} else {
-		data, lerr := os.ReadFile(filepath.Join(dir, legacySessionName))
-		if lerr != nil {
-			return lerr
-		}
-		if _, _, derr := decodeLegacySnapshot(data); derr != nil {
-			return derr
-		}
+	}
+	parsed, perr := parseSessionLog(data)
+	if perr == nil {
+		_, perr = decodeLoggedMessages(parsed.messages)
+	}
+	if perr != nil {
+		return perr
 	}
 	delete(s.cache, id)
 	s.mu.Lock()

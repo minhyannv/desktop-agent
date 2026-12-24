@@ -542,7 +542,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 |------|------|
 | `config.json` | 配置：模型列表 / MCP 服务器 / 工具与技能开关 / 审批策略 / SMTP / 联网搜索 / 敏感词 / 时区 / 脚本 hooks / 已启用插件 / 插件市场 / 插件 userConfig / 自定义子代理（0600，含明文 Key） |
 | `workspace.json` | 当前工作区目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
-| `.sessions/` | 主会话增量日志 `session.jsonl` 与索引（每行一条消息/回合记录，重启恢复的权威数据源；旧版 `session.json` 自动兼容并迁移） |
+| `.sessions/` | 主会话增量日志 `session.jsonl` 与索引（每行一条消息/回合记录，重启恢复的权威数据源） |
 | `.cron-sessions/` | 定时任务会话库（与主会话分库，互不串会话） |
 | `.memory/` | 跨会话记忆库 `memory.db`（纯 Go SQLite，WAL 模式） |
 | `skills/` | 技能目录（SKILL.md + references/ 等资源） |

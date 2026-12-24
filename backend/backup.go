@@ -282,7 +282,7 @@ func (s *System) ImportBackup(path string) error {
 		}
 	}
 	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆；
-	// 保留备份中的更新时间，旧格式缺该字段时按当前时间写入）
+	// 保留备份中的更新时间）
 	if memRaw, ok := files["memory.json"]; ok {
 		var entries []struct {
 			Title     string `json:"title"`
@@ -296,13 +296,7 @@ func (s *System) ImportBackup(path string) error {
 			if strings.TrimSpace(e.Title) == "" {
 				continue
 			}
-			var err error
-			if e.UpdatedAt > 0 {
-				err = s.memory.SaveMemoryAt(e.Title, e.Body, e.UpdatedAt)
-			} else {
-				err = s.memory.SaveMemory(e.Title, e.Body)
-			}
-			if err != nil {
+			if err := s.memory.SaveMemoryAt(e.Title, e.Body, e.UpdatedAt); err != nil {
 				s.logger().Warn("backup: import memory failed", "title", e.Title, "error", err)
 			}
 		}

@@ -187,13 +187,13 @@ func Setup(rootCtx context.Context) *System {
 	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
 	changeTracker := changes.NewTracker(dataDir, log)
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
-	toolReg := setupToolsWithTracker(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker, log)
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
 	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
 	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
 	mcpManager := mcp.NewMCPManager(mcpCatalog, rootCtx, log)
 	swSvc := setupSensitiveWord(dataDir, cfg, log)
-	hookSys := setupHooksWithPlugins(cfg, swSvc, ws, pluginHooksProvider(pluginMgr), log)
+	hookSys := setupHooks(cfg, swSvc, ws, pluginHooksProvider(pluginMgr), log)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
 	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"), log)
@@ -354,13 +354,9 @@ func (p configToolPorts) Send(to, subject, body string) error {
 	return mailer.New(p.cfg.SMTPInfo()).Send(to, subject, body)
 }
 
-// setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
-func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
-	return setupToolsWithTracker(workDir, todoStore, catalog, ports, nil, loggers...)
-}
-
-// setupToolsWithTracker 同 setupTools，并注入文件变更跟踪器。
-func setupToolsWithTracker(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, tracker *changes.Tracker, loggers ...*slog.Logger) *tools.ToolRegistry {
+// setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件），
+// tracker 非 nil 时为 write_file / edit_file 注入文件变更跟踪器。
+func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, tracker *changes.Tracker, loggers ...*slog.Logger) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
 	if tracker != nil {
@@ -393,28 +389,12 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry, loggers ...*slog.Log
 }
 
 // setupHooks 创建主 Hook 系统并注册全部 hook：
-// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook（不含插件 hooks，兼容测试用入口）。
+// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook + 已启用插件 hooks。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
-func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	return setupHooksWithPlugins(cfg, sw, ws, nil, loggers...)
-}
-
-// setupHooksWithPlugins 同 setupHooks，并把已启用插件的 hooks 追加到脚本 hook 提供者。
-func setupHooksWithPlugins(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
+func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
 	hookSys := buildHooks(cfg, sw, ws, pluginHooks, loggers...)
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, logkit.Or(loggers...)))
 	return hookSys
-}
-
-// newBaseHooks 创建 cron 子代理使用的基础 hook 链（不含主代理专属的上下文注入）：
-// 内置安全 hook 固定在先，用户脚本 hook 追加在后且不可绕过内置检查。
-func newBaseHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	return buildHooks(cfg, sw, ws, nil, loggers...)
-}
-
-// newBaseHooksWithPlugins 同 newBaseHooks，并追加已启用插件的 hooks。
-func newBaseHooksWithPlugins(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
-	return buildHooks(cfg, sw, ws, pluginHooks, loggers...)
 }
 
 // buildHooks 装配主代理与 cron 子代理共用的 hook 链：

@@ -31,11 +31,11 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	todoStore := plan.NewStore()
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg})
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, nil)
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, context.Background())
 	swSvc := setupSensitiveWord(dataDir, cfg)
-	hookSys := setupHooks(cfg, swSvc, ws)
+	hookSys := setupHooks(cfg, swSvc, ws, nil)
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
 	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"))
 	if seed != nil {

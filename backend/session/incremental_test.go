@@ -174,41 +174,30 @@ func TestSaveRecoversTruncatedTail(t *testing.T) {
 	}
 }
 
-// 旧版 session.json 只读兼容：首次保存迁移为 session.jsonl 并移除旧文件。
-func TestLegacySessionMigratesOnSave(t *testing.T) {
+// 残留的旧版 session.json 不参与读取、不触发迁移也不阻止新日志写入。
+func TestLegacySessionFileIgnored(t *testing.T) {
 	s := NewStore(t.TempDir())
 	id := "s-legacy"
 	dir := filepath.Join(s.dir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	legacy := `{"messages":[{"role":"user","content":"旧问题"},{"role":"assistant","content":"旧回答"}],"turns":[{"prompt":"旧问题","final":"旧回答","todos":[]}]}`
-	legacyPath := filepath.Join(dir, legacySessionName)
+	legacy := `{"messages":[{"role":"user","content":"旧问题"}],"turns":[{"prompt":"旧问题","final":"旧回答","todos":[]}]}`
+	legacyPath := filepath.Join(dir, "session.json")
 	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	msgs, turns := s.Load(id)
-	if len(msgs) != 2 || len(turns) != 1 || turns[0].Final != "旧回答" {
-		t.Fatalf("旧格式读取失败: msgs=%d turns=%+v", len(msgs), turns)
+	if msgs, turns := s.Load(id); len(msgs) != 0 || len(turns) != 0 {
+		t.Fatalf("不应加载旧版 session.json: msgs=%d turns=%d", len(msgs), len(turns))
 	}
-	if _, err := os.Stat(legacyPath); err != nil {
-		t.Fatalf("只读加载不应删除旧文件: %v", err)
+	if err := s.Save(id, []openai.ChatCompletionMessageParamUnion{openai.UserMessage("新问题")}, []TurnSummary{{Prompt: "新问题", Todos: []plan.Todo{}}}); err != nil {
+		t.Fatalf("存在残留旧文件时保存新日志应成功: %v", err)
 	}
-
-	msgs = append(msgs, openai.UserMessage("新问题"))
-	turns = append(turns, TurnSummary{Prompt: "新问题", Final: "新回答", Todos: []plan.Todo{}})
-	if err := s.Save(id, msgs, turns); err != nil {
-		t.Fatalf("迁移保存失败: %v", err)
+	if data, err := os.ReadFile(legacyPath); err != nil || string(data) != legacy {
+		t.Fatalf("旧文件不应被删除或改写: data=%q err=%v", data, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, sessionLogName)); err != nil {
-		t.Fatalf("应写出新日志: %v", err)
-	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
-		t.Errorf("迁移成功后应移除旧 session.json，err=%v", err)
-	}
-	gotMsgs, gotTurns := NewStore(s.dir).Load(id)
-	if len(gotMsgs) != 3 || len(gotTurns) != 2 {
-		t.Fatalf("迁移后读取不一致: msgs=%d turns=%d", len(gotMsgs), len(gotTurns))
+	msgs, turns := NewStore(s.dir).Load(id)
+	if len(msgs) != 1 || len(turns) != 1 || turns[0].Prompt != "新问题" {
+		t.Fatalf("重启后只应读到 session.jsonl: msgs=%d turns=%+v", len(msgs), turns)
 	}
 }

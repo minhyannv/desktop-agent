@@ -281,14 +281,8 @@ func ClientChatCompletion(client openai.Client) ChatCompletionFunc {
 // 失败返回错误向上传播：调用方保证「压缩失败 = 保留原历史」的失败安全语义，
 // 绝不能把 "(summary error: ...)" 这类占位文本当成摘要替换掉全部对话。
 // extraOpts 供调用方注入请求选项（如禁用推理输出）。
-func Summarize(ctx context.Context, client openai.Client, model, instructions string,
-	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) (string, error) {
-	return SummarizeWith(ctx, ClientChatCompletion(client), model, instructions, messages, extraOpts...)
-}
-
-// SummarizeWith 与 Summarize 相同，但允许调用方提供自定义补全函数以支持
-// 非 OpenAI Chat Completions 协议（Anthropic / Responses）。
-func SummarizeWith(ctx context.Context, call ChatCompletionFunc, model, instructions string,
+// call 支持 OpenAI Chat Completions 或原生协议（Anthropic Messages / Responses）适配器。
+func Summarize(ctx context.Context, call ChatCompletionFunc, model, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) (string, error) {
 	if call == nil {
 		return "", fmt.Errorf("nil chat completion function")
@@ -370,13 +364,7 @@ const compactTailKeep = 6
 // 最近 compactTailKeep 条消息（按 tool 批次对齐）原样接在摘要之后。
 // instructions 传递给摘要模型（PreCompact hook 的附加指示，空则忽略）。
 // 摘要失败或没有可压缩前缀时返回原历史：「压缩失败 = 保留原历史」是唯一失败语义。
-func CompactHistory(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir, instructions string,
-	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	return CompactHistoryWith(ctx, log, ClientChatCompletion(client), model, transcriptDir, instructions, messages, extraOpts...)
-}
-
-// CompactHistoryWith 与 CompactHistory 相同，但使用自定义补全函数。
-func CompactHistoryWith(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
+func CompactHistory(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
 	log = logkit.Or(log)
 	transcriptPath := WriteTranscript(transcriptDir, messages, log)
@@ -388,7 +376,7 @@ func CompactHistoryWith(ctx context.Context, log *slog.Logger, call ChatCompleti
 		// 前置 [Compacted]」反而让历史变长。
 		return messages
 	}
-	summary, err := SummarizeWith(ctx, call, model, instructions, messages[:tailStart], extraOpts...)
+	summary, err := Summarize(ctx, call, model, instructions, messages[:tailStart], extraOpts...)
 	if err != nil {
 		log.Warn("compact: summary failed, keeping original history", "error", err)
 		return messages
@@ -403,13 +391,7 @@ func CompactHistoryWith(ctx context.Context, log *slog.Logger, call ChatCompleti
 // 接回摘要之后。历史末尾是在飞的 assistant 工具调用（其 tool result 尚未
 // 回填），必须摘出压缩范围：否则摘要后 append 的 tool result 会成为无配对
 // tool_calls 的孤儿消息，下一轮 LLM 请求被 API 拒绝且坏状态被持久化。
-func CompactPrefix(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir, instructions string,
-	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
-	return CompactPrefixWith(ctx, log, ClientChatCompletion(client), model, transcriptDir, instructions, messages, extraOpts...)
-}
-
-// CompactPrefixWith 与 CompactPrefix 相同，但使用自定义补全函数。
-func CompactPrefixWith(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
+func CompactPrefix(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) []openai.ChatCompletionMessageParamUnion {
 	var inflight openai.ChatCompletionMessageParamUnion
 	hasInflight := false
@@ -418,7 +400,7 @@ func CompactPrefixWith(ctx context.Context, log *slog.Logger, call ChatCompletio
 		hasInflight = true
 		messages = messages[:n-1]
 	}
-	out := CompactHistoryWith(ctx, log, call, model, transcriptDir, instructions, messages, extraOpts...)
+	out := CompactHistory(ctx, log, call, model, transcriptDir, instructions, messages, extraOpts...)
 	if hasInflight {
 		out = append(out, inflight)
 	}
@@ -428,13 +410,7 @@ func CompactPrefixWith(ctx context.Context, log *slog.Logger, call ChatCompletio
 // ReactiveCompact Emergency: API 报 prompt_too_long 时的应急压缩。
 // trimmed=true 表示摘要失败、已退化为尾部裁剪（调用方据此同步恢复态，避免重复裁剪）。
 // 没有可摘要前缀时原样返回且 trimmed=false；保证回合能继续而不是卡死在超长 prompt。
-func ReactiveCompact(ctx context.Context, log *slog.Logger, client openai.Client, model, transcriptDir, instructions string,
-	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) (out []openai.ChatCompletionMessageParamUnion, trimmed bool) {
-	return ReactiveCompactWith(ctx, log, ClientChatCompletion(client), model, transcriptDir, instructions, messages, extraOpts...)
-}
-
-// ReactiveCompactWith 与 ReactiveCompact 相同，但使用自定义补全函数。
-func ReactiveCompactWith(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
+func ReactiveCompact(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) (out []openai.ChatCompletionMessageParamUnion, trimmed bool) {
 	log = logkit.Or(log)
 	_ = WriteTranscript(transcriptDir, messages, log)
@@ -445,7 +421,7 @@ func ReactiveCompactWith(ctx context.Context, log *slog.Logger, call ChatComplet
 	if tailStart == 0 {
 		return messages, false // 整段都在保留区：没有可摘要的前缀，不做无意义摘要
 	}
-	summary, err := SummarizeWith(ctx, call, model, instructions, messages[:tailStart], extraOpts...)
+	summary, err := Summarize(ctx, call, model, instructions, messages[:tailStart], extraOpts...)
 	if err != nil {
 		log.Warn("reactive compact: summary failed, falling back to tail trim", "error", err)
 		return ReactiveTailTrim(messages, log), true

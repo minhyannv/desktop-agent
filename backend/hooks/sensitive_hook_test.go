@@ -26,10 +26,10 @@ func TestSensitiveWordPromptHookBlocks(t *testing.T) {
 	h := NewHookSystem()
 	h.RegisterUserPromptSubmit(NewSensitiveWordPromptHook(svc))
 
-	if got := h.TriggerUserPromptSubmit("这句话包含测试拦截词alpha"); got == "" {
+	if got := h.TriggerUserPromptSubmit("这句话包含测试拦截词alpha").BlockReason; got == "" {
 		t.Fatal("命中应拦截")
 	}
-	if got := h.TriggerUserPromptSubmit("干净输入"); got != "" {
+	if got := h.TriggerUserPromptSubmit("干净输入").BlockReason; got != "" {
 		t.Fatalf("未命中不应拦截: %q", got)
 	}
 }

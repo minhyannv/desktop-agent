@@ -8,7 +8,7 @@ import (
 
 // MCP 传输类型常量。
 const (
-	TransportStdio = "stdio" // 本地子进程标准输入输出（默认）
+	TransportStdio = "stdio" // 本地子进程标准输入输出
 	TransportSSE   = "sse"   // HTTP Server-Sent Events（远程传输）
 	TransportHTTP  = "http"  // Streamable HTTP（远程传输）
 )
@@ -16,7 +16,7 @@ const (
 // MCPServerConfig 描述一个 MCP 服务器的启动配置（可持久化）。
 // stdio 传输使用 Command/Args/Env；sse/http 传输使用 URL 与 Headers。
 type MCPServerConfig struct {
-	Transport     string            `json:"transport,omitempty"`     // 传输类型：stdio（默认）/ sse / http
+	Transport     string            `json:"transport,omitempty"`     // 传输类型（必填显式取值）：stdio / sse / http
 	URL           string            `json:"url,omitempty"`           // 远程服务器端点（sse/http 必填）
 	Headers       map[string]string `json:"headers,omitempty"`       // 附加 HTTP 请求头（sse/http，如 Authorization）
 	Command       string            `json:"command"`                 // 可执行文件路径或命令名（stdio）

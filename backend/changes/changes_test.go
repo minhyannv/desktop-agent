@@ -1,9 +1,9 @@
 package changes
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -251,32 +251,27 @@ func TestRollbackRejectsFileModifiedAfterRecord(t *testing.T) {
 	}
 }
 
-func TestLegacyInlineDiffPersistsAcrossNewRecords(t *testing.T) {
+// 旧元数据里的内联 diff 不读取；缺少 after_hash 的记录不做大小回退、拒绝回滚。
+func TestLegacyInlineFieldsIgnored(t *testing.T) {
 	dir := t.TempDir()
 	workspace := t.TempDir()
-	abs := filepath.Join(workspace, "legacy.txt")
-	meta := map[string]any{
-		"version": 1,
-		"changes": []map[string]any{{
-			"id": "legacy-1", "path": "legacy.txt", "abs_path": abs, "op": "edit",
-			"time": 1, "before_exists": false, "before_size": 0, "after_size": 4,
-			"diff": "+old\n",
-		}},
+	abs := filepath.Join(workspace, "f.txt")
+	if err := os.WriteFile(abs, []byte("abcd"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	data, _ := json.Marshal(meta)
-	if err := os.WriteFile(filepath.Join(dir, ".changes.json"), data, 0o600); err != nil {
+	meta := `{"version":1,"changes":[{"id":"old-1","path":"f.txt","abs_path":` + strconv.Quote(abs) + `,"op":"edit","time":1,"before_exists":false,"before_size":0,"after_size":4,"diff":"+old\n"}]}`
+	if err := os.WriteFile(filepath.Join(dir, ".changes.json"), []byte(meta), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tr := NewTracker(dir)
-	rec, ok := tr.Get("legacy-1")
-	if !ok || rec.Diff != "+old\n" {
-		t.Fatalf("旧记录 diff 加载失败: %+v ok=%v", rec, ok)
+	rec, ok := tr.Get("old-1")
+	if !ok || rec.Diff != "" {
+		t.Fatalf("内联 diff 不应被读取: ok=%v diff=%q", ok, rec.Diff)
 	}
-	// 新增记录触发元数据保存后，旧记录内联 diff 应已迁移到独立文件。
-	tr.Record(filepath.Join(workspace, "new.txt"), "new.txt", "write", nil, false, []byte("new"))
-	reloaded := NewTracker(dir)
-	got, ok := reloaded.Get("legacy-1")
-	if !ok || got.Diff != "+old\n" {
-		t.Fatalf("迁移后旧记录 diff 丢失: %+v ok=%v", got, ok)
+	if err := tr.Rollback("old-1"); err == nil || !strings.Contains(err.Error(), "已被修改") {
+		t.Fatalf("缺少 after_hash 的记录应拒绝回滚: err=%v", err)
+	}
+	if data, _ := os.ReadFile(abs); string(data) != "abcd" {
+		t.Fatalf("拒绝回滚不应修改文件: %q", data)
 	}
 }

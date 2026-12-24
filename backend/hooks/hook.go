@@ -34,10 +34,6 @@ type ToolCallCtx struct {
 	AdditionalContext []string
 }
 
-// StopHook 回合结束前回调（模型已给出最终文本）。
-// 返回值语义："" = 放行收尾；非空 = 要求模型带着该反馈继续本轮。
-type StopHook func(lastAssistantMessage string) string
-
 // UserPromptSubmitHook 用户输入提交后的回调。
 // 返回值语义："" = 放行；非空 = 拦截原因（输入不发给模型，直接展示给用户）。
 type UserPromptSubmitHook func(prompt string) string
@@ -69,9 +65,10 @@ type PostToolUseResult struct {
 // PostToolUseResultHook 是支持替换输出与反馈的工具执行后回调。
 type PostToolUseResultHook func(tc *ToolCallCtx, output string) PostToolUseResult
 
-// StopWithStateHook 是带 stop_hook_active 状态的 Stop 回调。
+// StopHook 回合结束前回调（模型已给出最终文本），带 stop_hook_active 与取消上下文。
+// 返回值语义："" = 放行收尾；非空 = 要求模型带着该反馈继续本轮。
 // ctx 为回合上下文：取消/关闭时中止脚本，不许阻塞收尾。
-type StopWithStateHook func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
+type StopHook func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
 
 // SessionStartEvent 是会话开始（或恢复/清空/压缩后重启上下文）事件。
 type SessionStartEvent struct {
@@ -184,7 +181,7 @@ type HookSystem struct {
 		userPromptSubmit []UserPromptSubmitResultHook // 用户输入提交 hook 列表
 		preToolUse       []PreToolUseHook             // 工具执行前 hook 列表
 		postToolUse      []PostToolUseResultHook      // 工具执行后 hook 列表
-		stop             []StopWithStateHook          // 回合结束前 hook 列表
+		stop             []StopHook                   // 回合结束前 hook 列表
 		sessionStart     []SessionStartHook           // 会话开始 hook 列表
 		sessionEnd       []SessionEndHook             // 会话结束 hook 列表
 		preCompact       []PreCompactHook             // 压缩前 hook 列表
@@ -213,12 +210,6 @@ func (h *HookSystem) CurrentSessionID() string { return h.approvals.SessionID() 
 
 // DropSession 丢弃一个会话的全部审批记忆（会话被删除时调用）。
 func (h *HookSystem) DropSession(id string) { h.approvals.DropSession(id) }
-
-// IsSessionAllowed 查询当前会话是否已批准某审批对象。
-func (h *HookSystem) IsSessionAllowed(scope string) bool { return h.approvals.IsAllowed(scope) }
-
-// AllowSession 在当前会话记下已批准的审批对象。
-func (h *HookSystem) AllowSession(scopes ...string) { h.approvals.Allow(scopes...) }
 
 // appendHook 在锁内把回调追加到列表（Register* 共用样板）。
 func appendHook[T any](h *HookSystem, lst *[]T, cb T) {
@@ -265,13 +256,8 @@ func (h *HookSystem) RegisterPostToolUseResult(cb PostToolUseResultHook) {
 	appendHook(h, &h.hooks.postToolUse, cb)
 }
 
-// RegisterStop 注册回合结束前 hook。
+// RegisterStop 注册带 stop_hook_active 与取消上下文的回合结束前 hook。
 func (h *HookSystem) RegisterStop(cb StopHook) {
-	h.RegisterStopWithState(func(_ context.Context, msg string, _ bool) string { return cb(msg) })
-}
-
-// RegisterStopWithState 注册带 stop_hook_active 状态的回合结束前 hook。
-func (h *HookSystem) RegisterStopWithState(cb StopWithStateHook) {
 	appendHook(h, &h.hooks.stop, cb)
 }
 
@@ -328,14 +314,9 @@ func (h *HookSystem) AskUser(ctx context.Context, q UserQuestion) (UserAnswer, b
 	return ans, true
 }
 
-// TriggerUserPromptSubmit 触发用户输入提交事件，返回第一个非空拦截原因。
-func (h *HookSystem) TriggerUserPromptSubmit(prompt string) string {
-	return h.TriggerUserPromptSubmitResult(prompt).BlockReason
-}
-
-// TriggerUserPromptSubmitResult 触发用户输入提交事件，合并全部附加上下文；
+// TriggerUserPromptSubmit 触发用户输入提交事件，合并全部附加上下文；
 // 任一 hook 拦截时短路返回拦截原因（不再收集上下文）。
-func (h *HookSystem) TriggerUserPromptSubmitResult(prompt string) UserPromptSubmitResult {
+func (h *HookSystem) TriggerUserPromptSubmit(prompt string) UserPromptSubmitResult {
 	var res UserPromptSubmitResult
 	for _, cb := range snapshotHooks(h, &h.hooks.userPromptSubmit) {
 		r := cb(prompt)
@@ -357,9 +338,9 @@ func (h *HookSystem) TriggerPreToolUse(tc *ToolCallCtx) string {
 	return ""
 }
 
-// TriggerPostToolUseResult 触发工具执行后事件，按注册顺序合并输出替换、
+// TriggerPostToolUse 触发工具执行后事件，按注册顺序合并输出替换、
 // 附加上下文与反馈；后续 hook 收到前面 hook 替换后的输出。
-func (h *HookSystem) TriggerPostToolUseResult(tc *ToolCallCtx, output string) PostToolUseResult {
+func (h *HookSystem) TriggerPostToolUse(tc *ToolCallCtx, output string) PostToolUseResult {
 	var merged PostToolUseResult
 	current := output
 	for _, cb := range snapshotHooks(h, &h.hooks.postToolUse) {
@@ -375,8 +356,8 @@ func (h *HookSystem) TriggerPostToolUseResult(tc *ToolCallCtx, output string) Po
 	return merged
 }
 
-// TriggerStopWithStateContext 触发回合结束前事件；ctx 取消时脚本被中止且不再继续后续 hook。
-func (h *HookSystem) TriggerStopWithStateContext(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
+// TriggerStop 触发回合结束前事件；ctx 取消时脚本被中止且不再继续后续 hook。
+func (h *HookSystem) TriggerStop(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
 	if ctx == nil {
 		ctx = context.Background()
 	}

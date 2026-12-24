@@ -85,7 +85,6 @@ func TestParsePluginSourceVariants(t *testing.T) {
 	}{
 		{`"./plugins/x"`, "local"},
 		{`{"source":"local","path":"plugins/x"}`, "local"},
-		{`{"source":"./plugins/x"}`, "local"},
 		{`{"source":"github","repo":"owner/repo","ref":"main","path":"pkg"}`, "github"},
 		{`{"source":"git","url":"https://example.com/x.git","ref":"v1"}`, "git"},
 		{`{"source":"url","url":"https://example.com/x.zip","path":"sub"}`, "url"},
@@ -123,6 +122,11 @@ func TestParsePluginSourceVariants(t *testing.T) {
 		{`{"source":"git"}`, "git 来源缺少 url"},
 		{`{"source":"url"}`, "url 来源缺少 url"},
 		{`{"source":"npm"}`, "npm 来源缺少 package"},
+		{`{"source":"./plugins/x"}`, "不支持的 source 类型"},
+		{`{"kind":"local","path":"plugins/x"}`, "不支持的 source 类型"},
+		{`{"path":"plugins/x"}`, "不支持的 source 类型"},
+		{`{"source":"path","path":"plugins/x"}`, "不支持的 source 类型"},
+		{`{"source":"zip","url":"https://example.com/x.zip"}`, "不支持的 source 类型"},
 		{`123`, "source 必须是字符串或对象"},
 	}
 	for _, tc := range badCases {

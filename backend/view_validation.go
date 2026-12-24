@@ -47,11 +47,3 @@ func ParseMCPEnvText(s string) ([]string, error) {
 func NormalizeScriptHookConfig(cfg ScriptHookConfig) (ScriptHookConfig, error) {
 	return hooks.NormalizeScriptHookConfig(cfg)
 }
-
-// NormalizeScriptEvent 把事件名规范为约定大小写；未知事件返回空串。
-func NormalizeScriptEvent(event string) string { return hooks.NormalizeScriptEvent(event) }
-
-// NormalizeScriptFailurePolicy 规范化失败策略；空值取默认 block，未知值返回空串。
-func NormalizeScriptFailurePolicy(policy string) string {
-	return hooks.NormalizeScriptFailurePolicy(policy)
-}

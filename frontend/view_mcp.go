@@ -302,12 +302,8 @@ func (a *chatApp) mcpEditForm(c *ui.Context, name string) {
 
 // newMCPDraftFromConfig 把持久化配置回填为编辑表单草稿。
 func newMCPDraftFromConfig(cfg backend.MCPServerConfig) mcpServerDraft {
-	transport := cfg.Transport
-	if transport == "" {
-		transport = "stdio"
-	}
 	return mcpServerDraft{
-		transport: transport,
+		transport: cfg.Transport,
 		cmd:       cfg.Command,
 		args:      formatArgs(cfg.Args),
 		env:       formatMCPEnv(cfg.Env),
@@ -332,16 +328,12 @@ func (a *chatApp) saveMCPServer(name string, draft mcpServerDraft) error {
 	if err != nil {
 		return err
 	}
-	transport := draft.transport
-	if transport == "" {
-		transport = "stdio"
-	}
 	if err := backend.ValidateMCPServerConfig(backend.MCPServerConfig{
-		Transport: transport, URL: strings.TrimSpace(draft.url), Command: strings.TrimSpace(draft.cmd),
+		Transport: draft.transport, URL: strings.TrimSpace(draft.url), Command: strings.TrimSpace(draft.cmd),
 	}); err != nil {
 		return err
 	}
-	return a.backend.AddMCPServer(name, transport, strings.TrimSpace(draft.url), strings.TrimSpace(draft.cmd),
+	return a.backend.AddMCPServer(name, draft.transport, strings.TrimSpace(draft.url), strings.TrimSpace(draft.cmd),
 		splitArgs(draft.args), env, headers)
 }
 

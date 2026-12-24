@@ -73,20 +73,20 @@ func TestSessionApprovalMemory(t *testing.T) {
 
 	h.SetSession("s1")
 	h.Approvals().AskPermission(PermissionRequest{Ctx: context.Background(), Scope: "write_file"}, []string{"write_file"})
-	if !h.IsSessionAllowed("write_file") {
+	if !h.Approvals().IsAllowed("write_file") {
 		t.Fatal("本会话允许后应记住审批对象")
 	}
 
 	h.SetSession("s2") // 切到另一个会话：不继承
-	if h.IsSessionAllowed("write_file") {
+	if h.Approvals().IsAllowed("write_file") {
 		t.Error("其他会话不应继承审批记忆")
 	}
 	h.SetSession("s1") // 切回：仍然有效
-	if !h.IsSessionAllowed("write_file") {
+	if !h.Approvals().IsAllowed("write_file") {
 		t.Error("切回原会话审批记忆应仍有效")
 	}
 	h.DropSession("s1") // 删除会话：记忆丢弃
-	if h.IsSessionAllowed("write_file") {
+	if h.Approvals().IsAllowed("write_file") {
 		t.Error("会话删除后审批记忆应丢弃")
 	}
 }

@@ -591,3 +591,15 @@ func TestSaveConfigAllowsKeychainHostedModelWithoutPlaintextKey(t *testing.T) {
 		t.Fatalf("keychain-hosted model save should succeed: %q", app.settings.status)
 	}
 }
+
+// 未写 apiKind 的旧模型配置在草稿中落到默认 chat，且等价比较不误判为已修改。
+func TestInitModelDraftDefaultsEmptyAPIKind(t *testing.T) {
+	app, _ := newTestApp("settings")
+	app.initModelDraft(backend.ConfigInfo{Models: []backend.ModelEntry{{Name: "m", BaseURL: "https://example.com/v1"}}})
+	if len(app.settings.draft.models) != 1 || app.settings.draft.models[0].apiKind != "chat" {
+		t.Fatalf("空 apiKind 草稿应归一为 chat: %+v", app.settings.draft.models)
+	}
+	if !sameModelEntry(backend.ModelEntry{APIKind: ""}, backend.ModelEntry{APIKind: "chat"}) {
+		t.Error("空 apiKind 与 chat 应视为等价")
+	}
+}

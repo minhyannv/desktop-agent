@@ -545,7 +545,7 @@ func TestLoadMemoriesInjectsMatches(t *testing.T) {
 	}
 }
 
-// 带图片/音频的多模态 user 消息也应从文本部分提取检索词并命中记忆。
+// 带图片的多模态 user 消息也应从文本部分提取检索词并命中记忆。
 func TestLoadMemoriesQueriesMultimodalLatestInput(t *testing.T) {
 	ms := newTestMemory(t)
 	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {

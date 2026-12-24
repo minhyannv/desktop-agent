@@ -44,8 +44,8 @@ type Change struct {
 	BeforeExists bool   `json:"before_exists"`
 	BeforeSize   int    `json:"before_size"`
 	AfterSize    int    `json:"after_size"`
-	AfterHash    string `json:"after_hash,omitempty"` // 变更后内容 SHA-256，回滚前校验文件未被再次修改
-	Diff         string `json:"diff"`                 // 统一 diff 文本预览（约 200 行 / 16KB 截断）
+	AfterHash    string `json:"after_hash"` // 变更后内容 SHA-256，回滚前校验文件未被再次修改
+	Diff         string `json:"diff"`       // 统一 diff 文本预览（约 200 行 / 16KB 截断）
 }
 
 // metadata 是 .changes.json 的持久化结构。
@@ -64,7 +64,7 @@ type Tracker struct {
 
 	mu            sync.Mutex
 	records       []Change        // 最新在前
-	diffPersisted map[string]bool // id → diff 已落盘为独立文件（旧记录内联 diff 迁移前为 false）
+	diffPersisted map[string]bool // id → diff 已落盘为独立文件（写失败时留待下次保存重试）
 	seq           uint64          // 进程内递增序列，保证 ID 唯一
 }
 
@@ -122,19 +122,13 @@ func (t *Tracker) load() {
 		}
 		if data, err := os.ReadFile(t.diffPath(rec.ID)); err == nil {
 			rec.Diff = string(data)
-			t.diffPersisted[rec.ID] = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			t.warn("changes: 读取 diff 文件失败", "id", rec.ID, "err", err)
-		} else if rec.Diff == "" {
-			t.diffPersisted[rec.ID] = true
 		} else {
-			// 旧版本记录内联了 Diff：迁移到独立文件，避免下次保存元数据时丢失。
-			if werr := fileutil.WriteFile(t.diffPath(rec.ID), []byte(rec.Diff)); werr == nil {
-				t.diffPersisted[rec.ID] = true
-			} else {
-				t.warn("changes: 迁移旧 diff 失败", "id", rec.ID, "err", werr)
+			rec.Diff = ""
+			if !errors.Is(err, os.ErrNotExist) {
+				t.warn("changes: 读取 diff 文件失败", "id", rec.ID, "err", err)
 			}
 		}
+		t.diffPersisted[rec.ID] = true
 		valid = append(valid, rec)
 	}
 	t.mu.Lock()
@@ -193,15 +187,6 @@ func (t *Tracker) diffPath(id string) string {
 func contentHash(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
-}
-
-// matchesAfter 判断当前文件内容是否仍等于记录中的变更后内容。
-// 旧版本记录缺少 AfterHash 时退化为大小比对。
-func matchesAfter(rec Change, data []byte) bool {
-	if rec.AfterHash != "" {
-		return contentHash(data) == rec.AfterHash
-	}
-	return len(data) == rec.AfterSize
 }
 
 // Record 记录一次文件变更。beforeExists=false 表示新建文件（无需备份）。
@@ -313,7 +298,7 @@ func (t *Tracker) Rollback(id string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("读取目标文件失败: %w", err)
 	}
-	if exists && !matchesAfter(rec, current) {
+	if exists && contentHash(current) != rec.AfterHash {
 		return fmt.Errorf("文件在变更后已被修改，无法回滚: %s", rec.Path)
 	}
 

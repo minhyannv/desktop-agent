@@ -37,27 +37,6 @@ func TestCorruptSessionRefusesOverwrite(t *testing.T) {
 	}
 }
 
-// 旧版 session.json 损坏时同样按空会话继续并禁止覆盖。
-func TestCorruptLegacySessionRefusesOverwrite(t *testing.T) {
-	dir := t.TempDir()
-	s := NewStore(dir)
-	path := filepath.Join(dir, "c1", legacySessionName)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.Load("c1")
-	if err := s.Save("c1", nil, nil); err == nil {
-		t.Error("损坏的旧版会话文件应拒绝覆盖")
-	}
-	data, _ := os.ReadFile(path)
-	if string(data) != "{broken" {
-		t.Errorf("原文件被覆盖: %q", data)
-	}
-}
-
 // 会话索引损坏时同样禁止写回（首次读取会缓存空索引，此后写索引会覆盖）。
 func TestCorruptIndexRefusesOverwrite(t *testing.T) {
 	dir := t.TempDir()

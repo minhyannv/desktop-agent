@@ -198,14 +198,14 @@ func TestSummarizeRejectsBadResponses(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := Summarize(context.Background(), stubClientWith(t, c.status, c.body), "m", "", msgs)
+			_, err := Summarize(context.Background(), ClientChatCompletion(stubClientWith(t, c.status, c.body)), "m", "", msgs)
 			if err == nil {
 				t.Error("异常响应必须返回错误，不能把空内容当摘要")
 			}
 		})
 	}
 	t.Run("正常摘要", func(t *testing.T) {
-		text, err := Summarize(context.Background(), summaryStubClient(t), "m", "", msgs)
+		text, err := Summarize(context.Background(), ClientChatCompletion(summaryStubClient(t)), "m", "", msgs)
 		if err != nil || text != "earlier conversation summary" {
 			t.Errorf("正常摘要=%q err=%v", text, err)
 		}
@@ -220,7 +220,7 @@ func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
 	for i := 0; i < compactTailKeep+2; i++ {
 		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
-	failed := CompactHistory(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
+	failed := CompactHistory(context.Background(), nil, ClientChatCompletion(stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`)),
 		"m", t.TempDir(), "", msgs)
 	if len(failed) != len(msgs) || userText(failed[0]) != "m0" {
 		t.Errorf("摘要失败未保留原历史: %+v", failed)
@@ -229,7 +229,7 @@ func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
 		t.Error("摘要失败应返回同一个切片（当前实现），而不是重建")
 	}
 
-	ok := CompactHistory(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), "", msgs)
+	ok := CompactHistory(context.Background(), nil, ClientChatCompletion(summaryStubClient(t)), "m", t.TempDir(), "", msgs)
 	if len(ok) != compactTailKeep+1 || !strings.Contains(userText(ok[0]), "[Compacted]") {
 		t.Fatalf("摘要成功应为「[Compacted] + 最近 %d 条原文」, got %d 条", compactTailKeep, len(ok))
 	}
@@ -239,7 +239,7 @@ func TestCompactHistoryFailureKeepsOriginal(t *testing.T) {
 
 	// 消息数不超过保留窗口：没有可压缩前缀，不调用摘要模型，原样返回。
 	short := msgs[:compactTailKeep]
-	kept := CompactHistory(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"should not call"}}`),
+	kept := CompactHistory(context.Background(), nil, ClientChatCompletion(stubClientWith(t, 500, `{"error":{"message":"should not call"}}`)),
 		"m", t.TempDir(), "", short)
 	if len(kept) != len(short) {
 		t.Errorf("无可压缩前缀时应原样返回, got %d 条", len(kept))
@@ -254,7 +254,7 @@ func TestCompactPrefixReattachesInflightToolCalls(t *testing.T) {
 		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
 	msgs = append(msgs, batchAssistant(2))
-	out := CompactPrefix(context.Background(), nil, summaryStubClient(t), "m", t.TempDir(), "", msgs)
+	out := CompactPrefix(context.Background(), nil, ClientChatCompletion(summaryStubClient(t)), "m", t.TempDir(), "", msgs)
 	// 摘要 1 条 + 最近 compactTailKeep 条原文 + 在飞 assistant。
 	if len(out) != compactTailKeep+2 {
 		t.Fatalf("压缩后长度=%d, want %d（摘要 + 最近原文 + 在飞 assistant）", len(out), compactTailKeep+2)
@@ -275,7 +275,7 @@ func TestReactiveCompactFallsBackToTailTrim(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		msgs = append(msgs, openai.UserMessage(fmt.Sprintf("m%d", i)))
 	}
-	out, trimmed := ReactiveCompact(context.Background(), nil, stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`),
+	out, trimmed := ReactiveCompact(context.Background(), nil, ClientChatCompletion(stubClientWith(t, 500, `{"error":{"message":"boom","type":"server_error"}}`)),
 		"m", t.TempDir(), "", msgs)
 	if !trimmed {
 		t.Error("摘要失败退化尾部裁剪时应报告 trimmed")
@@ -319,7 +319,7 @@ func TestSummarizeWithInstructionsIncludesInstructions(t *testing.T) {
 	defer srv.Close()
 	client := openai.NewClient(option.WithBaseURL(srv.URL))
 	msgs := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")}
-	if _, err := Summarize(context.Background(), client, "m", "keep API details", msgs); err != nil {
+	if _, err := Summarize(context.Background(), ClientChatCompletion(client), "m", "keep API details", msgs); err != nil {
 		t.Fatalf("Summarize 失败: %v", err)
 	}
 	if !strings.Contains(body, "Additional summary instructions") || !strings.Contains(body, "keep API details") {

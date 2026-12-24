@@ -236,10 +236,10 @@ func TestScriptHookPromptBlockAndAllow(t *testing.T) {
 		return []ScriptHookConfig{helperHook(ScriptEventUserPromptSubmit, 5, "prompt-block")}
 	}, nil)
 
-	if got := h.TriggerUserPromptSubmit("please BLOCK_ME now"); got != "blocked by prompt hook" {
+	if got := h.TriggerUserPromptSubmit("please BLOCK_ME now").BlockReason; got != "blocked by prompt hook" {
 		t.Fatalf("命中脚本拦截原因 = %q", got)
 	}
-	if got := h.TriggerUserPromptSubmit("正常输入"); got != "" {
+	if got := h.TriggerUserPromptSubmit("正常输入").BlockReason; got != "" {
 		t.Fatalf("未命中脚本不应拦截：%q", got)
 	}
 }
@@ -312,7 +312,7 @@ func TestScriptHookJSONProtocolAndMatcher(t *testing.T) {
 		RegisterScriptHooks(h, func() []ScriptHookConfig {
 			return []ScriptHookConfig{helperHook(ScriptEventUserPromptSubmit, 5, "fail")}
 		}, nil)
-		if got := h.TriggerUserPromptSubmit("hi"); !strings.Contains(got, "deny from stderr") {
+		if got := h.TriggerUserPromptSubmit("hi").BlockReason; !strings.Contains(got, "deny from stderr") {
 			t.Fatalf("exit 2 应拦截并带 stderr，got %q", got)
 		}
 	})
@@ -412,18 +412,18 @@ func TestScriptHookJSONProtocolAndMatcher(t *testing.T) {
 		h := NewHookSystem()
 		cfg := helperHook(ScriptEventUserPromptSubmit, 5, "fail-other")
 		RegisterScriptHooks(h, func() []ScriptHookConfig { return []ScriptHookConfig{cfg} }, nil)
-		if got := h.TriggerUserPromptSubmit("hi"); !strings.Contains(got, "crashed") {
+		if got := h.TriggerUserPromptSubmit("hi").BlockReason; !strings.Contains(got, "crashed") {
 			t.Fatalf("默认 fail-closed 应拦截，got %q", got)
 		}
 		cfg.OnFailure = ScriptFailureAllow
-		if got := h.TriggerUserPromptSubmit("hi"); got != "" {
+		if got := h.TriggerUserPromptSubmit("hi").BlockReason; got != "" {
 			t.Fatalf("onFailure=allow 应放行普通失败，got %q", got)
 		}
 		exit2 := helperHook(ScriptEventUserPromptSubmit, 5, "fail")
 		exit2.OnFailure = ScriptFailureAllow
 		h2 := NewHookSystem()
 		RegisterScriptHooks(h2, func() []ScriptHookConfig { return []ScriptHookConfig{exit2} }, nil)
-		if got := h2.TriggerUserPromptSubmit("hi"); !strings.Contains(got, "deny from stderr") {
+		if got := h2.TriggerUserPromptSubmit("hi").BlockReason; !strings.Contains(got, "deny from stderr") {
 			t.Fatalf("exit 2 在 onFailure=allow 下仍应拦截，got %q", got)
 		}
 	})
@@ -433,10 +433,10 @@ func TestScriptHookJSONProtocolAndMatcher(t *testing.T) {
 		RegisterScriptHooks(h, func() []ScriptHookConfig {
 			return []ScriptHookConfig{helperHook(ScriptEventStop, 5, "stop-block")}
 		}, nil)
-		if got := h.TriggerStopWithStateContext(context.Background(), "DONE", false); got != "need more work" {
+		if got := h.TriggerStop(context.Background(), "DONE", false); got != "need more work" {
 			t.Fatalf("Stop hook 拦截原因 = %q", got)
 		}
-		if got := h.TriggerStopWithStateContext(context.Background(), "正常完成", false); got != "" {
+		if got := h.TriggerStop(context.Background(), "正常完成", false); got != "" {
 			t.Fatalf("Stop hook 放行结果 = %q", got)
 		}
 	})
@@ -481,7 +481,7 @@ func TestScriptHookPostObserverReceivesPayload(t *testing.T) {
 	RegisterScriptHooks(h, func() []ScriptHookConfig {
 		return []ScriptHookConfig{helperHook(ScriptEventPostToolUse, 5, "post-record", outPath)}
 	}, nil)
-	h.TriggerPostToolUseResult(tc, "file contents")
+	h.TriggerPostToolUse(tc, "file contents")
 
 	data, err := os.ReadFile(outPath)
 	if err != nil {
@@ -505,7 +505,7 @@ func TestScriptHookFailClosed(t *testing.T) {
 		RegisterScriptHooks(h, func() []ScriptHookConfig {
 			return []ScriptHookConfig{helperHook(ScriptEventUserPromptSubmit, 5, "fail")}
 		}, nil)
-		if got := h.TriggerUserPromptSubmit("hi"); !strings.Contains(got, "deny from stderr") {
+		if got := h.TriggerUserPromptSubmit("hi").BlockReason; !strings.Contains(got, "deny from stderr") {
 			t.Fatalf("非零退出应拦截并带 stderr，got %q", got)
 		}
 	})
@@ -527,7 +527,7 @@ func TestScriptHookFailClosed(t *testing.T) {
 			return []ScriptHookConfig{helperHook(ScriptEventUserPromptSubmit, 1, "sleep")}
 		}, nil)
 		start := time.Now()
-		got := h.TriggerUserPromptSubmit("hi")
+		got := h.TriggerUserPromptSubmit("hi").BlockReason
 		if !strings.Contains(got, "timed out") {
 			t.Fatalf("超时应拦截，got %q", got)
 		}
@@ -543,7 +543,7 @@ func TestScriptHookFiltersHostSecretsFromEnv(t *testing.T) {
 	RegisterScriptHooks(h, func() []ScriptHookConfig {
 		return []ScriptHookConfig{helperHook(ScriptEventUserPromptSubmit, 5, "check-secret")}
 	}, nil)
-	if got := h.TriggerUserPromptSubmit("hi"); got != "" {
+	if got := h.TriggerUserPromptSubmit("hi").BlockReason; got != "" {
 		t.Fatalf("敏感环境变量应被过滤，脚本却报告：%q", got)
 	}
 }
@@ -557,11 +557,11 @@ func TestScriptHookProviderHotReload(t *testing.T) {
 		}
 		return []ScriptHookConfig{helperHook(ScriptEventUserPromptSubmit, 5, "prompt-block")}
 	}, nil)
-	if got := h.TriggerUserPromptSubmit("BLOCK_ME"); got == "" {
+	if got := h.TriggerUserPromptSubmit("BLOCK_ME").BlockReason; got == "" {
 		t.Fatal("启用时脚本应拦截")
 	}
 	enabled = false
-	if got := h.TriggerUserPromptSubmit("BLOCK_ME"); got != "" {
+	if got := h.TriggerUserPromptSubmit("BLOCK_ME").BlockReason; got != "" {
 		t.Fatalf("配置移除后脚本不应再执行：%q", got)
 	}
 }
@@ -671,7 +671,7 @@ func TestScriptHookPostReplacementAndFeedback(t *testing.T) {
 		}
 	}, nil)
 	tc := &ToolCallCtx{ID: "c1", Name: "bash", Input: map[string]any{"command": "ls"}, Ctx: context.Background()}
-	res := h.TriggerPostToolUseResult(tc, "original output")
+	res := h.TriggerPostToolUse(tc, "original output")
 	if !res.OutputUpdated || res.Output != "replaced output" {
 		t.Fatalf("PostToolUse 输出替换 = %+v", res)
 	}

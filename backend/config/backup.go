@@ -134,7 +134,7 @@ func mergeBackupModel(m ModelConfig, curByName map[string]ModelConfig) (ModelCon
 		m.APIKey = cur.APIKey
 		m.Keychain = cur.Keychain
 		m.Headers = mergeBackupHeaders(m.Headers, cur.Headers)
-	} else if strings.TrimSpace(m.APIKey) == "" && !m.Keychain {
+	} else {
 		return ModelConfig{}, false // 备份已剔除密钥且本机无同名模型：无法直接使用
 	}
 	return cloneModelConfig(m), true

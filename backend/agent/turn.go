@@ -88,7 +88,7 @@ func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
 	if a.hooks == nil {
 		return false
 	}
-	res := a.hooks.TriggerUserPromptSubmitResult(userInput)
+	res := a.hooks.TriggerUserPromptSubmit(userInput)
 	if res.BlockReason == "" {
 		st.additionalContext = append(st.additionalContext, res.AdditionalContext...)
 		return false
@@ -224,7 +224,7 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	// Stop hook（主流产品同名机制）：模型给出最终答案后仍可反馈要求继续；
 	// 限制次数避免脚本异常导致回合无法结束。
 	if a.hooks != nil && ctx.Err() == nil {
-		if reason := a.hooks.TriggerStopWithStateContext(ctx, lastAssistantMessage, st.stopHookNags > 0); reason != "" {
+		if reason := a.hooks.TriggerStop(ctx, lastAssistantMessage, st.stopHookNags > 0); reason != "" {
 			if st.stopHookNags >= maxStopHookNags {
 				a.logger().Warn("turn: stop hook feedback limit reached",
 					"reason", textutil.TruncateStr(reason, 200))

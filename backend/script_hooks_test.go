@@ -59,16 +59,16 @@ func TestSetupHooksWiresConfiguredScriptHooks(t *testing.T) {
 	ws := workspace.NewRoot(dir, workspace.Options{})
 
 	for name, h := range map[string]*hooks.HookSystem{
-		"setupHooks":   setupHooks(cfg, nil, ws),
-		"newBaseHooks": newBaseHooks(cfg, nil, ws),
+		"setupHooks": setupHooks(cfg, nil, ws, nil),
+		"buildHooks": buildHooks(cfg, nil, ws, nil),
 	} {
-		if got := h.TriggerUserPromptSubmit("please BLOCK_ME"); got != "blocked by configured script" {
+		if got := h.TriggerUserPromptSubmit("please BLOCK_ME").BlockReason; got != "blocked by configured script" {
 			t.Errorf("%s 未挂载用户脚本 hook: %q", name, got)
 		}
 		if changed := cfg.SetScriptHooks(nil); changed != nil {
 			t.Fatal(changed)
 		}
-		if got := h.TriggerUserPromptSubmit("please BLOCK_ME"); got != "" {
+		if got := h.TriggerUserPromptSubmit("please BLOCK_ME").BlockReason; got != "" {
 			t.Errorf("%s 配置清空后脚本仍生效: %q", name, got)
 		}
 		// 恢复供下一个 HookSystem 验证首次挂载。

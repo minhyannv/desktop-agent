@@ -49,7 +49,7 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 		a.logger().Info("compact: auto compact triggered")
 		changed := a.emitCompactEvents(st, msgs, func() []openai.ChatCompletionMessageParamUnion {
 			call, model, opts := a.compactTarget(st)
-			return compact.CompactHistoryWith(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, msgs, opts...)
+			return compact.CompactHistory(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, msgs, opts...)
 		})
 		if !changed {
 			// 摘要失败或无可压缩前缀：本回合不再每轮重复调用摘要模型，
@@ -64,7 +64,7 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 }
 
 // prependUserMessageText 在 user 消息的文本部分前拼接 prefix，兼容纯文本与
-// 图片/音频 content parts：改写首个文本部分，不修改原消息的 parts 底层数组；
+// 图片 content parts：改写首个文本部分，不修改原消息的 parts 底层数组；
 // content parts 没有文本部分时在最前面插入一个文本部分承载注入内容。
 func prependUserMessageText(m openai.ChatCompletionMessageParamUnion, prefix string) (openai.ChatCompletionMessageParamUnion, bool) {
 	if m.OfUser == nil {
@@ -89,7 +89,7 @@ func prependUserMessageText(m openai.ChatCompletionMessageParamUnion, prefix str
 	return openai.UserMessage(copied), true
 }
 
-// appendUserMessageText 把 suffix 合并到 user 消息的文本部分（保留图片/音频 parts）。
+// appendUserMessageText 把 suffix 合并到 user 消息的文本部分（保留图片 parts）。
 func appendUserMessageText(m openai.ChatCompletionMessageParamUnion, suffix string) (openai.ChatCompletionMessageParamUnion, bool) {
 	if m.OfUser == nil {
 		return m, false
@@ -180,7 +180,7 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 		in := a.msgsSnapshot()
 		a.emitCompactEvents(st, in, func() []openai.ChatCompletionMessageParamUnion {
 			call, model, opts := a.compactTarget(st)
-			out, trimmed := compact.ReactiveCompactWith(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, in, opts...)
+			out, trimmed := compact.ReactiveCompact(a.auxCtx(), a.logger(), call, model, a.transcriptDir, pre.Instructions, in, opts...)
 			fallbackTrimmed = trimmed
 			return out
 		})

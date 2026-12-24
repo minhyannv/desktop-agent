@@ -158,7 +158,7 @@ func TestAnthropicThinkingSignatureReplay(t *testing.T) {
 	}
 	msg := resp.Choices[0].Message
 	assistant := assistantMessageParam(msg)
-	// 模拟会话持久化往返：thinking blocks 必须随 session.json 一并保存并恢复。
+	// 模拟会话持久化往返：thinking blocks 必须随 session.jsonl 一并保存并恢复。
 	store := session.NewStore(t.TempDir())
 	sid := "s-thinking"
 	if err := store.Save(sid, []openai.ChatCompletionMessageParamUnion{

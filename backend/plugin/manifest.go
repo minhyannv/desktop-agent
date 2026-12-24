@@ -166,16 +166,14 @@ type rawOpenAIExtension struct {
 	Hooks json.RawMessage `json:"hooks"`
 }
 
-// rawMCPServer 是 MCP 服务器配置的宽松 JSON 形态。
-// transport 兼容 type（Agent Plugins / Codex）与 transport（本质），env 兼容数组与对象。
+// rawMCPServer 是插件 MCP 服务器配置的 JSON 结构（外部规范字段 type 与对象映射 env）。
 type rawMCPServer struct {
-	Type      string            `json:"type"`
-	Transport string            `json:"transport"`
-	Command   string            `json:"command"`
-	Args      []string          `json:"args"`
-	Env       json.RawMessage   `json:"env"`
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers"`
+	Type    string            `json:"type"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     json.RawMessage   `json:"env"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
 }
 
 // LoadBundle 解析并校验一个插件目录，返回归一化后的 Bundle。
@@ -348,20 +346,16 @@ func validatePluginName(name string) error {
 	return nil
 }
 
-// parseVersion 兼容字符串与数字版本号；缺省返回空串。
+// parseVersion 读取字符串版本号；缺省或非字符串返回空串。
 func parseVersion(raw json.RawMessage) string {
 	if !hasJSON(raw) {
 		return ""
 	}
 	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return strings.TrimSpace(s)
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
 	}
-	var n json.Number
-	if err := json.Unmarshal(raw, &n); err == nil {
-		return n.String()
-	}
-	return ""
+	return strings.TrimSpace(s)
 }
 
 // hasJSON 报告 raw 是否提供了非 null 的值。
@@ -651,9 +645,6 @@ func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, erro
 	}
 	transport := strings.ToLower(strings.TrimSpace(rs.Type))
 	if transport == "" {
-		transport = strings.ToLower(strings.TrimSpace(rs.Transport))
-	}
-	if transport == "" {
 		if strings.TrimSpace(rs.Command) != "" {
 			transport = "stdio"
 		} else if strings.TrimSpace(rs.URL) != "" {
@@ -706,23 +697,14 @@ func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, erro
 	return srv, nil
 }
 
-// parseMCPEnv 兼容 env 为字符串数组（KEY=VALUE）或对象映射。
+// parseMCPEnv 解析插件 MCP 的 env 对象映射（字符串键值对），返回排序后的 KEY=VALUE 列表。
 func parseMCPEnv(raw json.RawMessage) ([]string, error) {
 	if !hasJSON(raw) {
 		return nil, nil
 	}
-	var list []string
-	if err := json.Unmarshal(raw, &list); err == nil {
-		for _, item := range list {
-			if !strings.Contains(item, "=") {
-				return nil, fmt.Errorf("环境变量条目必须是 KEY=VALUE")
-			}
-		}
-		return list, nil
-	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, fmt.Errorf("env 必须是 KEY=VALUE 数组或对象")
+		return nil, fmt.Errorf("env 必须是字符串值的对象映射: %w", err)
 	}
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
@@ -731,12 +713,13 @@ func parseMCPEnv(raw json.RawMessage) ([]string, error) {
 	sort.Strings(keys)
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
+		trimmed := strings.TrimSpace(string(obj[k]))
+		if !strings.HasPrefix(trimmed, `"`) {
+			return nil, fmt.Errorf("环境变量 %s 的值必须是字符串", k)
+		}
 		var s string
 		if err := json.Unmarshal(obj[k], &s); err != nil {
-			if err := json.Unmarshal(obj[k], new(json.Number)); err != nil {
-				return nil, fmt.Errorf("环境变量 %s 的值必须是字符串或数字", k)
-			}
-			s = strings.TrimSpace(string(obj[k]))
+			return nil, fmt.Errorf("环境变量 %s 的值必须是字符串", k)
 		}
 		out = append(out, k+"="+s)
 	}
@@ -938,19 +921,20 @@ func decodeHookFileByRef(rel, label, root string, v varCtx, add func(Hook), warn
 	return nil
 }
 
-// decodeHookFile 解析 hooks JSON 文件（顶层 "hooks" 包裹或直接事件映射均可）。
+// decodeHookFile 解析 hooks JSON 文件（外部规范要求顶层 "hooks" 字段包裹事件映射）。
 func decodeHookFile(data []byte, v varCtx, add func(Hook), warn func(string, ...any)) error {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
 		return fmt.Errorf("hooks JSON 解析失败: %w", err)
 	}
-	if inner, ok := top["hooks"]; ok {
-		return decodeHookObject(inner, v, add, warn)
+	inner, ok := top["hooks"]
+	if !ok {
+		return fmt.Errorf("hooks 文件缺少顶层 hooks 字段")
 	}
-	return decodeHookObject(data, v, add, warn)
+	return decodeHookObject(inner, v, add, warn)
 }
 
-// decodeHookObject 解析事件映射（事件名 → matcher 块数组，兼容直接命令项数组）。
+// decodeHookObject 解析事件映射：事件名 → Claude/Codex matcher 块数组或 Agent Plugins 直接 handler 对象数组。
 func decodeHookObject(raw json.RawMessage, v varCtx, add func(Hook), warn func(string, ...any)) error {
 	var events map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &events); err != nil {
@@ -986,9 +970,9 @@ func decodeHookObject(raw json.RawMessage, v varCtx, add func(Hook), warn func(s
 					return fmt.Errorf("hook 事件 %s 的 matcher 正则非法: %w", ev, err)
 				}
 			}
-			// 兼容省略 matcher 块级包裹、直接写命令项的情况。
+			// 无 hooks 键时是 Agent Plugins portable 直接 handler 对象；显式空 hooks 数组保持为空。
 			items := holder.Hooks
-			if len(items) == 0 {
+			if items == nil {
 				items = []json.RawMessage{blockRaw}
 			}
 			for _, itemRaw := range items {

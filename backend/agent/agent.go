@@ -139,13 +139,6 @@ const (
 	turnBlocked   = "blocked"
 )
 
-// NewLLMClient 按地址/密钥构建 OpenAI 兼容客户端（每模型独立必填，
-// 不存在全局默认连接参数），供主代理、记忆系统与配置热切换共用，
-// 保证解析结果只有一处构建逻辑。
-func NewLLMClient(baseURL, apiKey string) openai.Client {
-	return NewModelClient(config.ModelConfig{BaseURL: baseURL, APIKey: apiKey})
-}
-
 // currentWorkDir 返回当前工作区目录（未注入 Provider 时为空串）。
 func (a *Agent) currentWorkDir() string {
 	if a.workspace == nil {

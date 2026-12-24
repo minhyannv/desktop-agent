@@ -55,7 +55,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.OutputTruncated = truncated
 		return runPostToolScripts(log, ctx, provider, payload, output)
 	})
-	h.RegisterStopWithState(func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
+	h.RegisterStop(func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
 		payload := scriptHookPayload(h, ScriptEventStop)
 		payload.Cwd = scriptWorkspaceDir(ws)
 		payload.LastAssistantMessage = lastAssistantMessage

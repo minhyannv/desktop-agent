@@ -76,11 +76,11 @@ func (a *Agent) applyPostToolUseHooks(tcc *hooks.ToolCallCtx, output string) str
 	if a.hooks == nil {
 		return output
 	}
-	res := a.hooks.TriggerPostToolUseResult(tcc, output)
+	res := a.hooks.TriggerPostToolUse(tcc, output)
 	if res.OutputUpdated {
 		output = res.Output
 	}
-	// tcc 必非 nil：调用方在执行工具前构造并传入 TriggerPostToolUseResult。
+	// tcc 必非 nil：调用方在执行工具前构造并传入 TriggerPostToolUse。
 	contexts := append([]string(nil), tcc.AdditionalContext...)
 	contexts = append(contexts, res.Feedback...)
 	contexts = append(contexts, res.AdditionalContext...)

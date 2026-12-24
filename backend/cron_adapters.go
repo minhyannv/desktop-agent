@@ -66,7 +66,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// 独立 Hook 系统：保留审批/日志/大输出防护，但不注册 UI asker ——
 	// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：
 	// 只有审批模式配置为「无需审批」的工具能在这里执行。
-	p.Hooks = newBaseHooksWithPlugins(e.params.Cfg, e.sw, e.params.Workspace, e.pluginHooks, e.params.Log)
+	p.Hooks = buildHooks(e.params.Cfg, e.sw, e.params.Workspace, e.pluginHooks, e.params.Log)
 	ag := agent.NewAgent(p)
 	// 定时任务只读记忆：可补读索引/注入里截断或未列出的记忆，但不写记忆
 	// （memory_write 仍仅主 Agent 可用）。

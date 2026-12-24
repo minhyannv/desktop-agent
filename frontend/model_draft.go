@@ -173,6 +173,10 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 	rows := make([]modelDraftRow, 0, len(cfg.Models))
 	for _, m := range cfg.Models {
 		streamOn := m.Stream == nil || *m.Stream
+		apiKind := m.APIKind
+		if apiKind == "" {
+			apiKind = "chat"
+		}
 		rows = append(rows, modelDraftRow{
 			name:             m.Name,
 			modelID:          m.ModelID,
@@ -190,7 +194,7 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			supportsTools:    m.SupportsTools == nil || *m.SupportsTools,
 			streamEnabled:    streamOn,
 			disabled:         m.Disabled,
-			apiKind:          m.APIKind,
+			apiKind:          apiKind,
 			apiVersion:       m.APIVersion,
 			headers:          formatHeadersText(m.Headers),
 			extraBody:        formatExtraBody(m.ExtraBody),
@@ -750,7 +754,7 @@ func (a *chatApp) buildModelEntries() ([]backend.ModelEntry, string) {
 	return models, ""
 }
 
-// sameModelEntry 比较两条模型配置是否等价：nil 与「默认开启」的流式/工具开关视为相同。
+// sameModelEntry 比较两条模型配置是否等价：nil 与「默认开启」的流式/工具开关、空 APIKind 与 chat 视为相同。
 func sameModelEntry(a, b backend.ModelEntry) bool {
 	canon := func(e backend.ModelEntry) backend.ModelEntry {
 		if e.Stream != nil && *e.Stream {
@@ -758,6 +762,9 @@ func sameModelEntry(a, b backend.ModelEntry) bool {
 		}
 		if e.SupportsTools != nil && *e.SupportsTools {
 			e.SupportsTools = nil
+		}
+		if e.APIKind == "" {
+			e.APIKind = "chat"
 		}
 		return e
 	}

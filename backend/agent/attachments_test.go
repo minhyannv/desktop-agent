@@ -53,8 +53,11 @@ func TestPromptMatchesUserMessage(t *testing.T) {
 	if !promptMatchesUserMessage("hi", "hi") {
 		t.Error("exact match failed")
 	}
-	if !promptMatchesUserMessage("hi\n[附件: pic.png]", "hi\n[附件: pic.png]\n") {
-		t.Error("attachment prefix match failed")
+	if !promptMatchesUserMessage("hi\n[附件: pic.png]", "hi\n[附件: pic.png]\n\n[图片附件未发送：当前模型未启用视觉输入]") {
+		t.Error("non-vision suffix match failed")
+	}
+	if promptMatchesUserMessage("hi\n[附件: a.txt]", "hi\n[附件: a.txt]\n<attachment name=\"a.txt\">x</attachment>") {
+		t.Error("single-newline legacy attachment block should not match")
 	}
 	if promptMatchesUserMessage("hi", "bye") {
 		t.Error("unrelated messages should not match")

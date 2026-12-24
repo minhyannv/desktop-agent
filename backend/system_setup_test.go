@@ -19,14 +19,14 @@ import (
 // 这里不测 Setup() 本体：它调 logger.Init → slog.SetDefault，是全局副作用。
 
 // TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools 锁住共享工具表的边界：
-// 内置工具必须齐全，而 task / memory_write 是主 Agent 专属，由
+// 内置工具必须齐全，而 spawn_subagent / memory_write 是主 Agent 专属，由
 // registerMainOnlyTools 后加，setupTools 阶段不得出现。
 // web_fetch 属共享表：cron 子代理无人值守时同样可以抓公开网页。
 func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg})
+	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
 
 	for _, name := range []string{
 		"bash", "read_file", "write_file", "edit_file", "glob",
@@ -54,7 +54,7 @@ func TestSetupToolsWebSearchReadsLiveConfig(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg})
+	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
 	tool := reg.Get("web_search")
 	if tool == nil {
 		t.Fatal("共享工具表缺少 web_search")

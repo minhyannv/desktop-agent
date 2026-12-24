@@ -32,12 +32,12 @@ type HookRunner interface {
 	SetSession(id string)
 	TriggerSessionStart(ev hooks.SessionStartEvent) []string
 	TriggerSessionEnd(ev hooks.SessionEndEvent)
-	TriggerUserPromptSubmitResult(prompt string) hooks.UserPromptSubmitResult
+	TriggerUserPromptSubmit(prompt string) hooks.UserPromptSubmitResult
 	TriggerPreToolUse(tc *hooks.ToolCallCtx) string
-	TriggerPostToolUseResult(tc *hooks.ToolCallCtx, output string) hooks.PostToolUseResult
+	TriggerPostToolUse(tc *hooks.ToolCallCtx, output string) hooks.PostToolUseResult
 	TriggerPreCompact(ev hooks.PreCompactEvent) hooks.PreCompactResult
 	TriggerSubagentStop(ev hooks.SubagentStopEvent) string
-	TriggerStopWithStateContext(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
+	TriggerStop(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
 }
 
 // MemoryReader 是 Agent 对记忆系统的只读面。

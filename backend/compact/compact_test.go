@@ -137,7 +137,7 @@ func TestReactiveCompactBatchBoundary(t *testing.T) {
 		openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("m12"), openai.UserMessage("m13"), openai.UserMessage("m14"),
 	}
-	out, trimmed := ReactiveCompact(context.Background(), nil, client, "stub-model", t.TempDir(), "", midBatch)
+	out, trimmed := ReactiveCompact(context.Background(), nil, ClientChatCompletion(client), "stub-model", t.TempDir(), "", midBatch)
 	if trimmed {
 		t.Error("mid-batch: 摘要成功不应报告 trimmed")
 	}
@@ -160,7 +160,7 @@ func TestReactiveCompactBatchBoundary(t *testing.T) {
 		openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("m14"),
 	}
-	out2, trimmed2 := ReactiveCompact(context.Background(), nil, client, "stub-model", t.TempDir(), "", wholeBatch)
+	out2, trimmed2 := ReactiveCompact(context.Background(), nil, ClientChatCompletion(client), "stub-model", t.TempDir(), "", wholeBatch)
 	if trimmed2 {
 		t.Error("whole-batch: 摘要成功不应报告 trimmed")
 	}

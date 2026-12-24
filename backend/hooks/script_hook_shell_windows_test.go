@@ -51,7 +51,7 @@ func TestWindowsShellHookArgsRoundTrip(t *testing.T) {
 	}
 	h := NewHookSystem()
 	RegisterScriptHooks(h, func() []ScriptHookConfig { return []ScriptHookConfig{cfg} }, nil)
-	reason := h.TriggerUserPromptSubmit("hi")
+	reason := h.TriggerUserPromptSubmit("hi").BlockReason
 	if reason == "" {
 		t.Fatal("helper 应输出收到的参数 JSON 作为拦截原因，got empty")
 	}
@@ -112,7 +112,7 @@ func TestWindowsShellRejectsUnsafeArgs(t *testing.T) {
 			TimeoutSeconds: 5,
 		}}
 	}, nil)
-	got := h.TriggerUserPromptSubmit("hi")
+	got := h.TriggerUserPromptSubmit("hi").BlockReason
 	if got == "" || !strings.Contains(got, "%") {
 		t.Fatalf("含 %% 参数应被拒绝并返回原因，got %q", got)
 	}

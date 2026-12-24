@@ -421,7 +421,7 @@ func searchTermsFromMessages(messages []openai.ChatCompletionMessageParamUnion) 
 }
 
 // messageText 只从用户消息提取文本（assistant/tool 内容不进检索词）；
-// 兼容纯文本与图片/音频 content parts 中的文本部分。
+// 从纯文本或图片 content parts 中提取文本部分。
 func messageText(m openai.ChatCompletionMessageParamUnion) string {
 	if m.OfUser == nil {
 		return ""

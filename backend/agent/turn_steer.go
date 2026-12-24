@@ -47,7 +47,7 @@ func (a *Agent) Steer(input string) error {
 	}
 	var contexts []string
 	if a.hooks != nil {
-		res := a.hooks.TriggerUserPromptSubmitResult(text)
+		res := a.hooks.TriggerUserPromptSubmit(text)
 		if res.BlockReason != "" {
 			return errors.New(res.BlockReason)
 		}
