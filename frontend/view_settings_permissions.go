@@ -29,11 +29,14 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "默认审批").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			permissionSelect(c, sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default), false).
-				Trigger.Label("默认审批")
+			defPtr := sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default)
+			selDefault := permissionSelect(c, defPtr, false)
+			selDefault.Trigger.Label("默认审批").Disabled(a.settings.permSaving)
+			if selDefault.Changed() {
+				a.savePermissionMode(backend.PermissionTargetDefault, *defPtr)
+			}
 			components.Text(c, "其余工具").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
-		a.commitPermission(backend.PermissionTargetDefault)
 
 		// 按工具定制默认折叠，避免二十多个工具下拉把面板撑长；折叠时标出已单独配置数量。
 		customCount := 0
@@ -61,10 +64,13 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 			for _, name := range a.settings.perm.ToolNames {
 				ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 					components.Text(c, name).FontSize(fontSmall).Grow(1).MinWidth(120)
-					permissionSelect(c, sel.ptr(name, a.settings.perm.Tools[name]), true).
-						Trigger.Label(name + " 审批")
+					p := sel.ptr(name, a.settings.perm.Tools[name])
+					selItem := permissionSelect(c, p, true)
+					selItem.Trigger.Label(name + " 审批").Disabled(a.settings.permSaving)
+					if selItem.Changed() {
+						a.savePermissionMode(name, *p)
+					}
 				})
-				a.commitPermission(name)
 			}
 		}
 
@@ -73,11 +79,14 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "越界访问").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			permissionSelect(c, sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace), false).
-				Trigger.Label("越界访问")
+			outPtr := sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace)
+			selOutside := permissionSelect(c, outPtr, false)
+			selOutside.Trigger.Label("越界访问").Disabled(a.settings.permSaving)
+			if selOutside.Changed() {
+				a.savePermissionMode(backend.PermissionTargetOutsideWorkspace, *outPtr)
+			}
 			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(fontCaption).TextColor(t.TextMuted)
 		})
-		a.commitPermission(backend.PermissionTargetOutsideWorkspace)
 
 		statusLine(c, a.settings.permStatus, a.settings.permStatusOK, false)
 	})
@@ -97,18 +106,41 @@ func permissionSelect(c *ui.Context, value *string, inherit bool) *components.Na
 	return components.NativeSelect(c, value, options)
 }
 
-// commitPermission 提交一个审批对象的模式变化，失败时就地给出回执。
-func (a *chatApp) commitPermission(target string) {
-	changed, err := a.settings.permSel.commit(target, func(mode string) error {
-		return a.backend.SetPermissionMode(target, mode)
-	})
-	switch {
-	case err != nil:
-		setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "保存失败："+err.Error(), false)
-	case changed:
-		a.setSettingsBaseline("permissions")
-		setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "已保存并写入配置文件，下一次工具调用生效", true)
+// savePermissionMode 由 NativeSelect.Changed() 触发：后台异步写入权限配置，
+// 成功同步 sent 与本地快照，失败把下拉拨回上次已提交值并就地显示错误。
+func (a *chatApp) savePermissionMode(target, mode string) {
+	prev := a.settings.permSel.sentVal(target)
+	if a.settings.permSaving || mode == prev {
+		if mode != prev {
+			a.settings.permSel.rollback(target, prev)
+		}
+		return
 	}
+	a.settings.permSaving = true
+	a.domains.perm.beginPending()
+	var err error
+	runAsync(a, "ui.permMode", func() { err = a.backend.SetPermissionMode(target, mode) }, func() {
+		a.settings.permSaving = false
+		a.domains.perm.settle(a.backend.StateVersion())
+		if err != nil {
+			a.settings.permSel.rollback(target, prev)
+			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "保存失败："+err.Error(), false)
+		} else {
+			a.settings.permSel.markSent(target, mode)
+			switch target {
+			case backend.PermissionTargetDefault:
+				a.settings.perm.Default = mode
+			case backend.PermissionTargetOutsideWorkspace:
+				a.settings.perm.OutsideWorkspace = mode
+			default:
+				if a.settings.perm.Tools != nil {
+					a.settings.perm.Tools[target] = mode
+				}
+			}
+			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "已保存并写入配置文件，下一次工具调用生效", true)
+		}
+		a.pollSnapshotsAsync()
+	})
 }
 
 // permSelectValues 把审批配置快照转成下拉绑定值：两个全局对象 + 每个可配置工具

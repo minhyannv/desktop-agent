@@ -120,7 +120,7 @@ func (a *chatApp) cronView(c *ui.Context) {
 	})
 	a.lists.cronList.Key = func(i int) any { return jobs[i].ID }
 
-	pageLayout(c, func() {
+	widePageLayout(c, func() {
 		a.cronHeader(c, len(a.cron.jobs))
 		components.Text(c, "结果保存在任务卡历史中；需要邮件时，在任务内容里让 Agent 调用 send_email。").
 			FontSize(fontCaption).TextColor(c.Theme().TextMuted)

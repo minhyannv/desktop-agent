@@ -30,7 +30,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	if searchReady {
 		countLabel = fmt.Sprintf("%d 条匹配", len(memories))
 	}
-	pageLayout(c, func() {
+	widePageLayout(c, func() {
 		pageHeader(c, "记忆", countLabel, func() {
 			if btn := components.Button(c, "新建记忆", components.ButtonPrimary); btn.Clicked() {
 				a.openMemEdit(true, "")

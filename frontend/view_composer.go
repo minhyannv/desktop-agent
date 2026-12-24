@@ -375,7 +375,7 @@ func (a *chatApp) submitTurn(text string) bool {
 	return true
 }
 
-// slashHint 在输入框上方展示匹配的斜杠命令建议（点击填入命令名）。
+// slashHint 在输入框上方展示匹配的斜杠指令建议（点击填入指令名）。
 func (a *chatApp) slashHint(c *ui.Context) {
 	draft := strings.TrimSpace(a.draft)
 	if !strings.HasPrefix(draft, "/") || len(a.snapshots.slashCommands) == 0 {
@@ -396,7 +396,7 @@ func (a *chatApp) slashHint(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space8).Children(func() {
-		components.Text(c, "斜杠命令：").FontSize(fontCaption).TextColor(t.TextMuted)
+		components.Text(c, "指令：").FontSize(fontCaption).TextColor(t.TextMuted)
 		for _, cmd := range matched {
 			name := "/" + cmd.Name
 			label := name

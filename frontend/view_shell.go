@@ -128,15 +128,16 @@ func (a *chatApp) leftNav(c *ui.Context) {
 		}
 		el.OnClick(func() { a.setNav(id) })
 	}
-	enabledTools, enabledSkills := 0, 0
-	for _, tool := range a.snapshots.tools {
-		if tool.Enabled {
-			enabledTools++
+	runningCron := 0
+	for _, on := range a.cron.running {
+		if on {
+			runningCron++
 		}
 	}
-	for _, skill := range a.snapshots.skills {
-		if skill.Enabled {
-			enabledSkills++
+	mcpFailed := 0
+	for _, s := range a.snapshots.mcps {
+		if s.LastError != "" {
+			mcpFailed++
 		}
 	}
 	ui.Column(c).Fill().Padding(shell.HeaderHeight(c), 0, 0, 0).
@@ -149,24 +150,24 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				a.workspaceSwitcher(c)
 				components.Sidebar(c).Children(func() {
 					a.navSection(c, a.tr("协作"), func() {
-						item("chat", "对话", "Ctrl+N 新建对话", lucide.MessageCircle(), 0)
-						item("cron", "定时任务", "", lucide.AlarmClock(), len(a.cron.jobs))
-						item("changes", "文件变更", "", lucide.FileDiff(), len(a.snapshots.changes))
+						item("chat", "对话", acceleratorLabel("CmdOrCtrl+N")+" 新建对话", lucide.MessageCircle(), 0)
+						item("cron", "定时任务", "徽标为当前正在运行的任务数", lucide.AlarmClock(), runningCron)
+						item("changes", "文件变更", "", lucide.FileDiff(), 0)
 					})
 					a.navSection(c, a.tr("能力"), func() {
-						item("tools", "工具", "", lucide.Wrench(), enabledTools)
-						item("skills", "技能", "", lucide.BookOpen(), enabledSkills)
+						item("tools", "工具", "内置工具与 MCP 服务器（徽标为连接失败的 MCP 数）", lucide.Wrench(), mcpFailed)
+						item("skills", "技能", "", lucide.BookOpen(), 0)
 						item("subagents", "子代理", "", lucide.Bot(), 0)
 						item("plugins", "插件", "", lucide.Plug(), 0)
 						item("memory", "记忆", "", lucide.Brain(), 0)
-						item("commands", "命令", "", lucide.Command(), len(a.snapshots.userCommands))
+						item("commands", "指令", "自定义 / 斜杠指令", lucide.Command(), 0)
 					})
 				})
 			})
 			// 底部：设置作为独立顶层入口，点击打开设置弹窗（不切换导航页）。
 			components.Sidebar(c).Children(func() {
 				el := build(a.tr("设置"), a.settings.open, lucide.Settings(), 0)
-				el = el.Tooltip("Ctrl+, 打开设置")
+				el = el.Tooltip(acceleratorLabel("CmdOrCtrl+,") + " 打开设置")
 				el.OnClick(func() { a.openSettings() })
 			})
 		})

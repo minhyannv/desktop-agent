@@ -102,8 +102,9 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			ui.Box(c).Grow(1)
 			a.mcpConnBadge(c, s)
 			if !pluginProvided {
-				components.Switch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
-					components.SwitchOptions{HideLabel: true, Compact: true}).Disabled(togglePending)
+				appSwitch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), "启用 "+s.Name, togglePending, func(on bool) {
+					a.toggleMCPServerAsync(s.Name, on)
+				})
 				cardMenuButton(c, func(m *ui.Menu) {
 					if m.Item("编辑").Chosen() {
 						if a.toolPanel.mcpTogglePending(s.Name) {
@@ -185,28 +186,13 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				key := s.Name + "|" + tool
 				ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 					components.Text(c, tool).FontSize(fontCaption).Grow(1)
-					components.Switch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool,
-						components.SwitchOptions{HideLabel: true, Compact: true})
-				})
-				a.toggles.mcpToolOn.commit(key, func(on bool) error {
-					if err := a.backend.SetMCPToolEnabled(s.Name, tool, on); err != nil {
-						a.showNotice("MCP 工具开关保存失败："+err.Error(), false)
-						return err
-					}
-					a.domains.mcp.markCommitted(a.backend.StateVersion())
-					return nil
+					appSwitch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), "启用 "+tool, a.toggles.mcpToolOn.isPending(key), func(on bool) {
+						a.saveBoolToggle(&a.toggles.mcpToolOn, key, on, &a.domains.mcp, func() error {
+							return a.backend.SetMCPToolEnabled(s.Name, tool, on)
+						}, "MCP 工具开关保存失败")
+					})
 				})
 			}
-			a.toggles.mcpOn.commit(s.Name, func(on bool) error {
-				if a.toolPanel.mcpTogglePending(s.Name) {
-					a.showNotice("MCP 服务器操作进行中，请稍候", false)
-					return fmt.Errorf("MCP 服务器操作进行中")
-				}
-				// 禁用会同步断开连接（可能等 stdio 子进程退出数秒），统一放后台执行；
-				// 同步提交开关值，失败在完成回调里回滚并提示。
-				a.toggleMCPServerAsync(s.Name, on)
-				return nil
-			})
 		}
 	})
 }
@@ -405,6 +391,7 @@ func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
 			a.showNotice("MCP 开关保存失败："+toggleErr.Error(), false)
 			return
 		}
+		a.toggles.mcpOn.markSent(name, on)
 		if !on {
 			a.invalidateMCPConnect(name)
 			if a.runningNow() {

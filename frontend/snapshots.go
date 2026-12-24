@@ -153,8 +153,8 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 
 // collectStateSnapshots 按当前页面拉取一次字段集合（一致性核对由 fetchStateSnapshots 包裹）。
 // 按当前页面只拉必要数据：
-//   - 侧栏计数依赖的 jobs/tools/skills 与便宜的内存态（cronRunning/审批配置）每轮都取；
-//   - 对话页补 todos/上下文占用/会话列表；工具页补 MCP；记忆页补记忆摘要；
+//   - 侧栏徽标与列表依赖的 jobs/tools/mcps/perm 等纯内存态每轮都取（mcps 供全局 MCP 失败徽标）；
+//   - 对话页补 todos/上下文占用/会话列表；记忆页补记忆摘要；
 //   - 运行历史是「每个任务读一次文件」的重操作，只在定时任务页或有任务正在运行时拉取；
 //   - Config() 不进入周期轮询：模型/工作区变更由 UI 保存/切换路径即时同步。
 func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
@@ -164,6 +164,7 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		jobs:             nonNilSlice(jobs),
 		cronRunning:      cronRunning,
 		tools:            nonNilSlice(a.backend.ListTools()),
+		mcps:             nonNilSlice(a.backend.ListMCPServers()),
 		skills:           nonNilSlice(a.backend.ListSkills()),
 		perm:             a.backend.Permissions(),
 		usage:            a.backend.UsageStats(),
@@ -171,7 +172,7 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		modelHealth:      nonNilSlice(a.backend.ModelHealth()),
 		memoryEnabled:    a.backend.MemoryEnabled(),
 		memoryEnabledSet: true,
-		// 侧栏徽标始终展示全局数字：变更与自定义命令是内存快照，每轮都取。
+		// 变更与自定义指令是内存快照，每轮同步一次保持本地缓存新鲜。
 		changes:      nonNilSlice(a.backend.ListFileChanges()),
 		userCommands: nonNilSlice(a.backend.ListUserCommands()),
 	}
@@ -183,15 +184,12 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		sn.sessions = nonNilSlice(a.backend.ListSessions())
 		sn.sessionID = a.backend.SessionID()
 		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
-	case "tools":
-		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
 	case "plugins":
 		sn.plugins = nonNilSlice(a.backend.ListPlugins())
 		sn.marketplaces = nonNilSlice(a.backend.ListMarketplaces())
 		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
 	case "subagents":
 		sn.subagents = nonNilSlice(a.backend.ListSubagents())
-		sn.mcps = nonNilSlice(a.backend.ListMCPServers())
 	case "memory":
 		sn.memories = nonNilSlice(a.backend.ListMemories())
 	}
@@ -352,6 +350,10 @@ func (a *chatApp) applyMemorySnapshot(sn stateSnapshots) {
 
 // applySettingsSnapshot 应用工具审批配置快照，变化时重建下拉绑定。
 func (a *chatApp) applySettingsSnapshot(sn stateSnapshots) {
+	if !a.domains.perm.allows(sn.version) {
+		return
+	}
+	a.domains.perm.clear()
 	if !reflect.DeepEqual(a.settings.perm, sn.perm) {
 		a.settings.perm = sn.perm
 		a.settings.permSel.replace(permSelectValues(sn.perm))

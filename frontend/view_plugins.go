@@ -32,7 +32,7 @@ func (a *chatApp) pluginsView(c *ui.Context) {
 		}, " ")
 	})
 
-	pageLayout(c, func() {
+	widePageLayout(c, func() {
 		pageHeader(c, "插件", fmt.Sprintf("%d 个插件", len(a.snapshots.plugins)), func() {
 			if btn := components.Button(c, "安装目录", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
 				a.installPluginDirAsync()
@@ -42,7 +42,7 @@ func (a *chatApp) pluginsView(c *ui.Context) {
 			}
 		})
 
-		components.Text(c, "插件是本地目录包（兼容 Claude Code / Codex 布局），安装后默认停用；启用后其技能、MCP 服务器、hooks、斜杠命令与具名子代理接入当前会话。").
+		components.Text(c, "插件是本地目录包（兼容 Claude Code / Codex 布局），安装后默认停用；启用后其技能、MCP 服务器、hooks、斜杠指令与具名子代理接入当前会话。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		a.marketplacesSection(c)
@@ -87,8 +87,9 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 			ui.Box(c).Grow(1)
 			if p.Error == "" {
 				ui.Box(c).Disabled(a.pluginBusy).Children(func() {
-					components.Switch(c, a.toggles.pluginOn.ptr(p.Name, p.Enabled), "启用 "+p.Name,
-						components.SwitchOptions{HideLabel: true, Compact: true})
+					appSwitch(c, a.toggles.pluginOn.ptr(p.Name, p.Enabled), "启用 "+p.Name, a.pluginBusy, func(on bool) {
+						a.handlePluginSwitch(p, on)
+					})
 				})
 				cardMenuButton(c, func(m *ui.Menu) {
 					if len(p.ConfigFields) > 0 {
@@ -105,12 +106,6 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 				})
 			}
 		})
-		a.toggles.pluginOn.commit(p.Name, func(on bool) error {
-			if !on {
-				return a.setPluginEnabledAsync(p.Name, false)
-			}
-			return a.requestPluginEnable(p)
-		})
 		if p.Description != "" {
 			components.Text(c, p.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		}
@@ -120,10 +115,20 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 			if len(p.Skills) > 0 {
 				pluginDetailLine(c, "技能", strings.Join(p.Skills, "、"))
 			}
-			if len(p.MCPServerCommands) > 0 {
-				pluginDetailLine(c, "MCP", strings.Join(p.MCPServerCommands, "；"))
-			} else if len(p.MCPServers) > 0 {
-				pluginDetailLine(c, "MCP", strings.Join(p.MCPServers, "、"))
+			if len(p.MCPServerCommands) > 0 || len(p.MCPServers) > 0 {
+				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+					summary := strings.Join(p.MCPServers, "、")
+					if len(p.MCPServerCommands) > 0 {
+						summary = strings.Join(p.MCPServerCommands, "；")
+					}
+					components.Text(c, "MCP："+summary).FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(120)
+					if btn := components.Button(c, "查看连接状态", components.ButtonGhost); btn.Clicked() {
+						// 跳到工具页 MCP tab 并按插件名过滤出该插件的服务器卡片。
+						a.lists.mcpSearch = p.Name
+						a.toolPanel.tab = "mcp"
+						a.setNav("tools")
+					}
+				})
 			}
 			if len(p.HookCommands) > 0 {
 				pluginDetailLine(c, "Hooks", strings.Join(p.HookCommands, "；"))
@@ -133,7 +138,7 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 				for i, cmd := range p.Commands {
 					names[i] = "/" + p.Name + ":" + cmd
 				}
-				pluginDetailLine(c, "命令", strings.Join(names, "、"))
+				pluginDetailLine(c, "指令", strings.Join(names, "、"))
 			}
 			if len(p.Agents) > 0 {
 				agents := make([]string, len(p.Agents))
@@ -292,7 +297,7 @@ func pluginEnableConfirmBody(p backend.PluginInfo) string {
 		sections = append(sections, "MCP 服务器（将启动/连接外部进程）：\n- "+strings.Join(clipLines(p.MCPServerCommands, 160), "\n- "))
 	}
 	if len(p.Commands) > 0 {
-		sections = append(sections, "斜杠命令："+strings.Join(p.Commands, "、"))
+		sections = append(sections, "指令："+strings.Join(p.Commands, "、"))
 	}
 	if len(p.Agents) > 0 {
 		sections = append(sections, "具名子代理："+strings.Join(p.Agents, "、"))
@@ -301,7 +306,7 @@ func pluginEnableConfirmBody(p backend.PluginInfo) string {
 		sections = append(sections, "技能："+strings.Join(p.Skills, "、"))
 	}
 	if len(sections) == 0 {
-		return "该插件未声明 hooks 或 MCP 服务器；启用后其技能、命令与子代理将接入当前会话。"
+		return "该插件未声明 hooks 或 MCP 服务器；启用后其技能、指令与子代理将接入当前会话。"
 	}
 	body := "启用「" + p.Name + "」后将立即生效以下外部进程/能力：\n\n" + strings.Join(sections, "\n\n")
 	return clipText(body, 1600)
@@ -329,9 +334,22 @@ func (a *chatApp) setPluginEnabledAsync(name string, enabled bool) error {
 
 // setPluginEnabledAsyncWithPrev 同 setPluginEnabledAsync，并显式指定失败回滚时的已提交值
 // （确认弹窗延迟提交时 sent 已被 commit 更新，不能直接沿用）。
+// handlePluginSwitch 处理插件开关的用户 Changed 事件：关闭直接提交；开启先弹权限确认。
+func (a *chatApp) handlePluginSwitch(p backend.PluginInfo, on bool) {
+	if !on {
+		_ = a.setPluginEnabledAsync(p.Name, false)
+		return
+	}
+	_ = a.requestPluginEnable(p)
+}
+
 func (a *chatApp) setPluginEnabledAsyncWithPrev(name string, enabled, prev bool) error {
 	if a.pluginBusy {
 		return fmt.Errorf("插件操作进行中")
+	}
+	// 事件驱动乐观更新：先把开关指针置为目标值，后台提交失败在 done 回滚。
+	if ptr := a.toggles.pluginOn.ptr(name, prev); ptr != nil {
+		*ptr = enabled
 	}
 	a.beginPluginBusy()
 	var err error
@@ -342,10 +360,15 @@ func (a *chatApp) setPluginEnabledAsyncWithPrev(name string, enabled, prev bool)
 		if err != nil {
 			a.toggles.pluginOn.rollback(name, prev)
 			a.showNotice("插件开关保存失败："+err.Error(), false)
-		} else if enabled {
-			a.showNotice("已启用插件："+name, true)
 		} else {
-			a.showNotice("已停用插件："+name, true)
+			a.toggles.pluginOn.markSent(name, enabled)
+		}
+		if err == nil {
+			if enabled {
+				a.showNotice("已启用插件："+name, true)
+			} else {
+				a.showNotice("已停用插件："+name, true)
+			}
 		}
 		a.pollSnapshotsAsync()
 	})

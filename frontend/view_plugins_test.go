@@ -182,35 +182,25 @@ func TestPluginToggleCommitRollsBackOnFailure(t *testing.T) {
 	fake.plugins = []backend.PluginInfo{{Name: "demo"}}
 	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
 
-	p := app.toggles.pluginOn.ptr("demo", false)
-	if p == nil || *p {
-		t.Fatalf("初始开关应为 false: %v", p)
-	}
-	*p = true
 	fake.pluginErr = errors.New("磁盘只读")
-	changed, err := app.toggles.pluginOn.commit("demo", func(on bool) error {
-		return app.setPluginEnabledAsync("demo", on)
-	})
-	if !changed || err == nil {
-		t.Errorf("失败提交应返回 changed=true,err!=nil: changed=%v err=%v", changed, err)
+	err := app.setPluginEnabledAsync("demo", true)
+	if err == nil {
+		t.Error("后端写盘失败应返回非 nil 错误")
 	}
-	if *p || app.toggles.pluginOn.sent["demo"] {
-		t.Errorf("失败后开关指针/已提交值应回滚为 false: ptr=%v sent=%v", *p, app.toggles.pluginOn.sent["demo"])
+	if *app.toggles.pluginOn.ptr("demo", false) || app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("失败后开关指针/已提交值应回滚为 false")
 	}
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "插件开关保存失败：磁盘只读") {
 		t.Errorf("失败回执不符: ok=%v notice=%q", app.notice.noticeOK, app.notice.notice)
 	}
 
 	fake.pluginErr = nil
-	*p = true
-	changed, err = app.toggles.pluginOn.commit("demo", func(on bool) error {
-		return app.setPluginEnabledAsync("demo", on)
-	})
-	if !changed || err != nil {
-		t.Errorf("成功提交应返回 changed=true,err=nil: changed=%v err=%v", changed, err)
+	err = app.setPluginEnabledAsync("demo", true)
+	if err != nil {
+		t.Errorf("成功提交应返回 nil 错误: %v", err)
 	}
-	if !*p || !app.toggles.pluginOn.sent["demo"] {
-		t.Errorf("成功后才更新已提交值: ptr=%v sent=%v", *p, app.toggles.pluginOn.sent["demo"])
+	if !*app.toggles.pluginOn.ptr("demo", true) || !app.toggles.pluginOn.sent["demo"] {
+		t.Errorf("成功后开关与已提交值应为 true")
 	}
 	if !app.notice.noticeOK || !strings.Contains(app.notice.notice, "已启用插件：demo") {
 		t.Errorf("成功回执不符: ok=%v notice=%q", app.notice.noticeOK, app.notice.notice)
@@ -263,20 +253,12 @@ func TestPluginEnableRequiresConfirm(t *testing.T) {
 	}
 	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: []backend.PluginInfo{p}})
 	ptr := app.toggles.pluginOn.ptr("demo", false)
-	commitEnable := func() (bool, error) {
-		*ptr = true
-		return app.toggles.pluginOn.commit("demo", func(on bool) error {
-			if !on {
-				return app.setPluginEnabledAsync("demo", false)
-			}
-			return app.requestPluginEnable(p)
-		})
+	enableViaUserToggle := func() {
+		*ptr = true // 用户点击 Switch 后指针已拨到 true
+		app.handlePluginSwitch(p, true)
 	}
 
-	changed, err := commitEnable()
-	if !changed || err != nil {
-		t.Fatalf("启用提交状态不符: changed=%v err=%v", changed, err)
-	}
+	enableViaUserToggle()
 	if app.confirm.pending == nil || !app.confirm.open {
 		t.Fatal("启用插件应弹出确认弹窗")
 	}
@@ -305,14 +287,12 @@ func TestPluginEnableRequiresConfirm(t *testing.T) {
 	}
 
 	// 再次启用并确认：后端收到 true，成功后回执并复位 busy。
-	if _, err := commitEnable(); err != nil {
-		t.Fatalf("再次提交失败: %v", err)
-	}
+	enableViaUserToggle()
 	app.resolveConfirm(true)
 	if len(fake.pluginSet) != 1 || fake.pluginSet[0] != (fakePluginSet{name: "demo", enabled: true}) {
 		t.Fatalf("确认后 SetPluginEnabled 调用 = %+v", fake.pluginSet)
 	}
-	if *ptr != true || !app.toggles.pluginOn.sent["demo"] {
+	if !*ptr || !app.toggles.pluginOn.sent["demo"] {
 		t.Errorf("启用成功后开关应保持 true: ptr=%v sent=%v", *ptr, app.toggles.pluginOn.sent["demo"])
 	}
 	if app.pluginBusy || !app.notice.noticeOK || !strings.Contains(app.notice.notice, "已启用插件：demo") {

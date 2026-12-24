@@ -104,7 +104,7 @@ func TestWriteLogsExportShowsPathOrError(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.exportErr = errors.New("磁盘已满")
 	app.openSettings()
-	app.settings.tab = 4
+	app.settings.tab = 5
 	app.writeLogsExport("logs.zip")
 	if app.settings.diagErr == "" || !strings.Contains(app.settings.diagErr, "磁盘已满") {
 		t.Fatalf("导出失败原因未记录：%q", app.settings.diagErr)
@@ -187,23 +187,24 @@ func TestSettingsRendersModelList(t *testing.T) {
 // 提交失败时下拉拨回已提交值，界面不停留在未生效的选项上。
 func TestPermissionSelectCommit(t *testing.T) {
 	app, fake := newTestApp("settings")
+	app.openSettings()
 	fake.perm = backend.PermissionSettings{
 		Default:          backend.PermissionModeAsk,
 		OutsideWorkspace: backend.PermissionModeAsk,
 		Tools:            map[string]string{},
 		ToolNames:        []string{"bash"},
 	}
+	app.settings.perm = fake.perm
 	app.settings.permSel.replace(permSelectValues(fake.perm))
 
-	// 未变化的下拉不提交。
-	app.commitPermission("bash")
+	// 与上次已提交值相同则不提交（防御性判断）。
+	app.savePermissionMode("bash", "")
 	if len(fake.permCalls) != 0 {
 		t.Fatalf("未变化不应提交，got %v", fake.permCalls)
 	}
 
 	// 工具改选「无需审批」：提交 target=工具名。
-	*app.settings.permSel.ptr("bash", "") = backend.PermissionModeAllow
-	app.commitPermission("bash")
+	app.savePermissionMode("bash", backend.PermissionModeAllow)
 	if len(fake.permCalls) != 1 || fake.permCalls[0] != [2]string{"bash", backend.PermissionModeAllow} {
 		t.Fatalf("应提交 bash=allow，got %v", fake.permCalls)
 	}
@@ -212,22 +213,19 @@ func TestPermissionSelectCommit(t *testing.T) {
 	}
 
 	// 工具改回「跟随默认」：提交空 mode。
-	*app.settings.permSel.ptr("bash", "") = ""
-	app.commitPermission("bash")
+	app.savePermissionMode("bash", "")
 	if last := fake.permCalls[len(fake.permCalls)-1]; last != [2]string{"bash", ""} {
 		t.Fatalf("跟随默认应提交空 mode，got %v", last)
 	}
 
-	// 写盘失败：回执为失败，下拉拨回已提交值。
+	// 写盘失败：回执为失败，下拉拨回上次已提交值。
 	fake.permErr = errors.New("写盘失败：配置文件只读")
-	defPtr := app.settings.permSel.ptr(backend.PermissionTargetDefault, backend.PermissionModeAsk)
-	*defPtr = backend.PermissionModeAllow
-	app.commitPermission(backend.PermissionTargetDefault)
+	app.savePermissionMode(backend.PermissionTargetDefault, backend.PermissionModeAllow)
 	if app.settings.permStatusOK || !strings.Contains(app.settings.permStatus, "保存失败") {
 		t.Errorf("保存失败应有失败回执: %q ok=%v", app.settings.permStatus, app.settings.permStatusOK)
 	}
-	if *defPtr != backend.PermissionModeAsk {
-		t.Errorf("失败后下拉应拨回已提交值，got %q", *defPtr)
+	if *app.settings.permSel.ptr(backend.PermissionTargetDefault, "") != backend.PermissionModeAsk {
+		t.Errorf("失败后下拉应拨回已提交值 ask，got %q", *app.settings.permSel.ptr(backend.PermissionTargetDefault, ""))
 	}
 }
 
@@ -381,7 +379,7 @@ func TestAssistantSettings(t *testing.T) {
 
 	// 打开设置页助手分组应展示时区设置与保存入口。
 	app.settings.open = true
-	app.settings.tab = 1
+	app.settings.tab = 0
 	app.settings.loaded = true
 	tt := ui.NewTester(app.view, 1000, 760)
 	expectLabel(t, tt, "时区", true)

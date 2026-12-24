@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -22,6 +23,10 @@ func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionReque
 	}
 	ch := make(chan backend.PermissionDecision, 1)
 	a.win.Update(func() {
+		if ctx.Err() != nil {
+			ch <- backend.PermissionDeny
+			return
+		}
 		if a.perm.pending != nil {
 			ch <- backend.PermissionDeny
 			return
@@ -177,7 +182,7 @@ func (a *chatApp) resolveConfirm(approve bool) {
 }
 
 // frameDialog 渲染标准模态浮层：半透明遮罩 + 居中面板（宽度参数化），
-// 正文经 body 回调注入；Esc / 遮罩点击由 DialogBase 置 open=false。
+// 正文经 body 回调注入；Esc / 遮罩点击由 DialogBase 置 open=false 并通过 Dismissed() 通知一次。
 // confirmDialog / permissionDialog / formDialog 共用，样式收敛到一处。
 // 弹窗宽度令牌：确认与重命名 SM，权限与提问 MD，表单 LG，设置 XL。
 const (
@@ -187,19 +192,29 @@ const (
 	dialogXL float32 = 820
 )
 
-func frameDialog(c *ui.Context, open *bool, width float32, body func()) {
+func frameDialog(c *ui.Context, open *bool, width float32, body func()) ui.Element {
 	t := c.Theme()
 	// 窄窗口下收窄弹窗，避免面板超出窗口左右边缘。
 	if w, _ := c.Size(); w > 0 && width > w-32 {
 		width = max(0, w-32)
 	}
-	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
+	return ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
 		panel.Background(t.Background).Radius(cardRadius).Border(1, t.Border).
 			Shadow(0, 8, 30, 0, ui.RGBA(0, 0, 0, 0.2)).Padding(space18, space22).Width(width).
 			MaxHeightPercent(92)
 		panel.Children(body)
 	})
+}
+
+// dialogBodyMaxHeight 计算弹窗正文滚动区的最大高度（随窗口高度伸缩并留出标题与 footer 空间），
+// 保证底部操作按钮永远不随长命令/长正文被挤出可视区。
+func dialogBodyMaxHeight(c *ui.Context) float32 {
+	_, h := c.Size()
+	if h <= 0 {
+		h = 640
+	}
+	return max(160, min(420, h*0.55))
 }
 
 // dialogHeader 渲染统一弹窗标题栏：标题统一字号 + 右上角关闭按钮。
@@ -262,12 +277,16 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 	if req == nil {
 		return
 	}
-	frameDialog(c, &a.confirm.open, dialogSM, func() {
+	dlg := frameDialog(c, &a.confirm.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeaderIcon(c, req.title, lucide.CircleAlert(), c.Theme().Warning, func() {
 				a.resolveConfirm(false)
 			})
-			components.Text(c, req.body).FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
+			// 正文限高滚动，底部操作按钮固定在弹窗外层不随正文推出屏幕。
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Children(func() {
+				components.Text(c, req.body).FillWidth().FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
+			})
 			dialogActions(c,
 				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() {
 					a.resolveConfirm(false)
@@ -278,8 +297,8 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 			)
 		})
 	})
-	// Esc / 背景点击：DialogBase 置 open=false，按取消处理。
-	if !a.confirm.open && a.confirm.pending != nil {
+	// 仅在用户真实 Esc/点遮罩关闭（Dismissed 通知）时按取消结算；程序化关闭不重复触发。
+	if dlg.Dismissed() && a.confirm.pending != nil {
 		a.resolveConfirm(false)
 	}
 }
@@ -294,43 +313,47 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	frameDialog(c, &a.perm.open, dialogMD, func() {
+	dlg := frameDialog(c, &a.perm.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeaderIcon(c, "权限确认", lucide.CircleAlert(), t.Warning, func() {
 				a.resolvePermission(backend.PermissionDeny)
 			})
-			components.Text(c, "工具 "+req.Tool+"："+req.Reason).
-				FontSize(fontSmall).TextColor(t.Text).Selectable()
-			if detail := permInputDetail(req); detail != "" {
-				ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
-					Background(t.Background.Mix(t.Text, .06)).Children(func() {
-					components.Text(c, detail).FontSize(fontCaption).Selectable()
-				})
-			}
-			// 与确认/表单弹窗统一：按钮一律靠右排在同一行。
+			// 限高滚动正文：长 bash 脚本/长路径在内部滚动查看，底部按钮始终可见。
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
+				components.Text(c, "工具 "+req.Tool+"："+req.Reason).
+					FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
+				if detail := permInputDetail(req); detail != "" {
+					ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
+						Background(t.Background.Mix(t.Text, .06)).Children(func() {
+						components.Text(c, detail).FillWidth().FontSize(fontCaption).Selectable()
+					})
+				}
+			})
+			// 最小授权优先：主按钮给「允许一次」，放权更广的「本会话允许」降为次级按钮。
 			actions := []dialogAction{
 				{label: "拒绝", variant: components.ButtonOutline, onClick: func() {
 					a.resolvePermission(backend.PermissionDeny)
 				}},
-				{label: "允许一次", variant: components.ButtonSecondary, onClick: func() {
-					a.resolvePermission(backend.PermissionAllowOnce)
-				}},
 			}
 			if req.SessionAllowed {
-				actions = append(actions, dialogAction{label: "本会话允许", variant: components.ButtonPrimary, onClick: func() {
+				actions = append(actions, dialogAction{label: "本会话允许", variant: components.ButtonSecondary, onClick: func() {
 					a.resolvePermission(backend.PermissionAllowSession)
 				}})
 			}
+			actions = append(actions, dialogAction{label: "允许一次", variant: components.ButtonPrimary, onClick: func() {
+				a.resolvePermission(backend.PermissionAllowOnce)
+			}})
 			dialogActions(c, actions...)
-			hint := "该操作每次调用都需确认（可在设置中调整）。"
+			hint := "Esc 拒绝；该操作每次调用都需确认（可在设置 → 审批与安全中调整）。"
 			if req.SessionAllowed {
-				hint = "本会话内同一审批对象不再询问，切换会话后重新确认。"
+				hint = "Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。"
 			}
 			components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
-	// Esc / 背景点击关闭：按拒绝结算（回合 goroutine 不能悬挂等待）。
-	if !a.perm.open && a.perm.pending != nil {
+	// 用户真实 Esc / 背景点击关闭（Dismissed 通知）：按拒绝结算，回合 goroutine 不悬挂。
+	if dlg.Dismissed() && a.perm.pending != nil {
 		a.resolvePermission(backend.PermissionDeny)
 	}
 }
@@ -344,28 +367,27 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	frameDialog(c, &a.askUser.open, dialogMD, func() {
+	dlg := frameDialog(c, &a.askUser.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, "请回答", func() {
 				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 			})
-			components.Text(c, q.Question).FontSize(fontSmall).TextColor(t.Text).Selectable()
-
-			// 有选项时先渲染快捷按钮；点击后立即结算并 return，避免同帧
-			// 多个按钮回调都触发。
-			if len(q.Options) > 0 {
-				ui.Column(c).FillWidth().Gap(space8).Children(func() {
-					for _, opt := range q.Options {
-						label := opt
-						if components.Button(c, label, components.ButtonSecondary).Clicked() {
-							a.resolveUserQuestion(backend.UserAnswer{Choice: label})
-							return
+			// 问题与选项放限高滚动区；输入框与发送按钮固定在底部不被推出可视区。
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
+				components.Text(c, q.Question).FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
+				if len(q.Options) > 0 {
+					ui.Column(c).FillWidth().Gap(space8).Children(func() {
+						for _, opt := range q.Options {
+							label := opt
+							if components.Button(c, label, components.ButtonSecondary).Clicked() {
+								a.resolveUserQuestion(backend.UserAnswer{Choice: label})
+								return
+							}
 						}
-					}
-				})
-			}
-
-			// 输入框绑定持久草稿，Enter 提交；FocusBind 在打开时请求聚焦。
+					})
+				}
+			})
 			placeholder := "输入你的回答…"
 			if len(q.Options) > 0 {
 				placeholder = "或直接输入你的回答…"
@@ -385,21 +407,32 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				a.submitAskUserText()
 			}
 
-			components.Text(c, "选一个选项或直接输入；关闭或按 Stop 视为未作答。").
+			components.Text(c, "选一个选项或直接输入；Esc 关闭或按 Stop 视为未作答。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
-	if !a.askUser.open && a.askUser.pending != nil {
+	if dlg.Dismissed() && a.askUser.pending != nil {
 		a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 	}
 }
 
-// permInputDetail 提取权限请求的关键参数用于展示：
-// 优先 command/path/url 字段，否则压缩 JSON 全量（截断 500 字符）。
+// permInputDetail 提取权限请求的关键参数用于展示：优先 command/path/url 字段，
+// 其余压缩 JSON。允许较长内容在滚动区内查看，仅对极端超长（>16KB）兜底截断并标注。
 func permInputDetail(req *backend.PermissionRequest) string {
+	const maxDetail = 16 * 1024
+	clip := func(s string) string {
+		if len(s) > maxDetail {
+			cut := maxDetail
+			for cut > 0 && !utf8.RuneStart(s[cut]) {
+				cut--
+			}
+			return s[:cut] + "\n…（内容过长已截断显示）"
+		}
+		return s
+	}
 	for _, k := range []string{"command", "path", "url"} {
 		if s, ok := req.Input[k].(string); ok && s != "" {
-			return s
+			return clip(s)
 		}
 	}
 	if len(req.Input) == 0 {
@@ -409,7 +442,7 @@ func permInputDetail(req *backend.PermissionRequest) string {
 	if err != nil {
 		return ""
 	}
-	return clipText(string(data), 500)
+	return clip(string(data))
 }
 
 // formDialogOptions 是技能/记忆「新建/编辑」表单浮层的参数集，按名传入提升可读性。
@@ -439,15 +472,22 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 				close = func() { *opts.open = false }
 			}
 			dialogHeader(c, opts.title, close)
-			if opts.renderFields != nil {
-				opts.renderFields(c)
-			}
-			components.Text(c, opts.bodyLabel).FontSize(fontSmall).TextColor(t.TextMuted)
-			components.TextBox(c, opts.body, components.TextBoxOptions{Multiline: true}).
-				Placeholder(opts.bodyPlaceholder).Height(220).Grow(1)
-			if opts.errMsg != "" {
-				components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
-			}
+			// 正文（字段 + 编辑框 + 报错）放进限高滚动区，底部按钮固定在滚动区外：
+			// 小窗口或超长报错文本都不会把「取消/保存」挤出可视区域。
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				MaxHeight(dialogBodyMaxHeight(c)).Gap(sectionGap).Children(func() {
+				if opts.renderFields != nil {
+					opts.renderFields(c)
+				}
+				ui.Column(c).FillWidth().Gap(space6).Children(func() {
+					components.Text(c, opts.bodyLabel).FontSize(fontSmall).TextColor(t.TextMuted)
+					components.TextBox(c, opts.body, components.TextBoxOptions{Multiline: true}).
+						Placeholder(opts.bodyPlaceholder).Height(220)
+				})
+				if opts.errMsg != "" {
+					components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+				}
+			})
 			saveLabel := "保存"
 			if opts.saving {
 				saveLabel = "保存中…"

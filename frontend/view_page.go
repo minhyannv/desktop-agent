@@ -6,14 +6,25 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 )
 
-// pageWidth 是所有页面的内容栅格宽度：与对话流、输入区同宽。
-const pageWidth = 720
+// pageWidth 是对话页的内容栅格宽度（适合长文本阅读）；管理列表页用 widePageWidth 避免宽屏两侧留白、卡内拥挤。
+const (
+	pageWidth     = 720
+	widePageWidth = 1020
+)
 
-// pageLayout 渲染统一页面骨架：全宽背景上叠一列限宽居中的内容，
-// 由页面自己提供页头与区块。内容超出高度时由页面内部列表滚动。
+// pageLayout 渲染对话流等阅读型页面骨架（限宽 720 居中）。
 func pageLayout(c *ui.Context, body func()) {
+	pageLayoutWidth(c, pageWidth, body)
+}
+
+// widePageLayout 渲染管理列表页骨架（限宽 1020 居中，多字段卡片不易折行）。
+func widePageLayout(c *ui.Context, body func()) {
+	pageLayoutWidth(c, widePageWidth, body)
+}
+
+func pageLayoutWidth(c *ui.Context, width float32, body func()) {
 	ui.Column(c).Fill().AlignItems(ui.Center).Children(func() {
-		ui.Column(c).MaxWidth(pageWidth).Fill().Padding(space28, 0, space24, 0).Gap(space24).Children(body)
+		ui.Column(c).MaxWidth(width).Fill().Padding(space28, 0, space24, 0).Gap(space24).Children(body)
 	})
 }
 

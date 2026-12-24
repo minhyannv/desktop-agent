@@ -25,33 +25,31 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 		components.Text(c, "敏感词检测").FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.Switch(c, &a.settings.swDraft, "启用敏感词检测",
-				components.SwitchOptions{HideLabel: true, Compact: true})
+			appSwitch(c, &a.settings.swDraft, "启用敏感词检测", a.settings.instantSaving["sensitiveWord"], func(bool) {
+				a.saveSensitiveWord()
+			})
 		})
 		settingsRow(c, "内置词库", "约 1.6 万条分类敏感词（go-swd）")
 		settingsRow(c, "自定义词库", dictPath)
-		components.Text(c, "一行一词（# 开头为注释），保存后自动生效；命中即拦截，不发送给模型。").
+		components.Text(c, "一行一词（# 开头为注释），自动热加载；命中即拦截，不发送给模型。开关即时生效。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		settingsActionRow(c, a.settings.swStatus, a.settings.swStatusOK, func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
-				a.saveSensitiveWord()
-			}
-		})
+		statusLine(c, a.settings.swStatus, a.settings.swStatusOK, false)
 	})
 }
 
 // saveSensitiveWord 保存敏感词检测开关：先切内存（即时生效）再落盘，
 // 返回写盘错误作为回执。
 func (a *chatApp) saveSensitiveWord() {
-	if err := a.backend.SetSensitiveWordEnabled(a.settings.swDraft); err != nil {
-		setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "保存失败："+err.Error(), false)
-		return
-	}
-	if a.settings.cfg != nil {
-		a.settings.cfg.SensitiveWordEnabled = a.settings.swDraft
-	}
-	a.setSettingsBaseline("sensitiveWord")
-	setStatus(&a.settings.swStatus, &a.settings.swStatusOK, "已保存（即时生效）", true)
+	next := a.settings.swDraft
+	prev := !next
+	a.saveInstantPref("sensitiveWord", func() error { return a.backend.SetSensitiveWordEnabled(next) }, func() {
+		a.settings.swDraft = prev
+	}, &a.settings.swStatus, &a.settings.swStatusOK, "已自动保存（即时生效）", func() {
+		a.settings.baseline.sensitiveWord = next
+		if a.settings.cfg != nil {
+			a.settings.cfg.SensitiveWordEnabled = next
+		}
+	})
 }
 
 // memoryPanel 渲染跨会话记忆总开关面板。
@@ -61,38 +59,46 @@ func (a *chatApp) memoryPanel(c *ui.Context) {
 		components.Text(c, "跨会话记忆").FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.Switch(c, &a.settings.memEnabledDraft, "启用跨会话记忆",
-				components.SwitchOptions{HideLabel: true, Compact: true})
-		})
-		components.Text(c, "关闭后模型不再自动注入、搜索或读写记忆，已有记忆保留；重新启用即恢复。").
-			FontSize(fontCaption).TextColor(t.TextMuted)
-		settingsActionRow(c, a.settings.memStatus, a.settings.memStatusOK, func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+			appSwitch(c, &a.settings.memEnabledDraft, "启用跨会话记忆", a.settings.instantSaving["memory"], func(bool) {
 				a.saveMemoryEnabled()
-			}
+			})
 		})
+		components.Text(c, "开关即时生效：关闭后模型不再自动注入、搜索或读写记忆，已有记忆保留；重新启用即恢复。").
+			FontSize(fontCaption).TextColor(t.TextMuted)
+		statusLine(c, a.settings.memStatus, a.settings.memStatusOK, false)
 	})
 }
 
 // saveMemoryEnabled 保存记忆功能总开关：后端先切内存（即时生效）并刷新提示上下文，再落盘。
 func (a *chatApp) saveMemoryEnabled() {
 	draft := a.settings.memEnabledDraft
-	if err := a.backend.SetMemoryEnabled(draft); err != nil {
-		// 写盘失败时内存开关已生效，同步缓存并说明「本次运行已生效」，与模型页同口径。
+	if a.settings.instantSaving == nil {
+		a.settings.instantSaving = map[string]bool{}
+	}
+	if a.settings.instantSaving["memory"] {
+		return
+	}
+	a.settings.instantSaving["memory"] = true
+	var err error
+	runAsync(a, "ui.memorySwitch", func() { err = a.backend.SetMemoryEnabled(draft) }, func() {
+		a.settings.instantSaving["memory"] = false
+		if err != nil {
+			// 后端已先切运行时开关：保持指针与运行时一致，如实说明仅本次运行生效。
+			if a.settings.cfg != nil {
+				a.settings.cfg.MemoryEnabled = draft
+			}
+			setStatus(&a.settings.memStatus, &a.settings.memStatusOK,
+				"保存失败（本次运行内已生效，重启后恢复）："+err.Error(), false)
+			a.pollSnapshotsAsync()
+			return
+		}
+		setStatus(&a.settings.memStatus, &a.settings.memStatusOK, "已保存（即时生效）", true)
 		if a.settings.cfg != nil {
 			a.settings.cfg.MemoryEnabled = draft
 		}
-		setStatus(&a.settings.memStatus, &a.settings.memStatusOK,
-			"保存失败（本次运行内已生效）："+err.Error(), false)
+		a.settings.baseline.memory = draft
 		a.pollSnapshotsAsync()
-		return
-	}
-	setStatus(&a.settings.memStatus, &a.settings.memStatusOK, "已保存（即时生效）", true)
-	if a.settings.cfg != nil {
-		a.settings.cfg.MemoryEnabled = draft
-	}
-	a.setSettingsBaseline("memory")
-	a.pollSnapshotsAsync()
+	})
 }
 
 // envPanel 渲染环境信息与日志导出面板。

@@ -176,7 +176,6 @@ type settingsBaseline struct {
 	webSearchMax  string
 	timezone      string
 	theme         string
-	lang          string
 	updateSource  string
 	hooks         []backend.ScriptHookConfig
 	hookAdd       hookDraft
@@ -187,7 +186,9 @@ type settingsBaseline struct {
 type settingsState struct {
 	// 普通弹窗状态：含未保存修改时关闭需二次确认，避免静默丢草稿。
 	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
-	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 关于
+	tab                   int                  // 设置弹窗当前分组：0 通用 / 1 模型 / 2 助手 / 3 服务 / 4 审批与安全 / 5 系统
+	permSaving            bool                 // 审批模式下拉后台保存进行中
+	instantSaving         map[string]bool      // 即时偏好后台保存进行中（按 key 防重入）
 	modelTest             map[uint64]string    // 模型连通性测试/拉取状态（稳定行 ID → 文本）
 	modelFetch            map[uint64][]string  // 拉取到的模型列表（稳定行 ID → 模型 ID）
 	modelRowSeq           uint64               // 模型行稳定 ID 递增序列（不随草稿重建归零）
@@ -196,7 +197,6 @@ type settingsState struct {
 	usageExportPath       string
 	usageExportErr        string
 	themeDraft            string // 主题草稿：system/light/dark
-	langDraft             string // 界面语言草稿：zh/en
 	uiStatus              string
 	uiStatusOK            bool
 	updateSourceDraft     string
@@ -419,6 +419,8 @@ type listStates struct {
 	skillList      components.ListState // 技能列表状态
 	memList        components.ListState // 记忆列表状态
 	pluginList     components.ListState // 插件列表状态
+	commandList    components.ListState // 指令列表状态
+	changeList     components.ListState // 文件变更列表状态
 	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
 	memSearch      string               // 记忆页搜索词（全文搜索标题与正文）
 	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
@@ -435,7 +437,7 @@ type chatApp struct {
 	sh      *shell.Shell
 	log     *slog.Logger // 未注入时回退进程默认日志器
 
-	lang           string          // 界面语言：zh/en（i18n 文案翻译）
+	lang           string          // 界面文案语言（当前完整支持 zh）
 	pendingFiles   []string        // 待随下一条消息提交的本地附件路径
 	editingTurn    int             // 正在编辑重发的历史回合下标（-1 = 未编辑）
 	changeExpanded map[string]bool // 文件变更 diff 展开态
@@ -514,6 +516,7 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			draft: mcpServerDraft{transport: "stdio"},
 		},
 		settings: settingsState{
+			tab:           1, // 默认打开「模型」分组
 			modelTest:     map[uint64]string{},
 			modelFetch:    map[uint64][]string{},
 			modelAdvanced: map[uint64]bool{},
@@ -543,7 +546,7 @@ func Run(bk Backend) error {
 	app := newChatApp(bk)
 	cfg := bk.Config()
 	applyThemeSource(cfg.Theme)
-	app.lang = cfg.Language
+	app.lang = "zh"
 	app.model.models, app.model.activeModel = cfg.Models, cfg.ActiveModel
 	if cfg.SessionModel != "" {
 		app.model.activeModel = cfg.SessionModel
@@ -607,7 +610,7 @@ func (a *chatApp) setNav(id string) {
 // 仅在 UI 主线程调用；窗口未就绪时跳过补拉，同步部分仍然生效。
 func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
-	a.lang = cfg.Language
+	a.lang = "zh" // 界面目前仅完整支持中文，统一中文显示避免英文侧栏配中文正文的割裂
 	a.model.models, a.model.activeModel = cfg.Models, cfg.ActiveModel
 	if cfg.SessionModel != "" {
 		a.model.activeModel = cfg.SessionModel

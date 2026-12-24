@@ -75,7 +75,7 @@ func TestSlashHintRendersAndFills(t *testing.T) {
 	}})
 	app.draft = "/demo:re"
 	tt := ui.NewTester(app.view, 1100, 800)
-	for _, want := range []string{"斜杠命令：", "/demo:review · 代码审查"} {
+	for _, want := range []string{"指令：", "/demo:review · 代码审查"} {
 		if !tt.HasText(want) {
 			t.Errorf("斜杠提示缺少 %q; texts=%v", want, tt.Texts())
 		}
@@ -93,12 +93,12 @@ func TestSlashHintRendersAndFills(t *testing.T) {
 	// 已输入参数后不显示提示。
 	app.draft = "/demo:review src"
 	noHint := ui.NewTester(app.view, 1100, 800)
-	if noHint.HasText("斜杠命令：") {
+	if noHint.HasText("指令：") {
 		t.Error("已输入参数后不应显示斜杠提示")
 	}
 	// 不匹配前缀也不显示。
 	app.draft = "/zzz"
-	if ui.NewTester(app.view, 1100, 800).HasText("斜杠命令：") {
+	if ui.NewTester(app.view, 1100, 800).HasText("指令：") {
 		t.Error("无匹配时不应显示斜杠提示")
 	}
 }
@@ -135,7 +135,7 @@ func TestPluginsViewRendersMarketplaces(t *testing.T) {
 		"alpha", "Alpha 插件", "local", "已安装",
 		"beta", "Beta 插件", "v0.2.0", "npm", "安装",
 		"broken-market", "清单异常", "读取失败：市场清单 JSON 解析失败",
-		"命令：/alpha:deploy", "子代理：alpha:reviewer · 审查代码", "配置项：apiKey",
+		"指令：/alpha:deploy", "子代理：alpha:reviewer · 审查代码", "配置项：apiKey",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("插件页缺少文本 %q; texts=%v", want, tt.Texts())

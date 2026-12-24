@@ -62,7 +62,7 @@ func TestSettingsMemoryToggleSaves(t *testing.T) {
 func TestSettingsMemoryPanelVisible(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg.MemoryEnabled = true
-	app.settings.tab = 3
+	app.settings.tab = 4
 	app.openSettings()
 
 	tt := ui.NewTester(app.view, 1000, 800)

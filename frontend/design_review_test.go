@@ -8,8 +8,8 @@ import (
 	"desktop-agent/backend"
 )
 
-// TestBlockingDialogStaysAboveSettings 确保权限确认这类阻断式弹窗不会被设置弹窗盖住：
-// 有阻断弹窗时普通弹窗暂停渲染，且阻断弹窗的按钮仍可被点击结算。
+// TestBlockingDialogStaysAboveSettings 确保权限确认这类阻断式弹窗压在普通弹窗上层：
+// 普通弹窗在阻断弹窗期间保持挂载（滚动位置与输入草稿不丢），但点击命中与按钮结算只属于最上层的阻断弹窗。
 func TestBlockingDialogStaysAboveSettings(t *testing.T) {
 	app, _ := newTestApp("settings")
 	app.openSettings()
@@ -19,7 +19,7 @@ func TestBlockingDialogStaysAboveSettings(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "权限确认", true)
-	expectLabel(t, tt, "模型（1）", false) // 普通弹窗暂停渲染，避免双重模态
+	expectLabel(t, tt, "模型（1）", true) // 普通弹窗保持挂载在底层，不卸载重建
 	if err := tt.Click("拒绝"); err != nil {
 		t.Fatalf("阻断式弹窗必须可点击结算: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestPermissionToolCustomizationFolds(t *testing.T) {
 		ToolNames:        []string{"bash", "read_file"},
 		Tools:            map[string]string{"bash": backend.PermissionModeAllow},
 	}
-	app.settings.tab = 3
+	app.settings.tab = 4
 	app.settings.perm = fake.perm
 	app.openSettings()
 
@@ -173,7 +173,7 @@ func TestPermissionToolCustomizationFolds(t *testing.T) {
 func TestHookDeleteAsksConfirm(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.hooks = []backend.ScriptHookConfig{{Event: "PreToolUse", Command: "echo"}}
-	app.settings.tab = 1
+	app.settings.tab = 2
 	app.openSettings()
 
 	tt := ui.NewTester(app.view, 1000, 700)

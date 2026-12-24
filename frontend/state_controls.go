@@ -1,7 +1,9 @@
 package frontend
 
-// toggleState：工具/技能/MCP 开关图（applyStateSnapshots 统一重建；
-// 帧内变化经 toggleSet.commit 即时提交后端）。
+import "github.com/egoist/mygo/ui"
+
+// toggleState：工具/技能/MCP/插件开关图（指针跨帧复用保持 Switch 绑定稳定；
+// 持久化副作用只由 appSwitch 的用户 Changed 事件驱动，不在渲染期做值 diff 写盘）。
 type toggleState struct {
 	toolOn    toggleSet // 内置工具开关
 	skillOn   toggleSet // 技能开关
@@ -10,15 +12,16 @@ type toggleState struct {
 	pluginOn  toggleSet // 插件启用开关
 }
 
-// toggleSet 是一组「名字 → 开关指针」的即时绑定状态。
-// on 是渲染用的稳定指针（跨帧复用，避免每帧新建指针破坏 Switch 绑定），
-// sent 是已提交值，两者差异即一次用户操作。
+// toggleSet 是一组「名字 → 开关指针」的绑定状态。
+// on 是渲染用的稳定指针（跨帧复用，避免每帧新建指针破坏 Switch 绑定）；
+// sent 是最近一次后端确认（或已提交成功）的值；pending 标记保存中开关（禁用重复点击）。
 type toggleSet struct {
-	on   map[string]*bool
-	sent map[string]bool
+	on      map[string]*bool
+	sent    map[string]bool
+	pending map[string]bool
 }
 
-// newToggleSet 用初始开关图构造，sent 与 on 一致（首帧不算变化）。
+// newToggleSet 用初始开关图构造。
 func newToggleSet(on map[string]*bool) toggleSet {
 	return toggleSet{on: on, sent: ptrBoolMap(on)}
 }
@@ -31,6 +34,9 @@ func (t *toggleSet) ptr(key string, def bool) *bool {
 	if t.sent == nil {
 		t.sent = make(map[string]bool)
 	}
+	if t.pending == nil {
+		t.pending = make(map[string]bool)
+	}
 	if p, ok := t.on[key]; ok && p != nil {
 		return p
 	}
@@ -40,62 +46,40 @@ func (t *toggleSet) ptr(key string, def bool) *bool {
 	return &v
 }
 
-// commit 检测开关相对已提交值的变化并提交：先调用 set，成功后才更新 sent；
-// 同步失败时把指针回拨到已提交值（异步路径由调用方经 rollback 回滚）。
-func (t *toggleSet) commit(key string, set func(bool) error) (changed bool, err error) {
-	p, ok := t.on[key]
-	if !ok || p == nil {
-		return false, nil
-	}
-	if t.sent == nil {
-		t.sent = make(map[string]bool)
-	}
-	prev, hadSent := t.sent[key]
-	if !hadSent {
-		prev = false
-	}
-	next := *p
-	if next == prev {
-		return false, nil
-	}
-	if err := set(next); err != nil {
-		*p = prev
-		t.sent[key] = prev
-		return true, err
-	}
-	// set 可能在同步路径内已回滚（例如窗口未就绪时 runAsync 同步执行），
-	// 仅在指针仍停留在本次提交值时记录已提交状态。
-	if *p == next {
-		t.sent[key] = next
-	}
-	return true, nil
+// rollback 把指定开关指针与已提交值回滚到给定状态（异步保存失败或确认取消时调用）。
+func (t *toggleSet) rollback(key string, value bool) {
+	p := t.ptr(key, value)
+	*p = value
+	t.sent[key] = value
 }
 
-// rollback 把指定开关及其已提交值回滚到给定状态（异步提交失败时调用）。
-func (t *toggleSet) rollback(key string, value bool) {
-	if t.on == nil {
-		t.on = make(map[string]*bool)
-	}
+// markSent 记录一次已成功落盘的值（不改动当前渲染指针）。
+func (t *toggleSet) markSent(key string, value bool) {
 	if t.sent == nil {
 		t.sent = make(map[string]bool)
 	}
 	t.sent[key] = value
-	if p, ok := t.on[key]; ok && p != nil {
-		*p = value
-		return
-	}
-	v := value
-	t.on[key] = &v
 }
 
-// replace 用新快照整体替换开关图（on 重建、sent 同步）。
+// setPending / isPending 维护保存中状态（供 Switch.Disabled 使用）。
+func (t *toggleSet) setPending(key string, on bool) {
+	if t.pending == nil {
+		t.pending = make(map[string]bool)
+	}
+	t.pending[key] = on
+}
+
+func (t *toggleSet) isPending(key string) bool {
+	return t != nil && t.pending[key]
+}
+
+// replace 用新快照整体替换开关图（on 重建、sent 同步；保留进行中 pending 标记）。
 func (t *toggleSet) replace(on map[string]*bool) {
 	t.on = on
 	t.sent = ptrBoolMap(on)
 }
 
-// selectSet 是一组「键 → 下拉选项值」的即时绑定状态（NativeSelect 绑定稳定指针，
-// 跨帧复用），与 toggleSet 同构：on 为渲染用的指针，sent 为已提交值，两者差异即一次用户操作。
+// selectSet 是一组「键 → 下拉选项值」的即时绑定状态（NativeSelect 绑定稳定指针，跨帧复用）。
 type selectSet struct {
 	on   map[string]*string
 	sent map[string]string
@@ -115,22 +99,26 @@ func (s *selectSet) ptr(key, def string) *string {
 	return &v
 }
 
-// commit 检测选项相对已提交值的变化并提交，changed 报告本次是否有变化；
-// 提交失败时把指针拨回已提交值，界面不停留在未生效的选项上。
-func (s *selectSet) commit(key string, set func(string) error) (changed bool, err error) {
-	p, ok := s.on[key]
-	if !ok || p == nil || *p == s.sent[key] {
-		return false, nil
-	}
-	if err := set(*p); err != nil {
-		*p = s.sent[key]
-		return true, err
-	}
-	s.sent[key] = *p
-	return true, nil
+// rollback 把下拉指针与已提交值回滚到给定值。
+func (s *selectSet) rollback(key, value string) {
+	*s.ptr(key, value) = value
+	s.sent[key] = value
 }
 
-// replace 用新快照整体替换选项图（on 重建、sent 同步）。
+// markSent 记录一次已成功保存的值。
+func (s *selectSet) markSent(key, value string) {
+	if s.sent == nil {
+		s.sent = make(map[string]string)
+	}
+	s.sent[key] = value
+}
+
+// sentVal 返回 key 最近一次已提交的值。
+func (s *selectSet) sentVal(key string) string {
+	return s.sent[key]
+}
+
+// replace 用新快照整体替换选项图。
 func (s *selectSet) replace(on map[string]string) {
 	s.on = make(map[string]*string, len(on))
 	s.sent = make(map[string]string, len(on))
@@ -139,4 +127,63 @@ func (s *selectSet) replace(on map[string]string) {
 		s.on[k] = &v
 		s.sent[k] = v
 	}
+}
+
+// appSwitch 构建带主题外观的开关并只在用户真正拨动时回调 onChange：
+// 用原生 Switch.Changed() 动作通知替代渲染期比较 *p 的副作用触发（遵守 MyGo 渲染无外部副作用规则）。
+func appSwitch(c *ui.Context, ptr *bool, label string, disabled bool, onChange func(bool)) {
+	sw := ui.Switch(c, ptr).Label(label).Disabled(disabled)
+	if sw.Changed() && onChange != nil {
+		onChange(*ptr)
+	}
+}
+
+// saveBoolToggle 处理一次即时开关事件（控件指针已拨到 next）：
+// 后台写后端期间以 pending 禁点并用水印阻止旧快照覆盖；成功同步 sent，失败回滚指针到 !next。
+func (a *chatApp) saveBoolToggle(set *toggleSet, key string, next bool, domain *versionWatermark, apply func() error, failMsg string) {
+	if set.isPending(key) {
+		set.rollback(key, !next)
+		return
+	}
+	set.setPending(key, true)
+	domain.beginPending()
+	var err error
+	runAsync(a, "ui.boolToggle", func() { err = apply() }, func() {
+		set.setPending(key, false)
+		domain.settle(a.backend.StateVersion())
+		if err != nil {
+			set.rollback(key, !next)
+			a.showNotice(failMsg+"："+err.Error(), false)
+		} else {
+			set.markSent(key, next)
+		}
+		a.pollSnapshotsAsync()
+	})
+}
+
+// saveInstantPref 执行一次「即时生效」偏好落盘（主题/时区/敏感词/记忆开关）：
+// 后台写盘、进行中防重入，状态回执在主线程完成回调中写入；成功后调用 onOK 同步基线。
+func (a *chatApp) saveInstantPref(key string, apply func() error, rollback func(), status *string, okFlag *bool, okMsg string, onOK func()) {
+	if a.settings.instantSaving == nil {
+		a.settings.instantSaving = map[string]bool{}
+	}
+	if a.settings.instantSaving[key] {
+		rollback()
+		return
+	}
+	a.settings.instantSaving[key] = true
+	var err error
+	runAsync(a, "ui.instantPref", func() { err = apply() }, func() {
+		a.settings.instantSaving[key] = false
+		if err != nil {
+			rollback()
+			setStatus(status, okFlag, "保存失败："+err.Error(), false)
+			return
+		}
+		if onOK != nil {
+			onOK()
+		}
+		setStatus(status, okFlag, okMsg, true)
+		a.pollSnapshotsAsync()
+	})
 }

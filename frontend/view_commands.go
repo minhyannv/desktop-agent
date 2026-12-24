@@ -11,57 +11,55 @@ import (
 	"desktop-agent/backend"
 )
 
-// commandsView 渲染用户自定义斜杠命令面板：支持新建/编辑/删除，
-// 输入框以 / 开头时与插件命令一起展示建议。
+// commandsView 渲染用户自定义指令面板（「指令」页）：支持新建/编辑/删除，
+// 输入框以 / 开头时与插件指令一起展示建议。列表虚拟化并按指令名绑定稳定 Key。
 func (a *chatApp) commandsView(c *ui.Context) {
 	t := c.Theme()
 	cmds := a.snapshots.userCommands
-	pageLayout(c, func() {
-		pageHeader(c, a.tr("命令"), fmt.Sprintf("%d 个自定义命令", len(cmds)), func() {
-			if btn := components.Button(c, a.tr("新建命令"), components.ButtonPrimary); btn.Clicked() {
+	widePageLayout(c, func() {
+		pageHeader(c, a.tr("指令"), fmt.Sprintf("%d 条自定义指令", len(cmds)), func() {
+			if btn := components.Button(c, a.tr("新建指令"), components.ButtonPrimary); btn.Clicked() {
 				a.openCommandEdit(true, "")
 			}
 		})
-		components.Text(c, "在输入框输入 /命令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。").
+		components.Text(c, "在输入框输入 /指令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		if len(cmds) == 0 {
-			emptyState(c, lucide.Command(), a.tr("暂无自定义命令"), "新建一个 /命令，把常用提示词固定下来。",
-				a.tr("新建命令"), func() { a.openCommandEdit(true, "") })
+			emptyState(c, lucide.Command(), a.tr("暂无自定义指令"), "新建一条 /指令，把常用提示词固定下来。",
+				a.tr("新建指令"), func() { a.openCommandEdit(true, "") })
 			return
 		}
-		components.ScrollView(c, components.ScrollViewOptions{}).
-			FillWidth().Grow(1).Gap(space8).Children(func() {
-			for _, cmd := range cmds {
-				cmd := cmd
-				desc := cmd.Description
-				if cmd.ArgumentHint != "" {
-					if desc != "" {
-						desc += "\n"
-					}
-					desc += "参数提示：" + cmd.ArgumentHint
+		a.lists.commandList.Key = func(i int) any { return cmds[i].Name }
+		components.List(c, &a.lists.commandList, len(cmds), func(i int) {
+			cmd := cmds[i]
+			desc := cmd.Description
+			if cmd.ArgumentHint != "" {
+				if desc != "" {
+					desc += "\n"
 				}
-				capabilityCard(c, "/"+cmd.Name, desc, false, func(c *ui.Context) {
-					cardMenuButton(c, func(m *ui.Menu) {
-						if m.Item("编辑").Chosen() {
-							a.openCommandEdit(false, cmd.Name)
-						}
-						if it := m.Item("删除").Danger(); it.Chosen() {
-							a.askConfirm("删除命令", "将永久删除 /"+cmd.Name+"，此操作不可撤销。", "删除", func() {
-								if err := a.backend.DeleteUserCommand(cmd.Name); err != nil {
-									a.showNotice("删除失败："+err.Error(), false)
-									return
-								}
-								a.pollSnapshotsAsync()
-							})
-						}
-					})
-				})
+				desc += "参数提示：" + cmd.ArgumentHint
 			}
-		})
+			capabilityCard(c, "/"+cmd.Name, desc, false, func(c *ui.Context) {
+				cardMenuButton(c, func(m *ui.Menu) {
+					if m.Item("编辑").Chosen() {
+						a.openCommandEdit(false, cmd.Name)
+					}
+					if it := m.Item("删除").Danger(); it.Chosen() {
+						a.askConfirm("删除指令", "将永久删除 /"+cmd.Name+"，此操作不可撤销。", "删除", func() {
+							if err := a.backend.DeleteUserCommand(cmd.Name); err != nil {
+								a.showNotice("删除失败："+err.Error(), false)
+								return
+							}
+							a.pollSnapshotsAsync()
+						})
+					}
+				})
+			})
+		}).Grow(1).Gap(space8)
 	})
 }
 
-const commandTemplate = "---\nname: my-command\ndescription: 一句话说明这个命令做什么\nargument-hint: \"[参数]\"\n---\n\n请处理以下内容：$ARGUMENTS"
+const commandTemplate = "---\nname: my-command\ndescription: 一句话说明这条指令做什么\nargument-hint: \"[参数]\"\n---\n\n请处理以下内容：$ARGUMENTS"
 
 func (a *chatApp) openCommandEdit(isNew bool, name string) {
 	if a.rejectOtherOrdinaryDialog(dialogCommand) {
@@ -95,7 +93,7 @@ func (a *chatApp) openCommandEdit(isNew bool, name string) {
 		a.commandEdit.loading = false
 		if !ok {
 			a.commandEdit.loadFailed = true
-			a.commandEdit.err = "读取命令失败：命令不存在或无法读取"
+			a.commandEdit.err = "读取指令失败：指令不存在或无法读取"
 			return
 		}
 		if a.commandEdit.body == "" {
@@ -127,7 +125,7 @@ func (a *chatApp) saveCommand() {
 			if sameGen && a.commandEdit.open {
 				a.commandEdit.err = "保存失败：" + err.Error()
 			} else {
-				a.showNotice("保存命令失败："+err.Error(), false)
+				a.showNotice("保存指令失败："+err.Error(), false)
 			}
 			return
 		}
@@ -136,7 +134,7 @@ func (a *chatApp) saveCommand() {
 			a.commandEdit.err = ""
 			a.commandEdit.body = ""
 		}
-		a.showNotice("命令已保存", true)
+		a.showNotice("指令已保存", true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -145,19 +143,19 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 	if !a.commandEdit.open {
 		return
 	}
-	title := a.tr("新建命令")
+	title := a.tr("新建指令")
 	if !a.commandEdit.isNew {
-		title = a.tr("编辑命令")
+		title = a.tr("编辑指令")
 	}
 	bodyPlaceholder := "---\nname: my-command\ndescription: ...\n---\n\n提示词正文"
 	if a.commandEdit.loading {
-		bodyPlaceholder = "正在加载命令文件…"
+		bodyPlaceholder = "正在加载指令文件…"
 	}
 	a.formDialog(c, formDialogOptions{
 		open:            &a.commandEdit.open,
 		title:           title,
 		body:            &a.commandEdit.body,
-		bodyLabel:       a.tr("命令文件（Markdown + frontmatter）"),
+		bodyLabel:       a.tr("指令文件（Markdown + frontmatter）"),
 		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.commandEdit.err,
 		saving:          a.commandEdit.saving,

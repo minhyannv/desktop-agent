@@ -11,7 +11,7 @@ import (
 // 不再反向引用事件总线 HookSystem。
 type ApprovalStore struct {
 	mu        sync.Mutex
-	askMu     sync.Mutex      // 串行化权限弹窗：并行工具调用时一次只弹一个确认
+	askSem    chan struct{}   // 容量 1 的 FIFO 权限询问名额（阻塞发送按 FIFO 唤醒；惰性初始化兼容零值结构体）
 	asker     PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
 	sessionID string          // 当前会话 ID（空 = 匿名桶）
 	allowed   map[string]map[string]bool
@@ -95,10 +95,25 @@ func (s *ApprovalStore) AskPermission(req PermissionRequest, sessionScopes []str
 		return PermissionDeny
 	}
 	req.SessionAllowed = len(sessionScopes) > 0
-	// 串行化 UI 弹窗：并行工具调用同时需要审批时排队，避免互相覆盖待确认请求。
-	s.askMu.Lock()
+	// 串行化 UI 弹窗：并行工具调用同时需要审批时按 FIFO 排队，避免互相覆盖待确认请求；
+	// 排队期间同时监听 ctx：Stop/超时取消在等待阶段即放弃，不会排在弹窗后面继续闪出旧请求。
+	s.mu.Lock()
+	if s.askSem == nil {
+		s.askSem = make(chan struct{}, 1)
+	}
+	sem := s.askSem
+	s.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return PermissionDeny
+	}
+	defer func() { <-sem }()
+	// 拿到名额后再复查一次取消，杜绝取消已生效仍把弹窗画到屏幕上。
+	if ctx.Err() != nil {
+		return PermissionDeny
+	}
 	dec := fn(ctx, req)
-	s.askMu.Unlock()
 	// 用户可能已点 Stop 而弹窗仍返回了允许：以取消为准，绝不执行。
 	if ctx.Err() != nil && dec.Allowed() {
 		return PermissionDeny

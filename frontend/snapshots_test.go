@@ -30,22 +30,23 @@ func TestSnapshotsScopedByPage(t *testing.T) {
 	if fake.todoCalls != 1 || fake.sessionCalls != 1 {
 		t.Errorf("对话页应拉取待办与会话，todo=%d session=%d", fake.todoCalls, fake.sessionCalls)
 	}
-	if fake.mcpListCalls != 0 || fake.memoryCalls != 0 {
-		t.Errorf("对话页不应拉取 MCP/记忆，mcp=%d memory=%d", fake.mcpListCalls, fake.memoryCalls)
+	// MCP 纯内存状态每轮拉取供全局侧栏失败徽标使用；记忆列表较重只在记忆页拉取。
+	if fake.mcpListCalls != 1 || fake.memoryCalls != 0 {
+		t.Errorf("对话页应拉取 MCP 状态、不拉记忆，mcp=%d memory=%d", fake.mcpListCalls, fake.memoryCalls)
 	}
 	if fake.configCalls != 0 {
 		t.Errorf("任何页面的轮询都不应调用 Config()，calls=%d", fake.configCalls)
 	}
 
 	_ = app.fetchStateSnapshots("tools")
-	if fake.mcpListCalls != 1 || fake.todoCalls != 1 || fake.sessionCalls != 1 || fake.memoryCalls != 0 {
-		t.Errorf("工具页应只补 MCP：mcp=%d todo=%d session=%d memory=%d",
+	if fake.mcpListCalls != 2 || fake.todoCalls != 1 || fake.sessionCalls != 1 || fake.memoryCalls != 0 {
+		t.Errorf("工具页不额外多拉记忆/会话：mcp=%d todo=%d session=%d memory=%d",
 			fake.mcpListCalls, fake.todoCalls, fake.sessionCalls, fake.memoryCalls)
 	}
 
 	_ = app.fetchStateSnapshots("memory")
-	if fake.memoryCalls != 1 || fake.mcpListCalls != 1 || fake.todoCalls != 1 {
-		t.Errorf("记忆页应只补记忆摘要：memory=%d mcp=%d todo=%d",
+	if fake.memoryCalls != 1 || fake.mcpListCalls != 3 || fake.todoCalls != 1 {
+		t.Errorf("记忆页只补记忆摘要：memory=%d mcp=%d todo=%d",
 			fake.memoryCalls, fake.mcpListCalls, fake.todoCalls)
 	}
 }

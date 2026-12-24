@@ -59,12 +59,10 @@ func (a *chatApp) rejectOtherOrdinaryDialog(keep ordinaryDialogID) bool {
 	return true
 }
 
-// renderOrdinaryDialogs 按固定顺序渲染普通弹窗；有阻断式弹窗时暂停渲染，
-// 但保留 open 状态，阻断弹窗关闭后原样恢复。
+// renderOrdinaryDialogs 按固定顺序渲染普通弹窗：阻断式弹窗打开期间也保持挂载，
+// 只作为更上层的 overlay 盖在上面（view 中阻断弹窗构建顺序在后，DialogBase 的 modal
+// 栈也只把 Esc/遮罩交给最上层）。这样普通弹窗的滚动位置、输入框焦点不被销毁重建丢失。
 func (a *chatApp) renderOrdinaryDialogs(c *ui.Context) {
-	if a.blockingModalOpen() {
-		return
-	}
 	for _, d := range a.ordinaryDialogs() {
 		if *d.open {
 			d.render(a, c)

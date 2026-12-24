@@ -10,27 +10,23 @@ import (
 	"desktop-agent/backend"
 )
 
-// assistantPanel 渲染「助手」分组：时区设置与脚本 hooks。
-func (a *chatApp) assistantPanel(c *ui.Context, cfg backend.ConfigInfo) {
+// timezonePanel 渲染时区设置（「通用」分组）：选择即后台落盘即时生效，失败回滚上次值。
+func (a *chatApp) timezonePanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
-
 	settingsCard(c, func() {
 		components.Text(c, "时区").FontSize(fontBody).Bold()
-		components.Text(c, "get_current_time 使用的时区，保存后立即生效。").
+		components.Text(c, "get_current_time 使用的时区，选择后立即保存生效。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "时区").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.NativeSelect(c, &a.settings.timezoneDraft, a.timezoneSelectOptions(cfg)).
-				Trigger.Label("时区")
-		})
-		settingsActionRow(c, a.settings.tzStatus, a.settings.tzStatusOK, func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+			sel := components.NativeSelect(c, &a.settings.timezoneDraft, a.timezoneSelectOptions(cfg))
+			sel.Trigger.Label("时区").Disabled(a.settings.instantSaving["timezone"])
+			if sel.Changed() {
 				a.saveTimezone()
 			}
 		})
+		statusLine(c, a.settings.tzStatus, a.settings.tzStatusOK, false)
 	})
-	a.uiPreferencesPanel(c, cfg)
-	a.hooksPanel(c)
 }
 
 // timezoneSelectOptions 构造时区下拉选项：首项为跟随系统，其余来自后端常用列表；
@@ -53,18 +49,16 @@ func (a *chatApp) timezoneSelectOptions(cfg backend.ConfigInfo) []components.Nat
 	return opts
 }
 
-// saveTimezone 校验并保存时区配置，回读比对给出成功/失败回执。
+// saveTimezone 后台保存时区配置：成功更新基线与缓存，失败把下拉回拨到上次已保存值。
 func (a *chatApp) saveTimezone() {
-	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	tz := strings.TrimSpace(a.settings.timezoneDraft)
-	if err := a.backend.SetTimezone(tz); err != nil {
-		setStatus(&a.settings.tzStatus, &a.settings.tzStatusOK, "保存失败："+err.Error(), false)
-		return
-	}
-	if after := a.backend.Config().Timezone; after != tz {
-		setStatus(&a.settings.tzStatus, &a.settings.tzStatusOK, "保存未生效：请检查配置文件是否可写", false)
-		return
-	}
-	setStatus(&a.settings.tzStatus, &a.settings.tzStatusOK, "已保存时区（下一次时间查询生效）", true)
-	a.refreshCfgPanel("timezone")
+	prev := a.settings.baseline.timezone
+	a.saveInstantPref("timezone", func() error { return a.backend.SetTimezone(tz) }, func() {
+		a.settings.timezoneDraft = prev
+	}, &a.settings.tzStatus, &a.settings.tzStatusOK, "已保存时区（下一次时间查询生效）", func() {
+		a.settings.baseline.timezone = tz
+		if a.settings.cfg != nil {
+			a.settings.cfg.Timezone = tz
+		}
+	})
 }

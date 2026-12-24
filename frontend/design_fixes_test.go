@@ -307,17 +307,16 @@ func TestSettingsSaveClearsDirty(t *testing.T) {
 	}
 }
 
-func TestLanguageOptionIsMarkedPreview(t *testing.T) {
-	found := false
-	for _, opt := range languageOptions {
-		if opt.Value == "en" {
-			found = true
-			if !strings.Contains(opt.Label, "Preview") {
-				t.Errorf("English 选项应标明预览状态: %q", opt.Label)
-			}
-		}
+func TestThemePreferenceInstantChange(t *testing.T) {
+	app, _ := newTestApp("settings")
+	app.openSettings()
+	_ = renderChatView(app, 1000, 760)
+	app.settings.themeDraft = "dark"
+	app.applyThemeChange()
+	if !app.settings.uiStatusOK || app.settings.baseline.theme != "dark" {
+		t.Fatalf("主题应即时应用并更新基线: status=%q ok=%v baseline=%q", app.settings.uiStatus, app.settings.uiStatusOK, app.settings.baseline.theme)
 	}
-	if !found {
-		t.Fatal("缺少 English 语言选项")
+	if app.settingsDirty() {
+		t.Error("已自动落盘的主题不应参与未保存脏拦截")
 	}
 }

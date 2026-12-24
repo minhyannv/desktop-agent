@@ -46,7 +46,7 @@ func (a *chatApp) toolTabs(c *ui.Context) {
 func (a *chatApp) toolsView(c *ui.Context) {
 	t := c.Theme()
 
-	pageLayout(c, func() {
+	widePageLayout(c, func() {
 		pageHeader(c, "工具", fmt.Sprintf("%d 个内置 · %d 个 MCP 服务器", len(a.snapshots.tools), len(a.snapshots.mcps)), nil)
 
 		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组。
@@ -142,16 +142,11 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		}
 		tool := row.tool
 		capabilityCard(c, tool.Name, tool.Description, !tool.Enabled, func(c *ui.Context) {
-			components.Switch(c, a.toggles.toolOn.ptr(tool.Name, tool.Enabled), "启用 "+tool.Name,
-				components.SwitchOptions{HideLabel: true, Compact: true})
-		})
-		a.toggles.toolOn.commit(tool.Name, func(on bool) error {
-			if err := a.backend.SetToolEnabled(tool.Name, on); err != nil {
-				a.showNotice("工具开关保存失败："+err.Error(), false)
-				return err
-			}
-			a.domains.tools.markCommitted(a.backend.StateVersion())
-			return nil
+			appSwitch(c, a.toggles.toolOn.ptr(tool.Name, tool.Enabled), "启用 "+tool.Name, a.toggles.toolOn.isPending(tool.Name), func(on bool) {
+				a.saveBoolToggle(&a.toggles.toolOn, tool.Name, on, &a.domains.tools, func() error {
+					return a.backend.SetToolEnabled(tool.Name, on)
+				}, "工具开关保存失败")
+			})
 		})
 	}).Grow(1).Gap(space8)
 }

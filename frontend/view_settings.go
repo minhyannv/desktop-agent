@@ -119,13 +119,7 @@ func settingsScrollHeight(c *ui.Context) float32 {
 	if h <= 0 {
 		return 560
 	}
-	height := h - 200
-	if height < 220 {
-		height = 220
-	}
-	if height > 560 {
-		height = 560
-	}
+	height := min(float32(560), max(float32(140), h*0.92-170))
 	return height
 }
 
@@ -148,10 +142,19 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 		a.initCfgDraft(cfg)
 	}
 
-	frameDialog(c, &a.settings.open, dialogXL, func() {
+	dlg := frameDialog(c, &a.settings.open, dialogXL, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "设置", func() { a.settings.open = false })
-			components.Text(c, "带「保存」按钮的设置需点击保存后生效；审批下拉与 Hook 增删即时生效；关闭前会提示未保存修改。").
+			dialogHeader(c, "设置", func() {
+				// 关闭按钮回调里直接判断 dirty：无脏草稿直接关；有脏草稿弹确认且不先把 open 置 false。
+				if a.settingsDirty() {
+					a.askConfirm("关闭设置", "仍有未保存的修改，关闭后这些修改将丢失。", "放弃修改", func() {
+						a.settings.open = false
+					})
+					return
+				}
+				a.settings.open = false
+			})
+			components.Text(c, "主题、时区、审批下拉与开关类设置即时生效；模型、邮件、搜索、脚本 Hooks 等表单点卡片内「保存」后生效。").
 				FontSize(fontCaption).TextColor(t.TextMuted)
 			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
 			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
@@ -170,37 +173,41 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 				components.Text(c, "回合进行中：保存的配置下一回合生效").
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
-			// 分组标签：点击切换只展示当前分组，避免所有配置一次平铺。
-			a.settings.tab = max(0, min(a.settings.tab, 4))
+			// 分组标签：通用（外观/时区）独立成首组，关于与系统收敛为系统信息与维护。
+			a.settings.tab = max(0, min(a.settings.tab, 5))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				a.tr("模型"), a.tr("助手"), a.tr("服务"), a.tr("审批与安全"), a.tr("关于与诊断"))
+				a.tr("通用"), a.tr("模型"), a.tr("助手"), a.tr("服务"), a.tr("审批与安全"), a.tr("系统"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
 				switch a.settings.tab {
 				case 1:
-					a.assistantPanel(c, cfg)
+					a.modelsPanel(c)
 				case 2:
+					a.hooksPanel(c)
+				case 3:
 					a.webSearchPanel(c)
 					a.smtpPanel(c)
-				case 3:
+				case 4:
 					a.permissionsPanel(c)
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
 					a.memoryPanel(c)
-				case 4:
+				case 5:
 					a.envPanel(c, cfg)
 					a.usagePanel(c)
 					a.updatePanel(c)
 					a.backupPanel(c)
 					a.shortcutsPanel(c)
-				default:
-					a.modelsPanel(c)
+				default: // 0 通用
+					a.uiPreferencesPanel(c)
+					a.timezonePanel(c, cfg)
 				}
 			})
 		})
 	})
-	// X / Esc / 遮罩点击都会把 open 置 false；若有未保存草稿，恢复打开并二次确认放弃修改。
-	if !a.settings.open && a.settingsDirty() {
+	// Esc / 遮罩点击（原生 Dismissed 通知，仅发生一次）且有未保存草稿时：恢复 open 并弹一次确认。
+	// 普通弹窗在确认框期间保持挂载（见 renderOrdinaryDialogs），滚动位置与输入框焦点不丢失。
+	if dlg.Dismissed() && a.settingsDirty() {
 		a.settings.open = true
 		a.askConfirm("关闭设置", "仍有未保存的修改，关闭后这些修改将丢失。", "放弃修改", func() {
 			a.settings.open = false
@@ -279,7 +286,7 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 		b.recorded["timezone"] = true
 	}
 	if touch("uiPrefs") {
-		b.theme, b.lang = a.settings.themeDraft, a.settings.langDraft
+		b.theme = a.settings.themeDraft
 		b.recorded["uiPrefs"] = true
 	}
 	if touch("updateSource") {
@@ -294,7 +301,7 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 	}
 }
 
-// settingsDirty 报告设置弹窗是否存在尚未保存的草稿修改。
+// settingsDirty 报告是否存在尚未显式保存的表单草稿（主题/时区/开关/审批下拉已即时落盘，不参与脏拦截）。
 func (a *chatApp) settingsDirty() bool {
 	b := &a.settings.baseline
 	if len(b.recorded) == 0 {
@@ -307,19 +314,7 @@ func (a *chatApp) settingsDirty() bool {
 	if changed("smtp", a.settings.smtpDraft != b.smtp || a.settings.smtpPortDraft != b.smtpPort) {
 		return true
 	}
-	if changed("sensitiveWord", a.settings.swDraft != b.sensitiveWord) {
-		return true
-	}
-	if changed("memory", a.settings.memEnabledDraft != b.memory) {
-		return true
-	}
 	if changed("webSearch", a.settings.webSearchDraft != b.webSearch || a.settings.webSearchResultsDraft != b.webSearchMax) {
-		return true
-	}
-	if changed("timezone", a.settings.timezoneDraft != b.timezone) {
-		return true
-	}
-	if changed("uiPrefs", a.settings.themeDraft != b.theme || a.settings.langDraft != b.lang) {
 		return true
 	}
 	if changed("updateSource", a.settings.updateSourceDraft != b.updateSource) {
@@ -385,7 +380,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	}
 	if want("uiPrefs") {
 		a.settings.themeDraft = cfg.Theme
-		a.settings.langDraft = cfg.Language
 		a.settings.updateSourceDraft = cfg.UpdateSource
 	}
 	if want("hooks") {

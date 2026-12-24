@@ -122,15 +122,9 @@ func TestMCPToggleFailureRollsBackAndNotice(t *testing.T) {
 	if p == nil || !*p {
 		t.Fatalf("初始开关应为 true: %v", p)
 	}
-	*p = false
+	*p = false // 控件先翻转指针再触发事件
 	fake.mcpToggleErr = errors.New("磁盘只读")
-	changed, err := app.toggles.mcpOn.commit("srv", func(on bool) error {
-		app.toggleMCPServerAsync("srv", on)
-		return nil
-	})
-	if !changed || err != nil {
-		t.Fatalf("异步提交应返回 changed=true,err=nil: changed=%v err=%v", changed, err)
-	}
+	app.toggleMCPServerAsync("srv", false)
 	if len(fake.mcpToggles) != 1 || fake.mcpToggles[0] != (fakeMCPToggle{name: "srv", enabled: false}) {
 		t.Errorf("SetMCPServerEnabled 调用 = %+v", fake.mcpToggles)
 	}
@@ -150,13 +144,7 @@ func TestMCPToggleDisableSuccessInvalidatesConnect(t *testing.T) {
 	app.toolPanel.runtime("srv").connecting = true
 	p := app.toggles.mcpOn.ptr("srv", false)
 	*p = false
-	changed, err := app.toggles.mcpOn.commit("srv", func(on bool) error {
-		app.toggleMCPServerAsync("srv", on)
-		return nil
-	})
-	if !changed || err != nil {
-		t.Fatalf("commit: changed=%v err=%v", changed, err)
-	}
+	app.toggleMCPServerAsync("srv", false)
 	if *p || app.toggles.mcpOn.sent["srv"] {
 		t.Errorf("开关应落为 false: ptr=%v sent=%v", *p, app.toggles.mcpOn.sent["srv"])
 	}

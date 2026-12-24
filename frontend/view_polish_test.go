@@ -58,31 +58,37 @@ func TestWorkspaceBase(t *testing.T) {
 func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.workspace.current = "/work/demo"
-	app.cron.jobs = []backend.CronJob{{ID: "j1"}, {ID: "j2"}}
+	app.cron.jobs = []backend.CronJob{{ID: "j1"}, {ID: "j2"}, {ID: "j3"}, {ID: "j4"}, {ID: "j5"}, {ID: "j6"}, {ID: "j7"}}
+	app.cron.running = map[string]bool{"j1": true, "j2": true, "j3": true}
 	app.snapshots.tools = []backend.ToolInfo{
-		{Name: "bash", Enabled: true},
-		{Name: "read_file", Enabled: true},
-		{Name: "glob", Enabled: false},
+		{Name: "bash", Enabled: true}, {Name: "read_file", Enabled: true}, {Name: "glob", Enabled: true},
+		{Name: "grep", Enabled: true}, {Name: "ls", Enabled: true},
 	}
 	app.snapshots.skills = []backend.SkillEntry{
-		{Name: "s1", Enabled: true},
-		{Name: "s2", Enabled: false},
-		{Name: "s3", Enabled: false},
-		{Name: "s4", Enabled: false},
+		{Name: "s1", Enabled: true}, {Name: "s2", Enabled: true}, {Name: "s3", Enabled: true},
+		{Name: "s4", Enabled: true}, {Name: "s5", Enabled: true}, {Name: "s6", Enabled: true},
 	}
-	app.snapshots.memories = []backend.MemorySummary{{Title: "m1"}, {Title: "m2"}, {Title: "m3"}, {Title: "m4"}, {Title: "m5"}}
+	app.snapshots.mcps = []backend.MCPServerStatus{
+		{Name: "m1", LastError: "超时"}, {Name: "m2", LastError: "拒绝连接"},
+		{Name: "m3", Connected: true}, {Name: "m4", Connected: true},
+	}
+	for i := 0; i < 9; i++ {
+		app.snapshots.userCommands = append(app.snapshots.userCommands, backend.UserCommandInfo{Name: "cmd"})
+	}
 
 	nav := ui.NewTester(app.leftNav, 320, 640)
 	expectLabel(t, nav, "工作区", true)
 	expectLabel(t, nav, "demo", true)
 	expectLabel(t, nav, "协作", true)
+	expectLabel(t, nav, "指令", true)
+	expectLabel(t, nav, "命令", false)
 	expectLabel(t, nav, "工作目录", false)
-	// 任务数 2、已启用工具 2、已启用技能 1；记忆无启用态，不显示 5 的徽标。
+	// 只显示动态告警/活动徽标：运行中定时任务 3 个、连接失败的 MCP 2 个；静态总数一律不占徽标。
+	expectLabel(t, nav, "3", true)
 	expectLabel(t, nav, "2", true)
-	expectLabel(t, nav, "1", true)
-	expectLabel(t, nav, "3", false)
-	expectLabel(t, nav, "4", false)
-	expectLabel(t, nav, "5", false)
+	for _, absent := range []string{"4", "5", "6", "7", "9"} {
+		expectLabel(t, nav, absent, false)
+	}
 }
 
 func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
@@ -312,23 +318,32 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "模型（2）", true)
-	expectLabel(t, tt, "模型", true)
+	expectLabel(t, tt, "通用", true)
 	expectLabel(t, tt, "服务", true)
+
+	if err := tt.Click("通用"); err != nil {
+		t.Fatalf("点击通用分组: %v", err)
+	}
+	if app.settings.tab != 0 {
+		t.Fatalf("点击通用分组后 tab = %d, want 0", app.settings.tab)
+	}
+	expectLabel(t, tt, "时区", true)
+	expectLabel(t, tt, "外观", true)
+	expectLabel(t, tt, "模型（2）", false)
 
 	if err := tt.Click("助手"); err != nil {
 		t.Fatalf("点击助手分组: %v", err)
 	}
-	if app.settings.tab != 1 {
-		t.Fatalf("点击助手分组后 tab = %d, want 1", app.settings.tab)
+	if app.settings.tab != 2 {
+		t.Fatalf("点击助手分组后 tab = %d, want 2", app.settings.tab)
 	}
-	expectLabel(t, tt, "时区", true)
-	expectLabel(t, tt, "模型（2）", false)
+	expectLabel(t, tt, "时区", false)
 
 	if err := tt.Click("服务"); err != nil {
 		t.Fatalf("点击服务分组: %v", err)
 	}
-	if app.settings.tab != 2 {
-		t.Fatalf("点击服务分组后 tab = %d, want 2", app.settings.tab)
+	if app.settings.tab != 3 {
+		t.Fatalf("点击服务分组后 tab = %d, want 3", app.settings.tab)
 	}
 	expectLabel(t, tt, "邮件发送", true)
 	expectLabel(t, tt, "联网搜索", true)
@@ -340,8 +355,8 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	expectLabel(t, tt, "权限审批", true)
 	expectLabel(t, tt, "敏感词检测", true)
 
-	if err := tt.Click("关于与诊断"); err != nil {
-		t.Fatalf("点击关于与诊断分组: %v", err)
+	if err := tt.Click("系统"); err != nil {
+		t.Fatalf("点击系统分组: %v", err)
 	}
 	expectLabel(t, tt, "环境信息", true)
 	expectLabel(t, tt, "快捷键", true)

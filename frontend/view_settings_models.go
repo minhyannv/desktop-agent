@@ -37,7 +37,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 			rowID := r.id
 			advancedOpen := a.settings.modelAdvanced[rowID]
 			h, hasHealth := health[r.name]
-			ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).Border(1, t.Border).Gap(space6).Children(func() {
+			// 按稳定行 ID 绑定 key：排序/复制/删除行后输入框焦点与内部状态不错位。
+			ui.Box(c.Key(r.id)).FillWidth().Padding(space12, space14).Radius(radiusMD).Border(1, t.Border).Gap(space6).Children(func() {
 				// 预设与行操作。
 				ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 					components.Text(c, "预设").FontSize(fontCaption).TextColor(t.TextMuted).Width(40)

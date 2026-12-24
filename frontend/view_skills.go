@@ -22,7 +22,7 @@ func (a *chatApp) skillsView(c *ui.Context) {
 	// Key 绑定 List 实际渲染的切片（过滤结果），保证行身份与滚动状态对应。
 	a.lists.skillList.Key = func(i int) any { return skills[i].Name }
 
-	pageLayout(c, func() {
+	widePageLayout(c, func() {
 		pageHeader(c, "技能", fmt.Sprintf("%d 个技能", len(a.snapshots.skills)), func() {
 			if btn := components.Button(c, "导入压缩包", components.ButtonOutline).Disabled(a.importing); btn.Clicked() {
 				a.importSkill()
@@ -48,8 +48,11 @@ func (a *chatApp) skillsView(c *ui.Context) {
 		components.List(c, &a.lists.skillList, len(skills), func(i int) {
 			s := skills[i]
 			capabilityCard(c, s.Name, s.Description, !s.Enabled, func(c *ui.Context) {
-				components.Switch(c, a.toggles.skillOn.ptr(s.Name, s.Enabled), "启用 "+s.Name,
-					components.SwitchOptions{HideLabel: true, Compact: true})
+				appSwitch(c, a.toggles.skillOn.ptr(s.Name, s.Enabled), "启用 "+s.Name, a.toggles.skillOn.isPending(s.Name), func(on bool) {
+					a.saveBoolToggle(&a.toggles.skillOn, s.Name, on, &a.domains.skills, func() error {
+						return a.backend.SetSkillEnabled(s.Name, on)
+					}, "技能开关保存失败")
+				})
 				cardMenuButton(c, func(m *ui.Menu) {
 					if m.Item("编辑").Chosen() {
 						a.openSkillEdit(false, s.Name)
@@ -64,14 +67,6 @@ func (a *chatApp) skillsView(c *ui.Context) {
 						})
 					}
 				})
-			})
-			a.toggles.skillOn.commit(s.Name, func(on bool) error {
-				if err := a.backend.SetSkillEnabled(s.Name, on); err != nil {
-					a.showNotice("技能开关保存失败："+err.Error(), false)
-					return err
-				}
-				a.domains.skills.markCommitted(a.backend.StateVersion())
-				return nil
 			})
 		}).Grow(1).Gap(space8)
 	})

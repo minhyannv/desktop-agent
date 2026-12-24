@@ -102,6 +102,7 @@ type domainVersions struct {
 	tools     versionWatermark // 内置工具列表与开关
 	skills    versionWatermark // 技能列表与开关
 	mcp       versionWatermark // MCP 列表与开关（服务器开关另有 per-server 水印）
+	perm      versionWatermark // 审批模式下拉（后端写盘期间防在途快照回写）
 	plugins   versionWatermark // 插件/市场列表与插件开关
 	subagents versionWatermark // 自定义子代理列表
 	session   versionWatermark // 会话 ID、会话列表、待办与上下文占用

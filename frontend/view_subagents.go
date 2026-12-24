@@ -27,7 +27,7 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 		}, " ")
 	})
 
-	pageLayout(c, func() {
+	widePageLayout(c, func() {
 		pageHeader(c, "子代理", fmt.Sprintf("%d 个自定义子代理", len(a.snapshots.subagents)), func() {
 			if btn := components.Button(c, "新建子代理", components.ButtonPrimary).Disabled(a.subagentBusy); btn.Clicked() {
 				a.openSubagentEdit(true, "")

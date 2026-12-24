@@ -30,56 +30,47 @@ var themeOptions = []components.NativeSelectOption[string]{
 	{Value: "dark", Label: "深色"},
 }
 
-var languageOptions = []components.NativeSelectOption[string]{
-	{Value: "zh", Label: "简体中文"},
-	{Value: "en", Label: "English（Preview · 部分页面仍为中文）"},
-}
-
-// uiPreferencesPanel 渲染主题与界面语言设置。
-func (a *chatApp) uiPreferencesPanel(c *ui.Context, cfg backend.ConfigInfo) {
+// uiPreferencesPanel 渲染外观设置（「通用」分组）：主题选择立即预览并后台落盘，无需再点保存。
+func (a *chatApp) uiPreferencesPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, a.tr("外观与语言")).FontSize(fontBody).Bold()
+		components.Text(c, "外观").FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, a.tr("主题")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.NativeSelect(c, &a.settings.themeDraft, themeOptions).Trigger.Label("主题")
-			components.Text(c, a.tr("语言")).FontSize(fontSmall).TextColor(t.TextMuted).Width(60)
-			components.NativeSelect(c, &a.settings.langDraft, languageOptions).Trigger.Label("界面语言")
-		})
-		components.Text(c, "主题切换立即生效；English 目前为预览翻译，部分细节页面与动态提示仍显示中文。").
-			FontSize(fontCaption).TextColor(t.TextMuted)
-		settingsActionRow(c, a.settings.uiStatus, a.settings.uiStatusOK, func() {
-			if btn := components.Button(c, a.tr("保存"), components.ButtonPrimary); btn.Clicked() {
-				theme, lang := a.settings.themeDraft, a.settings.langDraft
-				if theme == "" {
-					theme = "system"
-				}
-				if lang == "" {
-					lang = "zh"
-				}
-				if err := a.backend.SetTheme(theme); err != nil {
-					setStatus(&a.settings.uiStatus, &a.settings.uiStatusOK, "保存失败："+err.Error(), false)
-					return
-				}
-				if err := a.backend.SetLanguage(lang); err != nil {
-					setStatus(&a.settings.uiStatus, &a.settings.uiStatusOK, "保存失败："+err.Error(), false)
-					return
-				}
-				applyThemeSource(theme)
-				a.lang = lang
-				a.settings.cfg = nil
-				a.setSettingsBaseline("uiPrefs")
-				setStatus(&a.settings.uiStatus, &a.settings.uiStatusOK, "已保存", true)
-				if lang == "en" {
-					a.showNotice("English 为预览翻译，部分页面与提示仍显示中文", true)
-				}
-				a.pollSnapshotsAsync()
+			components.Text(c, "主题").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			sel := components.NativeSelect(c, &a.settings.themeDraft, themeOptions)
+			sel.Trigger.Label("主题").Disabled(a.settings.instantSaving["theme"])
+			if sel.Changed() {
+				a.applyThemeChange()
 			}
 		})
+		components.Text(c, "主题选择后立即预览并自动保存。").FontSize(fontCaption).TextColor(t.TextMuted)
+		statusLine(c, a.settings.uiStatus, a.settings.uiStatusOK, false)
 	})
 }
 
-// usagePanel 渲染 token 用量统计：今日、本会话、累计、按模型明细与历史趋势。
+// applyThemeChange 在主题下拉 Changed 事件中立即预览并异步落盘主题（失败回滚上次预览与草稿）。
+func (a *chatApp) applyThemeChange() {
+	theme := a.settings.themeDraft
+	if theme == "" {
+		theme = "system"
+	}
+	prev := a.settings.baseline.theme
+	if a.win != nil { // 测试路径无原生窗口/主循环，跳过跨线程主题应用
+		applyThemeSource(theme)
+	}
+	a.saveInstantPref("theme", func() error { return a.backend.SetTheme(theme) }, func() {
+		a.settings.themeDraft = prev
+		if a.win != nil {
+			applyThemeSource(prev)
+		}
+	}, &a.settings.uiStatus, &a.settings.uiStatusOK, "已应用主题并保存", func() {
+		a.settings.baseline.theme = theme
+		if a.settings.cfg != nil {
+			a.settings.cfg.Theme = theme
+		}
+	})
+}
+
 func (a *chatApp) usagePanel(c *ui.Context) {
 	t := c.Theme()
 	u := a.snapshots.usage
@@ -288,7 +279,7 @@ func (a *chatApp) backupPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, a.tr("配置与数据备份")).FontSize(fontBody).Bold()
-		components.Text(c, "备份包含配置（自动剔除 API Key、SMTP 密码与联网搜索 Key）、技能、自定义命令、记忆与定时任务。").
+		components.Text(c, "备份包含配置（自动剔除 API Key、SMTP 密码与联网搜索 Key）、技能、自定义指令、记忆与定时任务。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, a.tr("导出备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
