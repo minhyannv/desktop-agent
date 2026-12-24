@@ -68,6 +68,10 @@ type Config struct {
 	mu   sync.RWMutex
 	path string // 配置文件路径
 
+	// secretsMu 串行化模型配置 + 外部密钥存储的跨存储写入与补偿（见 setModels）。
+	secretsMu sync.Mutex
+	secrets   SecretStore // 可选密钥存储（由 SetSecretStore 注入，nil 时明文落盘）
+
 	// 启动时配置读取/解析失败：内存里是默认配置，任何写盘都会覆盖
 	// 用户原有的密钥 / SMTP 密码 / 权限配置，因此本进程一律禁止 save，
 	// 修复配置文件后需重启应用重新加载。
@@ -98,7 +102,6 @@ type Config struct {
 	subagentModel  string                      // 默认子代理模型
 	fallbackModels []string                    // 失败回退模型链
 	sessionModels  map[string]string           // 会话级模型覆盖
-	modelHealth    map[string]modelHealthState // 运行时模型健康状态（不落盘）
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -153,11 +156,25 @@ func defaultFileConfig() fileConfig {
 	return fileConfig{Permissions: defaultPermissions(), WebSearch: defaultWebSearchConfig(), MemoryEnabled: &memoryEnabled}
 }
 
+// writeCorruptBackup 把配置原文备份到 config.json.corrupt（0600 原子写）。
+func writeCorruptBackup(path string, data []byte, log *slog.Logger) error {
+	berr := fileutil.WriteFile(path+".corrupt", data)
+	if berr != nil {
+		log.Error("config: backup corrupt file failed", "path", path, "error", berr)
+	}
+	return berr
+}
+
 // LoadConfigFrom 加载配置：以 path 指向的文件为准（用户全部通过界面配置）。
 // 生产入口传 ConfigPath(dataDir)，从而配置与其他用户数据同源、同隔离边界；
-// 测试/多实例可直接传临时路径。配置文件不存在时写入默认配置；文件损坏时将
-// 原文件备份为 config.json.corrupt 并以默认配置继续（避免下次落盘用默认值
-// 静默覆盖用户配置）；审批配置取值非法时按最严格处理。
+// 测试/多实例可直接传临时路径。配置文件不存在时写入默认配置。
+// 容错分两级：
+//   - 整份非合法 JSON / 含密钥段（model/smtp/mcpServers/webSearch/pluginUserConfig）类型损坏 /
+//     文件读取失败：备份原文为 config.json.corrupt 并置 loadDegraded，禁止本进程一切写盘，
+//     防止用默认值静默覆盖磁盘密钥；
+//   - 非敏感段类型损坏：只把该段重置为安全默认（权限段回最严格 ask）并告警，原文仍备份
+//     到 config.json.corrupt，不阻止其余配置的保存；单条模型/MCP/子代理/hook 语义非法
+//     与 Set*/ApplyBackup 共用同一套校验归一规则，非法条目跳过并告警。
 func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	log := logkit.Or(loggers...)
 	f := defaultFileConfig()
@@ -165,53 +182,50 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	degraded, degradedReason := false, ""
 
 	if data, err := os.ReadFile(path); err == nil {
-		var disk fileConfig
-		if uerr := json.Unmarshal(data, &disk); uerr != nil {
-			// 损坏的配置文件：保留现场供用户手动恢复，当前进程用默认值
-			// 备份含原文（可能有 Key），同样按 0600 原子写。
-			// 备份失败时必须如实告知：此时原文件是唯一副本，不能让用户
-			// 误以为现场已保住。
+		parsed, failures, topErr := decodeFileConfigSections(data, f)
+		if topErr != nil {
 			f = defaultFileConfig()
-			if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
-				log.Error("config: backup corrupt file failed", "path", path, "error", berr)
-				degraded, degradedReason = true, fmt.Sprintf(
-					"配置文件解析失败（%v），且原文备份失败（%v）：请手动备份 %s 后修复", uerr, berr, path)
+			degraded = true
+			if berr := writeCorruptBackup(path, data, log); berr != nil {
+				degradedReason = fmt.Sprintf(
+					"配置文件解析失败（%v），且原文备份失败（%v）：请手动备份 %s 后修复", topErr, berr, path)
 			} else {
-				degraded, degradedReason = true, "配置文件解析失败，原文已备份为 "+path+".corrupt"
+				degradedReason = "配置文件解析失败，原文已备份为 " + path + ".corrupt"
 			}
 		} else {
-			// model 段：列表非空才采用（空列表 = 尚未配置模型，保持空、
-			// 前端引导补齐）；其余字段仅在磁盘上出现时覆盖默认值。
-			if len(disk.Model.Models) > 0 {
-				f.Model = disk.Model
+			f = parsed
+			var secretSections []string
+			var nonSecretSections []string
+			var firstSecretErr error
+			for _, fail := range failures {
+				if fail.secret {
+					secretSections = append(secretSections, fail.section)
+					if firstSecretErr == nil {
+						firstSecretErr = fail.err
+					}
+				} else {
+					nonSecretSections = append(nonSecretSections, fail.section)
+				}
 			}
-			if disk.MCPServers != nil {
-				f.MCPServers = disk.MCPServers
+			if len(failures) > 0 {
+				berr := writeCorruptBackup(path, data, log)
+				if len(secretSections) > 0 {
+					degraded = true
+					if berr != nil {
+						degradedReason = fmt.Sprintf(
+							"配置文件含凭据的段（%s）解析失败（%v），且原文备份失败（%v）：请手动备份 %s 后修复",
+							strings.Join(secretSections, "、"), firstSecretErr, berr, path)
+					} else {
+						degradedReason = fmt.Sprintf(
+							"配置文件含凭据的段（%s）解析失败，原文已备份为 %s；已禁止保存以免覆盖密钥",
+							strings.Join(secretSections, "、"), path+".corrupt")
+					}
+				}
+				if len(nonSecretSections) > 0 {
+					log.Warn("config: non-secret sections reset to safe defaults due to type errors",
+						"sections", strings.Join(nonSecretSections, "、"), "backupOK", berr == nil)
+				}
 			}
-			f.DisabledTools = disk.DisabledTools
-			f.DisabledSkills = disk.DisabledSkills
-			// permissions 段：逐项校验，非法取值回退为每次审批。
-			f.Permissions = normalizePermissions(disk.Permissions)
-			// SMTP 段：磁盘上存在即采用；端口默认值统一在构造 Config 后归一化一次。
-			f.SMTP = disk.SMTP
-			f.SensitiveWord = disk.SensitiveWord
-			f.WebSearch = disk.WebSearch
-			if disk.MemoryEnabled != nil {
-				f.MemoryEnabled = disk.MemoryEnabled
-			}
-			f.Timezone = disk.Timezone
-			f.Hooks = disk.Hooks
-			f.EnabledPlugins = disk.EnabledPlugins
-			f.Marketplaces = disk.Marketplaces
-			f.PluginUserConfig = disk.PluginUserConfig
-			f.Subagents = disk.Subagents
-			f.Theme = disk.Theme
-			f.Language = disk.Language
-			f.UpdateSource = disk.UpdateSource
-			f.UtilityModel = disk.UtilityModel
-			f.SubagentModel = disk.SubagentModel
-			f.FallbackModels = disk.FallbackModels
-			f.SessionModels = disk.SessionModels
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
 		// 首次运行（文件确实不存在）：持久化默认配置（失败不阻塞启动）
@@ -226,19 +240,20 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		degraded, degradedReason = true, fmt.Sprintf("配置文件读取失败（%v）：可能被占用或权限不足", err)
 	}
 
-	// 防御：选中项必须存在于列表（配置文件被手工改坏时给一个确定结果）。
-	// 列表为空（首次运行尚未配置模型）时 active 留空，前端引导补齐。
-	if len(f.Model.Models) > 0 && !hasModel(f.Model.Models, f.Model.Active) {
-		f.Model.Active = f.Model.Models[0].Name
-		fixedActive = true
+	// 模型列表与 active 与 SetModels 共用 NormalizeModelConfig 校验归一：
+	// 列表为空（尚未配置或全部条目非法）时 active 留空，前端引导补齐。
+	loadedModels, loadedActive, modelFixed := normalizeLoadedModels(f.Model, log)
+	fixedActive = fixedActive || modelFixed
+	if len(loadedModels) == 0 {
+		loadedActive = ""
 	}
 
 	cfg := &Config{
 		path:           path,
 		loadDegraded:   degraded,
 		degradedReason: degradedReason,
-		models:         append([]ModelConfig(nil), f.Model.Models...),
-		active:         f.Model.Active,
+		models:         loadedModels,
+		active:         loadedActive,
 		mcpServers:     make(map[string]*MCPServerConfig, len(f.MCPServers)),
 		disabledTools:  make(map[string]bool, len(f.DisabledTools)),
 		disabledSkills: make(map[string]bool, len(f.DisabledSkills)),
@@ -255,7 +270,6 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		subagentModel:  strings.TrimSpace(f.SubagentModel),
 		fallbackModels: append([]string(nil), f.FallbackModels...),
 		sessionModels:  make(map[string]string),
-		modelHealth:    make(map[string]modelHealthState),
 	}
 	for sid, mname := range f.SessionModels {
 		if sid != "" && strings.TrimSpace(mname) != "" {
@@ -264,9 +278,8 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	}
 	// 清理手工改坏/旧版本遗留的失效路由引用，保证路由与当前模型列表一致。
 	cfg.cleanupModelRoutingLocked()
-	for name, sc := range f.MCPServers {
-		copyCfg := sc
-		cfg.mcpServers[name] = &copyCfg
+	for name, sc := range normalizeLoadedMCPServers(f.MCPServers, log) {
+		cfg.mcpServers[name] = sc
 	}
 	for _, n := range f.DisabledTools {
 		cfg.disabledTools[n] = true
@@ -307,7 +320,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	if raw := strings.TrimSpace(f.Timezone); raw != "" && cfg.timezone == "" {
 		log.Warn("config: invalid timezone, fallback to system local", "timezone", raw)
 	}
-	if fixedActive {
+	if fixedActive && !degraded {
 		if err := cfg.save(); err != nil {
 			log.Warn("config: fixed active model persist failed", "error", err)
 		}

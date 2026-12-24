@@ -59,7 +59,7 @@ func TestApplyBackupRestoresModelsFallbackAndPreservesMCPCredentials(t *testing.
 		Transport: TransportHTTP,
 		URL:       "https://old.example/mcp",
 		Headers:   map[string]string{"Authorization": "Bearer cur-token", "X-Static": "one"},
-		Env:       []string{"API_KEY=cur-env", "PLAIN=kept", "BADLINE"},
+		Env:       []string{"API_KEY=cur-env", "PLAIN=kept"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestApplyBackupRestoresModelsFallbackAndPreservesMCPCredentials(t *testing.
 				"url":       "https://new.example/mcp",
 				"enabled":   true,
 				"headers":   map[string]string{"Authorization": "", "X-Static": "two"},
-				"env":       []string{"API_KEY=", "PLAIN=from-backup", "NEW=value"},
+				"env":       []string{"API_KEY=", "BADLINE", "PLAIN=from-backup", "NEW=value"},
 			},
 		},
 	}

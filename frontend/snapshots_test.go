@@ -91,32 +91,37 @@ func TestCronEventsUpdateStateImmediately(t *testing.T) {
 	}
 }
 
-// 事件先于在途快照到达时，旧快照不得把刚结束的任务写回「运行中」；
-// 新快照则要与尚未结束的乐观态合并。
+// 事件先于在途快照到达时，版本低于事件版本的快照不得回滚运行态；版本足够的快照按服务端对齐。
 func TestCronSnapshotDoesNotUndoRunningEvents(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1", Text: "开始"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1", Text: "开始", Version: 10})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
-		Status: backend.CronStatusCompleted, Text: "完成"})
-	seqAtEnd := app.snapClock.latest()
+		Status: backend.CronStatusCompleted, Text: "完成", Version: 12})
 
-	// 在途旧快照（序号不晚于结束事件）携带 stale 的 running=true。
+	// 在途旧快照（服务端版本 11 < 结束事件版本 12）携带 stale 的 running=true：不得覆盖本地已清除状态。
 	app.applyStateSnapshots(stateSnapshots{
-		seq:         seqAtEnd,
+		version:     11,
 		cronRunning: map[string]bool{"j1": true},
 	})
 	if app.cron.running["j1"] {
-		t.Error("旧快照不应把已结束任务写回运行中")
+		t.Error("版本早于结束事件的快照不应把已结束任务写回运行中")
 	}
 
-	// 新快照可覆盖，但必须保留尚未收到 end 的乐观态。
-	app.cron.pending["j2"] = true
+	// 另一任务在版本 13 触发：版本 12 的快照不能清掉它；版本 14 且后端仍报运行的快照正常对齐。
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j2", Text: "开始2", Version: 13})
 	app.applyStateSnapshots(stateSnapshots{
-		seq:         seqAtEnd + 1,
-		cronRunning: map[string]bool{"j1": false},
+		version:     12,
+		cronRunning: map[string]bool{},
 	})
 	if !app.cron.running["j2"] {
-		t.Error("新快照应合并未结算的乐观运行态")
+		t.Error("版本早于触发事件的快照不应清掉进行中的任务")
+	}
+	app.applyStateSnapshots(stateSnapshots{
+		version:     14,
+		cronRunning: map[string]bool{"j2": true},
+	})
+	if !app.cron.running["j2"] {
+		t.Error("版本足够新的快照应保留后端仍在运行的任务")
 	}
 }
 
@@ -182,7 +187,7 @@ func TestApplyStateSnapshotsMergeBranches(t *testing.T) {
 	app, _ := newTestApp("cron")
 	app.cron.runs = map[string][]backend.CronRunRecord{"j1": {{Status: "completed"}}}
 	app.cron.running = map[string]bool{"j1": true}
-	app.applyStateSnapshots(stateSnapshots{seq: 1}) // cronRuns/cronRunning 全零值
+	app.applyStateSnapshots(stateSnapshots{version: 1}) // cronRuns/cronRunning 全零值
 	if len(app.cron.runs["j1"]) != 1 {
 		t.Error("nil cronRuns 应沿用运行历史缓存")
 	}
@@ -196,9 +201,9 @@ func TestApplyStateSnapshotsMergeBranches(t *testing.T) {
 func TestTogglePointerStable(t *testing.T) {
 	app, fake := newTestApp("tools")
 	fake.tools = []backend.ToolInfo{{Name: "read_file", Enabled: true}}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, tools: fake.tools})
+	app.applyStateSnapshots(stateSnapshots{version: 1, tools: fake.tools})
 	p1 := app.toggles.toolOn.on["read_file"]
-	app.applyStateSnapshots(stateSnapshots{seq: 2, tools: fake.tools}) // 相同内容的新快照
+	app.applyStateSnapshots(stateSnapshots{version: 2, tools: fake.tools}) // 相同内容的新快照
 	if p2 := app.toggles.toolOn.on["read_file"]; p2 != p1 {
 		t.Error("未变化的快照不应重建开关指针")
 	}
@@ -207,8 +212,8 @@ func TestTogglePointerStable(t *testing.T) {
 // 旧快照后到时不得覆盖新快照（切页补拉与定时轮询两个 goroutine 并发）。
 func TestStaleSnapshotIgnored(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.applyStateSnapshots(stateSnapshots{seq: 5, todos: []backend.Todo{{Content: "new"}}})
-	app.applyStateSnapshots(stateSnapshots{seq: 4, todos: []backend.Todo{{Content: "old"}}})
+	app.applyStateSnapshots(stateSnapshots{version: 5, todos: []backend.Todo{{Content: "new"}}})
+	app.applyStateSnapshots(stateSnapshots{version: 4, todos: []backend.Todo{{Content: "old"}}})
 	if len(app.snapshots.todos) != 1 || app.snapshots.todos[0].Content != "new" {
 		t.Errorf("旧快照覆盖了新值，todos = %+v", app.snapshots.todos)
 	}
@@ -227,14 +232,14 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 	}{
 		{
 			name: "技能快照未变化：跳过开关图重建",
-			snap: stateSnapshots{seq: 1, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}},
+			snap: stateSnapshots{version: 1, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
 				p1 := app.toggles.skillOn.on["s1"]
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立技能开关，skillOn = %+v", app.toggles.skillOn)
 				}
 				// 相同内容的新快照：开关指针必须稳定（Switch 跨帧绑定同一 *bool）。
-				app.applyStateSnapshots(stateSnapshots{seq: 2, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}})
+				app.applyStateSnapshots(stateSnapshots{version: 2, skills: []backend.SkillEntry{{Name: "s1", Enabled: true}}})
 				if p2 := app.toggles.skillOn.on["s1"]; p2 != p1 {
 					t.Error("未变化的技能快照不应重建开关指针")
 				}
@@ -242,7 +247,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 		},
 		{
 			name: "MCP 快照未变化：跳过开关图重建",
-			snap: stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{
+			snap: stateSnapshots{version: 1, mcps: []backend.MCPServerStatus{
 				{Name: "srv", Enabled: true, ToolNames: []string{"toolA"}},
 			}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
@@ -254,7 +259,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				if t1 == nil || !*t1 {
 					t.Fatalf("首次应用应建立逐工具开关，mcpToolOn = %+v", app.toggles.mcpToolOn)
 				}
-				app.applyStateSnapshots(stateSnapshots{seq: 2, mcps: []backend.MCPServerStatus{
+				app.applyStateSnapshots(stateSnapshots{version: 2, mcps: []backend.MCPServerStatus{
 					{Name: "srv", Enabled: true, ToolNames: []string{"toolA"}},
 				}})
 				if p := app.toggles.mcpOn.on["srv"]; p != s1 {
@@ -267,14 +272,14 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 		},
 		{
 			name: "内置工具快照变化：开关图按新快照重建",
-			snap: stateSnapshots{seq: 1, tools: []backend.ToolInfo{{Name: "t1", Enabled: true}}},
+			snap: stateSnapshots{version: 1, tools: []backend.ToolInfo{{Name: "t1", Enabled: true}}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
 				p1 := app.toggles.toolOn.on["t1"]
 				if p1 == nil || !*p1 {
 					t.Fatalf("首次应用应建立工具开关，toolOn = %+v", app.toggles.toolOn)
 				}
 				// 变化快照：禁用 t1、新增 t2 —— 开关图内容必须跟上。
-				app.applyStateSnapshots(stateSnapshots{seq: 2, tools: []backend.ToolInfo{
+				app.applyStateSnapshots(stateSnapshots{version: 2, tools: []backend.ToolInfo{
 					{Name: "t1", Enabled: false}, {Name: "t2", Enabled: true},
 				}})
 				on := app.toggles.toolOn.on
@@ -295,7 +300,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 				// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间。
 				app.handleEvent(backend.AgentEvent{Kind: backend.EventCronFire, Tool: "j1"})
 			},
-			snap: stateSnapshots{seq: 1}, // cronRunning 为 nil：本轮快照未带运行态
+			snap: stateSnapshots{version: 1}, // cronRunning 为 nil：本轮快照未带运行态
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
 				if !app.cron.running["j1"] {
 					t.Error("nil 运行态快照不应清掉乐观置位的运行态")
@@ -307,7 +312,7 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 			setup: func(app *chatApp, _ *fakeBackend) {
 				app.cron.running = map[string]bool{"j1": true, "j2": true}
 			},
-			snap: stateSnapshots{seq: 1, cronRunning: map[string]bool{"j2": true}},
+			snap: stateSnapshots{version: 1, cronRunning: map[string]bool{"j2": true}},
 			verify: func(t *testing.T, app *chatApp, _ *fakeBackend) {
 				if app.cron.running["j1"] {
 					t.Error("后端运行态应整体覆盖：已结束的 j1 应清除")
@@ -330,38 +335,78 @@ func TestApplyStateSnapshotsKeyMergeBranches(t *testing.T) {
 	}
 }
 
-// 启停任务后的乐观态不能被在途旧快照打回旧值。
+// 启停任务后的乐观态不能被版本低于提交后服务端版本的快照打回旧值。
 func TestJobLocalUpdateBlocksStaleSnapshot(t *testing.T) {
-	app, _ := newTestApp("cron")
-	app.cron.jobs = []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}
-	app.snapClock.issued.Store(2)
-	app.snapClock.applied = 1
+	app, fake := newTestApp("cron")
+	fake.stateVersion = 10
+	app.applyStateSnapshots(stateSnapshots{version: 10,
+		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}})
+	// 模拟后端启停调用把服务端版本推进到 11 后返回，前端乐观更新本地任务行。
+	fake.stateVersion = 11
 	app.updateJobLocal("j1", func(u *backend.CronJob) { u.State = backend.CronStateActive })
 	if app.cron.jobs[0].State != backend.CronStateActive {
 		t.Fatal("乐观更新未生效")
 	}
-	// 发起于点击之前的在途旧快照（序号已在发起时分配 = jobsSeq）。
-	app.applyStateSnapshots(stateSnapshots{seq: 2,
+	// 版本 10（早于提交后版本 11）的在途快照不得覆盖乐观启用状态。
+	app.applyStateSnapshots(stateSnapshots{version: 10,
 		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStatePaused}}})
 	if app.cron.jobs[0].State != backend.CronStateActive {
-		t.Error("在途旧快照把刚启用的任务打回旧值")
+		t.Error("版本低于水印的在途快照把刚启用的任务打回旧值")
 	}
-	// 点击后发起的补拉序号更大，应正常生效。
-	app.applyStateSnapshots(stateSnapshots{seq: 3,
+	// 版本 >= 11 的快照正常采信并清除水印。
+	app.applyStateSnapshots(stateSnapshots{version: 11,
 		jobs: []backend.CronJob{{ID: "j1", State: backend.CronStateActive}}})
-	if app.cron.jobs[0].State != backend.CronStateActive {
-		t.Error("新快照应正常应用")
+	if app.cron.jobs[0].State != backend.CronStateActive || app.domains.jobs.minVersion != 0 {
+		t.Errorf("足够新版本快照应正常应用并清除水印: state=%v minVersion=%d", app.cron.jobs[0].State, app.domains.jobs.minVersion)
 	}
 }
 
-// 删除运行中任务后页头不能一直显示「运行中」。
+// 删除运行中任务后旧版本快照不能把运行态复活。
 func TestClearCronRunStateRemovesPending(t *testing.T) {
-	app, _ := newTestApp("cron")
+	app, fake := newTestApp("cron")
+	fake.stateVersion = 5
 	app.cron.running["j1"] = true
-	app.cron.pending["j1"] = true
 	app.clearCronRunState("j1")
-	app.applyStateSnapshots(stateSnapshots{seq: app.snapClock.next(), cronRunning: map[string]bool{}})
-	if app.cron.running["j1"] || app.cron.pending["j1"] {
-		t.Error("删除后的运行态被快照合并复活")
+	app.applyStateSnapshots(stateSnapshots{version: 4, cronRunning: map[string]bool{"j1": true}})
+	if app.cron.running["j1"] {
+		t.Error("删除后版本不足的 stale 快照不应复活运行态")
 	}
+	app.applyStateSnapshots(stateSnapshots{version: 5, cronRunning: map[string]bool{}})
+	if app.cron.running["j1"] {
+		t.Error("采信空运行态快照后应保持已删除状态")
+	}
+}
+
+type scriptedVersionBackend struct {
+	Backend
+	versions []uint64
+	idx      int
+}
+
+func (s *scriptedVersionBackend) StateVersion() uint64 {
+	v := s.versions[min(s.idx, len(s.versions)-1)]
+	s.idx++
+	return v
+}
+
+// seqlock 采集：抓取前后服务端版本不一致时跳过本轮快照，采到一致版本后才应用。
+func TestFetchStateSnapshotsSeqlockSkipsTornRead(t *testing.T) {
+	app, _ := newTestApp("chat")
+	// 前两次尝试（各读 2 次版本 = 4 个值）都变化，最后一次 v1==v2==20 采到一致快照。
+	sv := &scriptedVersionBackend{Backend: app.backend, versions: []uint64{1, 2, 3, 4, 20, 20}}
+	app.backend = sv
+	sn := app.fetchStateSnapshots("chat")
+	if sn.inconsistent || sn.version != 20 {
+		t.Fatalf("重试后应采到版本 20 的一致快照: %+v", sn)
+	}
+
+	// 连续每次都变化：返回 inconsistent，apply 不写入任何本地缓存。
+	sv2 := &scriptedVersionBackend{Backend: app.backend, versions: []uint64{30, 31, 32, 33, 34, 35}}
+	app.backend = sv2
+	app.appliedVersion = 0
+	torn := app.fetchStateSnapshots("chat")
+	if !torn.inconsistent {
+		t.Fatal("连续版本不一致应返回 inconsistent 快照")
+	}
+	app.applyStateSnapshots(torn)
 }

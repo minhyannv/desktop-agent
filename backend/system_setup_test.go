@@ -29,7 +29,7 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
 
 	for _, name := range []string{
-		"bash", "read_file", "write_file", "edit_file", "glob",
+		"bash", "read_file", "write_file", "edit_file", "glob", "grep",
 		"git_status", "git_diff", "git_log",
 		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact", "web_fetch", "web_search",
 		"get_current_time", "send_email",
@@ -43,8 +43,8 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
 		}
 	}
-	if got := len(reg.Names()); got != 17 {
-		t.Errorf("共享工具数 = %d, want 17；新增内置工具需同步更新本用例", got)
+	if got := len(reg.Names()); got != 18 {
+		t.Errorf("共享工具数 = %d, want 18；新增内置工具需同步更新本用例", got)
 	}
 }
 

@@ -10,6 +10,18 @@ import (
 type Attachment struct {
 	Name         string
 	ImageDataURL string
+	Path         string // 可选：原始文件绝对路径，落档到 TurnSummary 供重试/编辑恢复
+}
+
+// attachmentPaths 提取附件原始路径列表（忽略无来源路径的合成附件）。
+func attachmentPaths(atts []Attachment) []string {
+	var out []string
+	for _, a := range atts {
+		if strings.TrimSpace(a.Path) != "" {
+			out = append(out, a.Path)
+		}
+	}
+	return out
 }
 
 // attachmentDisplay 把附件文件名拼成展示给用户/落档的 prompt 标记。
@@ -33,7 +45,7 @@ func attachmentDisplay(input string, atts []Attachment) string {
 }
 
 // buildUserMessage 把用户输入与图片附件组装成 LLM user 消息。
-// 返回消息与展示给用户/落档的 prompt 文本。
+// 返回消息与带附件标记的文本前缀（供 LLM 文本部分使用）；落档展示文本取纯用户输入。
 func buildUserMessage(input string, atts []Attachment, vision bool) (openai.ChatCompletionMessageParamUnion, string) {
 	display := attachmentDisplay(input, atts)
 	images := make([]Attachment, 0, len(atts))

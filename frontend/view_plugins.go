@@ -180,25 +180,36 @@ func pluginDetailLine(c *ui.Context, label, value string) {
 	components.Text(c, label+"："+value).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 }
 
+// beginPluginBusy / endPluginBusy 统一维护插件/市场域的忙碌标志与服务端版本水印：
+// 操作进行中快照不覆盖本地乐观列表；结束后只有版本 >= 提交后版本的快照才允许覆盖。
+func (a *chatApp) beginPluginBusy() {
+	a.pluginBusy = true
+	a.domains.plugins.beginPending()
+}
+
+func (a *chatApp) endPluginBusy() {
+	a.pluginBusy = false
+	a.domains.plugins.settle(a.backend.StateVersion())
+}
+
 // installPluginDirAsync 打开系统目录选择框挑选插件目录，交给后端校验并复制到缓存；
 // 目录选择与复制都可能阻塞，统一放后台执行，结果经全局提示回执。
 func (a *chatApp) installPluginDirAsync() {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	chooseOpenPathAsync(a, "ui.pluginInstall", mygo.OpenDialogOptions{
 		Title:     "选择插件目录",
 		Directory: true,
 	}, func(path string, err error) {
 		if err != nil {
-			a.pluginBusy = false
+			a.endPluginBusy()
 			a.showNotice("打开目录选择框失败："+err.Error(), false)
 			return
 		}
 		if path == "" {
-			a.pluginBusy = false
+			a.endPluginBusy()
 			return // 用户取消：不打扰
 		}
 		var name string
@@ -206,7 +217,7 @@ func (a *chatApp) installPluginDirAsync() {
 		runAsync(a, "ui.pluginInstall", func() {
 			name, installErr = a.backend.InstallPluginDir(path)
 		}, func() {
-			a.pluginBusy = false
+			a.endPluginBusy()
 			if installErr != nil {
 				a.showNotice("安装失败："+installErr.Error(), false)
 				return
@@ -222,19 +233,18 @@ func (a *chatApp) importPluginZipAsync() {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	chooseOpenPathAsync(a, "ui.pluginImport", mygo.OpenDialogOptions{
 		Title:   "导入插件压缩包",
 		Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
 		if err != nil {
-			a.pluginBusy = false
+			a.endPluginBusy()
 			a.showNotice("打开文件选择框失败："+err.Error(), false)
 			return
 		}
 		if path == "" {
-			a.pluginBusy = false
+			a.endPluginBusy()
 			return // 用户取消：不打扰
 		}
 		var name string
@@ -242,7 +252,7 @@ func (a *chatApp) importPluginZipAsync() {
 		runAsync(a, "ui.pluginImport", func() {
 			name, installErr = a.backend.ImportPluginZip(path)
 		}, func() {
-			a.pluginBusy = false
+			a.endPluginBusy()
 			if installErr != nil {
 				a.showNotice("导入失败："+installErr.Error(), false)
 				return
@@ -260,14 +270,13 @@ func (a *chatApp) requestPluginEnable(p backend.PluginInfo) error {
 		return fmt.Errorf("插件操作进行中")
 	}
 	name := p.Name
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	a.askConfirmWithCancel("启用插件 "+name, pluginEnableConfirmBody(p), "启用", func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		// 开关已由 commit 置为 true；显式传回滚基准 false，避免确认延迟期间 sent 已被 commit 更新。
 		_ = a.setPluginEnabledAsyncWithPrev(name, true, false)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		a.toggles.pluginOn.rollback(name, false)
 	})
 	return nil
@@ -324,13 +333,12 @@ func (a *chatApp) setPluginEnabledAsyncWithPrev(name string, enabled, prev bool)
 	if a.pluginBusy {
 		return fmt.Errorf("插件操作进行中")
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	var err error
 	runAsync(a, "ui.pluginToggle", func() {
 		err = a.backend.SetPluginEnabled(name, enabled)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			a.toggles.pluginOn.rollback(name, prev)
 			a.showNotice("插件开关保存失败："+err.Error(), false)
@@ -349,13 +357,12 @@ func (a *chatApp) removePluginAsync(name string) {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	var err error
 	runAsync(a, "ui.pluginRemove", func() {
 		err = a.backend.RemovePlugin(name)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			a.showNotice("移除失败："+err.Error(), false)
 			return

@@ -70,6 +70,7 @@ func (a *chatApp) skillsView(c *ui.Context) {
 					a.showNotice("技能开关保存失败："+err.Error(), false)
 					return err
 				}
+				a.domains.skills.markCommitted(a.backend.StateVersion())
 				return nil
 			})
 		}).Grow(1).Gap(space8)

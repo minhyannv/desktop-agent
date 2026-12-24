@@ -357,22 +357,28 @@ func (a *chatApp) finishTurn() {
 	a.compactingNow = false
 }
 
+// versionForEvent 返回事件对应的服务端状态版本；测试直接注入未带版本的事件时回退当前版本。
+func (a *chatApp) versionForEvent(ev backend.AgentEvent) uint64 {
+	if ev.Version != 0 {
+		return ev.Version
+	}
+	return a.backend.StateVersion()
+}
+
 // handleCronEvent 处理定时任务事件（主线程）：只更新纯内存运行态，
 // 运行历史与任务列表经统一快照通道后台刷新（pollSnapshotsAsync），
 // 不在 UI 主线程做磁盘 IO；事件更新与轮询更新收敛到同一路径。
 func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventCronFire:
-		// 触发即置运行态：快任务可能整个「运行中」阶段都落在两次轮询之间。
-		// 记入 pending，后续旧快照也不能把乐观态抹掉。
-		a.cron.pending[ev.Tool] = true
+		// 触发即置运行态并记录事件服务端版本：版本低于事件版本的在途快照不得回写旧运行态。
 		a.cron.running[ev.Tool] = true
-		a.cron.runningBarrier.mark(a.snapClock.latest())
+		a.domains.running.markCommitted(a.versionForEvent(ev))
 		a.pollSnapshotsAsync()
 	case backend.EventCronEnd:
-		delete(a.cron.pending, ev.Tool)
+		// 后端在发 EventCronEnd 前已释放 r.running，故版本 >= 事件版本的快照不再包含本任务运行态。
 		delete(a.cron.running, ev.Tool)
-		a.cron.runningBarrier.mark(a.snapClock.latest())
+		a.domains.running.markCommitted(a.versionForEvent(ev))
 		// 结果即时落地：运行历史、运行次数经快照通道刷新。
 		// 定时任务不发桌面系统通知，用户直接在定时任务页查看结果与历史。
 		a.pollSnapshotsAsync()

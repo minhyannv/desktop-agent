@@ -19,6 +19,8 @@ func (s *System) ListPlugins() []PluginInfo {
 // InstallPluginDir 校验并安装一个本地插件目录（复制到缓存副本），返回插件名。
 // 安装后默认不启用：启用需经 SetPluginEnabled 由用户显式确认（插件 hooks/MCP 会执行外部进程）。
 func (s *System) InstallPluginDir(path string) (string, error) {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return "", fmt.Errorf("插件管理器未初始化")
 	}
@@ -32,6 +34,8 @@ func (s *System) InstallPluginDir(path string) (string, error) {
 
 // ImportPluginZip 从 zip 压缩包安装插件（不自动启用），返回插件名。
 func (s *System) ImportPluginZip(zipPath string) (string, error) {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return "", fmt.Errorf("插件管理器未初始化")
 	}
@@ -48,6 +52,8 @@ func (s *System) ImportPluginZip(zipPath string) (string, error) {
 //     hooks 追加到脚本 hook 链；写盘失败或技能同步失败回滚启用状态。
 //   - 停用：断开其 MCP 服务器、移除技能与 hooks（下一回合生效）。
 func (s *System) SetPluginEnabled(name string, enabled bool) error {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil || s.skills == nil || s.mcp == nil {
 		return fmt.Errorf("插件运行时未初始化")
 	}
@@ -94,6 +100,8 @@ func (s *System) SetPluginEnabled(name string, enabled bool) error {
 
 // RemovePlugin 删除一个已安装插件（启用中的先停用并清理其技能/MCP/hooks 与数据目录）。
 func (s *System) RemovePlugin(name string) error {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return fmt.Errorf("插件管理器未初始化")
 	}
@@ -158,6 +166,8 @@ func (s *System) GetPluginConfig(name string) (PluginConfigInfo, error) {
 
 // SetPluginConfig 保存插件 userConfig 并重载其展开配置；启用中的插件会重连其 MCP 服务器使新配置生效。
 func (s *System) SetPluginConfig(name string, values map[string]any) error {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return fmt.Errorf("插件管理器未初始化")
 	}
@@ -196,6 +206,8 @@ func (s *System) ListMarketplaces() []MarketplaceInfo {
 // UpdateMarketplacePlugin 从已缓存市场更新一个已安装插件（保留数据目录与启用状态）；
 // 启用中的插件会同步技能并重连其 MCP 服务器使新版本生效。
 func (s *System) UpdateMarketplacePlugin(market, pluginName string) (string, error) {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return "", fmt.Errorf("插件管理器未初始化")
 	}
@@ -237,6 +249,8 @@ func (s *System) UpdateMarketplacePlugin(market, pluginName string) (string, err
 
 // AddMarketplace 拉取并添加一个插件市场（本地目录 / Git 仓库 / owner-repo / npm:包名）。
 func (s *System) AddMarketplace(source string) (string, error) {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return "", fmt.Errorf("插件管理器未初始化")
 	}
@@ -250,6 +264,8 @@ func (s *System) AddMarketplace(source string) (string, error) {
 
 // RemoveMarketplace 移除一个插件市场记录与缓存（不影响已安装插件）。
 func (s *System) RemoveMarketplace(name string) error {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return fmt.Errorf("插件管理器未初始化")
 	}
@@ -262,6 +278,8 @@ func (s *System) RemoveMarketplace(name string) error {
 
 // RefreshMarketplace 按记录来源刷新一个插件市场的缓存。
 func (s *System) RefreshMarketplace(name string) error {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return fmt.Errorf("插件管理器未初始化")
 	}
@@ -274,6 +292,8 @@ func (s *System) RefreshMarketplace(name string) error {
 
 // InstallMarketplacePlugin 从已缓存市场安装指定插件（不自动启用），返回插件名。
 func (s *System) InstallMarketplacePlugin(market, pluginName string) (string, error) {
+	defer s.bumpStateVersion()
+
 	if s.plugins == nil {
 		return "", fmt.Errorf("插件管理器未初始化")
 	}

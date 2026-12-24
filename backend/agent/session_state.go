@@ -42,11 +42,37 @@ func (s *SessionState) AppendMessages(msgs ...openai.ChatCompletionMessageParamU
 	s.mu.Unlock()
 }
 
-// ReplaceMessages 整体替换对话历史。
+// ReplaceMessages 整体替换对话历史，并按用户消息指针身份重映射各回合的 MsgIndex：
+// 压缩只替换前缀摘要、原样保留尾部消息的 OfUser 指针，因此无需文本匹配即可精确追踪；
+// 用户消息被压缩移出历史的回合 MsgIndex 置为 -1（标记无法按位置定位）。
 func (s *SessionState) ReplaceMessages(msgs []openai.ChatCompletionMessageParamUnion) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	oldMsgs := s.messages
 	s.messages = msgs
-	s.mu.Unlock()
+	if len(s.turns) == 0 {
+		return
+	}
+	newPos := make(map[*openai.ChatCompletionUserMessageParam]int, len(msgs))
+	for i, m := range msgs {
+		if m.OfUser != nil {
+			if _, exists := newPos[m.OfUser]; !exists {
+				newPos[m.OfUser] = i
+			}
+		}
+	}
+	for i := range s.turns {
+		oldIdx := s.turns[i].MsgIndex
+		if oldIdx < 0 || oldIdx >= len(oldMsgs) || oldMsgs[oldIdx].OfUser == nil {
+			s.turns[i].MsgIndex = -1
+			continue
+		}
+		if ni, ok := newPos[oldMsgs[oldIdx].OfUser]; ok {
+			s.turns[i].MsgIndex = ni
+		} else {
+			s.turns[i].MsgIndex = -1
+		}
+	}
 }
 
 // Turns 返回已持久化回合摘要的副本（时间正序）。
@@ -66,13 +92,25 @@ func (s *SessionState) AppendTurn(t session.TurnSummary) {
 }
 
 // Bind 在锁内整体置换会话绑定（ID、历史、回合摘要），并清空上一会话的上下文槽。
+// 载入时对持久化的回合 MsgIndex 做严格递增且指向 user 消息校验：不满足的标为 -1，
+// 绝不用错误下标去截断或分支消息历史。
 func (s *SessionState) Bind(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []session.TurnSummary) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	turns = append([]session.TurnSummary(nil), turns...)
+	prevIdx := -1
+	for i := range turns {
+		idx := turns[i].MsgIndex
+		if idx <= prevIdx || idx < 0 || idx >= len(msgs) || msgs[idx].OfUser == nil {
+			turns[i].MsgIndex = -1
+		} else {
+			prevIdx = idx
+		}
+	}
 	s.sessionID = id
 	s.messages = msgs
 	s.turns = turns
 	s.contexts = nil
-	s.mu.Unlock()
 }
 
 // SetContext 按来源槽写入/清除 SessionStart 上下文：同一来源每次覆盖旧值，

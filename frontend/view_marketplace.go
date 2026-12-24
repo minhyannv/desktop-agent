@@ -115,19 +115,18 @@ func (a *chatApp) addMarketplaceAsync(source string) {
 	if a.pluginBusy {
 		return
 	}
-	a.epochs.plugins++
 	source = strings.TrimSpace(source)
 	if source == "" {
 		a.marketAdd.err = "请输入市场来源"
 		return
 	}
-	a.pluginBusy = true
+	a.beginPluginBusy()
 	var name string
 	var err error
 	runAsync(a, "ui.marketAdd", func() {
 		name, err = a.backend.AddMarketplace(source)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			if a.marketAdd.open {
 				a.marketAdd.err = "添加失败：" + err.Error()
@@ -149,13 +148,12 @@ func (a *chatApp) removeMarketplaceAsync(name string) {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	var err error
 	runAsync(a, "ui.marketRemove", func() {
 		err = a.backend.RemoveMarketplace(name)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			a.showNotice("移除插件市场失败："+err.Error(), false)
 			return
@@ -170,13 +168,12 @@ func (a *chatApp) refreshMarketplaceAsync(name string) {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	var err error
 	runAsync(a, "ui.marketRefresh", func() {
 		err = a.backend.RefreshMarketplace(name)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			a.showNotice("刷新插件市场失败："+err.Error(), false)
 			return
@@ -191,14 +188,13 @@ func (a *chatApp) installMarketplacePluginAsync(market, pluginName string) {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	var name string
 	var err error
 	runAsync(a, "ui.marketInstall", func() {
 		name, err = a.backend.InstallMarketplacePlugin(market, pluginName)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			a.showNotice("从市场安装失败："+err.Error(), false)
 			return
@@ -226,14 +222,13 @@ func (a *chatApp) updateMarketplacePluginAsync(market, pluginName string) {
 	if a.pluginBusy {
 		return
 	}
-	a.pluginBusy = true
-	a.epochs.plugins++
+	a.beginPluginBusy()
 	var name string
 	var err error
 	runAsync(a, "ui.marketUpdate", func() {
 		name, err = a.backend.UpdateMarketplacePlugin(market, pluginName)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		if err != nil {
 			a.showNotice("更新插件失败："+err.Error(), false)
 			return

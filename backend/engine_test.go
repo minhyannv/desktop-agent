@@ -3,6 +3,9 @@ package backend
 import (
 	"context"
 	"testing"
+	"time"
+
+	"desktop-agent/backend/agent"
 )
 
 // Shutdown 必须先关门再 cancel/Wait；关门后任何新回合派发都应被拒绝。
@@ -30,10 +33,31 @@ func TestTurnEngineDispatchRejectsAfterShutdown(t *testing.T) {
 	e.BeginShutdown()
 
 	e.mu.Lock()
-	dispatched := e.dispatchLocked("hello")
+	dispatched := e.dispatchLocked("hello", nil)
 	e.mu.Unlock()
 
 	if dispatched {
 		t.Fatal("Shutdown 后 dispatchLocked 不应派发回合")
+	}
+}
+
+// 带图片附件的提交必须原样把附件交给执行函数，不存在静默降级为纯文本的路径。
+func TestSubmitWithAttachmentsNeverDropsAttachments(t *testing.T) {
+	gotIn := ""
+	gotAtts := -1
+	e := NewTurnEngine(TurnDeps{
+		Ctx: context.Background(),
+		RunTurn: func(_ context.Context, input string, atts []agent.Attachment) {
+			gotIn = input
+			gotAtts = len(atts)
+		},
+	})
+	atts := []agent.Attachment{{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA"}}
+	if !e.SubmitWithAttachments("看这张图", atts) {
+		t.Fatal("SubmitWithAttachments 应成功")
+	}
+	e.Wait(time.Second)
+	if gotIn != "看这张图" || gotAtts != 1 {
+		t.Fatalf("附件未被透传给执行函数: input=%q len(atts)=%d", gotIn, gotAtts)
 	}
 }

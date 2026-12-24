@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"desktop-agent/backend/agent"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ func TestTodoClearedOnSubmit(t *testing.T) {
 	e := NewTurnEngine(TurnDeps{
 		Ctx:     context.Background(),
 		Todos:   todos,
-		RunTurn: func(ctx context.Context, input string) {},
+		RunTurn: func(ctx context.Context, input string, _ []agent.Attachment) {},
 	})
 
 	// 先放一份上一回合的已完成计划。

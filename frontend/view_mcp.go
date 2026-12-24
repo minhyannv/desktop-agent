@@ -193,6 +193,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 						a.showNotice("MCP 工具开关保存失败："+err.Error(), false)
 						return err
 					}
+					a.domains.mcp.markCommitted(a.backend.StateVersion())
 					return nil
 				})
 			}
@@ -384,6 +385,7 @@ func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
 		return
 	}
 	rt.togglePending = true
+	rt.watermark.beginPending()
 	if a.win != nil {
 		a.win.Update(func() {}) // 立即重绘以禁用该服务器的重复切换
 	}
@@ -396,8 +398,8 @@ func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
 			return
 		}
 		rt.togglePending = false
-		// 旧快照（发起于本次操作落地前）不得把开关写回旧值；下一次快照序号才被采信。
-		rt.minSeq = a.snapClock.latest() + 1
+		// 记录本次开关提交后的服务端版本：版本早于它的旧快照不得把开关写回旧值。
+		rt.watermark.settle(a.backend.StateVersion())
 		if toggleErr != nil {
 			a.toggles.mcpOn.rollback(name, !on)
 			a.showNotice("MCP 开关保存失败："+toggleErr.Error(), false)

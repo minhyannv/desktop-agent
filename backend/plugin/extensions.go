@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/workspace"
 )
 
@@ -188,25 +189,7 @@ func collectAgents(root string, rawPaths json.RawMessage) ([]AgentDef, error) {
 	return out, nil
 }
 
-// agentToolAliases 把 Claude 风格的子代理工具名映射到本实现的工具名。
-var agentToolAliases = map[string]string{
-	"Read":              "read_file",
-	"Write":             "write_file",
-	"Edit":              "edit_file",
-	"Glob":              "glob",
-	"Bash":              "bash",
-	"WebFetch":          "web_fetch",
-	"WebSearch":         "web_search",
-	"TodoWrite":         "todo_write",
-	"AskUserQuestion":   "ask_user",
-	"GetCurrentTime":    "get_current_time",
-	"SendEmail":         "send_email",
-	"LoadSkill":         "load_skill",
-	"ListSkills":        "list_skills",
-	"LoadSkillResource": "load_skill_resource",
-}
-
-// parseAgentTools 解析 frontmatter.tools（逗号或空白分隔），并做 Claude 工具名别名映射。
+// parseAgentTools 解析 frontmatter.tools（逗号或空白分隔），并复用 hooks.ToolAliases 做 Claude 工具名别名映射。
 func parseAgentTools(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -222,9 +205,7 @@ func parseAgentTools(raw string) []string {
 		if f == "" {
 			continue
 		}
-		if mapped, ok := agentToolAliases[f]; ok {
-			f = mapped
-		}
+		f = hooks.CanonicalToolName(f)
 		if seen[f] {
 			continue
 		}

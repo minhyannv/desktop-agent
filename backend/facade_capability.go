@@ -56,6 +56,8 @@ func (s *System) ListSubagents() []SubagentDef {
 
 // SaveSubagent 新增或按名称覆盖一条用户自定义子代理定义并落盘。
 func (s *System) SaveSubagent(def SubagentDef) error {
+	defer s.bumpStateVersion()
+
 	if s.cfg == nil {
 		return fmt.Errorf("配置未初始化")
 	}
@@ -71,6 +73,8 @@ func (s *System) SaveSubagent(def SubagentDef) error {
 
 // DeleteSubagent 删除一条用户自定义子代理定义并落盘。
 func (s *System) DeleteSubagent(name string) error {
+	defer s.bumpStateVersion()
+
 	if s.cfg == nil {
 		return fmt.Errorf("配置未初始化")
 	}
@@ -104,6 +108,8 @@ func (s *System) MemoryEnabled() bool { return s.cfg.MemoryEnabled() }
 // 先切内存（主代理与 cron 共享同一 MemorySystem，即时生效）再落盘：
 // 写盘失败时本进程内已生效，与 SetSensitiveWordEnabled 同口径。
 func (s *System) SetMemoryEnabled(enabled bool) error {
+	defer s.bumpStateVersion()
+
 	s.memory.SetEnabled(enabled)
 	err := s.cfg.SetMemoryEnabled(enabled)
 	// 写盘失败时内存开关也已生效，上下文必须同步刷新，避免系统提示残留旧索引/旧提示。
@@ -121,6 +127,8 @@ func (s *System) SetMemoryEnabled(enabled bool) error {
 // 标题即标识：同标题原地覆盖，要换标题只能删旧建新。
 // 成功后刷新系统提示上下文：记忆索引变化即时反映到下一回合。
 func (s *System) WriteMemory(title, body string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.memory.SaveMemory(title, body); err != nil {
 		return err
 	}
@@ -133,6 +141,8 @@ func (s *System) WriteMemory(title, body string) error {
 // DeleteMemory 按标题删除一条记忆（UI 编辑入口）。
 // 成功后刷新系统提示上下文（同 WriteMemory）。
 func (s *System) DeleteMemory(title string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.memory.DeleteMemory(title); err != nil {
 		return err
 	}
@@ -148,10 +158,18 @@ func (s *System) SetOnEvent(fn func(AgentEvent)) {
 		s.agent.SetOnEvent(nil)
 		return
 	}
-	s.agent.SetOnEvent(func(e agent.AgentEvent) { fn(toAgentEvent(e)) })
+	s.agent.SetOnEvent(func(e agent.AgentEvent) {
+		ev := toAgentEvent(e)
+		// 先推进状态版本再投递事件：前端收到事件时本地记录的版本号不早于该事件对应的状态。
+		ev.Version = s.bumpStateVersion()
+		fn(ev)
+	})
 }
 
 // Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
-func (s *System) Cancel() { s.engine.Cancel() }
+func (s *System) Cancel() {
+	defer s.bumpStateVersion()
+	s.engine.Cancel()
+}
 
 // Config 返回 UI 展示用的配置快照。

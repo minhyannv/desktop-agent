@@ -7,6 +7,7 @@ import "desktop-agent/backend"
 // SettingsAPI 运行时配置。backend.System 实现全部角色；测试可整体替换，
 // 新页面也可只依赖所需角色接口。
 type ChatAPI interface {
+	StateVersion() uint64                              // 后端单调状态版本（纯内存读，用于快照一致性核对）
 	Submit(input string) bool                          // 提交用户输入开始回合；忙时返回 false
 	SubmitWithFiles(input string, paths []string) bool // 带本地图片附件提交回合
 	Steer(input string) error                          // 向进行中的回合插入引导消息；不可插入时返回原因
@@ -21,19 +22,19 @@ type ChatAPI interface {
 }
 
 type SessionAPI interface {
-	ListSessions() []backend.SessionMeta                    // 会话列表（按更新时间倒序）
-	SessionID() string                                      // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                                     // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool                           // 切换会话（重置并加载目标会话历史）
-	RenameSession(id, title string) bool                    // 重命名会话标题（空标题/不存在返回 false）
-	ExportSession(id, path string) error                    // 把指定会话导出为 Markdown 到用户选定路径
-	DeleteSession(id string) bool                           // 删除会话
-	SearchSessions(query string) []backend.SessionSearchHit // 会话全文搜索
-	SessionModel() string                                   // 当前会话生效模型
-	SetSessionModel(name string) error                      // 设置当前会话模型覆盖
-	EditAndResend(turnIndex int, input string) error        // 编辑历史消息并重新提交
-	BranchSession(turnIndex int) (string, error)            // 从指定回合创建分支会话
-	ListTodos() []backend.Todo                              // agent 计划快照（todo_write 写入，按会话隔离）
+	ListSessions() []backend.SessionMeta                             // 会话列表（按更新时间倒序）
+	SessionID() string                                               // 后端当前会话 ID（会话同步的权威来源）
+	NewSession() string                                              // 新建会话并切换（返回新会话 ID）
+	SwitchSession(id string) bool                                    // 切换会话（重置并加载目标会话历史）
+	RenameSession(id, title string) bool                             // 重命名会话标题（空标题/不存在返回 false）
+	ExportSession(id, path string) error                             // 把指定会话导出为 Markdown 到用户选定路径
+	DeleteSession(id string) bool                                    // 删除会话
+	SearchSessions(query string) []backend.SessionSearchHit          // 会话全文搜索
+	SessionModel() string                                            // 当前会话生效模型
+	SetSessionModel(name string) error                               // 设置当前会话模型覆盖
+	EditAndResend(turnIndex int, input string, files []string) error // 编辑历史消息并携带图片附件重新提交
+	BranchSession(turnIndex int) (string, error)                     // 从指定回合创建分支会话
+	ListTodos() []backend.Todo                                       // agent 计划快照（todo_write 写入，按会话隔离）
 }
 
 type CronAPI interface {

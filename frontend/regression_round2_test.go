@@ -57,26 +57,40 @@ func TestRetryRestoresPendingFiles(t *testing.T) {
 	}
 }
 
-// 历史恢复的回合只有附件标记、没有附件路径：重试只填回原始文本并提示重新添加图片。
-func TestRetryRestoredAttachmentMarkerFillsTextWithoutSending(t *testing.T) {
+// 历史恢复的结构化图片附件回合：重试直接携带附件路径与纯输入重发（跨重启亦可用）。
+func TestRetryRestoredTurnWithAttachmentsResendsFiles(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt: "分析附件\n[附件: notes.png]", Final: "", Result: "error", Error: "网络错误",
+		Prompt: "分析附件", Attachments: []string{"/tmp/notes.png"}, Final: "", Result: "error", Error: "网络错误",
 	}}
 	app.restoreHistory()
 
 	tt := ui.NewTester(app.view, 1000, 700)
+	if !tt.HasText("notes.png") {
+		t.Fatalf("恢复的历史回合应展示附件文件名: %v", tt.Texts())
+	}
 	if err := tt.Click("重试"); err != nil {
 		t.Fatalf("点击重试: %v", err)
 	}
-	if len(fake.submitted) != 0 {
-		t.Errorf("缺附件路径时不应自动发送: %v", fake.submitted)
+	if len(fake.submitted) != 1 || fake.submitted[0] != "分析附件 [files:/tmp/notes.png]" {
+		t.Errorf("重试应携带附件路径与原始输入发送: %v", fake.submitted)
 	}
-	if app.draft != "分析附件" {
-		t.Errorf("草稿应填回原始文本（不含标记），got %q", app.draft)
+}
+
+// 用户正文里恰好写了「[附件: ...]」字样但没有附件时，重试与编辑绝不截断用户文本。
+func TestUserTextWithAttachmentLikeTextNeverTruncated(t *testing.T) {
+	literal := "请解释这个格式：\n[附件: 这里是用户自己写的文字]\n不要删"
+	app, fake := newTestApp("chat")
+	fake.history = []backend.TurnSummary{{
+		Prompt: literal, Final: "回复", Result: "error", Error: "网络错误",
+	}}
+	app.restoreHistory()
+	tt := ui.NewTester(app.view, 1000, 700)
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("点击重试: %v", err)
 	}
-	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "重新添加图片") {
-		t.Errorf("应提示重新添加图片: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	if len(fake.submitted) != 1 || fake.submitted[0] != literal {
+		t.Fatalf("含附件样式字样的正文重试不应被截断: %v", fake.submitted)
 	}
 }
 
@@ -103,7 +117,7 @@ func TestRetryDoesNotClobberExistingDraft(t *testing.T) {
 func TestMCPToggleFailureRollsBackAndNotice(t *testing.T) {
 	app, fake := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
-	app.applyStateSnapshots(stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{{Name: "srv", Enabled: true}}})
+	app.applyStateSnapshots(stateSnapshots{version: 1, mcps: []backend.MCPServerStatus{{Name: "srv", Enabled: true}}})
 	p := app.toggles.mcpOn.ptr("srv", false)
 	if p == nil || !*p {
 		t.Fatalf("初始开关应为 true: %v", p)
@@ -132,7 +146,7 @@ func TestMCPToggleFailureRollsBackAndNotice(t *testing.T) {
 func TestMCPToggleDisableSuccessInvalidatesConnect(t *testing.T) {
 	app, fake := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
-	app.applyStateSnapshots(stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{{Name: "srv", Enabled: true}}})
+	app.applyStateSnapshots(stateSnapshots{version: 1, mcps: []backend.MCPServerStatus{{Name: "srv", Enabled: true}}})
 	app.toolPanel.runtime("srv").connecting = true
 	p := app.toggles.mcpOn.ptr("srv", false)
 	*p = false

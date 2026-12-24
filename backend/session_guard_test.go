@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"desktop-agent/backend/agent"
 	"testing"
 	"time"
 )
@@ -14,7 +15,7 @@ func TestFacadeSessionOpsRejectedWhileTurnDispatched(t *testing.T) {
 	release := make(chan struct{})
 	sys.engine = NewTurnEngine(TurnDeps{
 		Ctx: sys.ctx,
-		RunTurn: func(ctx context.Context, input string) {
+		RunTurn: func(ctx context.Context, input string, _ []agent.Attachment) {
 			close(entered)
 			<-release
 		},

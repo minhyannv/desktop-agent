@@ -33,13 +33,42 @@ func (c *Config) ApplyBackup(data []byte) error {
 			models = append(models, merged)
 		}
 	}
+	var cleanModels []ModelConfig
+	var wantActive string
 	if len(models) > 0 {
 		active := resolveBackupActive(models, strings.TrimSpace(b.Model.Active))
-		clean, wantActive, err := normalizeModels(models, active)
+		clean, activeName, err := normalizeModels(models, active)
 		if err != nil {
 			return fmt.Errorf("备份中的模型配置无效：%w", err)
 		}
-		c.models = clean
+		cleanModels, wantActive = clean, activeName
+	}
+
+	// MCP 服务器在改内存前先合并并统一校验（与 SetMCPServer/加载共用同一规则）：
+	// 保留本机现有凭据，单条语义非法跳过，不使导入留下半改状态。
+	log := logkit.Or()
+	var mergedMCP map[string]*MCPServerConfig
+	if b.MCPServers != nil {
+		curMCP := c.mcpServers
+		mergedMCP = make(map[string]*MCPServerConfig, len(b.MCPServers))
+		for name, sc := range b.MCPServers {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			merged := mergeBackupMCPServer(&sc, curMCP[name])
+			clean, err := NormalizeMCPServerConfig(merged)
+			if err != nil {
+				log.Warn("config: skip invalid backup MCP server", "name", name, "error", err)
+				continue
+			}
+			scCopy := clean
+			mergedMCP[name] = &scCopy
+		}
+	}
+
+	if cleanModels != nil {
+		c.models = cleanModels
 		c.active = wantActive
 	}
 
@@ -74,7 +103,7 @@ func (c *Config) ApplyBackup(data []byte) error {
 
 	c.sensitiveWord = b.SensitiveWord
 	c.timezone = normalizeTimezone(b.Timezone)
-	c.scriptHooks = normalizeScriptHooks(b.Hooks, logkit.Or())
+	c.scriptHooks = normalizeScriptHooks(b.Hooks, log)
 	c.theme = normalizeTheme(b.Theme)
 	c.language = normalizeLanguage(b.Language)
 	c.updateSource = strings.TrimSpace(b.UpdateSource)
@@ -102,15 +131,9 @@ func (c *Config) ApplyBackup(data []byte) error {
 		c.subagents[norm.Name] = cloneSubagentDef(norm)
 	}
 
-	// MCP 服务器：备份恢复覆盖结构，但按同名服务器/同名 Key 保留本机现有凭据
-	// （备份导出时已清空 headers 值与 env 值）。
-	if b.MCPServers != nil {
-		curMCP := c.mcpServers
-		c.mcpServers = make(map[string]*MCPServerConfig, len(b.MCPServers))
-		for name, sc := range b.MCPServers {
-			merged := mergeBackupMCPServer(&sc, curMCP[name])
-			c.mcpServers[name] = &merged
-		}
+	// MCP 服务器：备份恢复覆盖结构（上面已合并本机凭据并统一校验）。
+	if mergedMCP != nil {
+		c.mcpServers = mergedMCP
 	}
 	// 已启用插件：只恢复本机已安装插件的启用状态。
 	c.enabledPlugins = make(map[string]bool, len(b.EnabledPlugins))
@@ -190,7 +213,7 @@ func mergeBackupMCPServer(backup *MCPServerConfig, current *MCPServerConfig) MCP
 		}
 	}
 	if backup.Env != nil {
-		out.Env = make([]string, len(backup.Env))
+		out.Env = make([]string, 0, len(backup.Env))
 		curEnv := map[string]string{}
 		if current != nil {
 			for _, raw := range current.Env {
@@ -199,18 +222,17 @@ func mergeBackupMCPServer(backup *MCPServerConfig, current *MCPServerConfig) MCP
 				}
 			}
 		}
-		for i, raw := range backup.Env {
+		for _, raw := range backup.Env {
 			k, v, ok := splitEnvEntry(raw)
 			if !ok {
-				out.Env[i] = raw
-				continue
+				continue // 跳过备份里手改坏的非法行
 			}
 			if strings.TrimSpace(v) == "" {
 				if curV, exists := curEnv[k]; exists {
 					v = curV
 				}
 			}
-			out.Env[i] = k + "=" + v
+			out.Env = append(out.Env, k+"="+v)
 		}
 	}
 	return out

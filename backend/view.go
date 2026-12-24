@@ -159,6 +159,7 @@ type AgentEvent struct {
 	StreamID string // 流式输出标识
 	RunID    string // 子代理运行标识
 	CallID   string // 工具调用 ID（并行调用配对）
+	Version  uint64 // 事件发出时的后端单调状态版本（供前端对齐事件与快照新旧）
 }
 
 const (

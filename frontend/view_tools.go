@@ -72,7 +72,7 @@ var builtinToolGroupOrder = []string{"文件与执行", "网络", "定时任务"
 // 后端新增工具时无需改前端也不会丢失。
 func builtinToolGroup(name string) string {
 	switch name {
-	case "bash", "read_file", "write_file", "edit_file", "glob":
+	case "bash", "read_file", "write_file", "edit_file", "glob", "grep":
 		return "文件与执行"
 	case "web_fetch", "web_search", "send_email":
 		return "网络"
@@ -150,6 +150,7 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 				a.showNotice("工具开关保存失败："+err.Error(), false)
 				return err
 			}
+			a.domains.tools.markCommitted(a.backend.StateVersion())
 			return nil
 		})
 	}).Grow(1).Gap(space8)

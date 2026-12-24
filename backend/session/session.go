@@ -35,7 +35,10 @@ type TurnStep struct {
 // Todos 是回合结束时的计划快照，用于会话切换与重启后恢复待办条。
 // 不用 omitempty，空切片必须落盘，切到空计划会话时才能清掉上次的待办条。
 type TurnSummary struct {
-	Prompt   string      `json:"prompt"`             // 本回合用户输入（或注入来源标记）
+	Prompt      string   `json:"prompt"`                // 本回合用户原始输入文本（不含附件展示标记；注入来源回合为来源标记）
+	Attachments []string `json:"attachments,omitempty"` // 本回合图片附件原始文件路径（供重试/编辑恢复与文件名展示）
+	MsgIndex    int      `json:"msgIndex"`              // 本回合用户消息在消息数组中的下标（-1 = 已被压缩移出或不可用）
+
 	Final    string      `json:"final"`              // 最后一条助手文本
 	Result   string      `json:"result,omitempty"`   // 回合结束状态：done / error / cancelled / max_tokens
 	Error    string      `json:"error,omitempty"`    // 错误信息（成功为空）
@@ -260,7 +263,11 @@ func decodeSessionMessages(raws []json.RawMessage) ([]openai.ChatCompletionMessa
 }
 
 // Store 管理多会话持久化（.sessions/ 根目录）。
-// 全部 Agent 共享同一实例：mu 保护 index.json 与降级状态，ioMu 串行化会话文件读写与增量基线缓存。
+// 全部 Agent 共享同一实例，锁顺序严格单向：ioMu → mu（绝不反向）：
+//   - ioMu：串行化 session.jsonl 读写/删除与增量基线缓存 cache；带 *IOMuLocked 后缀的方法要求已持 ioMu；
+//     持 ioMu 的方法可通过 markSessionDegraded/degradedSession 短暂自取 s.mu。
+//   - mu：保护 index.json 内存快照与降级标志（indexDegraded/sessionDegraded）；带 *MuLocked 后缀的方法
+//     要求已持 s.mu 且绝不再获取 ioMu（索引文件小，原子写在 mu 内完成）。
 type Store struct {
 	dir  string
 	mu   sync.Mutex
@@ -366,10 +373,10 @@ func filterValidSessionMetas(metas []SessionMeta) []SessionMeta {
 func (s *Store) LoadIndex() []SessionMeta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]SessionMeta(nil), s.loadIndexLocked()...)
+	return append([]SessionMeta(nil), s.loadIndexMuLocked()...)
 }
 
-func (s *Store) loadIndexLocked() []SessionMeta {
+func (s *Store) loadIndexMuLocked() []SessionMeta {
 	if s.indexLoaded {
 		return s.index
 	}
@@ -399,10 +406,10 @@ func (s *Store) loadIndexLocked() []SessionMeta {
 	return s.index
 }
 
-// writeIndexLocked 落盘会话索引（0600 + 原子写），成功后同步内存缓存。
+// writeIndexMuLocked 落盘会话索引（0600 + 原子写），成功后同步内存缓存（调用方须持 s.mu，不得获取 ioMu）。
 // 写前按 UpdatedAt 倒序重排：索引约定最新会话在前（LoadIndex/恢复最近会话依赖顺序）。
 // 写失败时保留旧缓存，下次读取仍反映磁盘上的真实内容。
-func (s *Store) writeIndexLocked(metas []SessionMeta) {
+func (s *Store) writeIndexMuLocked(metas []SessionMeta) {
 	if s.indexDegraded {
 		s.logger().Error("session: index load degraded, refuse to overwrite index.json")
 		return
@@ -420,16 +427,16 @@ func (s *Store) writeIndexLocked(metas []SessionMeta) {
 	s.indexLoaded = true
 }
 
-// updateMetaLocked 查找并修改指定会话的索引元数据，找到即落盘。
-// 调用方必须持有 s.mu。返回 false 表示索引中没有该会话。
-func (s *Store) updateMetaLocked(id string, fn func(*SessionMeta)) bool {
-	metas := append([]SessionMeta(nil), s.loadIndexLocked()...)
+// updateMetaMuLocked 查找并修改指定会话的索引元数据，找到即落盘。
+// 调用方须持有 s.mu 且不得持有 ioMu。返回 false 表示索引中没有该会话。
+func (s *Store) updateMetaMuLocked(id string, fn func(*SessionMeta)) bool {
+	metas := append([]SessionMeta(nil), s.loadIndexMuLocked()...)
 	for i := range metas {
 		if metas[i].ID != id {
 			continue
 		}
 		fn(&metas[i])
-		s.writeIndexLocked(metas)
+		s.writeIndexMuLocked(metas)
 		return true
 	}
 	return false
@@ -444,15 +451,15 @@ func (s *Store) UpdateIndex(id, title string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
-	if !s.updateMetaLocked(id, func(m *SessionMeta) {
+	if !s.updateMetaMuLocked(id, func(m *SessionMeta) {
 		if title != "" && m.Title == "" {
 			m.Title = title
 		}
 		m.UpdatedAt = now
 	}) {
-		metas := append(append([]SessionMeta(nil), s.loadIndexLocked()...),
+		metas := append(append([]SessionMeta(nil), s.loadIndexMuLocked()...),
 			SessionMeta{ID: id, Title: title, UpdatedAt: now})
-		s.writeIndexLocked(metas)
+		s.writeIndexMuLocked(metas)
 	}
 }
 
@@ -476,7 +483,7 @@ func (s *Store) SetTitle(id, title string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateMetaLocked(id, func(m *SessionMeta) { m.Title = title })
+	return s.updateMetaMuLocked(id, func(m *SessionMeta) { m.Title = title })
 }
 
 // DeleteIndex 从索引移除一个会话条目并落盘，返回是否找到该 id。
@@ -488,7 +495,7 @@ func (s *Store) DeleteIndex(id string) bool {
 	defer s.mu.Unlock()
 	found := false
 	var rest []SessionMeta
-	for _, m := range s.loadIndexLocked() {
+	for _, m := range s.loadIndexMuLocked() {
 		if m.ID == id {
 			found = true
 			continue
@@ -496,13 +503,13 @@ func (s *Store) DeleteIndex(id string) bool {
 		rest = append(rest, m)
 	}
 	if found {
-		s.writeIndexLocked(rest)
+		s.writeIndexMuLocked(rest)
 	}
 	return found
 }
 
-// handleCorruptSession 备份损坏原文并标记会话降级（调用方必须持有 ioMu）。
-func (s *Store) handleCorruptSession(id, path string, data []byte, cause error) {
+// handleCorruptSessionIOMuLocked 备份损坏原文并标记会话降级（调用方须持有 ioMu；内部短暂取 s.mu 置降级标志）。
+func (s *Store) handleCorruptSessionIOMuLocked(id, path string, data []byte, cause error) {
 	reason := fmt.Sprintf("会话文件解析失败（%v）", cause)
 	if berr := fileutil.WriteFile(path+".corrupt", data); berr != nil {
 		s.logger().Error("session: backup corrupt session failed", "path", path, "error", berr)
@@ -520,10 +527,10 @@ func (s *Store) Load(id string) ([]openai.ChatCompletionMessageParamUnion, []Tur
 	}
 	s.ioMu.Lock()
 	defer s.ioMu.Unlock()
-	return s.loadSessionLocked(id)
+	return s.loadSessionIOMuLocked(id)
 }
 
-func (s *Store) loadSessionLocked(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
+func (s *Store) loadSessionIOMuLocked(id string) ([]openai.ChatCompletionMessageParamUnion, []TurnSummary) {
 	dir := filepath.Join(s.dir, id)
 	logPath := filepath.Join(dir, sessionLogName)
 	data, err := os.ReadFile(logPath)
@@ -541,7 +548,7 @@ func (s *Store) loadSessionLocked(id string) ([]openai.ChatCompletionMessagePara
 				return msgs, parsed.turnSummaries
 			}
 		}
-		s.handleCorruptSession(id, logPath, data, perr)
+		s.handleCorruptSessionIOMuLocked(id, logPath, data, perr)
 		return nil, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
@@ -605,7 +612,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 					_, perr = decodeLoggedMessages(parsed.messages)
 				}
 				if perr != nil {
-					s.handleCorruptSession(id, logPath, data, perr)
+					s.handleCorruptSessionIOMuLocked(id, logPath, data, perr)
 					return fmt.Errorf("会话 %s 文件损坏，已阻止写盘以免覆盖原文件", id)
 				}
 				cache = &sessionCache{

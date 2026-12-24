@@ -102,7 +102,7 @@ func TestSidebarBadgeDataFetchedGlobally(t *testing.T) {
 	if len(sn.changes) != 1 || len(sn.userCommands) != 1 {
 		t.Fatalf("非对应页面也应拉取全局徽标数据: changes=%d commands=%d", len(sn.changes), len(sn.userCommands))
 	}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, changes: sn.changes, userCommands: sn.userCommands})
+	app.applyStateSnapshots(stateSnapshots{version: 1, changes: sn.changes, userCommands: sn.userCommands})
 	if len(app.snapshots.changes) != 1 || len(app.snapshots.userCommands) != 1 {
 		t.Errorf("快照应用后徽标数据缺失: changes=%v commands=%v", app.snapshots.changes, app.snapshots.userCommands)
 	}
@@ -174,18 +174,23 @@ func TestAttachmentValidationAndModelSwitchWarning(t *testing.T) {
 	}
 }
 
-// 编辑带附件标记的历史回合时明确提示不会携带附件。
-func TestEditTurnWithAttachmentShowsWarning(t *testing.T) {
-	app, _ := newTestApp("chat")
-	tr := app.appendTurn("分析\n[附件: a.png]", chat.Completed)
+// 编辑带图片附件的回合时恢复原始输入与附件路径草稿，重发时一并携带。
+func TestEditTurnWithAttachmentRestoresFiles(t *testing.T) {
+	app, fake := newTestApp("chat")
+	tr := app.appendTurn("分析", chat.Completed)
+	tr.files = []string{"/tmp/a.png"}
 	tr.turnIndex = 0
 	app.currentTurn = nil
 	app.startEditTurn(tr)
 	if app.editingTurn != 0 || app.draft != "分析" {
-		t.Errorf("应进入编辑态并去掉附件标记: editing=%d draft=%q", app.editingTurn, app.draft)
+		t.Fatalf("应进入编辑态并填回原始输入: editing=%d draft=%q", app.editingTurn, app.draft)
 	}
-	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "不会携带原附件") {
-		t.Errorf("应提示编辑重发不携带原图片附件: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/a.png" {
+		t.Fatalf("编辑草稿应恢复图片附件路径: %v", app.pendingFiles)
+	}
+	app.send()
+	if len(fake.submitted) != 1 || fake.submitted[0] != "分析 [files:/tmp/a.png]" {
+		t.Errorf("编辑重发应携带附件提交: %v", fake.submitted)
 	}
 }
 
@@ -227,7 +232,7 @@ func TestSkillAndCommandEditLoadStates(t *testing.T) {
 func TestMCPPendingToggleIgnoresStaleSnapshots(t *testing.T) {
 	app, _ := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
-	app.applyStateSnapshots(stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{
+	app.applyStateSnapshots(stateSnapshots{version: 1, mcps: []backend.MCPServerStatus{
 		{Name: "srv", Enabled: true, Connected: false},
 	}})
 	p := app.toggles.mcpOn.ptr("srv", true)
@@ -237,7 +242,7 @@ func TestMCPPendingToggleIgnoresStaleSnapshots(t *testing.T) {
 	// 本地乐观关闭，操作尚在进行中；旧快照（带其他字段变化）到达。
 	*p = false
 	app.toolPanel.runtime("srv").togglePending = true
-	app.applyStateSnapshots(stateSnapshots{seq: 2, mcps: []backend.MCPServerStatus{
+	app.applyStateSnapshots(stateSnapshots{version: 2, mcps: []backend.MCPServerStatus{
 		{Name: "srv", Enabled: true, Connected: true},
 	}})
 	if app.toggles.mcpOn.on["srv"] != p || *p {
@@ -246,14 +251,14 @@ func TestMCPPendingToggleIgnoresStaleSnapshots(t *testing.T) {
 
 	// 请求完成：之后序号不足的快照不得把开关写回旧值；足够新的快照才采信后端值。
 	app.toolPanel.runtime("srv").togglePending = false
-	app.toolPanel.runtime("srv").minSeq = 4
-	app.applyStateSnapshots(stateSnapshots{seq: 3, mcps: []backend.MCPServerStatus{
+	app.toolPanel.runtime("srv").watermark.settle(4)
+	app.applyStateSnapshots(stateSnapshots{version: 3, mcps: []backend.MCPServerStatus{
 		{Name: "srv", Enabled: true, Connected: false},
 	}})
 	if p2 := app.toggles.mcpOn.on["srv"]; p2 != p || *p2 {
 		t.Errorf("旧快照不应覆盖已完成的开关状态: ptr=%v val=%v", p2, *p2)
 	}
-	app.applyStateSnapshots(stateSnapshots{seq: 4, mcps: []backend.MCPServerStatus{
+	app.applyStateSnapshots(stateSnapshots{version: 4, mcps: []backend.MCPServerStatus{
 		{Name: "srv", Enabled: true, Connected: true},
 	}})
 	if p2 := app.toggles.mcpOn.on["srv"]; p2 == nil || !*p2 {

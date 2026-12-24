@@ -19,7 +19,7 @@ func TestToolRegistryBulkViews(t *testing.T) {
 	reg := NewToolRegistry()
 	RegisterWorkspaceTools(reg, workspace.NewRoot(dir, workspace.Options{}))
 
-	want := []string{"bash", "edit_file", "git_diff", "git_log", "git_status", "glob", "read_file", "write_file"}
+	want := []string{"bash", "edit_file", "git_diff", "git_log", "git_status", "glob", "grep", "read_file", "write_file"}
 	names := reg.Names()
 	if len(names) != len(want) {
 		t.Fatalf("注册工具数=%d, want %d (%v)", len(names), len(want), names)
@@ -76,6 +76,7 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewEditFileTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewGlobTool(workspace.NewRoot(dir, workspace.Options{})),
+		NewGrepTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewGitStatusTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewGitDiffTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewGitLogTool(workspace.NewRoot(dir, workspace.Options{})),
@@ -114,7 +115,7 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 	}
 }
 
-// 工作区外访问许可是按次传入的；未获许可时三个路径类工具都必须
+// 工作区外访问许可是按次传入的；未获许可时路径类工具都必须
 // 硬性拒绝越界（相对上跳与绝对路径），不能靠模型自觉。
 func TestWorkspacePathToolsRejectEscapes(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "workspace")
@@ -135,6 +136,7 @@ func TestWorkspacePathToolsRejectEscapes(t *testing.T) {
 		{"read_file", NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"../outside.txt"}`},
 		{"write_file", NewWriteFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"../outside.txt","content":"x"}`},
 		{"edit_file", NewEditFileTool(workspace.NewRoot(dir, workspace.Options{})), `{"path":"../outside.txt","old_text":"secret","new_text":"x"}`},
+		{"grep", NewGrepTool(workspace.NewRoot(dir, workspace.Options{})), `{"pattern":"secret","path":"../outside.txt"}`},
 		{"read_file 绝对路径", NewReadFileTool(workspace.NewRoot(dir, workspace.Options{})), string(absArgs)},
 	}
 	for _, c := range tools {

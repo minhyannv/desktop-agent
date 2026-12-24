@@ -266,7 +266,7 @@ func (a *Agent) modelCandidates(st *turnState) []modelCandidate {
 	}
 	usable := make([]modelCandidate, 0, len(all))
 	for _, c := range all {
-		if !a.cfg.IsModelUnavailable(c.cfg.Name) {
+		if !a.health.IsModelUnavailable(c.cfg.Name) {
 			usable = append(usable, c)
 		}
 	}

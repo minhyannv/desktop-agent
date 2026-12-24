@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -31,7 +32,8 @@ func ValidTransport(transport string) bool {
 	return transport == TransportStdio || transport == TransportSSE || transport == TransportHTTP
 }
 
-// ValidateMCPServerConfig 校验 MCP 服务器的传输类型与必填字段（名称由调用方校验）。
+// ValidateMCPServerConfig 校验 MCP 服务器的传输类型、必填字段与凭据格式
+// （名称由调用方校验）。SetMCPServer、加载与备份恢复共用同一套规则。
 func ValidateMCPServerConfig(sc MCPServerConfig) error {
 	if !ValidTransport(sc.Transport) {
 		return fmt.Errorf("不支持的 MCP 传输类型：%q", sc.Transport)
@@ -40,10 +42,57 @@ func ValidateMCPServerConfig(sc MCPServerConfig) error {
 		if strings.TrimSpace(sc.Command) == "" {
 			return fmt.Errorf("stdio 模式需要填写命令")
 		}
-	} else if strings.TrimSpace(sc.URL) == "" {
-		return fmt.Errorf("远程模式需要填写服务器 URL")
+	} else {
+		u, err := url.Parse(strings.TrimSpace(sc.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("远程服务器 URL 非法（需 http/https 且含主机名）：%q", sc.URL)
+		}
+	}
+	for _, item := range sc.Env {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		k, _, ok := strings.Cut(item, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return fmt.Errorf("环境变量格式应为 KEY=VALUE，当前为 %q", item)
+		}
+	}
+	for k, v := range sc.Headers {
+		k = strings.TrimSpace(k)
+		if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("请求头名称或内容非法：%q", k)
+		}
 	}
 	return nil
+}
+
+// NormalizeMCPServerConfig 校验并返回深拷贝、去空白的规范化副本。
+func NormalizeMCPServerConfig(sc MCPServerConfig) (MCPServerConfig, error) {
+	if err := ValidateMCPServerConfig(sc); err != nil {
+		return MCPServerConfig{}, err
+	}
+	out := cloneMCPServerConfig(sc)
+	out.Command = strings.TrimSpace(out.Command)
+	out.URL = strings.TrimSpace(out.URL)
+	env := make([]string, 0, len(out.Env))
+	for _, item := range out.Env {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(item, "=")
+		env = append(env, strings.TrimSpace(k)+"="+strings.TrimSpace(v))
+	}
+	out.Env = env
+	if len(out.Headers) > 0 {
+		headers := make(map[string]string, len(out.Headers))
+		for k, v := range out.Headers {
+			headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+		out.Headers = headers
+	}
+	return out, nil
 }
 
 // ParseMCPHeadersText 解析多行 HTTP 头草稿（每行一条 "Key: Value"）：
@@ -182,13 +231,15 @@ func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 // 更新时保留现有 Enabled 状态与 DisabledTools 列表（编辑 URL/命令等不应悄悄重新启用
 // 已禁用的服务器或清空已禁用的工具），新建时默认启用。
 func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("服务器名称不能为空")
 	}
-	if err := ValidateMCPServerConfig(sc); err != nil {
+	var err error
+	sc, err = NormalizeMCPServerConfig(sc)
+	if err != nil {
 		return err
 	}
-	sc = cloneMCPServerConfig(sc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if existing, ok := c.mcpServers[name]; ok {

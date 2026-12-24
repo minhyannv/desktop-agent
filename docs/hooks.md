@@ -79,10 +79,10 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
 | `event` | 是 | 事件名，见[事件参考](#事件参考)。大小写、连字符、下划线不敏感，如 `pre_tool_use`、`PreToolUse` 均有效。 |
 | `command` | 是 | 可执行文件路径或命令；`shell: true` 时为 shell 命令字符串。不能为空。 |
 | `args` | 否 | 传给可执行文件的参数数组；`shell: true` 时逐项加引号追加到 `command` 后。 |
-| `matcher` | 否 | 正则过滤（Go RE2 语法）。空或 `*` 匹配全部；按事件匹配不同目标字段，见下表。 |
+| `matcher` | 否 | 工具名列表或正则过滤。空或 `*` 匹配全部；简单工具名列表与复杂正则规则见下；按事件匹配不同目标字段，见下表。 |
 | `shell` | 否 | 是否经系统 shell 执行，默认 `false`。 |
 | `onFailure` | 否 | 失败策略：`block`（默认，fail-closed）或 `allow`（fail-open 并记告警）。 |
-| `timeoutSeconds` | 否 | 单次脚本超时秒数。留空或 ≤0 取默认 10 秒；上限 300 秒，超过会收敛到 300。 |
+| `timeoutSeconds` | 否 | 单次脚本超时秒数。缺省或 `=0` 取默认 10 秒；负数非法拒绝；上限 300 秒，超过收敛到 300。 |
 
 ### matcher 匹配目标
 
@@ -94,6 +94,12 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
 | `PreCompact` | `trigger` | `manual`、`auto`、`manual\|auto` |
 | `SubagentStop` | `agent_type` | `subagent` |
 | `UserPromptSubmit` / `Stop` | 无匹配字段，忽略 matcher | — |
+
+匹配规则分三类：
+
+- 空或 `*`：匹配全部。
+- **简单工具名列表**（不含正则元字符的项以 `,` 或 `|` 分隔，允许空白，如 `"Edit, Write"`、`"Bash | Read"`、`"bash|write_file"`）：每项先做 Claude 工具名别名映射（`Bash`→`bash`、`Read`→`read_file`、`Edit`→`edit_file`、`Write`→`write_file`、`Glob`→`glob`、`Grep`→`grep` 等，原生工具名与 `mcp__...` 名原样保留），再与目标字段做**精确匹配**（避免 `bash` 误命中 `bash_extra`）。`"Edit, Write"` 因此匹配 `edit_file` 或 `write_file`。
+- **复杂正则表达式**（含 `.` `*` `+` `?` `(` `)` `[` `]` `^` `$` `\` 等元字符，如 `mcp__.*`、`^bash$`）：按 Go RE2 正则匹配目标字段；正则编译结果带容量上限缓存，避免每次工具调用重复编译。
 
 非法正则会在配置保存/加载时被拒绝；加载时非法条目会跳过并记告警。运行时遇到手工构造的非法 matcher，会按“匹配全部”处理，避免静默跳过校验脚本。
 
@@ -233,6 +239,7 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
   "continue": false,
   "stopReason": "continue=false 时的停止原因",
   "additionalContext": "附加上下文",
+  "additional_context": "附加上下文（下划线别名）",
   "updatedInput": {"command": "echo safe"},
   "updatedToolOutput": "替换后的工具输出",
   "updatedOutput": "替换后的工具输出（别名）",
@@ -242,6 +249,8 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
     "permissionDecision": "allow",
     "permissionDecisionReason": "可选原因",
     "additionalContext": "附加上下文",
+    "additional_context": "附加上下文（下划线别名）",
+  "additional_context": "附加上下文（下划线别名）",
     "updatedInput": {"command": "echo safe"},
     "updatedToolOutput": "替换后的工具输出",
     "updatedOutput": "替换后的工具输出（别名）",
@@ -260,7 +269,7 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
   - `block` / `deny`：拦截，原因取 `reason` 或默认文本；
   - `approve` / `allow`：放行。
 - `continue: false`：拦截，原因取 `stopReason` → `reason` → 默认文本。
-- `additionalContext`：同时支持顶层与 `hookSpecificOutput`，两处都有时都会收集。
+- `additionalContext` / `additional_context`（别名）：同时支持顶层与 `hookSpecificOutput`，各处都有时都会收集并按顺序去重。
 - `updatedInput`：支持顶层与 `hookSpecificOutput`，后者优先。
 - `updatedToolOutput` / `updatedOutput` / `updatedMCPToolOutput`：支持顶层与 `hookSpecificOutput`，按 `hookSpecificOutput.updatedToolOutput` → `updatedOutput` → `updatedMCPToolOutput` → 顶层 `updatedToolOutput` → `updatedOutput` → `updatedMCPToolOutput` 的顺序取第一个可用值；非字符串值会序列化为 JSON 字符串。
 

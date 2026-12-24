@@ -3,7 +3,6 @@ package hooks
 import (
 	"context"
 	"log/slog"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -388,9 +387,11 @@ func matchingScripts(log *slog.Logger, all []ScriptHookConfig, payload scriptHoo
 	return out
 }
 
-// scriptMatcherAllows 按事件对应的目标字段匹配 matcher 正则：
+// scriptMatcherAllows 按事件对应的目标字段匹配 matcher：
 // 工具事件匹配工具名，SessionStart 匹配 source，SessionEnd 匹配 reason，
 // PreCompact 匹配 trigger，SubagentStop 匹配 agent_type；空或 "*" 匹配全部。
+// 纯工具名组成的逗号/竖线列表（如 "Edit, Write"）先把 Claude 别名映射为原生工具名再精确匹配；
+// 含正则元字符的复杂 pattern 按 RE2 正则匹配（编译结果带容量上限缓存）。
 // 运行时遇到非法正则时按匹配处理（宁可多执行校验脚本，也不静默跳过）。
 func scriptMatcherAllows(log *slog.Logger, pattern string, payload scriptHookInput) bool {
 	pattern = strings.TrimSpace(pattern)
@@ -413,7 +414,15 @@ func scriptMatcherAllows(log *slog.Logger, pattern string, payload scriptHookInp
 		// UserPromptSubmit / Stop 没有可匹配字段：忽略 matcher。
 		return true
 	}
-	re, err := regexp.Compile(pattern)
+	if names, ok := simpleMatcherToolNames(pattern); ok {
+		for _, name := range names {
+			if name == target {
+				return true
+			}
+		}
+		return false
+	}
+	re, err := compileScriptMatcher(pattern)
 	if err != nil {
 		log.Warn("hook: invalid matcher treated as match-all", "matcher", pattern, "error", err)
 		return true

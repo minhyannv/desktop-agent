@@ -477,9 +477,9 @@ func (a *chatApp) restoreSessionDraft(id string) {
 
 // refreshSessions 立即刷新会话列表并同步当前会话（按钮回调路径，不等轮询）。
 func (a *chatApp) refreshSessions() {
-	a.epochs.session++
 	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
+	a.domains.session.markCommitted(a.backend.StateVersion())
 	if m := a.backend.SessionModel(); m != "" {
 		a.model.activeModel = m
 	}
@@ -507,6 +507,7 @@ func (a *chatApp) restoreHistory() {
 			a.entries = append(a.entries, convEntry{system: line})
 		}
 		tr := a.appendTurn(ts.Prompt, chat.Completed)
+		tr.files = append([]string(nil), ts.Attachments...)
 		tr.final = ts.Final
 		tr.thinking = ts.Thinking
 		tr.steers = append([]string(nil), ts.Steers...)

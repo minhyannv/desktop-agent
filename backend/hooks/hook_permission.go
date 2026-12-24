@@ -53,7 +53,7 @@ func NewPermissionHook(approvals *ApprovalStore, policy PermissionPolicy, logger
 				return blocked
 			}
 			outside = bashOutsideTargets(cmd, base)
-		case "read_file", "write_file", "edit_file":
+		case "read_file", "write_file", "edit_file", "grep":
 			if p := textutil.GetString(tc.Input, "path"); p != "" && !workspace.PathInWorkspace(base, p) {
 				outside = []string{p}
 			}
@@ -162,6 +162,8 @@ func toolReason(tool string) string {
 		return "写入文件"
 	case "edit_file":
 		return "修改文件"
+	case "grep":
+		return "搜索文件内容"
 	case "create_schedule_task":
 		return "创建定时任务（到点将无人值守自动执行）"
 	case "delete_schedule_task":

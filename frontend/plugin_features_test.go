@@ -15,7 +15,7 @@ import (
 // 斜杠命令提交：展开后提交给后端，气泡仍显示用户原始输入；未命中命令时原样提交。
 func TestSlashCommandSubmitExpandsPrompt(t *testing.T) {
 	app, fake := newTestApp("chat")
-	app.applyStateSnapshots(stateSnapshots{seq: 1, slashCommands: []backend.SlashCommandInfo{
+	app.applyStateSnapshots(stateSnapshots{version: 1, slashCommands: []backend.SlashCommandInfo{
 		{Name: "demo:review", Plugin: "demo", Command: "review", Description: "代码审查"},
 	}})
 	fake.expandFunc = func(input string) (string, bool) {
@@ -69,7 +69,7 @@ func TestSlashCommandSubmitExpandsPrompt(t *testing.T) {
 // 开始输入参数或不匹配时不占位。
 func TestSlashHintRendersAndFills(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.applyStateSnapshots(stateSnapshots{seq: 1, slashCommands: []backend.SlashCommandInfo{
+	app.applyStateSnapshots(stateSnapshots{version: 1, slashCommands: []backend.SlashCommandInfo{
 		{Name: "demo:review", Plugin: "demo", Command: "review", Description: "代码审查"},
 		{Name: "demo:ship", Plugin: "demo", Command: "ship", Description: "发布"},
 	}})
@@ -107,7 +107,7 @@ func TestSlashHintRendersAndFills(t *testing.T) {
 func TestPluginsViewRendersMarketplaces(t *testing.T) {
 	app, _ := newTestApp("plugins")
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 1,
+		version: 1,
 		plugins: []backend.PluginInfo{
 			{Name: "alpha", Version: "1.0.0", Enabled: true, Commands: []string{"deploy"},
 				Agents: []string{"reviewer"}, AgentDescriptions: map[string]string{"reviewer": "审查代码"},
@@ -480,7 +480,7 @@ func TestMarketplaceActionFlows(t *testing.T) {
 func TestMarketplaceShowsUpdateButtonWhenVersionDiffers(t *testing.T) {
 	app, _ := newTestApp("plugins")
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 1,
+		version: 1,
 		plugins: []backend.PluginInfo{
 			{Name: "alpha", Version: "1.0.0", Enabled: true},
 		},
@@ -524,17 +524,17 @@ func TestPluginFeatureSnapshotsScoped(t *testing.T) {
 		t.Errorf("插件页应拉取斜杠命令: %+v", pluginsSnap.slashCommands)
 	}
 
-	app.applyStateSnapshots(stateSnapshots{seq: 1, slashCommands: pluginsSnap.slashCommands, marketplaces: pluginsSnap.marketplaces})
+	app.applyStateSnapshots(stateSnapshots{version: 1, slashCommands: pluginsSnap.slashCommands, marketplaces: pluginsSnap.marketplaces})
 	if len(app.snapshots.slashCommands) != 1 || len(app.snapshots.marketplaces) != 1 {
 		t.Fatalf("快照未落地: cmds=%+v markets=%+v", app.snapshots.slashCommands, app.snapshots.marketplaces)
 	}
 	// nil 字段表示本轮未拉取，不应清空缓存。
-	app.applyStateSnapshots(stateSnapshots{seq: 2})
+	app.applyStateSnapshots(stateSnapshots{version: 2})
 	if len(app.snapshots.slashCommands) != 1 || len(app.snapshots.marketplaces) != 1 {
 		t.Errorf("nil 快照字段不应清空缓存: cmds=%+v markets=%+v", app.snapshots.slashCommands, app.snapshots.marketplaces)
 	}
 	// 空切片表示已拉取且为空，应清空。
-	app.applyStateSnapshots(stateSnapshots{seq: 3, slashCommands: []backend.SlashCommandInfo{}, marketplaces: []backend.MarketplaceInfo{}})
+	app.applyStateSnapshots(stateSnapshots{version: 3, slashCommands: []backend.SlashCommandInfo{}, marketplaces: []backend.MarketplaceInfo{}})
 	if len(app.snapshots.slashCommands) != 0 || len(app.snapshots.marketplaces) != 0 {
 		t.Errorf("空切片应清空缓存: cmds=%+v markets=%+v", app.snapshots.slashCommands, app.snapshots.marketplaces)
 	}

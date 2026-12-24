@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"desktop-agent/backend/agent"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,7 +73,7 @@ func TestSystemSwitchWorkspaceRejectedWhileTurnRunning(t *testing.T) {
 	engine := NewTurnEngine(TurnDeps{
 		Ctx:   sys.ctx,
 		Todos: sys.todos,
-		RunTurn: func(ctx context.Context, input string) {
+		RunTurn: func(ctx context.Context, input string, _ []agent.Attachment) {
 			close(entered)
 			<-release
 		},

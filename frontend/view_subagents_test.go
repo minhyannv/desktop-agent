@@ -14,7 +14,7 @@ import (
 func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	app, _ := newTestApp("subagents")
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 1,
+		version: 1,
 		subagents: []backend.SubagentDef{
 			{
 				Name: "reviewer", Description: "代码审查", Model: "gpt-4.1",
@@ -80,7 +80,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 // 子代理保存/编辑/删除流程：本地校验、失败保留对话框、乐观更新快照与回执。
 func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 	app, fake := newTestApp("subagents")
-	app.applyStateSnapshots(stateSnapshots{seq: 1, subagents: []backend.SubagentDef{
+	app.applyStateSnapshots(stateSnapshots{version: 1, subagents: []backend.SubagentDef{
 		{Name: "old", Description: "旧", Tools: []string{"read_file"}},
 	}})
 
@@ -189,7 +189,7 @@ func TestSubagentSnapshotsScoped(t *testing.T) {
 	if len(sn.subagents) != 1 || sn.subagents[0].Name != "reviewer" || len(sn.mcps) != 1 {
 		t.Fatalf("子代理页快照不符: %+v", sn)
 	}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, subagents: sn.subagents, mcps: sn.mcps})
+	app.applyStateSnapshots(stateSnapshots{version: 1, subagents: sn.subagents, mcps: sn.mcps})
 	if len(app.snapshots.subagents) != 1 || app.snapshots.subagents[0].Name != "reviewer" {
 		t.Errorf("子代理快照未落地: %+v", app.snapshots.subagents)
 	}
@@ -198,7 +198,7 @@ func TestSubagentSnapshotsScoped(t *testing.T) {
 // 新建子代理不得静默覆盖同名已有定义；MCP 服务器名中的空格不得被权限拆分截断。
 func TestSubagentDuplicateNameAndPermissionWhitespace(t *testing.T) {
 	app, fake := newTestApp("subagents")
-	app.applyStateSnapshots(stateSnapshots{seq: 1, subagents: []backend.SubagentDef{{Name: "reviewer"}}})
+	app.applyStateSnapshots(stateSnapshots{version: 1, subagents: []backend.SubagentDef{{Name: "reviewer"}}})
 	app.openSubagentEdit(true, "")
 	app.subagentEdit.name = "reviewer"
 	app.saveSubagent()

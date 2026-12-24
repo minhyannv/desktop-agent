@@ -83,7 +83,7 @@ func TestModelFallbackOnFailure(t *testing.T) {
 	if primaryHits.Load() == 0 || backupHits.Load() == 0 {
 		t.Errorf("hits primary=%d backup=%d", primaryHits.Load(), backupHits.Load())
 	}
-	health := cfg.ModelHealth()
+	health := ag.health.Snapshot(cfg.LLMInfo().Models)
 	found := false
 	for _, h := range health {
 		if h.Name == "primary" {

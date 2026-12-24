@@ -46,7 +46,7 @@ type ScriptHookConfig struct {
 	Event          string   `json:"event"`                    // UserPromptSubmit / PreToolUse / PostToolUse / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop
 	Command        string   `json:"command"`                  // 可执行文件路径或命令；Shell=true 时为 shell 命令字符串
 	Args           []string `json:"args,omitempty"`           // 传给可执行文件的参数（Shell=true 时追加到命令后）
-	Matcher        string   `json:"matcher,omitempty"`        // 工具事件的正则过滤（匹配 tool 名称；空或 * 匹配全部）
+	Matcher        string   `json:"matcher,omitempty"`        // 匹配过滤：纯工具名列表（支持 Claude 别名与 , | 分隔）或正则；空或 * 匹配全部
 	Shell          bool     `json:"shell,omitempty"`          // 是否经系统 shell 执行 command
 	OnFailure      string   `json:"onFailure,omitempty"`      // 失败策略：block（默认，fail-closed）/ allow（fail-open；退出码 2 仍拦截）
 	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"` // 超时秒数（留空/<=0 默认 10，最大 300）
@@ -65,13 +65,14 @@ func NormalizeScriptFailurePolicy(policy string) string {
 }
 
 // hookOutputFields 是顶层输出与 hookSpecificOutput 共用的决策字段，
-// 两个结构按各自的 JSON 契约内嵌它（避免 5 个字段重复声明与手工对齐）。
+// 两个结构按各自的 JSON 契约内嵌它（避免公共字段重复声明与手工对齐）。
 type hookOutputFields struct {
-	AdditionalContext    string         `json:"additionalContext,omitempty"`
-	UpdatedInput         map[string]any `json:"updatedInput,omitempty"`
-	UpdatedToolOutput    any            `json:"updatedToolOutput,omitempty"`
-	UpdatedOutput        any            `json:"updatedOutput,omitempty"`
-	UpdatedMCPToolOutput any            `json:"updatedMCPToolOutput,omitempty"`
+	AdditionalContext      string         `json:"additionalContext,omitempty"`
+	AdditionalContextSnake string         `json:"additional_context,omitempty"` // Agent Plugins / Codex 下划线别名
+	UpdatedInput           map[string]any `json:"updatedInput,omitempty"`
+	UpdatedToolOutput      any            `json:"updatedToolOutput,omitempty"`
+	UpdatedOutput          any            `json:"updatedOutput,omitempty"`
+	UpdatedMCPToolOutput   any            `json:"updatedMCPToolOutput,omitempty"`
 }
 
 // ScriptHookOutput 是脚本 stdout 可选返回的 JSON 决策结构，
@@ -121,7 +122,7 @@ func NormalizeScriptEvent(event string) string {
 }
 
 // NormalizeScriptHookConfig 校验并规范化单条脚本 hook 配置（配置保存/加载与插件 hooks 共用）：
-// 事件名归一、命令非空、matcher 正则合法、失败策略合法、超时取默认/上限；
+// 事件名归一、命令非空、matcher 语法合法（纯工具名列表或正则）、失败策略合法、超时取默认/上限；
 // Shell=true 时额外执行平台相关的命令/参数安全校验（Windows cmd.exe 转义边界）。
 func NormalizeScriptHookConfig(cfg ScriptHookConfig) (ScriptHookConfig, error) {
 	rawEvent := cfg.Event

@@ -30,6 +30,8 @@ func (s *System) ListFileChanges() []changes.Change {
 
 // RollbackFileChange 回滚一条文件变更。
 func (s *System) RollbackFileChange(id string) error {
+	defer s.bumpStateVersion()
+
 	if s.changes == nil {
 		return fmt.Errorf("变更跟踪未初始化")
 	}
@@ -38,6 +40,8 @@ func (s *System) RollbackFileChange(id string) error {
 
 // ClearFileChanges 清空文件变更记录与备份。
 func (s *System) ClearFileChanges() {
+	defer s.bumpStateVersion()
+
 	if s.changes != nil {
 		s.changes.Clear()
 	}
@@ -61,6 +65,8 @@ func (s *System) GetUserCommand(name string) (usercommand.Command, bool) {
 
 // SaveUserCommand 新建或更新用户自定义斜杠命令。
 func (s *System) SaveUserCommand(srcName, content string) error {
+	defer s.bumpStateVersion()
+
 	if s.commands == nil {
 		return fmt.Errorf("命令目录未初始化")
 	}
@@ -69,6 +75,8 @@ func (s *System) SaveUserCommand(srcName, content string) error {
 
 // DeleteUserCommand 删除用户自定义斜杠命令。
 func (s *System) DeleteUserCommand(name string) error {
+	defer s.bumpStateVersion()
+
 	if s.commands == nil {
 		return fmt.Errorf("命令目录未初始化")
 	}
@@ -77,6 +85,8 @@ func (s *System) DeleteUserCommand(name string) error {
 
 // SetTheme 设置界面主题（system/light/dark）。
 func (s *System) SetTheme(theme string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetTheme(theme); err != nil {
 		return err
 	}
@@ -86,6 +96,8 @@ func (s *System) SetTheme(theme string) error {
 
 // SetLanguage 设置界面语言（zh/en）。
 func (s *System) SetLanguage(lang string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetLanguage(lang); err != nil {
 		return err
 	}
@@ -95,6 +107,8 @@ func (s *System) SetLanguage(lang string) error {
 
 // SetUpdateSource 设置更新检查源地址。
 func (s *System) SetUpdateSource(url string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetUpdateSource(url); err != nil {
 		return err
 	}
@@ -118,6 +132,8 @@ func (s *System) DownloadUpdate(url, destPath, sha string) error {
 
 // SetSMTP 更新 SMTP 邮件发送配置并落盘。send_email 工具每次发信实时读配置，无需额外热切换。
 func (s *System) SetSMTP(cfg SMTPConfig) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetSMTP(cfg); err != nil {
 		return err
 	}
@@ -129,6 +145,8 @@ func (s *System) SetSMTP(cfg SMTPConfig) error {
 // 保存后无需重启，下一次搜索立即使用新后端/Key/结果数。
 // 规范化（provider 回退、Key 去空白、结果数收敛）由 config.SetWebSearch 负责。
 func (s *System) SetWebSearch(cfg WebSearchConfig) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetWebSearch(cfg); err != nil {
 		return err
 	}
@@ -140,6 +158,8 @@ func (s *System) SetWebSearch(cfg WebSearchConfig) error {
 // get_current_time 每次执行时实时读取配置，保存后下一次查询立即生效；
 // 非法 IANA 名称返回错误且不改动配置。
 func (s *System) SetTimezone(name string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetTimezone(name); err != nil {
 		return err
 	}
@@ -158,6 +178,8 @@ func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 // SetToolEnabled 设置内置工具开关（下一回合的工具池与系统提示生效）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetToolEnabled(name string, enabled bool) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetToolEnabled(name, enabled); err != nil {
 		return err
 	}
@@ -199,6 +221,8 @@ func (s *System) Permissions() PermissionSettings {
 // target 为 PermissionTargetDefault / PermissionTargetOutsideWorkspace 或工具名；
 // 工具名 target 传空 mode 表示删除该工具的覆盖（改回跟随默认）。
 func (s *System) SetPermissionMode(target, mode string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetPermission(target, mode); err != nil {
 		return err
 	}
@@ -211,6 +235,8 @@ func (s *System) ScriptHooks() []ScriptHookConfig { return s.cfg.ScriptHooksInfo
 
 // SetScriptHooks 校验并整体替换用户脚本 hook 列表，落盘后下一次事件触发即生效。
 func (s *System) SetScriptHooks(list []ScriptHookConfig) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetScriptHooks(list); err != nil {
 		return err
 	}
@@ -221,6 +247,8 @@ func (s *System) SetScriptHooks(list []ScriptHookConfig) error {
 // SetSkillEnabled 设置技能开关（下一回合的系统提示生效，load_skill 同步拦截）。
 // 返回写盘错误：UI 侧需要给用户真实的保存回执。
 func (s *System) SetSkillEnabled(name string, enabled bool) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetSkillEnabled(name, enabled); err != nil {
 		return err
 	}
@@ -233,6 +261,8 @@ func (s *System) SetSkillEnabled(name string, enabled bool) error {
 // 先切内存（主代理与 cron 子代理共用同一 Service，即时生效）再落盘：
 // 写盘失败时本进程内已生效，与 SetToolEnabled 同口径。
 func (s *System) SetSensitiveWordEnabled(enabled bool) error {
+	defer s.bumpStateVersion()
+
 	s.sw.SetEnabled(enabled)
 	if err := s.cfg.SetSensitiveWordEnabled(enabled); err != nil {
 		return err
@@ -248,6 +278,8 @@ func (s *System) GetSkill(name string) (Skill, bool) { return s.skills.Get(name)
 // srcName 非空表示编辑该既有技能（支持改名）；校验错误原样返回给 UI。
 // 成功后刷新系统提示上下文：新技能从下一回合即可被模型发现，无需重启。
 func (s *System) WriteSkill(srcName, content string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.skills.WriteSkill(srcName, content); err != nil {
 		return err
 	}
@@ -259,6 +291,8 @@ func (s *System) WriteSkill(srcName, content string) error {
 // ImportSkillZip 从 zip 压缩包导入一个技能，返回技能名；冲突与
 // 校验错误原样返回给 UI。成功后刷新系统提示上下文（同 WriteSkill）。
 func (s *System) ImportSkillZip(zipPath string) (string, error) {
+	defer s.bumpStateVersion()
+
 	name, err := s.skills.ImportSkillZip(zipPath)
 	if err != nil {
 		return "", err
@@ -271,6 +305,8 @@ func (s *System) ImportSkillZip(zipPath string) (string, error) {
 // DeleteSkill 删除一个技能并刷新注册表（UI 编辑入口）。
 // 成功后刷新系统提示上下文，被删技能不再出现在下一回合的系统提示里。
 func (s *System) DeleteSkill(name string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.skills.DeleteSkill(name); err != nil {
 		return err
 	}
@@ -282,6 +318,8 @@ func (s *System) DeleteSkill(name string) error {
 // SetMCPServerEnabled 设置 MCP 服务器启用状态；服务器不存在返回错误。
 // 启用状态持久化到配置：启用即异步自动连接，禁用即断开连接。
 func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetMCPServerEnabled(name, enabled); err != nil {
 		return err
 	}
@@ -299,17 +337,23 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 // ConnectMCPServer 连接一个 MCP 服务器（同步，最长 30s）。
 // 成功返回空串，失败返回原因文本（同时记录在状态快照 LastError 中）。
 func (s *System) ConnectMCPServer(name string) string {
+	defer s.bumpStateVersion()
+
 	return s.mcp.Connect(name)
 }
 
 // DisconnectMCPServer 断开一个 MCP 服务器连接（幂等，未连接时空操作）。
 func (s *System) DisconnectMCPServer(name string) {
+	defer s.bumpStateVersion()
+
 	s.beginMCPOp(name)
 	s.mcp.Disconnect(name)
 }
 
 // SetMCPToolEnabled 设置服务器内单个 MCP 工具的启用状态（下一回合工具池生效）。
 func (s *System) SetMCPToolEnabled(server, tool string, enabled bool) error {
+	defer s.bumpStateVersion()
+
 	return s.cfg.SetMCPToolEnabled(server, tool, enabled)
 }
 
@@ -326,6 +370,8 @@ func (s *System) GetMCPServerConfig(name string) (MCPServerConfig, bool) {
 // AddMCPServer 新增或更新一个 MCP 服务器配置。
 // transport 需显式提供 stdio/sse/http；sse/http 需提供 url（可带 headers），stdio 需提供 command。
 func (s *System) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {
+	defer s.bumpStateVersion()
+
 	return s.cfg.SetMCPServer(name, config.MCPServerConfig{
 		Transport: transport,
 		URL:       url,
@@ -339,6 +385,8 @@ func (s *System) AddMCPServer(name, transport, url, command string, args, env []
 // RemoveMCPServer 删除一个 MCP 服务器配置；落盘成功后再断开连接，
 // 配置删除失败（不存在/写盘失败）时保持连接不受影响。
 func (s *System) RemoveMCPServer(name string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.RemoveMCPServer(name); err != nil {
 		return err
 	}

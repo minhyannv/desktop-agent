@@ -13,7 +13,7 @@ import (
 // 插件页展示插件名称/版本/描述/组件摘要/告警/加载错误，搜索按组件过滤。
 func TestPluginsViewRendersDetailsAndFilters(t *testing.T) {
 	app, _ := newTestApp("plugins")
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: []backend.PluginInfo{
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: []backend.PluginInfo{
 		{
 			Name:        "demo",
 			Version:     "1.2.0",
@@ -73,7 +73,7 @@ func TestPluginsViewRendersDetailsAndFilters(t *testing.T) {
 func TestPluginToggleAndRemoveActions(t *testing.T) {
 	app, fake := newTestApp("plugins")
 	fake.plugins = []backend.PluginInfo{{Name: "demo"}, {Name: "other"}}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
 
 	app.setPluginEnabledAsync("demo", true)
 	if len(fake.pluginSet) != 1 || fake.pluginSet[0] != (fakePluginSet{name: "demo", enabled: true}) {
@@ -131,7 +131,7 @@ func TestPluginsSnapshotScopedAndTogglesRebuilt(t *testing.T) {
 		t.Fatalf("插件页应拉取插件: %+v calls=%d", sn.plugins, fake.pluginListCalls)
 	}
 
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: sn.plugins})
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: sn.plugins})
 	if len(app.snapshots.plugins) != 1 || !app.snapshots.plugins[0].Enabled {
 		t.Fatalf("快照未落地: %+v", app.snapshots.plugins)
 	}
@@ -149,7 +149,7 @@ func TestPluginsSnapshotScopedAndTogglesRebuilt(t *testing.T) {
 func TestMCPCardPluginServerReadOnly(t *testing.T) {
 	app, _ := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
-	app.applyStateSnapshots(stateSnapshots{seq: 1, mcps: []backend.MCPServerStatus{
+	app.applyStateSnapshots(stateSnapshots{version: 1, mcps: []backend.MCPServerStatus{
 		{Name: "user-fs", Enabled: true, Transport: "stdio", Endpoint: "npx"},
 		{
 			Name: "demo__fetch", Enabled: true, Connected: true, Plugin: "demo",
@@ -180,7 +180,7 @@ func TestMCPCardPluginServerReadOnly(t *testing.T) {
 func TestPluginToggleCommitRollsBackOnFailure(t *testing.T) {
 	app, fake := newTestApp("plugins")
 	fake.plugins = []backend.PluginInfo{{Name: "demo"}}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
 
 	p := app.toggles.pluginOn.ptr("demo", false)
 	if p == nil || *p {
@@ -221,14 +221,14 @@ func TestPluginToggleCommitRollsBackOnFailure(t *testing.T) {
 func TestPluginsSnapshotReconcilesTogglePointer(t *testing.T) {
 	app, _ := newTestApp("plugins")
 	list := []backend.PluginInfo{{Name: "demo", Enabled: false}}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: list})
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: list})
 	p := app.toggles.pluginOn.on["demo"]
 	if p == nil || *p {
 		t.Fatalf("初始开关图不符: %+v", app.toggles.pluginOn)
 	}
 	*p = true
 	app.toggles.pluginOn.sent["demo"] = true
-	app.applyStateSnapshots(stateSnapshots{seq: 2, plugins: append([]backend.PluginInfo(nil), list...)})
+	app.applyStateSnapshots(stateSnapshots{version: 2, plugins: append([]backend.PluginInfo(nil), list...)})
 	if got := app.toggles.pluginOn.on["demo"]; got != p {
 		t.Error("校正开关值时应保持指针稳定")
 	}
@@ -241,7 +241,7 @@ func TestPluginsSnapshotReconcilesTogglePointer(t *testing.T) {
 func TestPluginToggleFailureRestoresCommittedValue(t *testing.T) {
 	app, fake := newTestApp("plugins")
 	fake.plugins = []backend.PluginInfo{{Name: "demo", Enabled: false}}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
 
 	p := app.toggles.pluginOn.ptr("demo", false)
 	fake.pluginErr = errors.New("保存失败")
@@ -261,7 +261,7 @@ func TestPluginEnableRequiresConfirm(t *testing.T) {
 		HookCommands:      []string{"PreToolUse: ./guard.sh"},
 		MCPServerCommands: []string{"fetch: echo hi"},
 	}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: []backend.PluginInfo{p}})
+	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: []backend.PluginInfo{p}})
 	ptr := app.toggles.pluginOn.ptr("demo", false)
 	commitEnable := func() (bool, error) {
 		*ptr = true
@@ -320,46 +320,47 @@ func TestPluginEnableRequiresConfirm(t *testing.T) {
 	}
 }
 
-// 本地插件变更后，发起于变更前的在途旧快照不得把开关/插件列表打回旧值。
+// 本地插件变更后，版本低于本地变更水印的在途旧快照不得把开关/插件列表打回旧值。
 func TestStalePluginSnapshotIgnoredAfterLocalMutation(t *testing.T) {
 	app, _ := newTestApp("plugins")
 	oldList := []backend.PluginInfo{{Name: "demo", Enabled: false}}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, plugins: oldList, pluginsEpoch: 1})
+	app.applyStateSnapshots(stateSnapshots{version: 10, plugins: oldList})
 	ptr := app.toggles.pluginOn.ptr("demo", false)
 	*ptr = true
 	app.toggles.pluginOn.sent["demo"] = true
-	app.epochs.plugins++ // 模拟本地启停/安装/市场操作推进代际
+	// 模拟本地启停已在后端提交，服务端版本推进到 11。
+	app.domains.plugins.markCommitted(11)
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 2, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: 1,
+		version: 10, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}},
 	})
 	if !*ptr || !app.toggles.pluginOn.sent["demo"] {
-		t.Errorf("旧插件快照不应回滚本地开关: ptr=%v sent=%v", *ptr, app.toggles.pluginOn.sent["demo"])
+		t.Errorf("旧版本插件快照不应回滚本地开关: ptr=%v sent=%v", *ptr, app.toggles.pluginOn.sent["demo"])
 	}
-	// 新代际快照应正常应用。
+	// 版本 >= 11 的快照反映后端已提交状态，正常采信并清除水印。
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 3, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}}, pluginsEpoch: app.epochs.plugins,
+		version: 11, plugins: []backend.PluginInfo{{Name: "demo", Enabled: false}},
 	})
 	if *ptr {
-		t.Error("新代际快照应把开关校正为后端状态")
+		t.Error("足够新版本快照应把开关校正为后端状态")
 	}
 }
 
 // 旧子代理/旧会话快照不得覆盖本地保存或新建会话后的状态。
 func TestStaleSubagentAndSessionSnapshotsIgnored(t *testing.T) {
 	app, _ := newTestApp("subagents")
-	app.applyStateSnapshots(stateSnapshots{seq: 1, subagents: []backend.SubagentDef{{Name: "old"}}, subagentsEpoch: 1})
-	app.epochs.subagents++
+	app.applyStateSnapshots(stateSnapshots{version: 10, subagents: []backend.SubagentDef{{Name: "old"}}})
+	app.domains.subagents.markCommitted(11)
 	app.snapshots.subagents = []backend.SubagentDef{{Name: "new"}}
-	app.applyStateSnapshots(stateSnapshots{seq: 2, subagents: []backend.SubagentDef{{Name: "old"}}, subagentsEpoch: 1})
+	app.applyStateSnapshots(stateSnapshots{version: 10, subagents: []backend.SubagentDef{{Name: "old"}}})
 	if len(app.snapshots.subagents) != 1 || app.snapshots.subagents[0].Name != "new" {
 		t.Errorf("旧子代理快照不应覆盖本地保存: %+v", app.snapshots.subagents)
 	}
 
 	app.session.sessionID = "s2"
 	app.session.sessions = []backend.SessionMeta{{ID: "s2"}}
-	app.epochs.session++
+	app.domains.session.markCommitted(21)
 	app.applyStateSnapshots(stateSnapshots{
-		seq: 3, sessions: []backend.SessionMeta{{ID: "s1"}}, sessionID: "s1", sessionEpoch: 1,
+		version: 20, sessions: []backend.SessionMeta{{ID: "s1"}}, sessionID: "s1",
 	})
 	if app.session.sessionID != "s2" || len(app.session.sessions) != 1 || app.session.sessions[0].ID != "s2" {
 		t.Errorf("旧会话快照不应切回旧会话: id=%q sessions=%+v", app.session.sessionID, app.session.sessions)

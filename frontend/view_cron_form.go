@@ -134,6 +134,7 @@ func (a *chatApp) createCronJob() {
 	a.cron.draftExpr, a.cron.draftPrompt = "", ""
 	a.cron.draftOpts = defaultCronKindDraft()
 	a.cron.createOpen = false
+	a.domains.jobs.markCommitted(a.backend.StateVersion())
 	a.pollSnapshotsAsync()
 	a.showNotice("定时任务已创建", true)
 }

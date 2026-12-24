@@ -335,15 +335,13 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 	return out, active, nil
 }
 
-// HydrateModelKeys 用外部密钥存储回填运行时 API Key：
+// hydrateModelKeysFrom 用外部密钥存储回填运行时 API Key：
 // Keychain=true 且内存中 Key 为空时调用 get("model:"+name) 取值。
-// 取不到时保留空串，不阻断启动（调用时会在请求前报错）。
-func (c *Config) HydrateModelKeys(get func(account string) (string, error)) {
+// 取不到时保留空串，不阻断启动（调用时会在请求前报错）。调用方须已持锁。
+func (c *Config) hydrateModelKeysFrom(get func(account string) (string, error)) {
 	if get == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for i := range c.models {
 		m := &c.models[i]
 		if !m.Keychain || m.APIKey != "" {
@@ -385,18 +383,9 @@ func ValidateModels(models []ModelConfig, active string) error {
 	return err
 }
 
-// SetModels 整体替换模型列表并指定当前模型，落盘持久化。
-// 「所见即所得」语义：前端草稿带完整值提交，APIKey 必填，
-// BaseURL 可选（不填默认 OpenAI 官方地址）。
+// SetModels 整体替换模型列表并指定当前模型并持久化。
+// 注入 SecretStore 后由领域统一保证密钥写入密钥存储、config.json 不落明文；
+// 未注入密钥存储（单元测试/裸配置对象）时按 Keychain 标记原样落盘。
 func (c *Config) SetModels(models []ModelConfig, active string) error {
-	clean, wantActive, err := normalizeModels(models, active)
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.models = clean
-	c.active = wantActive
-	c.cleanupModelRoutingLocked()
-	return c.save()
+	return c.setModels(models, active)
 }

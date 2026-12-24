@@ -1,7 +1,5 @@
 package frontend
 
-import "sync/atomic"
-
 // requestSeq 是单通道异步请求的代际护栏：发起请求时 next 返回令牌，
 // 回包时用 current 判断令牌是否仍为最新；invalidate 作废所有在途请求。
 type requestSeq struct {
@@ -57,52 +55,54 @@ func (g *requestGuard[K]) reset() {
 	g.seq = nil
 }
 
-// snapshotClock 统一管理快照发起序号与已应用序号。
-// 发起序号可由后台 goroutine 分配（原子递增），已应用序号只在主线程读写。
-type snapshotClock struct {
-	issued  atomic.Uint64
-	applied uint64
+// versionWatermark 是一个领域的服务端版本水印：本地乐观更新后，
+// 只有服务端版本 >= minVersion 的一致快照才允许覆盖该领域。
+// 零值（minVersion=0, pending=false）表示无乐观覆盖，任意快照可采信。
+type versionWatermark struct {
+	minVersion uint64 // 允许覆盖的最小服务端版本；0 = 未设屏障
+	pending    bool   // 后台变更 work 尚未返回：期间一律不覆盖本领域本地状态
 }
 
-func (c *snapshotClock) next() uint64 {
-	return c.issued.Add(1)
+// beginPending 标记后台变更进行中：返回前阻止任何快照覆盖本领域乐观态。
+func (w *versionWatermark) beginPending() {
+	w.pending = true
 }
 
-func (c *snapshotClock) latest() uint64 {
-	return c.issued.Load()
-}
-
-// accept 判断快照序号是否足够新；足够新时记录为已应用序号。
-func (c *snapshotClock) accept(seq uint64) bool {
-	if seq < c.applied {
-		return false
+// settle 标记后台变更已返回：记录变更提交后的服务端版本作为覆盖下界。
+// 由于后端写方法在返回前已推进版本，后续采到的 version >= minVersion 的一致快照
+// 必然包含本次已提交的变更（拉取前后版本号一致的 seqlock 保证）。
+func (w *versionWatermark) settle(postVersion uint64) {
+	w.pending = false
+	w.minVersion = postVersion
+	if postVersion == 0 {
+		w.clear()
 	}
-	c.applied = seq
-	return true
 }
 
-// snapshotBarrier 记录本地乐观更新发生时的快照序号：
-// 序号不晚于屏障的在途快照不得覆盖本地状态。
-type snapshotBarrier struct {
-	after uint64
+// markCommitted 记录一次已同步完成的后端变更或事件对应的服务端版本。
+func (w *versionWatermark) markCommitted(v uint64) {
+	w.settle(v)
 }
 
-func (b *snapshotBarrier) mark(latest uint64) {
-	b.after = latest
+// clear 清除乐观水印（采信到足够新快照后恢复常规覆盖）。
+func (w *versionWatermark) clear() {
+	w.minVersion = 0
+	w.pending = false
 }
 
-func (b *snapshotBarrier) accepts(seq uint64) bool {
-	return seq > b.after
+// allows 报告服务端版本为 v 的快照是否允许覆盖本领域。
+func (w *versionWatermark) allows(v uint64) bool {
+	return !w.pending && (w.minVersion == 0 || v >= w.minVersion)
 }
 
-// mutationEpochs 记录各领域本地状态变更代际：快照发起时拷贝代际，
-// 应用时只有代际未变才采信，避免在途旧快照打回本地变更。
-type mutationEpochs struct {
-	plugins   uint64
-	subagents uint64
-	session   uint64
-}
-
-func epochFresh(snapshot, current uint64) bool {
-	return snapshot == 0 || snapshot == current
+// domainVersions 汇总前端各领域的服务端版本水印（全部只在 UI 主线程读写）。
+type domainVersions struct {
+	jobs      versionWatermark // 定时任务定义/状态
+	running   versionWatermark // 定时任务运行态（事件与立即运行即时更新）
+	tools     versionWatermark // 内置工具列表与开关
+	skills    versionWatermark // 技能列表与开关
+	mcp       versionWatermark // MCP 列表与开关（服务器开关另有 per-server 水印）
+	plugins   versionWatermark // 插件/市场列表与插件开关
+	subagents versionWatermark // 自定义子代理列表
+	session   versionWatermark // 会话 ID、会话列表、待办与上下文占用
 }

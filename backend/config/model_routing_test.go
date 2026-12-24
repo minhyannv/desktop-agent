@@ -67,20 +67,21 @@ func TestModelHealthCircuitBreaker(t *testing.T) {
 	}, "m1"); err != nil {
 		t.Fatal(err)
 	}
-	c.RecordModelFailure("m1", "boom")
-	if c.IsModelUnavailable("m1") {
+	h := NewModelHealthTracker()
+	h.RecordModelFailure("m1", "boom")
+	if h.IsModelUnavailable("m1") {
 		t.Error("one failure should not open circuit")
 	}
-	c.RecordModelFailure("m1", "boom2")
-	if !c.IsModelUnavailable("m1") {
+	h.RecordModelFailure("m1", "boom2")
+	if !h.IsModelUnavailable("m1") {
 		t.Error("two failures should open circuit")
 	}
-	health := c.ModelHealth()
+	health := h.Snapshot(c.LLMInfo().Models)
 	if len(health) != 2 || !health[0].Unavailable || health[0].Failures != 2 || health[0].LastError != "boom2" {
 		t.Errorf("health = %+v", health)
 	}
-	c.RecordModelSuccess("m1")
-	if c.IsModelUnavailable("m1") {
+	h.RecordModelSuccess("m1")
+	if h.IsModelUnavailable("m1") {
 		t.Error("success should reset health")
 	}
 }
@@ -131,8 +132,9 @@ func TestRecordModelFailureTruncatesRunes(t *testing.T) {
 		t.Fatal(err)
 	}
 	long := strings.Repeat("中", 250)
-	c.RecordModelFailure("m", long)
-	health := c.ModelHealth()
+	h := NewModelHealthTracker()
+	h.RecordModelFailure("m", long)
+	health := h.Snapshot(c.LLMInfo().Models)
 	if len(health) != 1 {
 		t.Fatalf("health = %+v", health)
 	}

@@ -7,6 +7,45 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
+// tryBeginTurn 原子抢占回合执行权（与 tryBeginSessionSwitch 互斥）。成功后必须配对 endTurn。
+func (a *Agent) tryBeginTurn() bool {
+	a.sessionOpMu.Lock()
+	defer a.sessionOpMu.Unlock()
+	if a.turnActive.Load() || a.sessionSwitching {
+		return false
+	}
+	a.turnActive.Store(true)
+	return true
+}
+
+// endTurn 释放回合执行权（仅短暂持 sessionOpMu 写标志）。
+func (a *Agent) endTurn() {
+	a.sessionOpMu.Lock()
+	a.turnActive.Store(false)
+	a.sessionOpMu.Unlock()
+}
+
+// tryBeginSessionSwitch 占位一次会话切换/新建/删除/历史截断/分支操作：
+// 置位 sessionSwitching 后新的 tryBeginTurn 会被拒绝，而本标志本身只在微秒级临界区读写，
+// 文件 IO 与 SessionStart/SessionEnd 脚本均在「不占互斥锁」下执行（标志占位而非持锁）。
+// 成功后必须配对 defer endSessionSwitch()。
+func (a *Agent) tryBeginSessionSwitch() bool {
+	a.sessionOpMu.Lock()
+	defer a.sessionOpMu.Unlock()
+	if a.turnActive.Load() || a.sessionSwitching {
+		return false
+	}
+	a.sessionSwitching = true
+	return true
+}
+
+// endSessionSwitch 解除会话切换占位标志。
+func (a *Agent) endSessionSwitch() {
+	a.sessionOpMu.Lock()
+	a.sessionSwitching = false
+	a.sessionOpMu.Unlock()
+}
+
 // currentSessionID 返回当前会话 ID 的快照。
 func (a *Agent) currentSessionID() string {
 	return a.session.SessionID()
@@ -50,6 +89,10 @@ func (a *Agent) restoreTodos(turns []session.TurnSummary) {
 // 加载索引、选定最近会话并恢复历史。
 // 空索引时直接新建未登记的空会话（首个回合保存时才写入索引）。
 func (a *Agent) initSessions() {
+	if !a.tryBeginSessionSwitch() {
+		return
+	}
+	defer a.endSessionSwitch()
 	metas := a.ListSessions()
 	if len(metas) == 0 {
 		id := session.NewSessionID()
@@ -81,9 +124,10 @@ func (a *Agent) Start() {
 // 不存在则登记索引并绑定空历史。用于 cron 等固定会话场景。
 // 回合进行中返回 false（保持与 SwitchSession 一致的拒绝语义）。
 func (a *Agent) ensureSession(id, title string) bool {
-	if a.turnActive.Load() {
+	if !a.tryBeginSessionSwitch() {
 		return false
 	}
+	defer a.endSessionSwitch()
 	for _, m := range a.sessions.LoadIndex() {
 		if m.ID == id {
 			a.loadSession(id)
@@ -105,15 +149,17 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 		final = a.LastAssistantText()
 	}
 	t := session.TurnSummary{
-		Prompt:   userInput,
-		Final:    final,
-		Result:   st.status,
-		Error:    st.errText,
-		Thinking: strings.Join(st.thinking, "\n\n"),
-		Steps:    append([]session.TurnStep(nil), st.steps...),
-		Notices:  append([]string(nil), st.notices...),
-		Steers:   append([]string(nil), st.steers...),
-		Todos:    a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
+		Prompt:      userInput,
+		Attachments: append([]string(nil), st.attachments...),
+		MsgIndex:    findUserMsgIndex(msgs, st.userMsg.OfUser),
+		Final:       final,
+		Result:      st.status,
+		Error:       st.errText,
+		Thinking:    strings.Join(st.thinking, "\n\n"),
+		Steps:       append([]session.TurnStep(nil), st.steps...),
+		Notices:     append([]string(nil), st.notices...),
+		Steers:      append([]string(nil), st.steers...),
+		Todos:       a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
 	}
 	turns = append(turns, t)
 	a.turnsAppend(t)
@@ -123,9 +169,12 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 		a.logger().Warn("session: persist failed", "err", err)
 	}
 
-	// 标题取首回合 prompt（索引中已有标题时保持不变；
-	// turns 刚 append 本回合摘要，恒非空）
-	a.sessions.UpdateIndex(id, session.Title(turns[0].Prompt))
+	// 标题取首回合原始输入；纯图片无文字回合给固定标题。
+	title := session.Title(turns[0].Prompt)
+	if title == "" && len(turns[0].Attachments) > 0 {
+		title = "图片会话"
+	}
+	a.sessions.UpdateIndex(id, title)
 }
 
 // lastTurnOutcome 是本回合结局快照。sessionTurns 只对落档回合追加摘要，被拦截的回合不落档；
@@ -210,9 +259,10 @@ func (a *Agent) SessionTurns(id string) (string, []session.TurnSummary, bool) {
 // 避免未输入内容的会话出现在历史列表、并在重启后被误选为当前会话。
 // 回合进行中返回空字符串（拒绝新建）。
 func (a *Agent) NewSession() string {
-	if a.turnActive.Load() {
+	if !a.tryBeginSessionSwitch() {
 		return ""
 	}
+	defer a.endSessionSwitch()
 	a.triggerSessionEnd("clear")
 	id := session.NewSessionID()
 	a.bindSession(id, nil, nil) // 新会话不继承上一会话的计划
@@ -223,9 +273,10 @@ func (a *Agent) NewSession() string {
 // SwitchSession 切换到指定会话。
 // 回合进行中返回 false（拒绝切换，避免进行中回合的历史串入新会话）。
 func (a *Agent) SwitchSession(id string) bool {
-	if a.turnActive.Load() {
+	if !a.tryBeginSessionSwitch() {
 		return false
 	}
+	defer a.endSessionSwitch()
 	// 只允许切换到当前 Agent 可见的、索引中登记过的会话
 	found := false
 	for _, m := range a.ListSessions() {
@@ -246,9 +297,10 @@ func (a *Agent) SwitchSession(id string) bool {
 // DeleteSession 删除会话目录与索引记录；删除当前会话时自动切换到最近会话
 // （无剩余会话时新建）。会话不存在或回合进行中返回 false。
 func (a *Agent) DeleteSession(id string) bool {
-	if a.turnActive.Load() {
+	if !a.tryBeginSessionSwitch() {
 		return false
 	}
+	defer a.endSessionSwitch()
 	if !a.sessions.DeleteIndex(id) {
 		return false
 	}

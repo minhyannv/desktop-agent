@@ -18,10 +18,12 @@ import (
 const maxRawResponseBytes = 16 << 20
 
 // anthropicThinkingField 是 assistant 消息参数上的私有扩展字段，保存 Anthropic
-// 响应带回的 thinking block（含 signature），供下一轮 convertAnthropicMessages 原样回放。
+// 响应带回的 thinking block（含 signature），供下一轮 buildAnthropicMessages 原样回放。
 const anthropicThinkingField = "anthropic_thinking_blocks"
 
 // callRawModel 分发 anthropic / responses 协议的原生非流式适配器。
+// 主对话、子代理与压缩摘要共用此入口；原生协议即使配置了 stream 也走非流式请求，
+// 因此消息/工具参数的转换与校验在各调用路径间完全一致。
 func callRawModel(ctx context.Context, cfg config.ModelConfig, system string,
 	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
 	maxTokens int64) (*openai.ChatCompletion, error) {
@@ -35,34 +37,81 @@ func callRawModel(ctx context.Context, cfg config.ModelConfig, system string,
 	}
 }
 
-func rawJSONMap(v any) map[string]any {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return map[string]any{}
-	}
-	var m map[string]any
-	if json.Unmarshal(data, &m) != nil {
-		return map[string]any{}
-	}
-	return m
+// ---- Anthropic Messages 强类型请求结构 ----
+
+type anthropicRequestBody struct {
+	Model         string                 `json:"model"`
+	MaxTokens     int64                  `json:"max_tokens"`
+	Messages      []anthropicMessage     `json:"messages"`
+	System        string                 `json:"system,omitempty"`
+	Temperature   *float64               `json:"temperature,omitempty"`
+	TopP          *float64               `json:"top_p,omitempty"`
+	StopSequences []string               `json:"stop_sequences,omitempty"`
+	Tools         []anthropicToolDef     `json:"tools,omitempty"`
+	ToolChoice    *anthropicToolChoice   `json:"tool_choice,omitempty"`
+	Thinking      *anthropicThinkingSpec `json:"thinking,omitempty"`
 }
 
-func contentText(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case []any:
-		var parts []string
-		for _, item := range x {
-			if m, ok := item.(map[string]any); ok {
-				if t, ok := m["text"].(string); ok && t != "" {
-					parts = append(parts, t)
-				}
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	return ""
+type anthropicToolChoice struct {
+	Type string `json:"type"`
+}
+
+type anthropicThinkingSpec struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens"`
+}
+
+type anthropicToolDef struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema"`
+}
+
+type anthropicMessage struct {
+	Role    string `json:"role"`
+	Content []any  `json:"content"` // 元素为下列 anthropic*Block 结构体，不拼装 map
+}
+
+type anthropicTextBlock struct {
+	Type string `json:"type"` // text
+	Text string `json:"text"`
+}
+
+type anthropicImageSource struct {
+	Type      string `json:"type"` // base64 / url
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+type anthropicImageBlock struct {
+	Type   string               `json:"type"` // image
+	Source anthropicImageSource `json:"source"`
+}
+
+type anthropicThinkingBlock struct {
+	Type      string `json:"type"` // thinking
+	Thinking  string `json:"thinking"`
+	Signature string `json:"signature"`
+}
+
+type anthropicRedactedThinkingBlock struct {
+	Type string `json:"type"` // redacted_thinking
+	Data string `json:"data"`
+}
+
+type anthropicToolUseBlock struct {
+	Type  string         `json:"type"` // tool_use
+	ID    string         `json:"id"`
+	Name  string         `json:"name"`
+	Input map[string]any `json:"input"`
+}
+
+type anthropicToolResultBlock struct {
+	Type      string `json:"type"` // tool_result
+	ToolUseID string `json:"tool_use_id"`
+	Content   string `json:"content"`
+	// 不臆造 is_error：OpenAI ToolMessage 不携带结构化错误标记，错误信息已在 content 文本中。
 }
 
 func parseDataURL(u string) (mediaType, data string, ok bool) {
@@ -83,160 +132,387 @@ func parseDataURL(u string) (mediaType, data string, ok bool) {
 	return mediaType, data, true
 }
 
-func rawToolDefsAnthropic(toolDefs []openai.ChatCompletionToolUnionParam) []any {
-	out := make([]any, 0, len(toolDefs))
+// unsupportedPartNotice 把未适配的消息分片类型转成模型与用户都能感知的说明文本，
+// 避免未知 type 被静默吞掉后模型凭空猜测上下文。
+func unsupportedPartNotice(partType string) string {
+	if strings.TrimSpace(partType) == "" {
+		partType = "unknown"
+	}
+	return "[不支持的消息分片类型已省略: " + partType + "]"
+}
+
+// inspectUserPart 用 SDK 强类型字段提取 user 分片的类型、文本与图片 URL；
+// 对 param.Override / SetJSON 等非指针变体则序列化后解码进强类型 struct，不做裸类型断言。
+func inspectUserPart(p openai.ChatCompletionContentPartUnionParam) (typ, text, imageURL string) {
+	if _, overridden := p.Overrides(); !overridden {
+		switch {
+		case p.OfText != nil:
+			return "text", p.OfText.Text, ""
+		case p.OfImageURL != nil:
+			return "image_url", "", p.OfImageURL.ImageURL.URL
+		case p.OfInputAudio != nil:
+			return "input_audio", "", ""
+		case p.OfFile != nil:
+			return "file", "", ""
+		}
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return "unknown", "", ""
+	}
+	var meta struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		ImageURL struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return "unknown", "", ""
+	}
+	if meta.Type == "" {
+		meta.Type = "unknown"
+	}
+	return meta.Type, meta.Text, meta.ImageURL.URL
+}
+
+func textPartsJoined(parts []openai.ChatCompletionContentPartTextParam) string {
+	texts := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p.Text != "" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// assistantContentText 拼接 assistant 正文文本（保留多段文本按换行连接的历史口径）。
+// refusal 分片显式跳过；无法识别的分片类型转为说明文本，不静默丢弃。
+func assistantContentText(a *openai.ChatCompletionAssistantMessageParam) string {
+	if a == nil {
+		return ""
+	}
+	if s := a.Content.OfString; s.Valid() {
+		return s.Value
+	}
+	var pieces []string
+	for _, part := range a.Content.OfArrayOfContentParts {
+		if _, overridden := part.Overrides(); !overridden {
+			switch {
+			case part.OfText != nil:
+				if part.OfText.Text != "" {
+					pieces = append(pieces, part.OfText.Text)
+				}
+				continue
+			case part.OfRefusal != nil:
+				continue
+			}
+		}
+		data, err := json.Marshal(part)
+		if err != nil {
+			continue
+		}
+		var meta struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(data, &meta); err != nil {
+			continue
+		}
+		switch meta.Type {
+		case "text":
+			if meta.Text != "" {
+				pieces = append(pieces, meta.Text)
+			}
+		case "refusal":
+			continue
+		default:
+			pieces = append(pieces, unsupportedPartNotice(meta.Type))
+		}
+	}
+	return strings.Join(pieces, "\n")
+}
+
+// toolCallFields 提取工具调用的 id、名称与 arguments。
+// custom 工具调用的 input 是自由文本而非 JSON 对象，统一按 "{}" 构造以维持 tool_use/tool_result 配对。
+func toolCallFields(tc openai.ChatCompletionMessageToolCallUnionParam) (id, name, args string, ok bool) {
+	if _, overridden := tc.Overrides(); !overridden {
+		switch {
+		case tc.OfFunction != nil:
+			return tc.OfFunction.ID, tc.OfFunction.Function.Name, tc.OfFunction.Function.Arguments, true
+		case tc.OfCustom != nil:
+			return tc.OfCustom.ID, tc.OfCustom.Custom.Name, "{}", true
+		}
+	}
+	data, err := json.Marshal(tc)
+	if err != nil {
+		return "", "", "", false
+	}
+	var rawTC struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(data, &rawTC); err != nil || (rawTC.ID == "" && rawTC.Function.Name == "") {
+		return "", "", "", false
+	}
+	if rawTC.Type == "custom" {
+		return rawTC.ID, rawTC.Function.Name, "{}", true
+	}
+	return rawTC.ID, rawTC.Function.Name, rawTC.Function.Arguments, true
+}
+
+// parseToolArgumentsObject 解析工具调用参数：空串按空对象 {} 处理；
+// 非空必须是合法 JSON object（显式拒绝 null、数组与标量），绝不伪造 _raw 键破坏 input 语义。
+func parseToolArgumentsObject(raw string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]any{}, nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return nil, fmt.Errorf("参数不是合法 JSON 对象：%w", err)
+	}
+	if obj == nil {
+		return nil, fmt.Errorf("参数必须是 JSON 对象，不能是 null")
+	}
+	return obj, nil
+}
+
+// normalizeToolArgumentsString 供 Responses function_call.arguments（字符串字段）使用，
+// 与 Anthropic input 保持同一套空串/非法 JSON/非对象校验口径。
+func normalizeToolArgumentsString(raw string) (string, error) {
+	if _, err := parseToolArgumentsObject(raw); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "{}", nil
+	}
+	return raw, nil
+}
+
+func anthropicToolDefs(toolDefs []openai.ChatCompletionToolUnionParam) []anthropicToolDef {
+	out := make([]anthropicToolDef, 0, len(toolDefs))
 	for _, def := range toolDefs {
-		raw := rawJSONMap(def)
-		fn, _ := raw["function"].(map[string]any)
-		if fn == nil {
+		if def.OfFunction == nil {
 			continue
 		}
-		name, _ := fn["name"].(string)
-		if name == "" {
+		fn := def.OfFunction.Function
+		if fn.Name == "" {
 			continue
 		}
-		item := map[string]any{"name": name}
-		if desc, ok := fn["description"].(string); ok && desc != "" {
-			item["description"] = desc
+		schema := map[string]any{"type": "object", "properties": map[string]any{}}
+		if fn.Parameters != nil {
+			schema = fn.Parameters
 		}
-		if params, ok := fn["parameters"]; ok {
-			item["input_schema"] = params
-		} else {
-			item["input_schema"] = map[string]any{"type": "object", "properties": map[string]any{}}
-		}
-		out = append(out, item)
+		out = append(out, anthropicToolDef{
+			Name:        fn.Name,
+			Description: fn.Description.Or(""),
+			InputSchema: schema,
+		})
 	}
 	return out
 }
 
-func anthropicUserBlocks(content any) []any {
-	switch x := content.(type) {
-	case string:
-		if x == "" {
+func anthropicUserBlocks(u *openai.ChatCompletionUserMessageParam) []any {
+	if u == nil {
+		return nil
+	}
+	if s := u.Content.OfString; s.Valid() {
+		if s.Value == "" {
 			return nil
 		}
-		return []any{map[string]any{"type": "text", "text": x}}
-	case []any:
-		var blocks []any
-		for _, item := range x {
-			m, ok := item.(map[string]any)
-			if !ok {
+		return []any{anthropicTextBlock{Type: "text", Text: s.Value}}
+	}
+	blocks := make([]any, 0, len(u.Content.OfArrayOfContentParts))
+	for _, p := range u.Content.OfArrayOfContentParts {
+		typ, text, imageURL := inspectUserPart(p)
+		switch typ {
+		case "text":
+			if text != "" {
+				blocks = append(blocks, anthropicTextBlock{Type: "text", Text: text})
+			}
+		case "image_url":
+			if imageURL == "" {
 				continue
 			}
-			switch m["type"] {
-			case "text":
-				if t, _ := m["text"].(string); t != "" {
-					blocks = append(blocks, map[string]any{"type": "text", "text": t})
-				}
-			case "image_url":
-				iu, _ := m["image_url"].(map[string]any)
-				urlStr, _ := iu["url"].(string)
-				if urlStr == "" {
-					continue
-				}
-				if mediaType, data, ok := parseDataURL(urlStr); ok {
-					blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{
-						"type": "base64", "media_type": mediaType, "data": data,
-					}})
-				} else {
-					blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{
-						"type": "url", "url": urlStr,
-					}})
-				}
+			if mediaType, data, ok := parseDataURL(imageURL); ok {
+				blocks = append(blocks, anthropicImageBlock{
+					Type:   "image",
+					Source: anthropicImageSource{Type: "base64", MediaType: mediaType, Data: data},
+				})
+			} else {
+				blocks = append(blocks, anthropicImageBlock{
+					Type:   "image",
+					Source: anthropicImageSource{Type: "url", URL: imageURL},
+				})
 			}
+		default:
+			// 未知或未支持的分片类型（如音频、文件、视频）转成显式文本说明块。
+			blocks = append(blocks, anthropicTextBlock{Type: "text", Text: unsupportedPartNotice(typ)})
 		}
-		return blocks
 	}
-	return nil
+	return blocks
 }
 
-func convertAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]any, []string) {
-	var out []any
+// anthropicThinkingReplayBlocks 从私有扩展字段 anthropic_thinking_blocks 解码思考块并回放，
+// 只读取该私有字段、不遍历 ExtraFields 生成 content block，因此私有扩展字段绝不会泄漏为未知 content block。
+func anthropicThinkingReplayBlocks(a *openai.ChatCompletionAssistantMessageParam) []any {
+	if a == nil {
+		return nil
+	}
+	// json.Marshal(assistant) 会合并 SetExtraFields（含 session 持久化恢复后写入的 ExtraFields）。
+	data, err := json.Marshal(a)
+	if err != nil {
+		return nil
+	}
+	var carrier struct {
+		// tag 值须与 anthropicThinkingField 常量保持一致
+		Blocks []anthropicThinkingInput `json:"anthropic_thinking_blocks"`
+	}
+	if err := json.Unmarshal(data, &carrier); err != nil || len(carrier.Blocks) == 0 {
+		return nil
+	}
+	var blocks []any
+	for _, b := range carrier.Blocks {
+		if b.Type == "redacted_thinking" {
+			if b.Data == "" {
+				continue
+			}
+			blocks = append(blocks, anthropicRedactedThinkingBlock{Type: "redacted_thinking", Data: b.Data})
+			continue
+		}
+		// 未标 type 的旧格式 thinking 记录同样按 thinking 回放（含 thinking/signature）。
+		if b.Thinking == "" && b.Signature == "" {
+			continue
+		}
+		blocks = append(blocks, anthropicThinkingBlock{Type: "thinking", Thinking: b.Thinking, Signature: b.Signature})
+	}
+	return blocks
+}
+
+type anthropicThinkingInput struct {
+	Type      string `json:"type"`
+	Thinking  string `json:"thinking"`
+	Signature string `json:"signature"`
+	Data      string `json:"data"`
+}
+
+// buildAnthropicMessages 是 Anthropic 消息构造的唯一强类型实现，返回错误给上层请求函数。
+func buildAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]anthropicMessage, []string, error) {
+	out := make([]anthropicMessage, 0, len(msgs))
 	var system []string
 	appendMsg := func(role string, blocks []any) {
 		if len(blocks) == 0 {
 			return
 		}
-		if n := len(out); n > 0 {
-			if last, ok := out[n-1].(map[string]any); ok && last["role"] == role {
-				if existing, ok := last["content"].([]any); ok {
-					last["content"] = append(existing, blocks...)
-					return
-				}
-			}
+		// 相邻同 role 合并：连续 tool 消息转成 tool_result 后合入同一个 user 消息，
+		// 保证多个并行工具结果紧跟在 assistant tool_use 之后且符合 Anthropic 角色交替约束。
+		if n := len(out); n > 0 && out[n-1].Role == role {
+			out[n-1].Content = append(out[n-1].Content, blocks...)
+			return
 		}
-		out = append(out, map[string]any{"role": role, "content": blocks})
+		out = append(out, anthropicMessage{Role: role, Content: blocks})
 	}
 	for _, m := range msgs {
-		raw := rawJSONMap(m)
-		role, _ := raw["role"].(string)
-		switch role {
-		case "system", "developer":
-			if t := contentText(raw["content"]); t != "" {
+		switch {
+		case m.OfSystem != nil:
+			t := ""
+			if s := m.OfSystem.Content.OfString; s.Valid() {
+				t = s.Value
+			} else {
+				t = textPartsJoined(m.OfSystem.Content.OfArrayOfContentParts)
+			}
+			if t != "" {
 				system = append(system, t)
 			}
-		case "user":
-			appendMsg("user", anthropicUserBlocks(raw["content"]))
-		case "assistant":
-			var blocks []any
-			if thinkingBlocks, ok := raw[anthropicThinkingField].([]any); ok {
-				for _, item := range thinkingBlocks {
-					tb, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					blockType, _ := tb["type"].(string)
-					if blockType == "redacted_thinking" {
-						data, _ := tb["data"].(string)
-						if data == "" {
-							continue
-						}
-						blocks = append(blocks, map[string]any{
-							"type": "redacted_thinking", "data": data,
-						})
-						continue
-					}
-					thinking, _ := tb["thinking"].(string)
-					signature, _ := tb["signature"].(string)
-					if thinking == "" && signature == "" {
-						continue
-					}
-					blocks = append(blocks, map[string]any{
-						"type": "thinking", "thinking": thinking, "signature": signature,
-					})
-				}
+		case m.OfDeveloper != nil:
+			t := ""
+			if s := m.OfDeveloper.Content.OfString; s.Valid() {
+				t = s.Value
+			} else {
+				t = textPartsJoined(m.OfDeveloper.Content.OfArrayOfContentParts)
 			}
-			if t := contentText(raw["content"]); t != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": t})
+			if t != "" {
+				system = append(system, t)
 			}
-			if tcs, ok := raw["tool_calls"].([]any); ok {
-				for _, item := range tcs {
-					tc, _ := item.(map[string]any)
-					fn, _ := tc["function"].(map[string]any)
-					name, _ := fn["name"].(string)
-					id, _ := tc["id"].(string)
-					argsStr, _ := fn["arguments"].(string)
-					input := map[string]any{}
-					if strings.TrimSpace(argsStr) != "" {
-						if json.Unmarshal([]byte(argsStr), &input) != nil {
-							input = map[string]any{"_raw": argsStr}
-						}
-					}
-					blocks = append(blocks, map[string]any{
-						"type": "tool_use", "id": id, "name": name, "input": input,
-					})
+		case m.OfUser != nil:
+			appendMsg("user", anthropicUserBlocks(m.OfUser))
+		case m.OfAssistant != nil:
+			blocks := anthropicThinkingReplayBlocks(m.OfAssistant)
+			if t := assistantContentText(m.OfAssistant); t != "" {
+				blocks = append(blocks, anthropicTextBlock{Type: "text", Text: t})
+			}
+			for _, tc := range m.OfAssistant.ToolCalls {
+				id, name, argsStr, ok := toolCallFields(tc)
+				if !ok {
+					continue
 				}
+				input, err := parseToolArgumentsObject(argsStr)
+				if err != nil {
+					return nil, system, fmt.Errorf("工具调用 id=%q name=%q 的 arguments 无效：%w", id, name, err)
+				}
+				blocks = append(blocks, anthropicToolUseBlock{Type: "tool_use", ID: id, Name: name, Input: input})
 			}
 			appendMsg("assistant", blocks)
-		case "tool":
-			id, _ := raw["tool_call_id"].(string)
-			text := contentText(raw["content"])
-			appendMsg("user", []any{map[string]any{
-				"type": "tool_result", "tool_use_id": id, "content": text,
+		case m.OfTool != nil:
+			text := ""
+			if s := m.OfTool.Content.OfString; s.Valid() {
+				text = s.Value
+			} else {
+				text = textPartsJoined(m.OfTool.Content.OfArrayOfContentParts)
+			}
+			appendMsg("user", []any{anthropicToolResultBlock{
+				Type: "tool_result", ToolUseID: m.OfTool.ToolCallID, Content: text,
 			}})
 		}
 	}
+	return out, system, nil
+}
+
+// convertAnthropicMessages 保留原有返回形状供既有包内测试断言使用；
+// 实际请求走 buildAnthropicMessages 以向上传播参数转换错误。
+func convertAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]any, []string) {
+	typed, system, err := buildAnthropicMessages(msgs)
+	if err != nil {
+		return nil, system
+	}
+	data, err := json.Marshal(typed)
+	if err != nil {
+		return nil, system
+	}
+	var out []any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, system
+	}
 	return out, system
+}
+
+// mergeExtraBody 先把强类型请求体序列化为 JSON 字段集合（内部消息/blocks 由强类型 struct 直接序列化），
+// 再在顶层 envelope 合并 cfg.ExtraBody（ExtraBody 同名键覆盖默认字段，空白键忽略）。
+func mergeExtraBody(typedBody any, extra map[string]any) (map[string]json.RawMessage, error) {
+	data, err := json.Marshal(typedBody)
+	if err != nil {
+		return nil, err
+	}
+	fields := make(map[string]json.RawMessage)
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	for k, v := range extra {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("序列化 ExtraBody 字段 %q 失败：%w", k, err)
+		}
+		fields[k] = raw
+	}
+	return fields, nil
 }
 
 func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
@@ -247,45 +523,41 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 		base = "https://api.anthropic.com/v1"
 	}
 	endpoint := strings.TrimRight(base, "/") + "/messages"
-	converted, systemParts := convertAnthropicMessages(msgs)
+	converted, systemParts, err := buildAnthropicMessages(msgs)
+	if err != nil {
+		return nil, fmt.Errorf("构造 Anthropic 消息失败：%w", err)
+	}
 	if strings.TrimSpace(system) != "" {
 		systemParts = append([]string{system}, systemParts...)
 	}
-	body := map[string]any{
-		"model":      cfg.RequestModel(),
-		"max_tokens": maxTokens,
-		"messages":   converted,
+	reqBody := anthropicRequestBody{
+		Model:         cfg.RequestModel(),
+		MaxTokens:     maxTokens,
+		Messages:      converted,
+		Temperature:   cfg.Temperature,
+		TopP:          cfg.TopP,
+		StopSequences: cfg.Stop,
 	}
 	if len(systemParts) > 0 {
-		body["system"] = strings.Join(systemParts, "\n\n")
+		reqBody.System = strings.Join(systemParts, "\n\n")
 	}
-	if cfg.Temperature != nil {
-		body["temperature"] = *cfg.Temperature
-	}
-	if cfg.TopP != nil {
-		body["top_p"] = *cfg.TopP
-	}
-	if len(cfg.Stop) > 0 {
-		body["stop_sequences"] = cfg.Stop
-	}
-	if tools := rawToolDefsAnthropic(toolDefs); len(tools) > 0 {
-		body["tools"] = tools
+	if tools := anthropicToolDefs(toolDefs); len(tools) > 0 {
+		reqBody.Tools = tools
 		switch cfg.ToolChoice {
 		case "auto":
-			body["tool_choice"] = map[string]any{"type": "auto"}
+			reqBody.ToolChoice = &anthropicToolChoice{Type: "auto"}
 		case "required":
-			body["tool_choice"] = map[string]any{"type": "any"}
+			reqBody.ToolChoice = &anthropicToolChoice{Type: "any"}
 		case "none":
-			body["tool_choice"] = map[string]any{"type": "none"}
+			reqBody.ToolChoice = &anthropicToolChoice{Type: "none"}
 		}
 	}
 	if cfg.ReasoningBudget != nil && *cfg.ReasoningBudget > 0 {
-		body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": *cfg.ReasoningBudget}
+		reqBody.Thinking = &anthropicThinkingSpec{Type: "enabled", BudgetTokens: *cfg.ReasoningBudget}
 	}
-	for k, v := range cfg.ExtraBody {
-		if strings.TrimSpace(k) != "" {
-			body[k] = v
-		}
+	body, err := mergeExtraBody(reqBody, cfg.ExtraBody)
+	if err != nil {
+		return nil, err
 	}
 	rawResp, err := doRawJSON(ctx, cfg, endpoint, body, map[string]string{
 		"x-api-key":         cfg.APIKey,
@@ -377,94 +649,183 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 	})
 }
 
-func rawToolDefsResponses(toolDefs []openai.ChatCompletionToolUnionParam) []any {
-	out := make([]any, 0, len(toolDefs))
+// ---- OpenAI Responses 强类型请求结构 ----
+
+type responsesRequestBody struct {
+	Model           string                    `json:"model"`
+	Input           []any                     `json:"input"`
+	MaxOutputTokens int64                     `json:"max_output_tokens"`
+	Instructions    string                    `json:"instructions,omitempty"`
+	Temperature     *float64                  `json:"temperature,omitempty"`
+	TopP            *float64                  `json:"top_p,omitempty"`
+	Text            *responsesTextFormat      `json:"text,omitempty"`
+	Tools           []responsesToolDef        `json:"tools,omitempty"`
+	ToolChoice      string                    `json:"tool_choice,omitempty"`
+	Reasoning       *responsesReasoningConfig `json:"reasoning,omitempty"`
+}
+
+type responsesTextFormat struct {
+	Format responsesTextFormatType `json:"format"`
+}
+
+type responsesTextFormatType struct {
+	Type string `json:"type"`
+}
+
+type responsesReasoningConfig struct {
+	Effort string `json:"effort"`
+}
+
+type responsesToolDef struct {
+	Type        string         `json:"type"` // function
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+// responses 的 input item 保持既有线上结构：消息项为 role+content，工具项带显式 type。
+type responsesTextMessageItem struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type responsesPartsMessageItem struct {
+	Role    string `json:"role"`
+	Content []any  `json:"content"` // 元素为 responsesInputTextPart / responsesInputImagePart
+}
+
+type responsesInputTextPart struct {
+	Type string `json:"type"` // input_text
+	Text string `json:"text"`
+}
+
+type responsesInputImagePart struct {
+	Type     string `json:"type"` // input_image
+	ImageURL string `json:"image_url"`
+}
+
+type responsesFunctionCallItem struct {
+	Type      string `json:"type"` // function_call
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // Responses 协议要求 JSON 字符串
+}
+
+type responsesFunctionCallOutputItem struct {
+	Type   string `json:"type"` // function_call_output
+	CallID string `json:"call_id"`
+	Output string `json:"output"`
+}
+
+func responsesToolDefs(toolDefs []openai.ChatCompletionToolUnionParam) []responsesToolDef {
+	out := make([]responsesToolDef, 0, len(toolDefs))
 	for _, def := range toolDefs {
-		raw := rawJSONMap(def)
-		fn, _ := raw["function"].(map[string]any)
-		if fn == nil {
+		if def.OfFunction == nil {
 			continue
 		}
-		name, _ := fn["name"].(string)
-		if name == "" {
+		fn := def.OfFunction.Function
+		if fn.Name == "" {
 			continue
 		}
-		item := map[string]any{"type": "function", "name": name}
-		if desc, ok := fn["description"].(string); ok && desc != "" {
-			item["description"] = desc
+		item := responsesToolDef{
+			Type:        "function",
+			Name:        fn.Name,
+			Description: fn.Description.Or(""),
 		}
-		if params, ok := fn["parameters"]; ok {
-			item["parameters"] = params
+		if fn.Parameters != nil {
+			item.Parameters = fn.Parameters
 		}
 		out = append(out, item)
 	}
 	return out
 }
 
-func responsesInput(msgs []openai.ChatCompletionMessageParamUnion, system string) ([]any, string) {
-	var input []any
+// buildResponsesInput 用强类型 item struct 构造 Responses input 列表与 instructions。
+func buildResponsesInput(msgs []openai.ChatCompletionMessageParamUnion, system string) ([]any, string, error) {
+	input := make([]any, 0, len(msgs))
 	var instructions []string
 	if strings.TrimSpace(system) != "" {
 		instructions = append(instructions, system)
 	}
 	for _, m := range msgs {
-		raw := rawJSONMap(m)
-		role, _ := raw["role"].(string)
-		switch role {
-		case "system", "developer":
-			if t := contentText(raw["content"]); t != "" {
+		switch {
+		case m.OfSystem != nil:
+			t := ""
+			if s := m.OfSystem.Content.OfString; s.Valid() {
+				t = s.Value
+			} else {
+				t = textPartsJoined(m.OfSystem.Content.OfArrayOfContentParts)
+			}
+			if t != "" {
 				instructions = append(instructions, t)
 			}
-		case "user":
-			content := raw["content"]
-			switch x := content.(type) {
-			case string:
-				input = append(input, map[string]any{"role": "user", "content": x})
-			case []any:
-				var parts []any
-				for _, item := range x {
-					part, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					switch part["type"] {
-					case "text":
-						if t, _ := part["text"].(string); t != "" {
-							parts = append(parts, map[string]any{"type": "input_text", "text": t})
-						}
-					case "image_url":
-						iu, _ := part["image_url"].(map[string]any)
-						if u, _ := iu["url"].(string); u != "" {
-							parts = append(parts, map[string]any{"type": "input_image", "image_url": u})
-						}
-					}
-				}
-				input = append(input, map[string]any{"role": "user", "content": parts})
+		case m.OfDeveloper != nil:
+			t := ""
+			if s := m.OfDeveloper.Content.OfString; s.Valid() {
+				t = s.Value
+			} else {
+				t = textPartsJoined(m.OfDeveloper.Content.OfArrayOfContentParts)
 			}
-		case "assistant":
-			if t := contentText(raw["content"]); t != "" {
-				input = append(input, map[string]any{"role": "assistant", "content": t})
+			if t != "" {
+				instructions = append(instructions, t)
 			}
-			if tcs, ok := raw["tool_calls"].([]any); ok {
-				for _, item := range tcs {
-					tc, _ := item.(map[string]any)
-					fn, _ := tc["function"].(map[string]any)
-					name, _ := fn["name"].(string)
-					args, _ := fn["arguments"].(string)
-					id, _ := tc["id"].(string)
-					input = append(input, map[string]any{
-						"type": "function_call", "call_id": id, "name": name, "arguments": args,
-					})
+		case m.OfUser != nil:
+			u := m.OfUser
+			if s := u.Content.OfString; s.Valid() {
+				input = append(input, responsesTextMessageItem{Role: "user", Content: s.Value})
+				continue
+			}
+			if u.Content.OfArrayOfContentParts == nil {
+				continue
+			}
+			parts := make([]any, 0, len(u.Content.OfArrayOfContentParts))
+			for _, p := range u.Content.OfArrayOfContentParts {
+				typ, text, imageURL := inspectUserPart(p)
+				switch typ {
+				case "text":
+					if text != "" {
+						parts = append(parts, responsesInputTextPart{Type: "input_text", Text: text})
+					}
+				case "image_url":
+					if imageURL != "" {
+						parts = append(parts, responsesInputImagePart{Type: "input_image", ImageURL: imageURL})
+					}
+				default:
+					// 未知或未支持的分片类型转成显式 input_text 说明块，不静默丢弃。
+					parts = append(parts, responsesInputTextPart{Type: "input_text", Text: unsupportedPartNotice(typ)})
 				}
 			}
-		case "tool":
-			id, _ := raw["tool_call_id"].(string)
-			input = append(input, map[string]any{
-				"type": "function_call_output", "call_id": id, "output": contentText(raw["content"]),
+			input = append(input, responsesPartsMessageItem{Role: "user", Content: parts})
+		case m.OfAssistant != nil:
+			if t := assistantContentText(m.OfAssistant); t != "" {
+				input = append(input, responsesTextMessageItem{Role: "assistant", Content: t})
+			}
+			for _, tc := range m.OfAssistant.ToolCalls {
+				id, name, argsStr, ok := toolCallFields(tc)
+				if !ok {
+					continue
+				}
+				normalizedArgs, err := normalizeToolArgumentsString(argsStr)
+				if err != nil {
+					return nil, "", fmt.Errorf("工具调用 id=%q name=%q 的 arguments 无效：%w", id, name, err)
+				}
+				input = append(input, responsesFunctionCallItem{
+					Type: "function_call", CallID: id, Name: name, Arguments: normalizedArgs,
+				})
+			}
+		case m.OfTool != nil:
+			text := ""
+			if s := m.OfTool.Content.OfString; s.Valid() {
+				text = s.Value
+			} else {
+				text = textPartsJoined(m.OfTool.Content.OfArrayOfContentParts)
+			}
+			input = append(input, responsesFunctionCallOutputItem{
+				Type: "function_call_output", CallID: m.OfTool.ToolCallID, Output: text,
 			})
 		}
 	}
-	return input, strings.Join(instructions, "\n\n")
+	return input, strings.Join(instructions, "\n\n"), nil
 }
 
 func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
@@ -475,37 +836,33 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 		base = "https://api.openai.com/v1"
 	}
 	endpoint := strings.TrimRight(base, "/") + "/responses"
-	input, instructions := responsesInput(msgs, system)
-	body := map[string]any{
-		"model":             cfg.RequestModel(),
-		"input":             input,
-		"max_output_tokens": maxTokens,
+	input, instructions, err := buildResponsesInput(msgs, system)
+	if err != nil {
+		return nil, fmt.Errorf("构造 Responses 输入失败：%w", err)
 	}
-	if instructions != "" {
-		body["instructions"] = instructions
-	}
-	if cfg.Temperature != nil {
-		body["temperature"] = *cfg.Temperature
-	}
-	if cfg.TopP != nil {
-		body["top_p"] = *cfg.TopP
+	reqBody := responsesRequestBody{
+		Model:           cfg.RequestModel(),
+		Input:           input,
+		MaxOutputTokens: maxTokens,
+		Instructions:    instructions,
+		Temperature:     cfg.Temperature,
+		TopP:            cfg.TopP,
 	}
 	if cfg.ResponseFormat == "json_object" {
-		body["text"] = map[string]any{"format": map[string]any{"type": "json_object"}}
+		reqBody.Text = &responsesTextFormat{Format: responsesTextFormatType{Type: "json_object"}}
 	}
-	if tools := rawToolDefsResponses(toolDefs); len(tools) > 0 {
-		body["tools"] = tools
+	if tools := responsesToolDefs(toolDefs); len(tools) > 0 {
+		reqBody.Tools = tools
 		if cfg.ToolChoice != "" {
-			body["tool_choice"] = cfg.ToolChoice
+			reqBody.ToolChoice = cfg.ToolChoice
 		}
 	}
 	if effort := strings.TrimSpace(cfg.ReasoningEffort); effort != "" && config.ValidReasoningEffort(effort) {
-		body["reasoning"] = map[string]any{"effort": effort}
+		reqBody.Reasoning = &responsesReasoningConfig{Effort: effort}
 	}
-	for k, v := range cfg.ExtraBody {
-		if strings.TrimSpace(k) != "" {
-			body[k] = v
-		}
+	body, err := mergeExtraBody(reqBody, cfg.ExtraBody)
+	if err != nil {
+		return nil, err
 	}
 	rawResp, err := doRawJSON(ctx, cfg, endpoint, body, map[string]string{
 		"Authorization": "Bearer " + cfg.APIKey,
@@ -631,7 +988,7 @@ func chatCompletionFromMap(m map[string]any) (*openai.ChatCompletion, error) {
 	return &resp, nil
 }
 
-func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, body map[string]any, headers map[string]string) ([]byte, error) {
+func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, body map[string]json.RawMessage, headers map[string]string) ([]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err

@@ -249,11 +249,13 @@ func LoadBundleWithConfig(root, dataDir string, userValues map[string]any) (*Bun
 	if err != nil {
 		return nil, err
 	}
-	b.MCPServers, err = collectMCPServers(absRoot, absData, raw.MCPServers, v)
+	b.MCPServers, err = collectMCPServers(absRoot, absData, raw.MCPServers, v, b.warnf)
 	if err != nil {
 		return nil, err
 	}
-	b.Hooks, err = collectHooks(absRoot, absData, raw, v, b.warnf)
+	// findManifest 按优先级命中根 plugin.json（Agent Plugins / Codex）或 .claude-plugin/plugin.json（Claude Code）。
+	claudeLayout := filepath.Clean(manifestPath) == filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(manifestClaude)))
+	b.Hooks, err = collectHooks(absRoot, absData, raw, v, claudeLayout, b.warnf)
 	if err != nil {
 		return nil, err
 	}
@@ -531,24 +533,29 @@ func collectSkills(root string, rawSkills json.RawMessage) ([]SkillRef, error) {
 }
 
 // collectMCPServers 汇总 MCP 配置：根 .mcp.json / mcp.json + manifest mcpServers（路径或内联，后者覆盖同名）。
-func collectMCPServers(root, dataDir string, rawMCP json.RawMessage, v varCtx) ([]MCPServer, error) {
+// 单个服务器语义非法时跳过该服务器并经 warn 记录原因，不影响其余服务器与插件其他能力；
+// 链接/越界、超限读取、JSON 语法损坏或服务器映射结构类型错误等安全/结构问题仍整体报错。
+func collectMCPServers(root, dataDir string, rawMCP json.RawMessage, v varCtx, warn func(string, ...any)) ([]MCPServer, error) {
 	acc := map[string]MCPServer{}
 
 	// 默认文件：.mcp.json 先加载，mcp.json（可移植布局）后加载覆盖同名。
 	for _, rel := range []string{".mcp.json", "mcp.json"} {
 		p := filepath.Join(root, rel)
-		st, err := os.Stat(p)
-		if err != nil || !st.Mode().IsRegular() {
+		st, err := os.Lstat(p)
+		if err != nil {
 			continue
 		}
-		if workspace.HasLinkComponent(root, p) {
+		if st.Mode()&os.ModeSymlink != 0 || workspace.HasLinkComponent(root, p) {
 			return nil, fmt.Errorf("%s 不能是链接", rel)
+		}
+		if !st.Mode().IsRegular() {
+			continue
 		}
 		file, err := readFileLimited(p, maxPluginDocSize, rel)
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s 失败: %w", rel, err)
 		}
-		if err := decodeMCPFile(file, v, acc); err != nil {
+		if err := decodeMCPFile(file, rel, v, acc, warn); err != nil {
 			return nil, fmt.Errorf("%s: %w", rel, err)
 		}
 	}
@@ -557,25 +564,26 @@ func collectMCPServers(root, dataDir string, rawMCP json.RawMessage, v varCtx) (
 	if hasJSON(rawMCP) {
 		var one string
 		if err := json.Unmarshal(rawMCP, &one); err == nil {
-			if err := loadMCPFileRef(root, v, one, acc); err != nil {
+			if err := loadMCPFileRef(root, v, one, acc, warn); err != nil {
 				return nil, err
 			}
 		} else {
 			var arr []json.RawMessage
 			if err := json.Unmarshal(rawMCP, &arr); err == nil {
 				for i, item := range arr {
+					label := fmt.Sprintf("mcpServers[%d]", i)
 					var s string
 					if err := json.Unmarshal(item, &s); err == nil {
-						if err := loadMCPFileRef(root, v, s, acc); err != nil {
-							return nil, fmt.Errorf("mcpServers[%d]: %w", i, err)
+						if err := loadMCPFileRef(root, v, s, acc, warn); err != nil {
+							return nil, fmt.Errorf("%s: %w", label, err)
 						}
 						continue
 					}
-					if err := decodeInlineMCP(item, v, acc); err != nil {
-						return nil, fmt.Errorf("mcpServers[%d]: %w", i, err)
+					if err := decodeInlineMCP(item, label, v, acc, warn); err != nil {
+						return nil, fmt.Errorf("%s: %w", label, err)
 					}
 				}
-			} else if err := decodeInlineMCP(rawMCP, v, acc); err != nil {
+			} else if err := decodeInlineMCP(rawMCP, "mcpServers", v, acc, warn); err != nil {
 				return nil, fmt.Errorf("mcpServers 字段非法: %w", err)
 			}
 		}
@@ -590,44 +598,57 @@ func collectMCPServers(root, dataDir string, rawMCP json.RawMessage, v varCtx) (
 }
 
 // loadMCPFileRef 读取 manifest 中指向的 MCP JSON 文件（相对插件根）。
-func loadMCPFileRef(root string, v varCtx, rel string, acc map[string]MCPServer) error {
+func loadMCPFileRef(root string, v varCtx, rel string, acc map[string]MCPServer, warn func(string, ...any)) error {
 	p, err := resolveComponentPath(root, rel)
 	if err != nil {
 		return err
 	}
-	st, err := os.Stat(p)
-	if err != nil || !st.Mode().IsRegular() {
-		return fmt.Errorf("MCP 配置文件不存在: %s", rel)
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("MCP 配置文件不存在或不是普通文件: %s", rel)
+	}
+	if workspace.HasLinkComponent(root, p) {
+		return fmt.Errorf("MCP 配置文件 %s 不能经过链接", rel)
 	}
 	data, err := readFileLimited(p, maxPluginDocSize, rel)
 	if err != nil {
 		return fmt.Errorf("读取 MCP 配置 %s 失败: %w", rel, err)
 	}
-	return decodeMCPFile(data, v, acc)
+	return decodeMCPFile(data, rel, v, acc, warn)
 }
 
 // decodeMCPFile 解析 MCP JSON 文件：支持 {"mcpServers": {...}} 与直接服务器映射。
-func decodeMCPFile(data []byte, v varCtx, acc map[string]MCPServer) error {
+// JSON 语法损坏或顶层不是对象映射时返回结构性错误。
+func decodeMCPFile(data []byte, label string, v varCtx, acc map[string]MCPServer, warn func(string, ...any)) error {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
 		return fmt.Errorf("MCP 配置 JSON 解析失败: %w", err)
 	}
 	if inner, ok := top["mcpServers"]; ok {
-		return decodeInlineMCP(inner, v, acc)
+		return decodeInlineMCP(inner, label, v, acc, warn)
 	}
-	return decodeInlineMCP(data, v, acc)
+	return decodeInlineMCP(data, label, v, acc, warn)
 }
 
 // decodeInlineMCP 解析服务器名到配置的映射。
-func decodeInlineMCP(raw json.RawMessage, v varCtx, acc map[string]MCPServer) error {
+// 映射本身不是 JSON 对象时返回结构性错误；单个服务器 parseMCPServer 语义校验失败时
+// 只跳过该服务器并追加告警，同名更早加载的合法配置保留。
+func decodeInlineMCP(raw json.RawMessage, label string, v varCtx, acc map[string]MCPServer, warn func(string, ...any)) error {
 	var servers map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &servers); err != nil {
-		return fmt.Errorf("MCP 服务器映射解析失败: %w", err)
+		return fmt.Errorf("MCP 服务器映射必须是对象: %w", err)
 	}
-	for name, item := range servers {
-		srv, err := parseMCPServer(name, item, v)
+	// 固定遍历顺序，保证多条告警的输出顺序稳定可预期。
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		srv, err := parseMCPServer(name, servers[name], v)
 		if err != nil {
-			return err
+			warn("%s: 跳过非法 MCP 服务器: %v", label, err)
+			continue
 		}
 		acc[srv.Name] = srv
 	}
@@ -635,6 +656,7 @@ func decodeInlineMCP(raw json.RawMessage, v varCtx, acc map[string]MCPServer) er
 }
 
 // parseMCPServer 把单个服务器配置归一化成 MCPServer，并做传输与必填校验。
+// 返回的错误均视为该服务器的语义错误（由调用方决定跳过并告警），不包含路径或文件系统安全校验。
 func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, error) {
 	if err := validateServerName(name); err != nil {
 		return MCPServer{}, fmt.Errorf("MCP 服务器%w", err)
@@ -648,6 +670,12 @@ func parseMCPServer(name string, raw json.RawMessage, v varCtx) (MCPServer, erro
 		if strings.TrimSpace(rs.Command) != "" {
 			transport = "stdio"
 		} else if strings.TrimSpace(rs.URL) != "" {
+			transport = "http"
+		}
+	} else {
+		// Agent Plugins 的 streamable-http 与 Codex 的 streamable_http 均归一为内部 http。
+		switch strings.NewReplacer("-", "", "_", "").Replace(transport) {
+		case "streamablehttp":
 			transport = "http"
 		}
 	}
@@ -824,9 +852,15 @@ func normalizePluginHook(h Hook) (Hook, error) {
 	}, nil
 }
 
-// collectHooks 汇总插件 hooks：默认 hooks/hooks.json + manifest hooks + extensions.com.openai.hooks。
-// 只识别 Claude 风格的 { "hooks": { Event: [{ matcher, hooks: [{type:"command", command, ...}] }] } }。
-func collectHooks(root, dataDir string, raw rawManifest, v varCtx, warn func(string, ...any)) ([]Hook, error) {
+// collectHooks 汇总插件 hooks：默认 hooks/hooks.json 与根 hooks.json、manifest hooks、extensions.com.openai.hooks。
+// 同时识别 Claude/Codex 的 { "hooks": { Event: [...] } } 与直接事件映射。
+// 布局语义：
+//   - Claude 布局（.claude-plugin/plugin.json）：默认 hooks 文件与 manifest hooks 追加合并。
+//   - 根 plugin.json 布局（Agent Plugins / Codex）：manifest 显式声明非空 hooks 时以其为准，覆盖默认 hooks 文件；
+//     未声明或为空（null/""/[]/{}）时仍加载默认 hooks 文件。
+//
+// 所有来源均按 Event|Matcher|Command|Args 去重；extensions.com.openai.hooks 始终作为显式扩展追加合并。
+func collectHooks(root, dataDir string, raw rawManifest, v varCtx, claudeLayout bool, warn func(string, ...any)) ([]Hook, error) {
 	var out []Hook
 	seen := map[string]bool{}
 	add := func(h Hook) {
@@ -838,23 +872,19 @@ func collectHooks(root, dataDir string, raw rawManifest, v varCtx, warn func(str
 		out = append(out, h)
 	}
 
-	// 默认 hooks/hooks.json
-	def := filepath.Join(root, "hooks", "hooks.json")
-	if st, err := os.Stat(def); err == nil && st.Mode().IsRegular() {
-		if workspace.HasLinkComponent(root, def) {
-			return nil, fmt.Errorf("hooks/hooks.json 不能是链接")
-		}
-		data, err := readFileLimited(def, maxPluginDocSize, "hooks/hooks.json")
-		if err != nil {
-			return nil, fmt.Errorf("读取 hooks/hooks.json 失败: %w", err)
-		}
-		if err := decodeHookFile(data, v, add, warn); err != nil {
-			return nil, fmt.Errorf("hooks/hooks.json: %w", err)
+	hasManifestHooks := hasNonEmptyHookRef(raw.Hooks)
+	// 默认 hooks 文件：Claude 布局始终加载；根 plugin.json 布局仅在未声明非空 manifest hooks 时加载。
+	if claudeLayout || !hasManifestHooks {
+		for _, rel := range []string{"hooks/hooks.json", "hooks.json"} {
+			if err := loadDefaultHooksFile(root, rel, v, add, warn); err != nil {
+				return nil, err
+			}
 		}
 	}
 
-	// manifest hooks（路径 / 数组 / 内联对象）
-	if hasJSON(raw.Hooks) {
+	// manifest hooks（路径 / 数组 / 内联对象，内联对象兼容带或不带顶层 "hooks" 包裹）；
+	// 空值（null/""/[]/{}）视同未声明，交由上方默认文件逻辑处理。
+	if hasManifestHooks {
 		if err := decodeHookRef(raw.Hooks, "hooks", root, v, add, warn); err != nil {
 			return nil, err
 		}
@@ -874,7 +904,58 @@ func collectHooks(root, dataDir string, raw rawManifest, v varCtx, warn func(str
 	return out, nil
 }
 
+// loadDefaultHooksFile 读取并解析一个默认位置的 hooks 文件；文件不存在时静默跳过，
+// 存在但为链接、超限或内容非法时返回错误（安全与结构边界不降级）。
+func loadDefaultHooksFile(root, rel string, v varCtx, add func(Hook), warn func(string, ...any)) error {
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	st, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("读取 %s 失败: %w", rel, err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || workspace.HasLinkComponent(root, p) {
+		return fmt.Errorf("%s 不能是链接", rel)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件", rel)
+	}
+	data, err := readFileLimited(p, maxPluginDocSize, rel)
+	if err != nil {
+		return fmt.Errorf("读取 %s 失败: %w", rel, err)
+	}
+	if err := decodeHookFile(data, v, add, warn); err != nil {
+		return fmt.Errorf("%s: %w", rel, err)
+	}
+	return nil
+}
+
+// hasNonEmptyHookRef 判断 manifest hooks 是否显式声明了非空引用（非空字符串路径、非空数组或非空对象）。
+func hasNonEmptyHookRef(raw json.RawMessage) bool {
+	if !hasJSON(raw) {
+		return false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	switch trimmed[0] {
+	case '"':
+		var s string
+		return json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != ""
+	case '[':
+		var arr []json.RawMessage
+		return json.Unmarshal(raw, &arr) == nil && len(arr) > 0
+	case '{':
+		var obj map[string]json.RawMessage
+		return json.Unmarshal(raw, &obj) == nil && len(obj) > 0
+	default:
+		// 数字、布尔等非法类型交由 decodeHookRef 按结构错误处理。
+		return true
+	}
+}
+
 // decodeHookRef 处理 hooks 字段的三种形态：路径字符串、数组（路径或内联）、内联对象。
+// 内联对象（含数组中的内联项）若带顶层 "hooks" 键则先解开该层再解析事件映射，
+// 因此 Codex 的 {"hooks": {...}} 与 Claude 的 {...} 两种内联写法都能正确加载。
 func decodeHookRef(raw json.RawMessage, label, root string, v varCtx, add func(Hook), warn func(string, ...any)) error {
 	var one string
 	if err := json.Unmarshal(raw, &one); err == nil {
@@ -890,16 +971,27 @@ func decodeHookRef(raw json.RawMessage, label, root string, v varCtx, add func(H
 				}
 				continue
 			}
-			if err := decodeHookObject(item, v, add, warn); err != nil {
+			if err := decodeHookObject(unwrapInlineHookObject(item), v, add, warn); err != nil {
 				return fmt.Errorf("%s[%d]: %w", label, i, err)
 			}
 		}
 		return nil
 	}
-	if err := decodeHookObject(raw, v, add, warn); err != nil {
+	if err := decodeHookObject(unwrapInlineHookObject(raw), v, add, warn); err != nil {
 		return fmt.Errorf("%s: %w", label, err)
 	}
 	return nil
+}
+
+// unwrapInlineHookObject 解开内联 hooks 对象外层的 "hooks" 包裹（若存在）。
+func unwrapInlineHookObject(raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if inner, ok := obj["hooks"]; ok {
+			return inner
+		}
+	}
+	return raw
 }
 
 func decodeHookFileByRef(rel, label, root string, v varCtx, add func(Hook), warn func(string, ...any)) error {

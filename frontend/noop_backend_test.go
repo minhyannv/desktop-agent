@@ -6,6 +6,7 @@ import "desktop-agent/backend"
 // 只覆盖测试实际用到或需要记录调用的方法，新增端口方法时无需逐个补桩。
 type noopBackend struct{}
 
+func (noopBackend) StateVersion() uint64                       { return 0 }
 func (noopBackend) Submit(string) bool                         { return false }
 func (noopBackend) SubmitWithFiles(string, []string) bool      { return false }
 func (noopBackend) Steer(string) error                         { return nil }
@@ -27,12 +28,12 @@ func (noopBackend) DeleteSession(string) bool                  { return false }
 func (noopBackend) SearchSessions(string) []backend.SessionSearchHit {
 	return nil
 }
-func (noopBackend) SessionModel() string              { return "" }
-func (noopBackend) SetSessionModel(string) error      { return nil }
-func (noopBackend) EditAndResend(int, string) error   { return nil }
-func (noopBackend) BranchSession(int) (string, error) { return "", nil }
-func (noopBackend) ListTodos() []backend.Todo         { return nil }
-func (noopBackend) ListCronJobs() []backend.CronJob   { return nil }
+func (noopBackend) SessionModel() string                      { return "" }
+func (noopBackend) SetSessionModel(string) error              { return nil }
+func (noopBackend) EditAndResend(int, string, []string) error { return nil }
+func (noopBackend) BranchSession(int) (string, error)         { return "", nil }
+func (noopBackend) ListTodos() []backend.Todo                 { return nil }
+func (noopBackend) ListCronJobs() []backend.CronJob           { return nil }
 func (noopBackend) CreateCronJob(backend.JobSpec) (backend.CronJob, error) {
 	return backend.CronJob{}, nil
 }

@@ -361,7 +361,7 @@ func TestBuiltinToolsSearchAndGrouping(t *testing.T) {
 		{Name: "read_file", Description: "Read file", Enabled: true},
 		{Name: "web_search", Description: "Search web", Enabled: false},
 	}
-	app.applyStateSnapshots(stateSnapshots{seq: 1, tools: fake.tools})
+	app.applyStateSnapshots(stateSnapshots{version: 1, tools: fake.tools})
 
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "文件与执行", true)

@@ -209,7 +209,6 @@ func TestCronEndDoesNotSendDesktopNotification(t *testing.T) {
 	app.nav = "chat"
 	app.cron.jobs = []backend.CronJob{{ID: "j1", Prompt: "每日项目摘要"}}
 	app.cron.running["j1"] = true
-	app.cron.pending["j1"] = true
 
 	for _, status := range []string{"completed", "failed", "timeout", "cancelled"} {
 		app.cron.running["j1"] = true
@@ -217,8 +216,8 @@ func TestCronEndDoesNotSendDesktopNotification(t *testing.T) {
 		if len(*notes) != 0 {
 			t.Fatalf("定时任务结束（%s）不应发系统通知: %+v", status, *notes)
 		}
-		if app.cron.running["j1"] || app.cron.pending["j1"] {
-			t.Errorf("事件后应清除运行态: running=%v pending=%v", app.cron.running, app.cron.pending)
+		if app.cron.running["j1"] {
+			t.Errorf("事件后应清除运行态: running=%v", app.cron.running)
 		}
 	}
 }

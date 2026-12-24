@@ -212,13 +212,6 @@ func TestLoadBundleRejectsInvalid(t *testing.T) {
 			want: "重名",
 		},
 		{
-			name: "MCP 缺 command",
-			set: func(root string) {
-				writeFile(t, root, "plugin.json", `{"name":"bad-mcp","mcpServers":{"s":{"type":"stdio"}}}`)
-			},
-			want: "缺少 command",
-		},
-		{
 			name: "hook matcher 非法",
 			set: func(root string) {
 				writeFile(t, root, "plugin.json", `{"name":"bad-hook","hooks":{"PreToolUse":[{"matcher":"[","hooks":[{"type":"command","command":"x"}]}]}}`)

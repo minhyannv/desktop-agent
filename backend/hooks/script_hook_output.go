@@ -148,19 +148,28 @@ func scriptValueString(v any) (string, bool) {
 	return string(data), true
 }
 
-// scriptAdditionalContexts 提取 JSON 决策里的附加上下文（兼容顶层字段别名）。
+// scriptAdditionalContexts 提取 JSON 决策里的附加上下文：
+// 同时收集 hookSpecificOutput 与顶层的 additionalContext / additional_context（下划线别名），
+// 去空白后按出现顺序去重；注入模型时的 10000 字符总上限仍由 SystemReminderBlocks 统一控制。
 func scriptAdditionalContexts(out *ScriptHookOutput) []string {
 	if out == nil {
 		return nil
 	}
-	var contexts []string
+	var candidates []string
 	if h := out.HookSpecificOutput; h != nil {
-		contexts = appendNonEmptyStrings(contexts, strings.TrimSpace(h.AdditionalContext))
+		candidates = append(candidates, h.AdditionalContext, h.AdditionalContextSnake)
 	}
-	if top := strings.TrimSpace(out.AdditionalContext); top != "" {
-		if len(contexts) == 0 || contexts[0] != top {
-			contexts = append(contexts, top)
+	candidates = append(candidates, out.AdditionalContext, out.AdditionalContextSnake)
+
+	var contexts []string
+	seen := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" || seen[c] {
+			continue
 		}
+		seen[c] = true
+		contexts = append(contexts, c)
 	}
 	return contexts
 }

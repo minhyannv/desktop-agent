@@ -8,10 +8,16 @@ import (
 	"desktop-agent/backend/fileutil"
 )
 
-func (s *System) Submit(input string) bool { return s.engine.Submit(input) }
+func (s *System) Submit(input string) bool {
+	defer s.bumpStateVersion()
+	return s.engine.Submit(input)
+}
 
 // Steer 向当前运行中的回合插入引导消息（steering，见 TurnEngine.Steer）。
-func (s *System) Steer(input string) error { return s.engine.Steer(input) }
+func (s *System) Steer(input string) error {
+	defer s.bumpStateVersion()
+	return s.engine.Steer(input)
+}
 
 // SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 完成决策；
@@ -39,6 +45,8 @@ func (s *System) SessionID() string { return s.agent.SessionID() }
 // 会话级审批记忆随之切到新会话名下（新会话没有任何已批准项）。
 // 回合进行中（含 Submit 已派发但 goroutine 尚未进入 Run 的窗口）返回空字符串。
 func (s *System) NewSession() string {
+	defer s.bumpStateVersion()
+
 	if s.engine != nil {
 		release, ok := s.engine.TryLockIdle()
 		if !ok {
@@ -56,6 +64,8 @@ func (s *System) NewSession() string {
 // SwitchSession 切换当前会话：重置 agent 内部历史并加载目标会话；不存在返回 false。
 // 会话级审批记忆按会话隔离：目标会话此前批准过的对象仍然有效。
 func (s *System) SwitchSession(id string) bool {
+	defer s.bumpStateVersion()
+
 	if s.engine != nil {
 		release, ok := s.engine.TryLockIdle()
 		if !ok {
@@ -73,6 +83,8 @@ func (s *System) SwitchSession(id string) bool {
 // DeleteSession 删除会话目录与索引记录；删除当前会话时自动切到最近会话。不存在返回 false。
 // 被删会话的审批记忆一并丢弃。
 func (s *System) DeleteSession(id string) bool {
+	defer s.bumpStateVersion()
+
 	if s.engine != nil {
 		release, ok := s.engine.TryLockIdle()
 		if !ok {
@@ -102,6 +114,8 @@ func (s *System) SessionModel() string {
 
 // SetSessionModel 设置当前会话的模型覆盖（空或等于全局当前模型则清除覆盖）。
 func (s *System) SetSessionModel(name string) error {
+	defer s.bumpStateVersion()
+
 	if s.agent == nil || s.cfg == nil {
 		return fmt.Errorf("代理未初始化")
 	}
@@ -115,6 +129,8 @@ func (s *System) SetSessionModel(name string) error {
 
 // SetModelRouting 保存辅助模型、默认子代理模型与失败回退链。
 func (s *System) SetModelRouting(utility, subagent string, fallbacks []string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetModelRouting(utility, subagent, fallbacks); err != nil {
 		return err
 	}
@@ -124,7 +140,12 @@ func (s *System) SetModelRouting(utility, subagent string, fallbacks []string) e
 }
 
 // ModelHealth 返回模型运行时健康状态快照。
-func (s *System) ModelHealth() []ModelHealthInfo { return s.cfg.ModelHealth() }
+func (s *System) ModelHealth() []ModelHealthInfo {
+	if s == nil || s.cfg == nil {
+		return nil
+	}
+	return s.modelHealth.Snapshot(s.cfg.LLMInfo().Models)
+}
 
 // TestModel 用给定模型配置（可未保存）做连通性测试。
 func (s *System) TestModel(entry ModelEntry) error { return probeModel(s.ctx, entry) }
@@ -149,6 +170,8 @@ func (s *System) ExportUsage(path string) error {
 
 // RenameSession 重命名会话标题（仅改索引元数据）。标题为空或会话不存在返回 false。
 func (s *System) RenameSession(id, title string) bool {
+	defer s.bumpStateVersion()
+
 	return s.agent.RenameSession(id, title)
 }
 

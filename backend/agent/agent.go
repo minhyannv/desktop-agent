@@ -52,6 +52,8 @@ type Params struct {
 	Changes *changes.Tracker
 	// ModelOverride 可选：固定使用指定模型（定时任务指定模型）。
 	ModelOverride string
+	// Health 可选：跨主代理与 cron 共享的模型运行时冷却健康状态；nil 时新建独立实例。
+	Health *config.ModelHealthTracker
 
 	// Unattended 标记无人值守 Agent（定时任务及其派生的子代理）：
 	// 所有工具调用都不经 UI 审批通道，需要确认即安全拒绝，绝不弹窗阻塞。
@@ -65,42 +67,45 @@ type Params struct {
 // 连接/提示词状态由 ModelSelector 持有，会话级数据由 SessionState 持有，
 // 各子系统只按窄接口注入。
 type Agent struct {
-	log             *slog.Logger        // 注入的日志器（nil 回退 slog.Default）
-	llm             ModelSelector       // 当前 LLM 连接/模型、系统提示上下文与流式标记
-	session         SessionState        // 会话级状态：历史、回合摘要、会话 ID 与上下文槽
-	tools           *tools.ToolRegistry // 主代理工具注册表
-	subTools        *tools.ToolRegistry // 子代理工具注册表
-	hooks           HookRunner          // Hook 系统
-	catalog         SkillCatalog        // 技能目录
-	subagents       SubagentCatalog     // 具名子代理与子代理访问策略（插件/用户配置）
-	memory          MemoryReader        // 记忆系统（只读面）
-	sessions        SessionStore        // 会话存储（快照/索引 IO + 跨 Agent 互斥）
-	mcp             MCPToolbox          // MCP 管理器工具面
-	cfg             ConfigSource        // 配置中心（模型与工具开关来源）
-	todos           TodoStore           // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
-	workspace       workspace.Provider  // 工作区来源（文件工具/系统提示/hooks 的统一来源）
-	dataDir         string              // 用户级数据根（transcripts 等）
-	transcriptDir   string              // transcript 保存目录
-	toolResultsDir  string              // 大工具结果持久化目录
-	unattended      bool                // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
-	recoveryState   *recovery.State     // 错误恢复状态（自带互斥锁）
-	usage           *usage.Store        // token 用量统计（可选）
-	limiter         *modelLimiter       // 每模型并发上限
-	modelOverride   string              // 固定模型覆盖（定时任务指定模型）
-	roundsSinceTodo atomic.Int32        // 距上次 todo 更新的轮数（nag 计数器）
-	onEvent         func(AgentEvent)    // 事件回调（UI 实时展示用；nil 不通知）
-	onEventMu       sync.Mutex          // onEvent 读写锁（跨 goroutine Emit）
-	turnActive      atomic.Bool         // 回合进行中标记（会话切换守卫）
-	compacting      atomic.Bool         // 上下文压缩进行中标志（ContextUsage 快照读取）
-	turnCtxMu       sync.RWMutex        // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
-	turnCtx         context.Context     // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop
-	steerMu         sync.Mutex          // 保护 steerOpen / steerQueue（UI 线程 Steer 与回合循环并发）
-	steerOpen       bool                // 当前回合是否接受引导消息（回合内有效）
-	steerQueue      []steerMessage      // 已接受、待注入当前回合的引导消息
-	lastTurnMu      sync.RWMutex        // 本回合结局快照：回合 goroutine 写，cron 执行器读
-	lastTurn        lastTurnOutcome     // 与是否落档无关（blocked 不落档也要能被读到）
-	streamSeq       atomic.Uint64       // 每次 LLM 输出尝试的全局序列（流式事件分组用）
-	subRunSeq       atomic.Uint64       // 每次子代理运行的全局序列（子事件分组用）
+	log              *slog.Logger               // 注入的日志器（nil 回退 slog.Default）
+	llm              ModelSelector              // 当前 LLM 连接/模型、系统提示上下文与流式标记
+	session          SessionState               // 会话级状态：历史、回合摘要、会话 ID 与上下文槽
+	tools            *tools.ToolRegistry        // 主代理工具注册表
+	subTools         *tools.ToolRegistry        // 子代理工具注册表
+	hooks            HookRunner                 // Hook 系统
+	catalog          SkillCatalog               // 技能目录
+	subagents        SubagentCatalog            // 具名子代理与子代理访问策略（插件/用户配置）
+	memory           MemoryReader               // 记忆系统（只读面）
+	sessions         SessionStore               // 会话存储（快照/索引 IO + 跨 Agent 互斥）
+	mcp              MCPToolbox                 // MCP 管理器工具面
+	cfg              ConfigSource               // 配置中心（模型与工具开关来源）
+	todos            TodoStore                  // 本 Agent 的 todo 计划（会话切换时由历史摘要恢复）
+	workspace        workspace.Provider         // 工作区来源（文件工具/系统提示/hooks 的统一来源）
+	dataDir          string                     // 用户级数据根（transcripts 等）
+	transcriptDir    string                     // transcript 保存目录
+	toolResultsDir   string                     // 大工具结果持久化目录
+	unattended       bool                       // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
+	recoveryState    *recovery.State            // 错误恢复状态（自带互斥锁）
+	usage            *usage.Store               // token 用量统计（可选）
+	limiter          *modelLimiter              // 每模型并发上限
+	health           *config.ModelHealthTracker // 模型冷却健康状态（独立锁，不属配置中心）
+	modelOverride    string                     // 固定模型覆盖（定时任务指定模型）
+	roundsSinceTodo  atomic.Int32               // 距上次 todo 更新的轮数（nag 计数器）
+	onEvent          func(AgentEvent)           // 事件回调（UI 实时展示用；nil 不通知）
+	onEventMu        sync.Mutex                 // onEvent 读写锁（跨 goroutine Emit）
+	turnActive       atomic.Bool                // 回合进行中标记（所有写入在 sessionOpMu 内完成，读者可用原子读）
+	sessionOpMu      sync.Mutex                 // 极短临界区锁：只保护 turnActive 与 sessionSwitching 标志读写（不跨 IO/hook 持有）
+	sessionSwitching bool                       // 会话切换/截断/分支进行中（与 tryBeginTurn 互斥，见 tryBeginSessionSwitch）
+	compacting       atomic.Bool                // 上下文压缩进行中标志（ContextUsage 快照读取）
+	turnCtxMu        sync.RWMutex               // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
+	turnCtx          context.Context            // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop
+	steerMu          sync.Mutex                 // 保护 steerOpen / steerQueue（UI 线程 Steer 与回合循环并发）
+	steerOpen        bool                       // 当前回合是否接受引导消息（回合内有效）
+	steerQueue       []steerMessage             // 已接受、待注入当前回合的引导消息
+	lastTurnMu       sync.RWMutex               // 本回合结局快照：回合 goroutine 写，cron 执行器读
+	lastTurn         lastTurnOutcome            // 与是否落档无关（blocked 不落档也要能被读到）
+	streamSeq        atomic.Uint64              // 每次 LLM 输出尝试的全局序列（流式事件分组用）
+	subRunSeq        atomic.Uint64              // 每次子代理运行的全局序列（子事件分组用）
 
 	// 固定会话绑定（cron 等场景）：Start 时据此切换/创建会话，而非恢复最近会话。
 	fixedSessionID    string
@@ -174,6 +179,11 @@ func NewAgent(p Params) *Agent {
 	}
 	// 必选依赖：Cfg 由组装根注入（NewAgent 入口即读取 LLMInfo）。
 	a.cfg = p.Cfg
+	if p.Health != nil {
+		a.health = p.Health
+	} else {
+		a.health = config.NewModelHealthTracker()
+	}
 	// 可选依赖：具体指针为 nil 时不赋给接口，保持 Agent 侧 nil 语义。
 	if p.Hooks != nil {
 		a.hooks = p.Hooks

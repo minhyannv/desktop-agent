@@ -65,7 +65,7 @@ type turnRecord struct {
 	steers            []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
 	state             chat.TurnState // 回合折叠状态，每回合独立保留
 	turnIndex         int            // 对应持久化回合下标（编辑/分支用；-1 表示未知）
-	files             []string       // 提交时携带的附件路径（仅本进程回合保留，重试时恢复附件）
+	files             []string       // 图片附件原始路径（实时与历史恢复均填充，供展示与重试/编辑恢复）
 }
 
 // workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
@@ -79,20 +79,17 @@ type workspaceState struct {
 
 // cronPanelState：定时任务面板状态（任务快照、运行态、历史与新建/编辑草稿）。
 type cronPanelState struct {
-	jobs           []backend.CronJob
-	runs           map[string][]backend.CronRunRecord // 运行历史缓存（jobID → 最新在前）
-	running        map[string]bool                    // 运行中任务（后端快照 ∪ 事件/点击乐观态）
-	pending        map[string]bool                    // 已收到 fire 但尚未收到 end 的任务（乐观态来源）
-	runningBarrier snapshotBarrier                    // 最近一次运行态事件的快照序号屏障；更早快照不覆盖运行态
-	jobsBarrier    snapshotBarrier                    // 最近一次任务定义乐观更新的快照序号屏障；更早快照不覆盖任务状态
-	expanded       map[string]bool                    // 运行历史展开态（jobID → 展开）
-	editDraft      map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
-	editErr        map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
-	createOpen     bool                               // 新建面板是否展开（默认折叠）
-	draftExpr      string                             // 新建：cron 表达式或执行时刻
-	draftPrompt    string                             // 新建：触发内容
-	draftOpts      cronKindDraft                      // 新建：任务类型草稿
-	err            string                             // 创建失败原因（成功后清空）
+	jobs        []backend.CronJob
+	runs        map[string][]backend.CronRunRecord // 运行历史缓存（jobID → 最新在前）
+	running     map[string]bool                    // 运行中任务（后端快照与事件/点击即时更新，按服务端版本水印协调）
+	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
+	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
+	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
+	createOpen  bool                               // 新建面板是否展开（默认折叠）
+	draftExpr   string                             // 新建：cron 表达式或执行时刻
+	draftPrompt string                             // 新建：触发内容
+	draftOpts   cronKindDraft                      // 新建：任务类型草稿
+	err         string                             // 创建失败原因（成功后清空）
 }
 
 // cronEditDraft 是编辑已有任务的完整草稿：类型、表达式/时刻与内容。
@@ -116,11 +113,11 @@ type mcpServerDraft struct {
 // mcpRuntime 是单个 MCP 服务器的运行时并发状态：连接中、请求代际与
 // 快照采信下界集中持有，避免多张并行的 map 各自初始化与清理。
 type mcpRuntime struct {
-	connecting    bool       // 正在连接中
-	connectSeq    requestSeq // 最近一次连接请求代际：旧请求完成后不清理新请求状态
-	toggleSeq     requestSeq // 最近一次开关请求代际：旧请求完成后不回滚新状态
-	togglePending bool       // 开关请求进行中（禁用重复切换，避免并发写配置）
-	minSeq        uint64     // 可采信快照的最小序号：作废旧快照覆盖乐观开关
+	connecting    bool             // 正在连接中
+	connectSeq    requestSeq       // 最近一次连接请求代际：旧请求完成后不清理新请求状态
+	toggleSeq     requestSeq       // 最近一次开关请求代际：旧请求完成后不回滚新状态
+	togglePending bool             // 开关请求进行中（禁用重复切换，避免并发写配置）
+	watermark     versionWatermark // 该服务器开关的服务端版本水印
 }
 
 // toolsPanelState：工具面板状态（子标签、MCP 运行时态与新增/编辑服务器草稿）。
@@ -160,10 +157,10 @@ func (p *toolsPanelState) mcpTogglePending(name string) bool {
 	return rt != nil && rt.togglePending
 }
 
-// mcpSnapshotBlocked 报告指定服务器的快照是否应保留本地乐观值。
-func (p *toolsPanelState) mcpSnapshotBlocked(name string, seq uint64) bool {
+// mcpSnapshotAllows 报告服务端版本为 version 的快照是否可覆盖指定服务器的开关值。
+func (p *toolsPanelState) mcpSnapshotAllows(name string, version uint64) bool {
 	rt := p.mcp[name]
-	return rt != nil && (rt.togglePending || seq < rt.minSeq)
+	return rt == nil || (!rt.togglePending && rt.watermark.allows(version))
 }
 
 // settingsBaseline 记录各设置面板已保存/已初始化的草稿副本；修改草稿不会
@@ -446,12 +443,10 @@ type chatApp struct {
 
 	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "plugins" | "memory" | "settings"
 	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
-	// 快照序号：切页补拉、配置同步、定时轮询与 cron 事件即时刷新是并发
-	// goroutine，各自经 win.Update 回主线程；旧快照可能后到并覆盖新值。
-	// 只应用序号更大的快照。
-	snapClock        snapshotClock // 快照发起序号与已应用序号
-	snapshotFetching atomic.Bool   // 单飞：上一轮后台拉取未结束时跳过本轮
-	snapshotRerun    atomic.Bool   // 拉取进行中收到新请求：完成后立即补拉一轮
+	// 已应用快照的最大服务端版本号：服务端版本更小的旧快照直接丢弃（采信与并发关系由服务端版本表达）。
+	appliedVersion   uint64
+	snapshotFetching atomic.Bool // 单飞：上一轮后台拉取未结束时跳过本轮
+	snapshotRerun    atomic.Bool // 拉取进行中收到新请求：完成后立即补拉一轮
 
 	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
 	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
@@ -487,8 +482,8 @@ type chatApp struct {
 	pluginConfig pluginConfigState
 	marketAdd    marketAddState
 	subagentBusy bool
-	// 本地 mutation 代际（主线程读写）：发起于变更前的在途快照不得覆盖本地状态。
-	epochs  mutationEpochs
+	// 各领域乐观变更的服务端版本水印（主线程读写）：版本不足的快照不覆盖本地乐观态。
+	domains domainVersions
 	toggles toggleState
 	desktop desktopState    // 托盘、全局快捷键、快速提问窗口与通知
 	quick   quickInputState // 快速提问草稿与焦点状态
@@ -500,14 +495,12 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
 		backend:        bk,
 		nav:            "chat",
-		epochs:         mutationEpochs{plugins: 1, subagents: 1, session: 1},
 		editingTurn:    -1,
 		changeExpanded: map[string]bool{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
 			running:   map[string]bool{},
-			pending:   map[string]bool{},
 			runs:      map[string][]backend.CronRunRecord{},
 			expanded:  map[string]bool{},
 			editDraft: map[string]*cronEditDraft{},

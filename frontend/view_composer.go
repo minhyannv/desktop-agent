@@ -184,18 +184,7 @@ func (a *chatApp) warnAttachmentSupport() bool {
 	return true
 }
 
-// splitAttachmentMarker 拆分本地展示用 prompt 末尾的附件标记，返回原始输入与是否含附件。
-func splitAttachmentMarker(prompt string) (string, bool) {
-	if idx := strings.LastIndex(prompt, "\n[附件: "); idx >= 0 {
-		return prompt[:idx], true
-	}
-	if strings.HasPrefix(prompt, "[附件: ") {
-		return "", true
-	}
-	return prompt, false
-}
-
-// startEditTurn 进入编辑历史回合状态：把该回合提示词填回输入框，发送时截断重发。
+// startEditTurn 进入编辑历史回合状态：把该回合原始输入与图片附件路径填回输入框草稿，发送时截断重发。
 func (a *chatApp) startEditTurn(tr *turnRecord) {
 	if a.runningNow() || tr.turnIndex < 0 {
 		return
@@ -204,13 +193,9 @@ func (a *chatApp) startEditTurn(tr *turnRecord) {
 		a.showNotice("输入框还有未发送内容或附件，请先发送或清空后再编辑", false)
 		return
 	}
-	prompt, hasAtt := splitAttachmentMarker(tr.prompt)
 	a.editingTurn = tr.turnIndex
-	a.pendingFiles = nil
-	a.draft = prompt
-	if hasAtt {
-		a.showNotice("该回合包含附件，编辑重发不会携带原附件；如需带附件请取消编辑后重新发送", false)
-	}
+	a.pendingFiles = append([]string(nil), tr.files...)
+	a.draft = tr.prompt
 }
 
 // branchFromTurn 从指定回合创建分支会话并切换过去。
@@ -385,21 +370,8 @@ func (a *chatApp) submitTurn(text string) bool {
 		return false
 	}
 	a.session.historyExpanded = false
-	display := text
-	if len(files) > 0 {
-		names := make([]string, 0, len(files))
-		for _, p := range files {
-			names = append(names, filepath.Base(p))
-		}
-		if strings.TrimSpace(display) != "" {
-			display += "\n"
-		}
-		display += "[附件: " + strings.Join(names, ", ") + "]"
-	}
-	tr := a.appendTurn(display, chat.Waiting)
-	if len(files) > 0 {
-		tr.files = append([]string(nil), files...)
-	}
+	tr := a.appendTurn(text, chat.Waiting)
+	tr.files = append([]string(nil), files...)
 	return true
 }
 
@@ -461,20 +433,22 @@ func (a *chatApp) send() {
 		return
 	}
 	if a.editingTurn >= 0 {
-		if text == "" {
+		files := append([]string(nil), a.pendingFiles...)
+		if text == "" && len(files) == 0 {
 			return
 		}
 		idx := a.editingTurn
-		a.truncateLocalFromTurn(idx)
-		if err := a.backend.EditAndResend(idx, a.expandSlashInput(text)); err != nil {
+		if err := a.backend.EditAndResend(idx, a.expandSlashInput(text), files); err != nil {
 			a.showNotice("编辑重发失败："+err.Error(), false)
 			a.rebuildChat()
 			return
 		}
+		a.truncateLocalFromTurn(idx)
 		a.editingTurn = -1
 		a.pendingFiles = nil
 		a.draft = ""
-		a.appendTurn(text, chat.Waiting)
+		tr := a.appendTurn(text, chat.Waiting)
+		tr.files = files
 		a.session.historyExpanded = false
 		return
 	}

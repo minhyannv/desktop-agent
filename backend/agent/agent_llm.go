@@ -30,9 +30,7 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 		}
 		resp, err := a.callLLMWithCandidate(ctx, st, cand, system, requestMessages, toolDefs)
 		if err == nil {
-			if a.cfg != nil {
-				a.cfg.RecordModelSuccess(cand.cfg.Name)
-			}
+			a.health.RecordModelSuccess(cand.cfg.Name)
 			if cand.cfg.Name != st.model {
 				// 回退仅作用于本次请求：不改写回合绑定，下一轮仍从主模型重新评估候选链。
 				a.logger().Info("model fallback succeeded", "from", st.model, "to", cand.cfg.Name)
@@ -45,8 +43,8 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 			return nil, err
 		}
 		// 只有瞬态错误（429/5xx/超时）计入冷却，配置/鉴权类错误不污染模型健康度。
-		if a.cfg != nil && recovery.IsTransient(err) {
-			a.cfg.RecordModelFailure(cand.cfg.Name, err.Error())
+		if recovery.IsTransient(err) {
+			a.health.RecordModelFailure(cand.cfg.Name, err.Error())
 		}
 		a.logger().Warn("model call failed", "model", cand.cfg.Name, "error", err)
 	}

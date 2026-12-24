@@ -97,6 +97,9 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 	out := make([]agent.Attachment, 0, len(cleaned))
 	totalBytes := 0
 	for _, path := range cleaned {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 		name := filepath.Base(path)
 		ext := strings.ToLower(filepath.Ext(path))
 		if !isImageExt(ext) {
@@ -123,6 +126,7 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 		out = append(out, agent.Attachment{
 			Name:         name,
 			ImageDataURL: "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
+			Path:         path,
 		})
 	}
 	return out, nil

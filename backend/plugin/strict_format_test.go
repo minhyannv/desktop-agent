@@ -44,7 +44,7 @@ func TestPluginMCPTransportUsesTypeOnly(t *testing.T) {
 	}
 }
 
-// hooks JSON 文件必须有顶层 hooks 包裹；内联 manifest hooks 事件映射直接由 decodeHookObject 解析。
+// hooks JSON 文件必须有顶层 hooks 包裹；内联 manifest hooks 经 decodeHookRef 兼容带或不带顶层 hooks 包裹。
 func TestDecodeHookFileRequiresWrapper(t *testing.T) {
 	v := varCtx{}
 	var hooks []Hook

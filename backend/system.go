@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"desktop-agent/backend/agent"
@@ -40,22 +41,27 @@ type System struct {
 	ws      *workspace.Root    // 当前工作区（可切换；持久化当前目录与最近目录）
 	dataDir string             // 用户级数据根（日志导出等应用数据写入）
 
-	tools    *tools.ToolRegistry
-	agent    *agent.Agent
-	hooks    *hooks.HookSystem
-	cron     *cron.CronScheduler
-	mcp      *mcp.MCPManager
-	plugins  *plugin.Manager
-	todos    *plan.Store
-	skills   *skill.SkillCatalog
-	memory   *memory.MemorySystem
-	engine   *TurnEngine
-	cronR    *cron.Runner           // cron 执行器（面板运行史/手动触发经此访问）
-	sw       *sensitiveword.Service // 敏感词检测服务（始终非 nil；开关在 Service 内）
-	usage    *usage.Store           // token 用量统计
-	changes  *changes.Tracker       // 工作区文件变更审阅与回滚
-	secrets  keychain.Store         // 模型 API Key 钥匙串
-	commands *usercommand.Catalog   // 用户自定义斜杠命令
+	tools       *tools.ToolRegistry
+	agent       *agent.Agent
+	hooks       *hooks.HookSystem
+	cron        *cron.CronScheduler
+	mcp         *mcp.MCPManager
+	plugins     *plugin.Manager
+	todos       *plan.Store
+	skills      *skill.SkillCatalog
+	memory      *memory.MemorySystem
+	engine      *TurnEngine
+	cronR       *cron.Runner               // cron 执行器（面板运行史/手动触发经此访问）
+	sw          *sensitiveword.Service     // 敏感词检测服务（始终非 nil；开关在 Service 内）
+	usage       *usage.Store               // token 用量统计
+	changes     *changes.Tracker           // 工作区文件变更审阅与回滚
+	secrets     keychain.Store             // 模型 API Key 钥匙串
+	modelHealth *config.ModelHealthTracker // 模型运行时冷却健康状态（主代理、cron 与门面共享）
+
+	// stateVersion 是后端可观察状态的单调递增版本号：写操作门面返回前与每条
+	// 发往 UI 的事件发射时自增。前端以它比较快照新旧与乐观态基准，不再猜本地请求序号。
+	stateVersion atomic.Uint64
+	commands     *usercommand.Catalog // 用户自定义斜杠命令
 
 	// mcpOpSeq 为每个 MCP 服务器记录最近一次连接/断开操作序号，避免快速切换时
 	// 旧的异步 Connect goroutine 覆盖新状态（零值可用，首次操作时懒初始化）。
@@ -149,6 +155,22 @@ func (s *System) Shutdown() {
 // Setup 初始化全部后端组件并返回组装好的 System。
 // rootCtx 是进程生命周期根 ctx（main 经 signal.NotifyContext 提供）：
 // 取消即通知运行中的回合/调度器退出。
+// bumpStateVersion 推进一次状态版本并返回新版本（写操作完成或事件发出时调用）。
+func (s *System) bumpStateVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.stateVersion.Add(1)
+}
+
+// StateVersion 返回当前后端状态版本（纯内存原子读、无 IO，供前端快照采集前后做一致性核对）。
+func (s *System) StateVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.stateVersion.Load()
+}
+
 func Setup(rootCtx context.Context) *System {
 	startupDir := workspace.Cwd()      // 启动时工作目录（持久化无效时的回退）
 	dataDir := userDataDir(startupDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
@@ -165,7 +187,7 @@ func Setup(rootCtx context.Context) *System {
 	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
 	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir), log)
 	secrets := keychain.New("desktop-agent", filepath.Join(dataDir, "secrets.json"), log)
-	cfg.HydrateModelKeys(func(account string) (string, error) { return secrets.Get(account) })
+	cfg.SetSecretStore(secrets)
 	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）。
 	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
@@ -200,6 +222,7 @@ func Setup(rootCtx context.Context) *System {
 	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"), log)
 
 	// 创建 Agent（依赖经 Params 显式注入；会话恢复与 SessionStart 在 Start 中完成）。
+	modelHealth := config.NewModelHealthTracker()
 	mainAgent := agent.NewAgent(agent.Params{
 		Cfg:       cfg,
 		Tools:     toolReg,
@@ -214,6 +237,7 @@ func Setup(rootCtx context.Context) *System {
 		Subagents: pluginSubagents,
 		Usage:     usageStore,
 		Changes:   changeTracker,
+		Health:    modelHealth,
 		Log:       log,
 	})
 
@@ -244,6 +268,7 @@ func Setup(rootCtx context.Context) *System {
 			Subagents: pluginSubagents,
 			Usage:     usageStore,
 			Changes:   changeTracker,
+			Health:    modelHealth,
 			Log:       log,
 		}, swSvc, pluginHooksProvider(pluginMgr)),
 		ctx, filepath.Join(dataDir, "cron-runs"),
@@ -262,27 +287,28 @@ func Setup(rootCtx context.Context) *System {
 	startMCPReconnect(mcpManager, log)
 
 	sys := &System{
-		log:      log,
-		cfg:      cfg,
-		ctx:      ctx,
-		cancel:   cancel,
-		ws:       ws,
-		dataDir:  dataDir,
-		tools:    toolReg,
-		agent:    mainAgent,
-		hooks:    hookSys,
-		cron:     cronScheduler,
-		mcp:      mcpManager,
-		plugins:  pluginMgr,
-		todos:    todoStore,
-		skills:   catalog,
-		memory:   memSys,
-		cronR:    cronRunner,
-		sw:       swSvc,
-		usage:    usageStore,
-		changes:  changeTracker,
-		secrets:  secrets,
-		commands: userCommands,
+		log:         log,
+		cfg:         cfg,
+		ctx:         ctx,
+		cancel:      cancel,
+		ws:          ws,
+		dataDir:     dataDir,
+		tools:       toolReg,
+		agent:       mainAgent,
+		hooks:       hookSys,
+		cron:        cronScheduler,
+		mcp:         mcpManager,
+		plugins:     pluginMgr,
+		todos:       todoStore,
+		skills:      catalog,
+		memory:      memSys,
+		cronR:       cronRunner,
+		sw:          swSvc,
+		usage:       usageStore,
+		changes:     changeTracker,
+		secrets:     secrets,
+		modelHealth: modelHealth,
+		commands:    userCommands,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	return sys

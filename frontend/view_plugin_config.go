@@ -270,12 +270,12 @@ func (a *chatApp) savePluginConfig() {
 	saveSeq := st.saveSeq.next()
 	st.saving = true
 	st.err = ""
-	a.pluginBusy = true // 与插件启停/移除互斥，避免并发写配置与重载
+	a.beginPluginBusy() // 与插件启停/移除互斥，避免并发写配置与重载
 	var err error
 	runAsync(a, "ui.pluginConfigSave", func() {
 		err = a.backend.SetPluginConfig(name, values)
 	}, func() {
-		a.pluginBusy = false
+		a.endPluginBusy()
 		baseMatch := a.pluginConfig.gen.current(gen) && a.pluginConfig.plugin == name && a.pluginConfig.saveSeq.current(saveSeq)
 		if baseMatch {
 			a.pluginConfig.saving = false

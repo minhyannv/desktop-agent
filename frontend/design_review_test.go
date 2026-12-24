@@ -90,7 +90,7 @@ func TestListSearchBoxesShareWidthAndPlacement(t *testing.T) {
 		}},
 		{"tools", "tools", "搜索名称 / 描述", func(app *chatApp, fake *fakeBackend) {
 			fake.tools = []backend.ToolInfo{{Name: "bash", Description: "shell", Enabled: true}}
-			app.applyStateSnapshots(stateSnapshots{seq: 1, tools: fake.tools})
+			app.applyStateSnapshots(stateSnapshots{version: 1, tools: fake.tools})
 		}},
 		{"skills", "skills", "搜索名称 / 描述", func(app *chatApp, _ *fakeBackend) {
 			app.snapshots.skills = []backend.SkillEntry{{Name: "s1", Description: "d", Enabled: true}}

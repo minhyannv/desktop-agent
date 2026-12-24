@@ -9,10 +9,10 @@ import (
 	"desktop-agent/backend/safego"
 )
 
-// pollSnapshotsAsync 分配新快照序号、后台拉取当前面板快照并回主线程应用：
+// pollSnapshotsAsync 后台按当前面板拉取一份服务端版本一致的状态快照并回主线程应用：
 // setNav 切页补拉、syncConfigNow 配置同步、statePoller 定时轮询与
 // cron 事件即时刷新共用这一条快照通道。
-// 在途旧快照因序号更小在 applyStateSnapshots 被丢弃。
+// 快照新旧与本地乐观态先后关系一律由服务端状态版本号判定（见 applyStateSnapshots）。
 // 只在 UI 主线程调用；窗口未就绪（测试路径）时静默跳过。
 func (a *chatApp) pollSnapshotsAsync() {
 	win := a.win
@@ -26,9 +26,6 @@ func (a *chatApp) pollSnapshotsAsync() {
 		a.snapshotRerun.Store(true)
 		return
 	}
-	pluginsEpoch := a.epochs.plugins
-	subagentsEpoch := a.epochs.subagents
-	sessionEpoch := a.epochs.session
 	nav := a.currentNav()
 	safego.Go("ui.snapshot", func() {
 		completed := false
@@ -37,12 +34,7 @@ func (a *chatApp) pollSnapshotsAsync() {
 				a.snapshotFetching.Store(false)
 			}
 		}()
-		seq := a.snapClock.next()
 		sn := a.fetchStateSnapshots(nav)
-		sn.seq = seq
-		sn.pluginsEpoch = pluginsEpoch
-		sn.subagentsEpoch = subagentsEpoch
-		sn.sessionEpoch = sessionEpoch
 		completed = true
 		win.Update(func() {
 			a.applyStateSnapshots(sn)
@@ -104,10 +96,8 @@ func (a *chatApp) statePoller() {
 // 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
 // 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
 type stateSnapshots struct {
-	seq              uint64 // 发起序号：旧快照后到时不覆盖新快照
-	pluginsEpoch     uint64 // 发起时插件/市场本地变更代际
-	subagentsEpoch   uint64 // 发起时子代理本地变更代际
-	sessionEpoch     uint64 // 发起时会话本地变更代际
+	version          uint64 // 采到一致快照时的服务端状态版本
+	inconsistent     bool   // 连续多次撞上并发写入未采到一致快照：本轮跳过应用
 	todos            []backend.Todo
 	jobs             []backend.CronJob
 	cronRuns         map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
@@ -143,13 +133,31 @@ func nonNilSlice[T any](s []T) []T {
 	return s
 }
 
-// fetchStateSnapshots 拉取后端状态（不触碰 UI 状态，可在任意 goroutine 调用）。
+// maxSnapshotCollectTries 是单次拉取遇到并发版本变化时的最大重采次数。
+const maxSnapshotCollectTries = 3
+
+// fetchStateSnapshots 用服务端状态版本做 seqlock 式一致性核对（不触碰 UI 状态）：
+// 抓取前后各读一次 StateVersion，仅当两次相等才说明读取过程中后端无状态提交，
+// 返回带 version 的一致快照；连续撞上并发写入则返回 inconsistent 由调用方跳过本轮。
+func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
+	for attempt := 0; attempt < maxSnapshotCollectTries; attempt++ {
+		v1 := a.backend.StateVersion()
+		sn := a.collectStateSnapshots(nav)
+		if v2 := a.backend.StateVersion(); v2 == v1 {
+			sn.version = v2
+			return sn
+		}
+	}
+	return stateSnapshots{inconsistent: true}
+}
+
+// collectStateSnapshots 按当前页面拉取一次字段集合（一致性核对由 fetchStateSnapshots 包裹）。
 // 按当前页面只拉必要数据：
 //   - 侧栏计数依赖的 jobs/tools/skills 与便宜的内存态（cronRunning/审批配置）每轮都取；
 //   - 对话页补 todos/上下文占用/会话列表；工具页补 MCP；记忆页补记忆摘要；
 //   - 运行历史是「每个任务读一次文件」的重操作，只在定时任务页或有任务正在运行时拉取；
 //   - Config() 不进入周期轮询：模型/工作区变更由 UI 保存/切换路径即时同步。
-func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
+func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 	jobs := a.backend.ListCronJobs()
 	cronRunning := a.backend.CronRunning()
 	sn := stateSnapshots{
@@ -198,11 +206,14 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 }
 
 // applyStateSnapshots 把快照写入 UI 状态（含开关图重建），只能在 UI 主线程调用。
-// 按序号丢弃旧快照；开关提交是即时的，此处覆盖不会丢用户操作。
-// 各领域按代际与序号屏障分别采信，nil 列表/可选字段表示本轮未拉取，沿用缓存。
+// 服务端版本小于已应用快照版本的旧快照直接丢弃；各领域再按自己的乐观版本水印
+// 决定本地即时更新是否已包含在该快照版本内。nil 列表/可选字段表示本轮未拉取，沿用缓存。
 func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
-	if !a.snapClock.accept(sn.seq) {
+	if sn.inconsistent || sn.version < a.appliedVersion {
 		return
+	}
+	if sn.version > a.appliedVersion {
+		a.appliedVersion = sn.version
 	}
 	a.applyCoreSnapshots(sn)
 	a.applyCronSnapshot(sn)
@@ -234,34 +245,35 @@ func (a *chatApp) applyCoreSnapshots(sn stateSnapshots) {
 	}
 }
 
-// applyCronSnapshot 应用定时任务定义、运行历史与运行态；乐观更新后的旧快照不得回滚。
+// applyCronSnapshot 应用定时任务定义、运行历史与运行态；版本低于本地变更水印的快照不得回滚乐观值。
 func (a *chatApp) applyCronSnapshot(sn stateSnapshots) {
-	// 启停/编辑后的乐观态不能被发起于点击之前的在途旧快照打回旧值。
-	if sn.jobs != nil && a.cron.jobsBarrier.accepts(sn.seq) {
+	if sn.jobs != nil && a.domains.jobs.allows(sn.version) {
 		a.cron.jobs = sn.jobs
+		a.domains.jobs.clear()
 	}
 	if sn.cronRuns != nil { // nil 表示本轮未拉取，沿用缓存
 		a.cron.runs = sn.cronRuns
 	}
-	if sn.cronRunning != nil && a.cron.runningBarrier.accepts(sn.seq) {
-		// 只采信晚于最近一次运行态事件的快照；在途旧快照不得把
-		// 刚结束的任务写回「运行中」。已发 fire 未发 end 的乐观态始终保留。
-		merged := make(map[string]bool, len(sn.cronRunning)+len(a.cron.pending))
-		for id := range sn.cronRunning {
-			merged[id] = true
+	if sn.cronRunning != nil && a.domains.running.allows(sn.version) {
+		// 快照服务端版本 >= 事件/点击版本时（后端已在发 EventCronEnd 前释放运行态），
+		// 后端运行态列表必然已包含那次状态转移，直接按快照对齐并清除水印。
+		running := make(map[string]bool, len(sn.cronRunning))
+		for id, on := range sn.cronRunning {
+			if on {
+				running[id] = true
+			}
 		}
-		for id := range a.cron.pending {
-			merged[id] = true
-		}
-		a.cron.running = merged
+		a.cron.running = running
+		a.domains.running.clear()
 	}
 }
 
-// applySessionSnapshot 应用待办、上下文占用与会话快照；本地会话变更后的旧快照不得覆盖。
+// applySessionSnapshot 应用待办、上下文占用与会话快照；本地会话变更后的旧版本快照不得覆盖。
 func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
-	if !epochFresh(sn.sessionEpoch, a.epochs.session) {
+	if !a.domains.session.allows(sn.version) {
 		return
 	}
+	a.domains.session.clear()
 	if sn.todos != nil {
 		a.snapshots.todos = sn.todos
 	}
@@ -276,46 +288,58 @@ func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
 
 // applyToolSnapshots 应用内置工具、MCP 与技能快照；内容未变化时跳过重建以保持开关指针稳定。
 func (a *chatApp) applyToolSnapshots(sn stateSnapshots) {
-	if sn.tools != nil && !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
-		a.snapshots.tools = sn.tools
-		a.rebuildToolToggles(sn.tools)
+	if sn.tools != nil && a.domains.tools.allows(sn.version) {
+		if !reflect.DeepEqual(a.snapshots.tools, sn.tools) {
+			a.snapshots.tools = sn.tools
+			a.rebuildToolToggles(sn.tools)
+		}
+		a.domains.tools.clear()
 	}
-	if sn.mcps != nil && !reflect.DeepEqual(a.snapshots.mcps, sn.mcps) {
-		a.snapshots.mcps = sn.mcps
-		a.rebuildMCPToggles(sn.mcps, sn.seq)
+	if sn.mcps != nil && a.domains.mcp.allows(sn.version) {
+		if !reflect.DeepEqual(a.snapshots.mcps, sn.mcps) {
+			a.snapshots.mcps = sn.mcps
+			a.rebuildMCPToggles(sn.mcps, sn.version)
+		}
+		a.domains.mcp.clear()
 	}
-	if sn.skills != nil && !reflect.DeepEqual(a.snapshots.skills, sn.skills) {
-		a.snapshots.skills = sn.skills
-		a.rebuildSkillToggles(sn.skills)
+	if sn.skills != nil && a.domains.skills.allows(sn.version) {
+		if !reflect.DeepEqual(a.snapshots.skills, sn.skills) {
+			a.snapshots.skills = sn.skills
+			a.rebuildSkillToggles(sn.skills)
+		}
+		a.domains.skills.clear()
 	}
 }
 
-// applyPluginSnapshots 应用插件、市场与斜杠命令快照；本地插件操作后的旧代际快照不得覆盖。
+// applyPluginSnapshots 应用插件、市场与斜杠命令快照；本地插件操作后版本不足的快照不得覆盖。
 func (a *chatApp) applyPluginSnapshots(sn stateSnapshots) {
-	if !epochFresh(sn.pluginsEpoch, a.epochs.plugins) {
-		return
-	}
-	if sn.plugins != nil {
-		if !reflect.DeepEqual(a.snapshots.plugins, sn.plugins) {
-			a.snapshots.plugins = sn.plugins
-			a.rebuildPluginToggles(sn.plugins)
-		} else if !a.pluginBusy && !a.pluginTogglesMatch(sn.plugins) {
-			// 快照内容未变但开关图因失败回滚/外部状态出现偏差时就地校正，保持指针稳定。
-			a.reconcilePluginToggles(sn.plugins)
+	if a.domains.plugins.allows(sn.version) {
+		if sn.plugins != nil {
+			if !reflect.DeepEqual(a.snapshots.plugins, sn.plugins) {
+				a.snapshots.plugins = sn.plugins
+				a.rebuildPluginToggles(sn.plugins)
+			} else if !a.pluginBusy && !a.pluginTogglesMatch(sn.plugins) {
+				// 快照内容未变但开关图因失败回滚/外部状态出现偏差时就地校正，保持指针稳定。
+				a.reconcilePluginToggles(sn.plugins)
+			}
 		}
-	}
-	if sn.marketplaces != nil {
-		a.snapshots.marketplaces = sn.marketplaces
+		if sn.marketplaces != nil {
+			a.snapshots.marketplaces = sn.marketplaces
+		}
+		if sn.plugins != nil || sn.marketplaces != nil {
+			a.domains.plugins.clear()
+		}
 	}
 	if sn.slashCommands != nil {
 		a.snapshots.slashCommands = sn.slashCommands
 	}
 }
 
-// applySubagentSnapshot 应用自定义子代理快照；本地保存/删除后的旧代际快照不得覆盖。
+// applySubagentSnapshot 应用自定义子代理快照；本地保存/删除后版本不足的快照不得覆盖。
 func (a *chatApp) applySubagentSnapshot(sn stateSnapshots) {
-	if sn.subagents != nil && epochFresh(sn.subagentsEpoch, a.epochs.subagents) {
+	if sn.subagents != nil && a.domains.subagents.allows(sn.version) {
 		a.snapshots.subagents = sn.subagents
+		a.domains.subagents.clear()
 	}
 }
 
@@ -352,9 +376,9 @@ func (a *chatApp) rebuildToolToggles(list []backend.ToolInfo) {
 }
 
 // rebuildMCPToggles 按最新 MCP 快照校正服务器级与逐工具开关图。
-// 复用已有 *bool 指针保持 Switch 绑定稳定；开关请求进行中或快照序号早于
-// 最近一次开关完成时，保留本地乐观值，避免在途旧快照把用户操作闪回旧值。
-func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus, seq uint64) {
+// 复用已有 *bool 指针保持 Switch 绑定稳定；开关请求进行中或快照服务端版本低于
+// 本地开关完成版本时，保留本地乐观值，避免在途旧快照把用户操作闪回旧值。
+func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus, version uint64) {
 	on, toolOn := buildMCPToggles(servers)
 	serverOf := func(key string) string {
 		if i := strings.IndexByte(key, '|'); i >= 0 {
@@ -371,7 +395,7 @@ func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus, seq uint6
 		}
 		for key, want := range expected {
 			server := serverOf(key)
-			keepLocal := a.toolPanel.mcpSnapshotBlocked(server, seq)
+			keepLocal := !a.toolPanel.mcpSnapshotAllows(server, version)
 			if p, ok := set.on[key]; ok && p != nil {
 				if !keepLocal {
 					*p = *want
@@ -392,6 +416,12 @@ func (a *chatApp) rebuildMCPToggles(servers []backend.MCPServerStatus, seq uint6
 	}
 	reconcile(&a.toggles.mcpOn, on)
 	reconcile(&a.toggles.mcpToolOn, toolOn)
+	// 采信到足够新快照的服务器清除其版本水印，后续快照恢复常规校正。
+	for _, rt := range a.toolPanel.mcp {
+		if rt.watermark.allows(version) {
+			rt.watermark.clear()
+		}
+	}
 }
 
 // rebuildSkillToggles 重建技能开关图（skills 快照变化时）。

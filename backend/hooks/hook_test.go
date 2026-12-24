@@ -209,6 +209,20 @@ func TestPermissionHookOutsideWorkspace(t *testing.T) {
 	// outsidePath 取工作区目录的兄弟路径，必然落在工作区外
 	outsidePath := func(dir string) string { return filepath.Join(filepath.Dir(dir), "outside.txt") }
 
+	t.Run("grep 工作区内免审批、越界仍需确认并置位许可", func(t *testing.T) {
+		h, asked := recordingHook(PermissionAllowOnce)
+		policy := fakePolicy{toolModes: map[string]PermissionMode{"grep": ModeAllow}, outside: ModeAsk}
+		dir := t.TempDir()
+		out, tc := runHook(h, policy, dir, "grep", map[string]any{"pattern": "x"})
+		if out != "" || len(*asked) != 0 || tc.OutsideApproved {
+			t.Errorf("工作区内 grep 应免审批且不置位越界许可: out=%q asked=%d", out, len(*asked))
+		}
+		out, tc = runHook(h, policy, dir, "grep", map[string]any{"pattern": "x", "path": outsidePath(dir)})
+		if out != "" || len(*asked) != 1 || !tc.OutsideApproved {
+			t.Errorf("越界 grep 应确认一次并置位 OutsideApproved: out=%q asked=%d", out, len(*asked))
+		}
+	})
+
 	t.Run("工具免审批但越界仍需确认", func(t *testing.T) {
 		h, asked := recordingHook(PermissionAllowOnce)
 		policy := fakePolicy{toolModes: map[string]PermissionMode{"read_file": ModeAllow}, outside: ModeAsk}

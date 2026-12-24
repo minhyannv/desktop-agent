@@ -527,7 +527,10 @@ func TestComposerAttachmentIconsAndAttachmentOnlySend(t *testing.T) {
 	if len(app.pendingFiles) != 0 || app.draft != "" {
 		t.Fatalf("after send pending=%v draft=%q", app.pendingFiles, app.draft)
 	}
-	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.prompt != "[附件: example.png]" {
-		t.Fatalf("turn entries = %+v", app.entries)
+	if len(app.entries) != 1 || app.entries[0].turn == nil ||
+		app.entries[0].turn.prompt != "" ||
+		len(app.entries[0].turn.files) != 1 ||
+		app.entries[0].turn.files[0] != "/tmp/example.png" {
+		t.Fatalf("纯图片回合 prompt 应为纯文本空串且 files 记录原始路径: %+v", app.entries)
 	}
 }

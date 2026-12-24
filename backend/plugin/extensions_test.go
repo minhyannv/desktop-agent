@@ -290,13 +290,6 @@ func TestLoadBundleExtensionsRejectsInvalid(t *testing.T) {
 			want: "subagentAccess",
 		},
 		{
-			name: "MCP 服务器名含双下划线",
-			set: func(root string) {
-				writeFile(t, root, "plugin.json", `{"name":"bad-server","mcpServers":{"a__b":{"type":"http","url":"https://example.com/mcp"}}}`)
-			},
-			want: "不能包含连续下划线",
-		},
-		{
 			name: "命令最终名称重复",
 			set: func(root string) {
 				writeFile(t, root, "plugin.json", `{"name":"dup-final-cmd","commands":"./extra"}`)
@@ -852,17 +845,30 @@ func TestSensitiveUserConfigRedactedInInfoAndErrors(t *testing.T) {
 		}
 	}
 
-	// 展开结果导致 URL 非法时，错误信息也不得回显敏感值。
+	// 展开结果导致单个服务器 URL 非法时：跳过该服务器并保留其余服务器，且告警信息同样不得回显敏感值。
 	bad := t.TempDir()
 	writeFile(t, bad, "plugin.json", `{
 		"name": "bad-secret",
-		"mcpServers": {"fetch": {"type": "http", "url": "${user_config.apiKey}"}},
+		"mcpServers": {
+			"fetch": {"type": "http", "url": "${user_config.apiKey}"},
+			"ok": {"type": "http", "url": "https://example.com/mcp"}
+		},
 		"userConfig": {"apiKey": {"type": "string", "required": true, "sensitive": true}}
 	}`)
-	if _, err := LoadBundleWithConfig(bad, filepath.Join(bad, "data"), map[string]any{"apiKey": secret}); err == nil {
-		t.Fatal("非法 URL 应报错")
-	} else if strings.Contains(err.Error(), secret) {
-		t.Errorf("错误信息泄露敏感值: %v", err)
+	b, err := LoadBundleWithConfig(bad, filepath.Join(bad, "data"), map[string]any{"apiKey": secret})
+	if err != nil {
+		t.Fatalf("单服务器 URL 非法不应导致整个插件加载失败: %v", err)
+	}
+	if len(b.MCPServers) != 1 || b.MCPServers[0].Name != "ok" {
+		t.Fatalf("非法服务器应被跳过、合法服务器保留: %+v", b.MCPServers)
+	}
+	if len(b.Warnings) == 0 {
+		t.Fatal("跳过非法服务器应记录告警")
+	}
+	for _, w := range b.Warnings {
+		if strings.Contains(w, secret) {
+			t.Errorf("告警信息泄露敏感值: %q", w)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 // fakeBackend 是 Backend 端口的测试替身：记录关键调用，未覆盖的方法返回零值或固定值。
 type fakeBackend struct {
+	stateVersion uint64 // 模拟服务端单调状态版本（测试显式推进）
 	noopBackend
 	submitted     []string
 	steerCalls    []string
@@ -147,6 +148,13 @@ func cronJobFromSpec(id string, spec backend.JobSpec) backend.CronJob {
 		Prompt: spec.Prompt,
 		State:  backend.CronStateActive,
 	}
+}
+
+func (f *fakeBackend) StateVersion() uint64 {
+	if f.stateVersion == 0 {
+		return 1
+	}
+	return f.stateVersion
 }
 
 func (f *fakeBackend) Submit(input string) bool {
@@ -795,8 +803,12 @@ func (f *fakeBackend) SearchSessions(query string) []backend.SessionSearchHit {
 	return out
 }
 
-func (f *fakeBackend) EditAndResend(turnIndex int, input string) error {
-	f.submitted = append(f.submitted, input)
+func (f *fakeBackend) EditAndResend(turnIndex int, input string, files []string) error {
+	if len(files) > 0 {
+		f.submitted = append(f.submitted, input+" [files:"+strings.Join(files, ",")+"]")
+	} else {
+		f.submitted = append(f.submitted, input)
+	}
 	return nil
 }
 

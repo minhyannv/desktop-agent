@@ -79,6 +79,7 @@ type cronRun struct {
 	cancel        context.CancelCauseFunc
 	cancelTimeout context.CancelFunc
 	jobID         string
+	releaseOnce   sync.Once // 释放运行态只执行一次（正常收尾提前释放 + defer 兜底幂等）
 }
 
 // Runner 定时任务执行器：到点触发经 Fire 给出准入回执，调度器接纳后才记账；
@@ -220,6 +221,9 @@ func (r *Runner) executeAdmitted(job CronJob, run *cronRun) {
 	res := r.executor.RunJob(run.ctx, job)
 	rec := r.finishRun(job, res, run.ctx, start)
 
+	// 先释放运行态（从 r.running 移除）再发结束事件：确保 EventCronEnd 对应的服务端
+	// 状态版本之后采信的任何一致快照，其 CronRunning 都不会再包含本任务。
+	r.releaseRun(run)
 	if r.shouldReport(job) {
 		result := rec.Output
 		if rec.Status != CronStatusCompleted {
@@ -233,14 +237,16 @@ func (r *Runner) executeAdmitted(job CronJob, run *cronRun) {
 // releaseRun 归还执行名额与运行态。只清自己那一次 run，
 // 避免上一次执行的延迟收尾误清同一任务后来新建的 run。
 func (r *Runner) releaseRun(run *cronRun) {
-	r.mu.Lock()
-	if r.running[run.jobID] == run {
-		delete(r.running, run.jobID)
-	}
-	r.mu.Unlock()
-	run.cancel(nil)
-	run.cancelTimeout()
-	r.inflight.Done()
+	run.releaseOnce.Do(func() {
+		r.mu.Lock()
+		if r.running[run.jobID] == run {
+			delete(r.running, run.jobID)
+		}
+		r.mu.Unlock()
+		run.cancel(nil)
+		run.cancelTimeout()
+		r.inflight.Done()
+	})
 }
 
 // Wait 关闭执行入口并等待所有在飞执行结束（带超时兜底）。

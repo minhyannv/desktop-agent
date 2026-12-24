@@ -238,11 +238,10 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				} else if acts.runNow {
 					if btn := components.Button(c, "立即运行", components.ButtonSecondary); btn.Clicked() {
 						if a.backend.RunCronNow(j.ID) {
-							// 乐观置位运行态：后台触发到 EventCronFire 之间有窗口。
-							// 记入 pending 并推进运行态屏障，补拉快照不会把刚点亮的态抹掉。
-							a.cron.pending[j.ID] = true
+							// 本地即时置位运行态，并记录本次提交后的服务端版本水印：
+							// 版本不足的在途快照不会把刚点亮的运行态抹掉。
 							a.cron.running[j.ID] = true
-							a.cron.runningBarrier.mark(a.snapClock.latest())
+							a.domains.running.markCommitted(a.backend.StateVersion())
 							a.pollSnapshotsAsync()
 						} else {
 							a.showNotice("触发失败：任务可能已被删除", false)
@@ -256,7 +255,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 								u.State = backend.CronStateActive
 							})
-							a.pollSnapshotsAsync() // 带新序号的补拉压过在途旧快照
+							a.pollSnapshotsAsync()
 						} else {
 							a.showNotice("启用失败：任务可能已被删除", false)
 						}
@@ -267,7 +266,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 							a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 								u.State = backend.CronStatePaused
 							})
-							a.pollSnapshotsAsync() // 带新序号的补拉压过在途旧快照
+							a.pollSnapshotsAsync()
 						} else {
 							a.showNotice("停用失败：任务可能已被删除", false)
 						}
@@ -310,6 +309,12 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 				"将删除「"+name+" · "+clipText(j.Prompt, 40)+"」及其运行历史，此操作不可撤销。",
 				"删除", func() {
 					if a.backend.DeleteCronJob(j.ID) {
+						for i := range a.cron.jobs {
+							if a.cron.jobs[i].ID == j.ID {
+								a.cron.jobs = append(a.cron.jobs[:i], a.cron.jobs[i+1:]...)
+								break
+							}
+						}
 						delete(a.cron.editDraft, j.ID)
 						delete(a.cron.expanded, j.ID)
 						a.clearCronRunState(j.ID)
@@ -376,8 +381,9 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 // 残留的 pending 会在每次快照合并时把页头复活成「运行中」。
 func (a *chatApp) clearCronRunState(id string) {
 	delete(a.cron.running, id)
-	delete(a.cron.pending, id)
-	a.cron.runningBarrier.mark(a.snapClock.latest())
+	v := a.backend.StateVersion()
+	a.domains.running.markCommitted(v)
+	a.domains.jobs.markCommitted(v)
 }
 
 // updateJobLocal 乐观更新本地任务快照行（启停/编辑即时生效，
@@ -386,8 +392,8 @@ func (a *chatApp) updateJobLocal(id string, fn func(*backend.CronJob)) {
 	for i := range a.cron.jobs {
 		if a.cron.jobs[i].ID == id {
 			fn(&a.cron.jobs[i])
-			// 记下乐观态对应的快照序号：更早的在途快照不得覆盖它。
-			a.cron.jobsBarrier.mark(a.snapClock.latest())
+			// 记下乐观更新后的服务端版本水印：版本更早的在途快照不得覆盖它。
+			a.domains.jobs.markCommitted(a.backend.StateVersion())
 			return
 		}
 	}

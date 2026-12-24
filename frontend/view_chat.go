@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -213,10 +214,10 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	// 不用外层 Gap：气泡自带 8px 下内边距，复制图标紧贴气泡即可让正文到图标
 	// 保持 ~10px，与回复侧 Gap(10) 一致；图标行再用下边距隔开与回复的距离。
 	ui.Column(c).FillWidth().MinWidth(0).Shrink(0).Children(func() {
-		if prompt != "" {
+		if prompt != "" || len(tr.files) > 0 {
 			chat.Message(c, true, func(c *ui.Context) {
 				chat.Bubble(c, func(c *ui.Context) {
-					renderTurnPrompt(c, prompt, tr.steers)
+					renderTurnPrompt(c, prompt, tr.steers, tr.files)
 				})
 			})
 			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(space4).Margin(space2, 0, t.Space(2), 0).Children(func() {
@@ -228,8 +229,10 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 						a.branchFromTurn(tr.turnIndex)
 					}
 				}
-				if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
-					a.copyText(prompt, "已复制输入")
+				if prompt != "" {
+					if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
+						a.copyText(prompt, "已复制输入")
+					}
 				}
 			})
 		}
@@ -267,17 +270,25 @@ func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 	})
 }
 
-// renderTurnPrompt 渲染用户气泡内容：提示词与运行中插入的引导消息。
-// 引导消息与原始提示同属当前回合，用副标签与左侧强调线区分，避免与下一回合混淆。
-// 复制图标不在这里——它由 turnView 放在气泡外部下方，避免与输入正文挤在同一气泡。
-func renderTurnPrompt(c *ui.Context, prompt string, steers []string) {
-	if len(steers) == 0 {
-		ui.Text(c, prompt).Selectable()
-		return
-	}
+// renderTurnPrompt 渲染用户气泡内容：附件文件名行、用户原始输入与运行中插入的引导消息。
+// 附件标签由结构化 files 路径派生（不拼进 prompt 文本），复制/编辑/重试均只操作纯输入。
+func renderTurnPrompt(c *ui.Context, prompt string, steers []string, files []string) {
 	t := c.Theme()
 	ui.Column(c).MinWidth(0).Gap(space6).Children(func() {
-		ui.Text(c, prompt).Selectable()
+		if len(files) > 0 {
+			names := make([]string, 0, len(files))
+			for _, f := range files {
+				if strings.TrimSpace(f) != "" {
+					names = append(names, filepath.Base(f))
+				}
+			}
+			if len(names) > 0 {
+				components.Text(c, "图片附件："+strings.Join(names, "、")).FontSize(fontCaption).TextColor(t.TextMuted)
+			}
+		}
+		if prompt != "" {
+			ui.Text(c, prompt).Selectable()
+		}
 		for _, steer := range steers {
 			ui.Column(c).FillWidth().MinWidth(0).Gap(space2).
 				Padding(6, 0, 0, 8).BorderWidth(0, 0, 0, 2).BorderColor(t.Accent.Alpha(.55)).
@@ -355,22 +366,12 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 			a.showNotice("输入框还有未发送内容或附件，请先发送或清空后再重试", false)
 			return
 		}
-		input, hasAtt := splitAttachmentMarker(tr.prompt)
-		if len(tr.files) > 0 {
-			// 本进程内的回合保留了附件路径：一并恢复，避免把展示用标记当正文重发。
-			a.draft = input
-			a.pendingFiles = append([]string(nil), tr.files...)
+		// 重试始终用结构化原始输入与附件路径（实时与历史恢复一致），不解析 prompt 文本。
+		a.draft = tr.prompt
+		a.pendingFiles = append([]string(nil), tr.files...)
+		if len(a.pendingFiles) > 0 {
 			a.warnAttachmentSupport()
-			a.send()
-			return
 		}
-		if hasAtt {
-			// 历史恢复的回合只有展示标记、没有附件路径：填回原始文本，提示重新添加图片。
-			a.draft = input
-			a.showNotice("该回合包含图片附件，已填回原始文本，请重新添加图片后发送", false)
-			return
-		}
-		a.draft = input
 		a.send()
 	}
 }

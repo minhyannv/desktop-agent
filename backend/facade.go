@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 
+	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/session"
 )
@@ -51,6 +52,8 @@ func (s *System) logConfigUpdated(op string, fields ...any) {
 
 // SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
 func (s *System) SetActiveModel(name string) error {
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetActiveModel(name); err != nil {
 		return err
 	}
@@ -61,68 +64,16 @@ func (s *System) SetActiveModel(name string) error {
 }
 
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
-// API Key 优先写入系统钥匙串（或私有回退文件），config.json 只保存引用标记。
+// 密钥写 SecretStore 与配置落盘的一致性由 config.Config.SetModels 统一收口。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
-	old := s.cfg.LLMInfo().Models
-	// 深拷贝切片：写入钥匙串时会改写副本条目的密钥与 Keychain 标记，
-	// 不得反向污染调用方持有的切片与条目。
-	models = append([]ModelEntry(nil), models...)
-	// 先校验再写钥匙串：非法模型列表若先写密钥，会在配置未变更的情况下
-	// 覆盖/残留钥匙串条目，导致下次启动读取到与配置不一致的密钥。
-	if err := config.ValidateModels(models, active); err != nil {
-		return err
-	}
-	if degraded, reason := s.cfg.LoadDegraded(); degraded {
-		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重启应用", reason)
-	}
-	var stored []struct{ account, previous string }
-	rollbackSecrets := func() {
-		for i := len(stored) - 1; i >= 0; i-- {
-			if stored[i].previous == "" {
-				_ = s.secrets.Delete(stored[i].account)
-			} else {
-				_ = s.secrets.Set(stored[i].account, stored[i].previous)
-			}
-		}
-	}
-	if s.secrets != nil && s.secrets.Available() {
-		for i := range models {
-			key := strings.TrimSpace(models[i].APIKey)
-			if key != "" {
-				account := "model:" + strings.TrimSpace(models[i].Name)
-				previous, _ := s.secrets.Get(account)
-				if err := s.secrets.Set(account, key); err != nil {
-					rollbackSecrets()
-					return fmt.Errorf("保存模型密钥失败：%w", err)
-				}
-				stored = append(stored, struct{ account, previous string }{account, previous})
-				models[i].Keychain = true
-				models[i].APIKey = ""
-			}
-		}
-	}
+	defer s.bumpStateVersion()
+
 	if err := s.cfg.SetModels(models, active); err != nil {
-		// SetModels 在写盘失败时内存已切换为新配置：回填钥匙串密钥，保证
-		// 「本进程内已生效」的模型仍可用（密钥保留在存储中）。
-		if s.secrets != nil {
-			s.cfg.HydrateModelKeys(func(account string) (string, error) { return s.secrets.Get(account) })
-		}
 		return err
 	}
-	if s.secrets != nil {
-		// 删除已移除模型的钥匙串条目。
-		keep := make(map[string]bool, len(models))
-		for _, m := range models {
-			keep[strings.TrimSpace(m.Name)] = true
-		}
-		for _, m := range old {
-			if m.Keychain && !keep[m.Name] {
-				_ = s.secrets.Delete("model:" + m.Name)
-			}
-		}
-		s.cfg.HydrateModelKeys(func(account string) (string, error) { return s.secrets.Get(account) })
+	if s.agent != nil {
+		s.agent.ApplyConfig()
 	}
-	s.agent.ApplyConfig()
 	s.logConfigUpdated("saveModels", "count", len(models), "active", active)
 	return nil
 }
@@ -143,9 +94,23 @@ func (s *System) SearchSessions(query string) []session.SearchHit {
 	return s.agent.SearchSessions(query)
 }
 
-// EditAndResend 截断当前会话到指定回合之前并重新提交编辑后的用户消息。
-func (s *System) EditAndResend(turnIndex int, input string) error {
-	if strings.TrimSpace(input) == "" {
+// EditAndResend 截断当前会话到指定回合之前并重新提交编辑后的用户消息与图片附件。
+// 先读取并校验附件文件再截断历史：附件缺失/超限时不破坏原会话内容。
+func (s *System) EditAndResend(turnIndex int, input string, files []string) error {
+	defer s.bumpStateVersion()
+
+	if s.agent == nil || s.engine == nil {
+		return fmt.Errorf("代理未初始化")
+	}
+	var atts []agent.Attachment
+	if len(files) > 0 {
+		var err error
+		atts, err = loadAttachments(files)
+		if err != nil {
+			return fmt.Errorf("附件读取失败：%w", err)
+		}
+	}
+	if strings.TrimSpace(input) == "" && len(atts) == 0 {
 		return fmt.Errorf("消息不能为空")
 	}
 	unlock, ok := s.engine.TryLockIdle()
@@ -157,7 +122,7 @@ func (s *System) EditAndResend(turnIndex int, input string) error {
 	if err != nil {
 		return err
 	}
-	if !s.engine.Submit(input) {
+	if !s.engine.SubmitWithAttachments(input, atts) {
 		return fmt.Errorf("提交失败：应用正在关闭或上一回合尚未结束")
 	}
 	return nil
@@ -165,6 +130,8 @@ func (s *System) EditAndResend(turnIndex int, input string) error {
 
 // BranchSession 从指定回合创建分支会话并切换过去。
 func (s *System) BranchSession(turnIndex int) (string, error) {
+	defer s.bumpStateVersion()
+
 	if s.agent == nil {
 		return "", fmt.Errorf("代理未初始化")
 	}
@@ -187,6 +154,8 @@ func (s *System) BranchSession(turnIndex int) (string, error) {
 
 // SubmitWithFiles 读取用户选择的图片附件并提交回合（图片转 data URL），仅支持图片。
 func (s *System) SubmitWithFiles(input string, paths []string) bool {
+	defer s.bumpStateVersion()
+
 	atts, err := loadAttachments(paths)
 	if err != nil {
 		s.logger().Warn("attachments: load failed", "error", err)

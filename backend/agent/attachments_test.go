@@ -49,21 +49,6 @@ func TestBuildUserMessageImageOnly(t *testing.T) {
 	}
 }
 
-func TestPromptMatchesUserMessage(t *testing.T) {
-	if !promptMatchesUserMessage("hi", "hi") {
-		t.Error("exact match failed")
-	}
-	if !promptMatchesUserMessage("hi\n[附件: pic.png]", "hi\n[附件: pic.png]\n\n[图片附件未发送：当前模型未启用视觉输入]") {
-		t.Error("non-vision suffix match failed")
-	}
-	if promptMatchesUserMessage("hi\n[附件: a.txt]", "hi\n[附件: a.txt]\n<attachment name=\"a.txt\">x</attachment>") {
-		t.Error("single-newline legacy attachment block should not match")
-	}
-	if promptMatchesUserMessage("hi", "bye") {
-		t.Error("unrelated messages should not match")
-	}
-}
-
 // 带图片附件的回合，记忆与 hook 附加上下文必须注入到最后一条多模态 user 消息，
 // 而不是向前回退到更早的纯文本 user 消息；原消息的 parts 不被就地改写。
 func TestBuildRequestMessagesWithContextInjectsIntoMultimodalUser(t *testing.T) {

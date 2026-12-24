@@ -2,10 +2,7 @@ package config
 
 import (
 	"fmt"
-	"sort"
 	"strings"
-	"time"
-	"unicode/utf8"
 )
 
 // ModelRouting 是模型路由配置快照。
@@ -14,26 +11,6 @@ type ModelRouting struct {
 	SubagentModel  string
 	FallbackModels []string
 }
-
-// ModelHealthInfo 是模型运行时健康状态快照。
-type ModelHealthInfo struct {
-	Name        string `json:"name"`
-	Unavailable bool   `json:"unavailable"`
-	Failures    int    `json:"failures"`
-	LastError   string `json:"lastError,omitempty"`
-	RetryAt     int64  `json:"retryAt,omitempty"`
-}
-
-type modelHealthState struct {
-	failures int
-	until    time.Time
-	lastErr  string
-}
-
-const (
-	modelFailureThreshold = 2
-	modelCooldown         = 60 * time.Second
-)
 
 // ModelRoutingInfo 返回模型路由配置快照。
 func (c *Config) ModelRoutingInfo() ModelRouting {
@@ -176,74 +153,4 @@ func (c *Config) cleanupModelRoutingLocked() {
 			delete(c.sessionModels, sid)
 		}
 	}
-}
-
-// RecordModelSuccess 清除模型失败计数与冷却状态。
-func (c *Config) RecordModelSuccess(name string) {
-	if c == nil || name == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.modelHealth == nil {
-		c.modelHealth = make(map[string]modelHealthState)
-	}
-	delete(c.modelHealth, name)
-}
-
-// RecordModelFailure 记录一次模型失败：连续失败达到阈值后进入冷却期。
-func (c *Config) RecordModelFailure(name, errText string) {
-	if c == nil || name == "" {
-		return
-	}
-	if utf8.RuneCountInString(errText) > 200 {
-		r := []rune(errText)
-		errText = string(r[:200]) + "…"
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.modelHealth == nil {
-		c.modelHealth = make(map[string]modelHealthState)
-	}
-	st := c.modelHealth[name]
-	st.failures++
-	st.lastErr = errText
-	if st.failures >= modelFailureThreshold {
-		st.until = time.Now().Add(modelCooldown)
-	}
-	c.modelHealth[name] = st
-}
-
-// IsModelUnavailable 报告模型是否处于失败冷却期。
-func (c *Config) IsModelUnavailable(name string) bool {
-	if c == nil || name == "" {
-		return false
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	st, ok := c.modelHealth[name]
-	return ok && time.Now().Before(st.until)
-}
-
-// ModelHealth 返回全部配置模型的运行时健康快照（按名称排序）。
-func (c *Config) ModelHealth() []ModelHealthInfo {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	out := make([]ModelHealthInfo, 0, len(c.models))
-	now := time.Now()
-	for _, m := range c.models {
-		st := c.modelHealth[m.Name]
-		info := ModelHealthInfo{
-			Name:      m.Name,
-			Failures:  st.failures,
-			LastError: st.lastErr,
-		}
-		if !st.until.IsZero() && now.Before(st.until) {
-			info.Unavailable = true
-			info.RetryAt = st.until.Unix()
-		}
-		out = append(out, info)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
 }

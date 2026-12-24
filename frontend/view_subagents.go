@@ -331,13 +331,12 @@ func (a *chatApp) saveSubagent() {
 	saveSeq := st.saveSeq.next()
 	st.saving = true
 	st.err = ""
-	a.subagentBusy = true
-	a.epochs.subagents++
+	a.beginSubagentBusy()
 	var err error
 	runAsync(a, "ui.subagentSave", func() {
 		err = a.backend.SaveSubagent(def)
 	}, func() {
-		a.subagentBusy = false
+		a.endSubagentBusy()
 		baseMatch := a.subagentEdit.gen.current(gen) && a.subagentEdit.saveSeq.current(saveSeq)
 		if baseMatch {
 			a.subagentEdit.saving = false
@@ -365,13 +364,12 @@ func (a *chatApp) deleteSubagentAsync(name string) {
 		a.showNotice("子代理操作进行中，请稍候", false)
 		return
 	}
-	a.subagentBusy = true
-	a.epochs.subagents++
+	a.beginSubagentBusy()
 	var err error
 	runAsync(a, "ui.subagentDelete", func() {
 		err = a.backend.DeleteSubagent(name)
 	}, func() {
-		a.subagentBusy = false
+		a.endSubagentBusy()
 		if err != nil {
 			a.showNotice("删除子代理失败："+err.Error(), false)
 			return
@@ -420,4 +418,15 @@ func (a *chatApp) removeSubagentSnapshot(name string) {
 		}
 	}
 	a.snapshots.subagents = list
+}
+
+// beginSubagentBusy / endSubagentBusy 维护子代理列表的忙碌态与服务端版本水印。
+func (a *chatApp) beginSubagentBusy() {
+	a.subagentBusy = true
+	a.domains.subagents.beginPending()
+}
+
+func (a *chatApp) endSubagentBusy() {
+	a.subagentBusy = false
+	a.domains.subagents.settle(a.backend.StateVersion())
 }

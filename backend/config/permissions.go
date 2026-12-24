@@ -40,6 +40,7 @@ func defaultPermissions() PermissionsConfig {
 		Tools: map[string]string{
 			"read_file":           PermissionAllow,
 			"glob":                PermissionAllow,
+			"grep":                PermissionAllow,
 			"list_skills":         PermissionAllow,
 			"load_skill":          PermissionAllow,
 			"load_skill_resource": PermissionAllow,
