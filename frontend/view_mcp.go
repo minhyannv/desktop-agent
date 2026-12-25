@@ -152,7 +152,9 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 					}
 				} else if s.Enabled && !connecting {
 					label := "连接"
-					if s.LastError != "" {
+					if s.AuthType == backend.MCPAuthOAuth {
+						label = "授权并连接"
+					} else if s.LastError != "" {
 						label = "重试"
 					}
 					if btn := components.Button(c, label, components.ButtonGhost).Disabled(togglePending); btn.Clicked() {
@@ -163,7 +165,11 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 		}
 		// 连接中提示 / 连接失败原因。
 		if a.toolPanel.mcpConnecting(s.Name) {
-			components.Text(c, "正在连接（最长 30 秒）…").FontSize(fontCaption).TextColor(t.TextMuted)
+			hint := "正在连接（最长 30 秒）…"
+			if s.AuthType == backend.MCPAuthOAuth {
+				hint = "正在连接（OAuth 授权需在浏览器完成，最长 5 分钟）…"
+			}
+			components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted)
 		} else if !s.Connected && s.LastError != "" {
 			components.Text(c, "连接失败："+s.LastError).
 				FontSize(fontCaption).Selectable().TextColor(t.TextMuted)
@@ -206,6 +212,9 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 		transport = "stdio"
 	}
 	remote := transport != "stdio"
+	if !remote {
+		draft.authType = backend.MCPAuthNone
+	}
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 		components.Text(c, "传输").FontSize(fontCaption).TextColor(t.TextMuted)
 		sel := components.NativeSelect(c, &draft.transport,
@@ -225,6 +234,22 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 			components.TextBox(c, &draft.url, components.TextBoxOptions{}).
 				Placeholder("服务器 URL（如 http://localhost:3000/mcp）").Grow(1).MinWidth(200)
 		})
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			components.Text(c, "认证").FontSize(fontCaption).TextColor(t.TextMuted)
+			if draft.authType == "" {
+				draft.authType = backend.MCPAuthNone
+			}
+			sel := components.NativeSelect(c, &draft.authType,
+				[]components.NativeSelectOption[string]{
+					{Value: backend.MCPAuthNone, Label: "无认证 / 自定义请求头"},
+					{Value: backend.MCPAuthOAuth, Label: "OAuth 2.0（浏览器授权）"},
+				})
+			sel.Trigger.Label("认证")
+		})
+		if draft.authType == backend.MCPAuthOAuth {
+			components.Text(c, "OAuth 服务器保存后，点击卡片上的「授权并连接」在浏览器完成登录；令牌保存在本机密钥存储中。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
+		}
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).Children(func() {
 			components.TextBox(c, &draft.headers, components.TextBoxOptions{Multiline: true}).
 				Placeholder("HTTP 头（可选，每行 Key: Value）").
@@ -289,6 +314,10 @@ func (a *chatApp) mcpEditForm(c *ui.Context, name string) {
 
 // newMCPDraftFromConfig 把持久化配置回填为编辑表单草稿。
 func newMCPDraftFromConfig(cfg backend.MCPServerConfig) mcpServerDraft {
+	authType := cfg.AuthType
+	if authType == "" {
+		authType = backend.MCPAuthNone
+	}
 	return mcpServerDraft{
 		transport: cfg.Transport,
 		cmd:       cfg.Command,
@@ -296,6 +325,7 @@ func newMCPDraftFromConfig(cfg backend.MCPServerConfig) mcpServerDraft {
 		env:       formatMCPEnv(cfg.Env),
 		url:       cfg.URL,
 		headers:   formatMCPHeaders(cfg.Headers),
+		authType:  authType,
 	}
 }
 
@@ -315,13 +345,18 @@ func (a *chatApp) saveMCPServer(name string, draft mcpServerDraft) error {
 	if err != nil {
 		return err
 	}
+	authType := draft.authType
+	if draft.transport == "stdio" || authType == "" {
+		authType = backend.MCPAuthNone
+	}
 	if err := backend.ValidateMCPServerConfig(backend.MCPServerConfig{
 		Transport: draft.transport, URL: strings.TrimSpace(draft.url), Command: strings.TrimSpace(draft.cmd),
+		Headers: headers, AuthType: authType,
 	}); err != nil {
 		return err
 	}
 	return a.backend.AddMCPServer(name, draft.transport, strings.TrimSpace(draft.url), strings.TrimSpace(draft.cmd),
-		splitArgs(draft.args), env, headers)
+		splitArgs(draft.args), env, headers, authType)
 }
 
 // submitMCPAdd 提交新增表单：失败就地报错保留草稿，成功后清空并刷新快照。
@@ -330,7 +365,7 @@ func (a *chatApp) submitMCPAdd() {
 		a.toolPanel.draftErr = err.Error()
 		return
 	}
-	a.toolPanel.draft = mcpServerDraft{transport: "stdio"}
+	a.toolPanel.draft = mcpServerDraft{transport: "stdio", authType: backend.MCPAuthNone}
 	a.toolPanel.draftErr = ""
 	a.pollSnapshotsAsync()
 }

@@ -214,6 +214,7 @@ func Setup(rootCtx context.Context) *System {
 	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
 	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
 	mcpManager := mcp.NewMCPManager(mcpCatalog, rootCtx, log)
+	mcpManager.SetSecretStore(secrets) // OAuth 令牌与模型 API Key 共用本机密钥存储
 	swSvc := setupSensitiveWord(dataDir, cfg, log)
 	hookSys := setupHooks(cfg, swSvc, ws, pluginHooksProvider(pluginMgr), log)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，

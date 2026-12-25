@@ -334,12 +334,12 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 	return nil
 }
 
-// ConnectMCPServer 连接一个 MCP 服务器（同步，最长 30s）。
+// ConnectMCPServer 连接一个 MCP 服务器（用户从 UI 触发，支持交互式 OAuth 授权）。
 // 成功返回空串，失败返回原因文本（同时记录在状态快照 LastError 中）。
 func (s *System) ConnectMCPServer(name string) string {
 	defer s.bumpStateVersion()
 
-	return s.mcp.Connect(name)
+	return s.mcp.ConnectInteractive(name)
 }
 
 // DisconnectMCPServer 断开一个 MCP 服务器连接（幂等，未连接时空操作）。
@@ -368,8 +368,9 @@ func (s *System) GetMCPServerConfig(name string) (MCPServerConfig, bool) {
 }
 
 // AddMCPServer 新增或更新一个 MCP 服务器配置。
-// transport 需显式提供 stdio/sse/http；sse/http 需提供 url（可带 headers），stdio 需提供 command。
-func (s *System) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {
+// transport 需显式提供 stdio/sse/http；sse/http 需提供 url（可带 headers），stdio 需提供 command；
+// authType 为 none/oauth（空视为 none）。
+func (s *System) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string, authType string) error {
 	defer s.bumpStateVersion()
 
 	return s.cfg.SetMCPServer(name, config.MCPServerConfig{
@@ -379,6 +380,7 @@ func (s *System) AddMCPServer(name, transport, url, command string, args, env []
 		Command:   command,
 		Args:      args,
 		Env:       env,
+		AuthType:  authType,
 	})
 }
 

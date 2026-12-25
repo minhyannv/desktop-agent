@@ -10,7 +10,7 @@ import (
 	"desktop-agent/backend"
 )
 
-// timezonePanel 渲染时区设置（「通用」分组）：选择即后台落盘即时生效，失败回滚上次值。
+// timezonePanel 渲染时区设置（「系统」分组）：选择即后台落盘即时生效，失败回滚上次值。
 func (a *chatApp) timezonePanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 	settingsCard(c, func() {

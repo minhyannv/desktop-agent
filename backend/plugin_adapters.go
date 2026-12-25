@@ -143,6 +143,7 @@ func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef,
 				Tools:       append([]string(nil), d.Tools...),
 				Model:       d.Model,
 				Prompt:      d.Prompt,
+				MaxTurns:    d.MaxTurns,
 			}, true
 		}
 	}
@@ -159,6 +160,7 @@ func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef,
 				Tools:       append([]string(nil), a.Tools...),
 				Model:       a.Model,
 				Prompt:      a.Prompt,
+				MaxTurns:    a.MaxTurns,
 			}
 			if name == def.Type {
 				return def, true
@@ -193,6 +195,7 @@ func (c *pluginSubagentCatalog) ListSubagents() []agent.SubagentDef {
 				Tools:       append([]string(nil), d.Tools...),
 				Model:       d.Model,
 				Prompt:      d.Prompt,
+				MaxTurns:    d.MaxTurns,
 			})
 		}
 	}

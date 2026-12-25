@@ -56,25 +56,46 @@ func (b *stderrBuf) tail() string {
 // sse / http 分支经 RoundTripper 把配置的 Headers 注入每个请求，无 stderr 缓冲。
 // ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
 func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string, loggers ...*slog.Logger) (mcp.Transport, *stderrBuf, error) {
+	if config.NormalizeMCPAuthType(cfg.AuthType) == config.MCPAuthOAuth {
+		return nil, nil, fmt.Errorf("MCP server '%s' OAuth authentication requires an OAuth handler", name)
+	}
+	return buildTransportWithOAuth(ctx, cfg, name, nil, loggers...)
+}
+
+// buildTransportWithOAuth 与 buildTransport 相同，但允许为远程传输注入 OAuth 处理器：
+// http 使用 StreamableClientTransport 自带的 OAuthHandler；sse 通过 oauthRoundTripper
+// 注入 Bearer 并在 401/403 后授权重试一次。
+func buildTransportWithOAuth(ctx context.Context, cfg config.MCPServerConfig, name string, oauth *mcpOAuth, loggers ...*slog.Logger) (mcp.Transport, *stderrBuf, error) {
 	log := logkit.Or(loggers...)
 	switch cfg.Transport {
 	case config.TransportSSE:
 		if cfg.URL == "" {
 			return nil, nil, fmt.Errorf("MCP server '%s' (sse) has no URL configured", name)
 		}
+		client := httpClientWithHeaders(cfg.Headers)
+		if oauth != nil {
+			client = httpClientWithOAuth(client, oauth)
+		}
 		return &mcp.SSEClientTransport{
 			Endpoint:   cfg.URL,
-			HTTPClient: httpClientWithHeaders(cfg.Headers),
+			HTTPClient: client,
 		}, nil, nil
 	case config.TransportHTTP:
 		if cfg.URL == "" {
 			return nil, nil, fmt.Errorf("MCP server '%s' (http) has no URL configured", name)
 		}
-		return &mcp.StreamableClientTransport{
+		tr := &mcp.StreamableClientTransport{
 			Endpoint:   cfg.URL,
 			HTTPClient: httpClientWithHeaders(cfg.Headers),
-		}, nil, nil
+		}
+		if oauth != nil {
+			tr.OAuthHandler = oauth
+		}
+		return tr, nil, nil
 	case config.TransportStdio:
+		if oauth != nil {
+			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) does not support OAuth authentication", name)
+		}
 		if cfg.Command == "" {
 			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
 		}

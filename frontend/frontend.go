@@ -108,6 +108,7 @@ type mcpServerDraft struct {
 	url       string // 远程服务器 URL（sse/http）
 	headers   string // 附加 HTTP 头（sse/http）：每行一条 "Key: Value"
 	transport string // 传输类型：stdio（默认）/ sse / http
+	authType  string // 远程认证方式：none（默认）/ oauth
 }
 
 // mcpRuntime 是单个 MCP 服务器的运行时并发状态：连接中、请求代际与
@@ -186,7 +187,7 @@ type settingsBaseline struct {
 type settingsState struct {
 	// 普通弹窗状态：含未保存修改时关闭需二次确认，避免静默丢草稿。
 	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
-	tab                   int                  // 设置弹窗当前分组：0 通用 / 1 模型 / 2 助手 / 3 服务 / 4 审批与安全 / 5 系统
+	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 系统
 	permSaving            bool                 // 审批模式下拉后台保存进行中
 	modelSaving           bool                 // 模型与路由后台保存进行中
 	instantSaving         map[string]bool      // 即时偏好后台保存进行中（按 key 防重入）
@@ -308,6 +309,7 @@ type subagentEditState struct {
 	name         string
 	description  string
 	model        string
+	maxTurns     string // 轮次上限（文本输入，留空使用默认值）
 	tools        string // 逗号或换行分隔的工具白名单
 	mcpServers   string // 逗号或换行分隔的 MCP 服务器权限
 	skills       string // 逗号或换行分隔的插件技能权限
@@ -515,10 +517,10 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 		toolPanel: toolsPanelState{
 			tab:   "builtin",
 			mcp:   map[string]*mcpRuntime{},
-			draft: mcpServerDraft{transport: "stdio"},
+			draft: mcpServerDraft{transport: "stdio", authType: backend.MCPAuthNone},
 		},
 		settings: settingsState{
-			tab:           1, // 默认打开「模型」分组
+			tab:           0, // 默认打开「模型」分组
 			modelTest:     map[uint64]string{},
 			modelFetch:    map[uint64][]string{},
 			modelAdvanced: map[uint64]bool{},
@@ -559,10 +561,6 @@ func Run(bk Backend) error {
 	}
 	app.restoreHistory()
 	app.navForPoll.Store("chat")
-	if len(cfg.Models) == 0 {
-		// 未配置模型：启动直接打开设置弹窗补齐连接信息（OpenAI API 兼容格式）。
-		app.openSettings()
-	}
 
 	// 二实例启动转交到此进程：唤起主窗口（即使已隐藏到托盘）。
 	mygo.App.OnSecondInstance(func([]string, string) { app.handleSecondInstance() })
@@ -585,6 +583,13 @@ func Run(bk Backend) error {
 		// 权限确认走 UI 弹窗：回合 goroutine 阻塞等待用户决策（见 askPermission）。
 		bk.SetPermissionAsker(app.askPermission)
 		bk.SetUserAsker(app.askUserQuestion)
+		// MCP OAuth 授权在后台连接 goroutine 中请求打开系统浏览器；
+		// mygo 内部会切回主线程执行，可在任意 goroutine 调用。
+		bk.SetURLOpener(func(url string) {
+			if err := mygo.Shell.OpenExternal(url); err != nil {
+				app.logger().Warn("mcp.oauth: failed to open external browser", "error", err)
+			}
+		})
 		app.setupDesktopIntegration()
 		safego.Go("ui.poller", func() { app.statePoller() })
 		app.pollSnapshotsAsync() // 启动即拉一次首屏快照，不等第一个 2 秒 tick

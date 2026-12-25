@@ -94,6 +94,7 @@ type SubagentDef struct {
 	Tools       []string // 可选工具白名单（支持 * 后缀通配）
 	Model       string   // 可选模型覆盖；为空时沿用当前主模型
 	Prompt      string
+	MaxTurns    int // 轮次上限；0 表示使用默认值
 }
 
 // SubagentAccess 是已启用插件向子代理开放的能力集合。

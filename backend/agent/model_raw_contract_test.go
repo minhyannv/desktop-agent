@@ -33,6 +33,16 @@ type rawContractCapture struct {
 
 func rawContractNewServer(t *testing.T, respJSON string) *rawContractCapture {
 	t.Helper()
+	return rawContractNewRawServer(t, "application/json", respJSON)
+}
+
+func rawContractNewSSEServer(t *testing.T, sse string) *rawContractCapture {
+	t.Helper()
+	return rawContractNewRawServer(t, "text/event-stream", sse)
+}
+
+func rawContractNewRawServer(t *testing.T, contentType, body string) *rawContractCapture {
+	t.Helper()
 	c := &rawContractCapture{}
 	c.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.hits.Add(1)
@@ -42,8 +52,8 @@ func rawContractNewServer(t *testing.T, respJSON string) *rawContractCapture {
 		c.bodies = append(c.bodies, bodyBytes)
 		c.headers = append(c.headers, r.Header.Clone())
 		c.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(respJSON))
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(c.srv.Close)
 	return c
@@ -677,17 +687,37 @@ func TestRawContractResponsesInvalidArgumentsRejected(t *testing.T) {
 	}
 }
 
-// TestRawContractStreamConfiguredSharesConversion 验证原生协议即使开启 Stream 配置，
-// 主对话候选调用（callLLMWithCandidate）与压缩调用也走同一套强类型非流式转换路径。
+// TestRawContractStreamConfiguredSharesConversion 验证原生协议开启 Stream 配置时，
+// 主对话候选调用（callLLMWithCandidate）走原生 SSE 流式并发出增量/定稿事件；
+// 消息/工具参数校验与压缩等非流式路径共用同一套转换逻辑。
 func TestRawContractStreamConfiguredSharesConversion(t *testing.T) {
+	const anthropicSSE = "event: message_start\n" +
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":3}}}` + "\n\n" +
+		"event: content_block_start\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
+		"event: content_block_delta\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"o"}}` + "\n\n" +
+		"event: content_block_delta\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"k"}}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}` + "\n\n" +
+		"event: message_stop\n" +
+		`data: {"type":"message_stop"}` + "\n\n"
+	const responsesSSE = "event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","output_index":0,"delta":"o"}` + "\n\n" +
+		"event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","output_index":0,"delta":"k"}` + "\n\n" +
+		"event: response.completed\n" +
+		`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":3,"output_tokens":2}}}` + "\n\n"
+
 	for _, kind := range []string{config.APIKindAnthropic, config.APIKindResponses} {
-		respJSON := rawContractAnthropicOKResp
+		sse := anthropicSSE
 		wantPath := "/messages"
 		if kind == config.APIKindResponses {
-			respJSON = rawContractResponsesOKResp
+			sse = responsesSSE
 			wantPath = "/responses"
 		}
-		capSrv := rawContractNewServer(t, respJSON)
+		capSrv := rawContractNewSSEServer(t, sse)
 		cfgMgr := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
 		mc := config.ModelConfig{
 			Name: "m-" + kind, ModelID: "model-id", BaseURL: capSrv.srv.URL, APIKey: "k",
@@ -697,6 +727,8 @@ func TestRawContractStreamConfiguredSharesConversion(t *testing.T) {
 			t.Fatal(err)
 		}
 		ag := NewAgent(Params{Cfg: cfgMgr})
+		var events []AgentEvent
+		ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
 		st := &turnState{model: mc.Name, modelConfig: mc, client: NewModelClient(mc)}
 		cand := modelCandidate{cfg: mc, client: NewModelClient(mc)}
 
@@ -713,8 +745,21 @@ func TestRawContractStreamConfiguredSharesConversion(t *testing.T) {
 			t.Errorf("kind=%s hit path %q, want %q", kind, c.path, wantPath)
 		}
 		body := capSrv.lastBody(t)
-		if _, hasStream := body["stream"]; hasStream {
-			t.Errorf("raw native adapter must not emit stream flag, body=%v", body)
+		if stream, _ := body["stream"].(bool); !stream {
+			t.Errorf("kind=%s native streaming request must emit stream=true, body=%v", kind, body)
+		}
+		var deltas strings.Builder
+		var committed string
+		for _, ev := range events {
+			switch ev.Kind {
+			case EventTextDelta:
+				deltas.WriteString(ev.Text)
+			case EventTextCommit:
+				committed = ev.Text
+			}
+		}
+		if deltas.String() != "ok" || committed != "ok" {
+			t.Errorf("kind=%s events deltas=%q committed=%q, want ok", kind, deltas.String(), committed)
 		}
 
 		// 同一路径下非法 arguments 同样返回错误且不发起 HTTP。

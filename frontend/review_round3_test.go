@@ -127,7 +127,7 @@ func TestOpenSettingsAgainKeepsUnsavedDrafts(t *testing.T) {
 func TestBackupImportKeepsSuccessStatus(t *testing.T) {
 	app, fake := newTestApp("settings")
 	app.openSettings()
-	app.settings.tab = 5
+	app.settings.tab = 4
 	_ = renderChatView(app, 1000, 760)
 	fake.cfg.Models = []backend.ModelEntry{{Name: "imported", BaseURL: "https://imported", APIKey: "ik"}}
 	fake.cfg.ActiveModel = "imported"

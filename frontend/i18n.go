@@ -17,7 +17,7 @@ var i18nDict = map[string]string{
 	"有什么可以帮你？": "How can I help?", "尚未配置模型": "No model configured", "去设置": "Open settings",
 	"总结项目进展": "Summarize progress", "梳理项目结构": "Outline the project",
 	"查看定时任务": "View schedules", "你能做什么": "What can you do?",
-	"通用": "General", "模型": "Models", "助手": "Assistant", "服务": "Services", "审批与安全": "Permissions", "系统": "System", "外观": "Appearance",
+	"模型": "Models", "助手": "Assistant", "服务": "Services", "审批与安全": "Permissions", "系统": "System", "外观": "Appearance",
 	"外观与语言": "Appearance & Language", "主题": "Theme", "语言": "Language",
 	"跟随系统": "System", "浅色": "Light", "深色": "Dark", "保存": "Save", "取消": "Cancel", "删除": "Delete",
 	"用量统计": "Usage", "本会话": "This session", "今日": "Today", "累计": "Total",

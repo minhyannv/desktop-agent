@@ -54,8 +54,9 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 	return nil, lastErr
 }
 
-// callLLMWithCandidate 对单个候选模型发起请求（流式优先，失败降级非流式；
-// anthropic / responses 协议走原生非流式适配器）。
+// callLLMWithCandidate 对单个候选模型发起请求（流式优先，失败降级非流式）。
+// anthropic / responses 协议走原生 SSE 流式适配器，端点不支持流式时永久降级为
+// 原生非流式请求，当次补齐不丢这一轮。
 func (a *Agent) callLLMWithCandidate(ctx context.Context, st *turnState, cand modelCandidate,
 	system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
 	cfg := cand.cfg
@@ -68,15 +69,39 @@ func (a *Agent) callLLMWithCandidate(ctx context.Context, st *turnState, cand mo
 	maxTokens := requestMaxTokens(cfg, a.recoveryState.HasEscalated())
 	kind := strings.ToLower(strings.TrimSpace(cfg.APIKind))
 	if kind == config.APIKindAnthropic || kind == config.APIKindResponses {
-		resp, err := recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
-			return callRawModel(ctx, cfg, system, requestMessages, toolDefs, maxTokens)
+		return recovery.WithRetry(ctx, func() (*openai.ChatCompletion, error) {
+			streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
+			if cfg.StreamEnabled() && !a.llm.streamDisabledFor(cfg.Name) {
+				resp, reasoning, err := callRawModelStreaming(ctx, cfg, system, requestMessages, toolDefs, maxTokens,
+					func(text string) {
+						a.Emit(AgentEvent{Kind: EventTextDelta, StreamID: streamID, Text: text})
+					},
+					func(text string) {
+						a.Emit(AgentEvent{Kind: EventReasoningDelta, StreamID: streamID, Text: text})
+					})
+				if err == nil {
+					a.commitModelOutput(st, streamID, resp, reasoning)
+					return resp, nil
+				}
+				if ctx.Err() != nil {
+					return nil, err
+				}
+				// 先判断「端点不支持流式」再判瞬态：501 属于 5xx，但应永久降级而不是重试。
+				if streamUnsupported(err) {
+					a.llm.disableStreamingFor(cfg.Name)
+					a.logger().Warn("streaming unavailable, falling back to non-streaming", "model", cfg.Name, "error", err)
+				} else if recovery.IsTransient(err) {
+					return nil, err
+				} else {
+					a.logger().Warn("streaming attempt failed, retrying non-streaming for this call", "model", cfg.Name, "error", err)
+				}
+			}
+			resp, err := callRawModel(ctx, cfg, system, requestMessages, toolDefs, maxTokens)
+			if err == nil {
+				a.commitModelOutput(st, streamID, resp, extractReasoningMessage(resp.RawJSON()))
+			}
+			return resp, err
 		})
-		if err != nil {
-			return nil, err
-		}
-		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
-		a.commitModelOutput(st, streamID, resp, extractReasoningMessage(resp.RawJSON()))
-		return resp, nil
 	}
 
 	client := cand.client
@@ -103,12 +128,14 @@ func (a *Agent) callLLMWithCandidate(ctx context.Context, st *turnState, cand mo
 				a.commitModelOutput(st, streamID, resp, reasoning)
 				return resp, nil
 			}
-			if ctx.Err() != nil || recovery.IsTransient(err) {
+			if ctx.Err() != nil {
 				return nil, err
 			}
 			if streamUnsupported(err) {
 				a.llm.disableStreamingFor(cfg.Name)
 				a.logger().Warn("streaming unavailable, falling back to non-streaming", "model", cfg.Name, "error", err)
+			} else if recovery.IsTransient(err) {
+				return nil, err
 			} else {
 				a.logger().Warn("streaming attempt failed, retrying non-streaming for this call", "model", cfg.Name, "error", err)
 			}
@@ -203,6 +230,15 @@ func streamUnsupported(err error) bool {
 	var apiErr *openai.Error
 	if errors.As(err, &apiErr) {
 		switch apiErr.StatusCode {
+		case 404, 405, 415, 501:
+			return true
+		case 400:
+			return strings.Contains(msg, "stream")
+		}
+	}
+	var httpErr *recovery.HTTPError
+	if errors.As(err, &httpErr) {
+		switch httpErr.Code {
 		case 404, 405, 415, 501:
 			return true
 		case 400:

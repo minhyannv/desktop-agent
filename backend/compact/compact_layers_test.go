@@ -326,3 +326,73 @@ func TestSummarizeWithInstructionsIncludesInstructions(t *testing.T) {
 		t.Fatalf("摘要请求未携带 PreCompact 附加指示: %s", body)
 	}
 }
+
+// 有损裁剪前必须先把原文归档到 transcriptDir，并在占位提示里给出版本路径。
+func TestLossyTrimArchivesOriginalTranscript(t *testing.T) {
+	t.Run("MicroWithArchive", func(t *testing.T) {
+		dir := t.TempDir()
+		long := strings.Repeat("m", 200)
+		msgs := []openai.ChatCompletionMessageParamUnion{
+			openai.ToolMessage(long, "c1"),
+			openai.ToolMessage(long, "c2"),
+			openai.ToolMessage(long, "c3"),
+			openai.ToolMessage(long, "c4"),
+		}
+		out := MicroWithArchive(msgs, dir)
+		content := toolContent(out[0])
+		if !strings.Contains(content, dir) {
+			t.Fatalf("占位提示缺少归档路径: %q", content)
+		}
+		files, _ := os.ReadDir(dir)
+		if len(files) != 1 {
+			t.Fatalf("归档文件数=%d, want 1", len(files))
+		}
+		data, err := os.ReadFile(filepath.Join(dir, files[0].Name()))
+		if err != nil || !strings.Contains(string(data), long) {
+			t.Fatalf("归档内容缺少原文: err=%v len=%d", err, len(data))
+		}
+	})
+
+	t.Run("SnipWithArchive", func(t *testing.T) {
+		dir := t.TempDir()
+		msgs := make([]openai.ChatCompletionMessageParamUnion, 0, 10)
+		for i := 0; i < 10; i++ {
+			msgs = append(msgs, openai.UserMessage(fmt.Sprintf("msg-%d", i)))
+		}
+		out := SnipWithArchive(msgs, 6, dir)
+		if len(out) != 7 {
+			t.Fatalf("snip 输出条数=%d, want 7", len(out))
+		}
+		note := userText(out[3])
+		if !strings.Contains(note, dir) {
+			t.Fatalf("占位提示缺少归档路径: %q", note)
+		}
+		files, _ := os.ReadDir(dir)
+		if len(files) != 1 {
+			t.Fatalf("归档文件数=%d, want 1", len(files))
+		}
+		data, err := os.ReadFile(filepath.Join(dir, files[0].Name()))
+		if err != nil || !strings.Contains(string(data), "msg-9") {
+			t.Fatalf("归档内容不完整: err=%v", err)
+		}
+	})
+
+	t.Run("ReactiveTailTrimWithArchive", func(t *testing.T) {
+		dir := t.TempDir()
+		msgs := []openai.ChatCompletionMessageParamUnion{
+			openai.UserMessage("m1"), openai.UserMessage("m2"), openai.UserMessage("m3"),
+			openai.UserMessage("m4"), openai.UserMessage("m5"), openai.UserMessage("m6"),
+		}
+		out := ReactiveTailTrimWithArchive(msgs, dir)
+		if len(out) != 6 {
+			t.Fatalf("tail 输出条数=%d, want 6", len(out))
+		}
+		if note := userText(out[0]); !strings.Contains(note, dir) {
+			t.Fatalf("占位提示缺少归档路径: %q", note)
+		}
+		files, _ := os.ReadDir(dir)
+		if len(files) != 1 {
+			t.Fatalf("归档文件数=%d, want 1", len(files))
+		}
+	})
+}

@@ -60,6 +60,7 @@ func (noopBackend) ImportSkillZip(string) (string, error)        { return "", ni
 func (noopBackend) DeleteSkill(string) error                     { return nil }
 func (noopBackend) ConnectMCPServer(string) string               { return "" }
 func (noopBackend) DisconnectMCPServer(string)                   {}
+func (noopBackend) SetURLOpener(func(string))                    {}
 func (noopBackend) ListSubagents() []backend.SubagentDef         { return nil }
 func (noopBackend) SaveSubagent(backend.SubagentDef) error       { return nil }
 func (noopBackend) DeleteSubagent(string) error                  { return nil }
@@ -96,7 +97,7 @@ func (noopBackend) SetMCPToolEnabled(string, string, bool) error    { return nil
 func (noopBackend) GetMCPServerConfig(string) (backend.MCPServerConfig, bool) {
 	return backend.MCPServerConfig{}, false
 }
-func (noopBackend) AddMCPServer(string, string, string, string, []string, []string, map[string]string) error {
+func (noopBackend) AddMCPServer(string, string, string, string, []string, []string, map[string]string, string) error {
 	return nil
 }
 func (noopBackend) RemoveMCPServer(string) error { return nil }

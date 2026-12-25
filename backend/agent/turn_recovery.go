@@ -36,8 +36,8 @@ func (a *Agent) handleLLMError(ctx context.Context, st *turnState, err error) bo
 // 返回压缩后可直接用于本轮请求的历史快照。
 func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
 	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes, a.logger())
-	msgs = compact.Snip(msgs, compact.MaxMessages)
-	msgs = compact.Micro(msgs)
+	msgs = compact.SnipWithArchive(msgs, compact.MaxMessages, a.transcriptDir, a.logger())
+	msgs = compact.MicroWithArchive(msgs, a.transcriptDir, a.logger())
 	if compact.EstimateSize(msgs) > a.contextLimitBytes() && !st.autoCompactPaused {
 		pre := a.triggerPreCompact("auto", "")
 		if pre.BlockReason != "" {
@@ -192,7 +192,7 @@ func (a *Agent) recoverFromPromptTooLong(err error, st *turnState) promptTooLong
 		return outcomeRecovered
 	}
 	if !a.recoveryState.HasAttemptedTailTrim() {
-		a.msgsReplace(compact.ReactiveTailTrim(a.msgsSnapshot(), a.logger()))
+		a.msgsReplace(compact.ReactiveTailTrimWithArchive(a.msgsSnapshot(), a.transcriptDir, a.logger()))
 		a.recoveryState.MarkTailTrimAttempted()
 		return outcomeRecovered
 	}

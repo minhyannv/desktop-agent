@@ -36,7 +36,7 @@ func (t *SpawnSubagentTool) Name() string {
 }
 
 // spawnSubagentDescription 是 spawn_subagent 工具的人类可读描述，Definition 与 Description 共用。
-const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns. Set subagent_type to use a named subagent supplied by an enabled plugin or configured in the app."
+const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns by default (a named subagent may configure a different limit). Set subagent_type to use a named subagent supplied by an enabled plugin or configured in the app."
 
 // Description 返回工具的人类可读描述。
 func (t *SpawnSubagentTool) Description() string {
@@ -104,7 +104,7 @@ func subagentResultStatus(out string) ToolStatus {
 	for _, prefix := range []string{
 		"Error:", "Subagent error", "Subagent cancelled",
 		"Subagent stopped", "Subagent finished without a final answer",
-		"[Subagent hit the 30-turn limit",
+		"[Subagent hit the ",
 	} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return ToolStatusError

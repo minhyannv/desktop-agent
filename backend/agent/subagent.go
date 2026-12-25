@@ -107,10 +107,26 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 }
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
-// 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），最多 30 轮。
+// 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），默认最多 30 轮，
+// 具名子代理可通过 SubagentDef.MaxTurns 覆盖。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
 func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagentWithDef(ctx, nil, description)
+}
+
+// effectiveSubagentMaxTurns 返回子代理实际轮次上限：0 使用默认值，并防御性夹在 1-最大轮次之间。
+func effectiveSubagentMaxTurns(def *SubagentDef) int {
+	limit := config.DefaultSubagentMaxTurns
+	if def != nil && def.MaxTurns > 0 {
+		limit = def.MaxTurns
+	}
+	if limit > config.MaxSubagentMaxTurns {
+		limit = config.MaxSubagentMaxTurns
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	return limit
 }
 
 // spawnSubagentWithDef 按可选具名子代理定义启动子任务；
@@ -165,7 +181,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 	}
 
 	// 取消检查点落在工具间隙：工具同步执行无法打断，但 Stop / 任务删除
-	// 不必等满 30 轮。ctx 来自调用方回合，绝不能回退到 Background。
+	// 不必等满轮次上限。ctx 来自调用方回合，绝不能回退到 Background。
 	cancelled := func() bool {
 		if ctx.Err() != nil {
 			endStatus, endText = toolEndCancelled, "子代理已被用户中断"
@@ -178,12 +194,13 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		return "Subagent cancelled by user."
 	}
 
-	// 最多 30 轮；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
+	// 默认最多 30 轮（具名子代理可配置）；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
+	maxTurns := effectiveSubagentMaxTurns(def)
 	reachedLimit := true
 	escalated := false
 	maxTokens := int64(8000)
 	continuations := 0
-	for turn := 0; turn < 30; turn++ {
+	for turn := 0; turn < maxTurns; turn++ {
 		if cancelled() {
 			return cancelledResult()
 		}
@@ -271,7 +288,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		}
 		a.Emit(AgentEvent{Kind: EventSubTurn, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Text:   textutil.TruncateStr(msg.Content, 160),
-			Detail: fmt.Sprintf("第 %d/30 轮 · 上下文约 %d%s tokens", turn+1, ctxTokens, limitNote)})
+			Detail: fmt.Sprintf("第 %d/%d 轮 · 上下文约 %d%s tokens", turn+1, maxTurns, ctxTokens, limitNote)})
 		if resp.Choices[0].FinishReason == "length" {
 			// 撞输出上限：先升级 max_tokens 重试原请求（不保留截断输出）；
 			// 升级后仍截断则保留可续写正文并注入续写提示（丢弃损坏的 tool_calls），
@@ -284,7 +301,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 				}
 				if after > maxTokens {
 					maxTokens = after
-					turn-- // 同请求重试，不消耗 30 轮额度
+					turn-- // 同请求重试，不消耗轮次额度
 					continue
 				}
 			}
@@ -356,13 +373,13 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		}
 	}
 	if reachedLimit {
-		// 跑满 30 轮必须报 max_turns：中途的一句说明不是最终结论，
+		// 跑满轮次上限必须报 max_turns：中途的一句说明不是最终结论，
 		// 若存在则显式标注为进度说明，避免被当成结果。
 		endStatus = "max_turns"
 		if result == "" {
-			result = "Subagent stopped after 30 turns without final answer."
+			result = fmt.Sprintf("Subagent stopped after %d turns without final answer.", maxTurns)
 		} else {
-			result = "[Subagent hit the 30-turn limit; last progress note, not a final answer]\n" + result
+			result = fmt.Sprintf("[Subagent hit the %d-turn limit; last progress note, not a final answer]\n%s", maxTurns, result)
 		}
 	} else if result == "" {
 		result = "Subagent finished without a final answer."

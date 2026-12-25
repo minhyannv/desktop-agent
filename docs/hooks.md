@@ -709,7 +709,7 @@ if "修改的文件" not in msg:
 ### Stop 与 SubagentStop 的继续上限
 
 - `Stop`：最多要求模型继续 3 次；每次继续时 `stop_hook_active` 为 `true`。
-- `SubagentStop`：正常结束时最多要求子代理继续 3 次；子代理总轮数上限仍为 30 轮。
+- `SubagentStop`：正常结束时最多要求子代理继续 3 次；子代理总轮数上限仍受其配置约束（默认 30 轮，具名子代理可覆盖）。
 
 ---
 

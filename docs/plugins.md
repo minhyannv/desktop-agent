@@ -41,7 +41,7 @@
   - **单服务器容错 vs 安全边界**：单个 MCP 服务器语义非法（`type` 不支持、`stdio` 缺 `command`、远程缺 `url` 或 URL 非 http(s)/缺主机、`env` 值非字符串、服务器名非法含 `__`、单服务器字段 JSON 类型不符）只**跳过该服务器并写入插件 `Warnings`**（不含敏感展开值），其余合法 MCP 服务器与技能、命令、子代理、hooks 照常加载；而链接/越界路径（`..`/绝对路径/符号链接）、引用文件不存在或超 1MB、MCP JSON 文件语法损坏、`mcpServers` 顶层容器结构非映射/路径等安全或结构错误仍拒绝整包加载。
 - **hooks**：磁盘 JSON 文件（默认 `hooks/hooks.json` 与根 `hooks.json`）必须以顶层 `"hooks"` 字段包裹事件映射；内联 manifest `hooks` 同时支持 Claude 无包裹事件映射 `{...}` 与 Codex 带包裹写法 `{"hooks": {...}}`（数组内联项同理）。默认发现 `hooks/hooks.json` 与根 `hooks.json`（按事件与命令参数自动去重），另支持 manifest `hooks` 与 `extensions.com.openai.hooks`（始终额外合并）。布局合并/覆盖规则：`.claude-plugin/plugin.json`（Claude 布局）将默认 hooks 文件与 manifest `hooks` 追加合并；根 `plugin.json`（Codex / Agent Plugins 布局）在 manifest 显式声明**非空 `hooks`** 时以 manifest `hooks` 为准覆盖默认文件（未声明或值为 `null`/`""`/`[]`/`{}` 时仍加载默认文件）。支持 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`；不支持的 Claude 事件（如 Notification）跳过并计入告警。每条命令可选 `matcher`（规则与配置页 hooks 一致：简单工具名列表经共享别名表映射为原生工具名后精确匹配，复杂表达式按正则匹配）、`timeout`（秒，默认 10，上限 300）、`args`、`shell`（默认 `true`；false 时直接 exec 不经过 shell）、`onFailure`（`block` 默认 / `allow`）。插件 hooks 与配置页脚本 hooks 共用同一套规范化、别名表与平台 shell 参数校验（Windows 下含 `%`/换行的 shell 参数在加载期即拒绝）。
 - **斜杠命令**：默认扫描 `commands/*.md`，`commands` 字段追加路径；frontmatter 可选 `name`（缺省取文件名，非法或重复报错）、`description`、`argument-hint`；正文支持 `$ARGUMENTS` / `${ARGUMENTS}` / `$1..$N` 与 `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}` / `${PLUGIN_DATA}` / `${user_config.KEY}`。占位符按单次扫描展开，用户参数与配置值不会被二次展开；模板无占位符时参数追加到末尾。
-- **具名子代理**：默认扫描 `agents/*.md`，`agents` 字段追加路径；frontmatter 支持 `name`（缺省文件名）、`description`（上限 500 字符）、`tools`（逗号/空白分隔，支持 Claude 工具名别名如 `Read`→`read_file`、`Bash`→`bash`、`Grep`→`grep`（与 hooks `matcher` 共用同一张别名表），支持 `*` 后缀通配）、`model`；正文为系统提示前缀。
+- **具名子代理**：默认扫描 `agents/*.md`，`agents` 字段追加路径；frontmatter 支持 `name`（缺省文件名）、`description`（上限 500 字符）、`tools`（逗号/空白分隔，支持 Claude 工具名别名如 `Read`→`read_file`、`Bash`→`bash`、`Grep`→`grep`（与 hooks `matcher` 共用同一张别名表），支持 `*` 后缀通配）、`model`、`max_turns`（1-100，缺省 30）；正文为系统提示前缀。
 - **userConfig 字段类型**：`string` / `number` / `boolean` / `directory` / `file`；支持 `title`、`description`、`default`、`required`、`sensitive`、`multiple`、`options`（`enum` 也接受）。敏感值不向界面回显，留空保存表示保持原值；敏感多选全部取消不提交（保持原值）。展开后的敏感值不会出现在错误信息或插件快照展示的 hooks/MCP 命令中（统一替换为 `[REDACTED]`）。
 - **subagentAccess**：`mcpServers` / `skills` 可为 `true`、`false`、`"*"`、单个名称或名称数组；只能引用本插件的原始名称（禁止 `__` 与 `:` 跨插件限定名），未声明或 false 表示不向插件子代理开放。
 
@@ -105,7 +105,7 @@
   - 用户自定义子代理：`mcpServers` / `skills`（`*` 转 All）控制可见的插件 MCP 与插件技能；用户技能始终可见。
   - 插件子代理：仅按其所属插件 manifest `subagentAccess` 开放该插件自身组件，不跨插件继承，插件停用后权限消失。
 - 模型覆盖：`model` 为空沿用当前主模型；非空时按名称在设置页模型列表中查找，使用该模型独立的 BaseURL / API Key 与采样参数（配置了思考强度时按其执行，否则保持子代理默认抑制思考）。找不到名称时子代理返回明确错误而不是把名称硬发给当前端点。
-- 子代理最多 30 轮，工具调用同样经过 `PreToolUse` / `PostToolUse` hooks 与权限审批；定时任务及其派生的子代理无人值守，需审批即拒绝，主对话派生的子代理仍走主界面确认。工具白名单在 hook 执行前先判定，白名单外调用不会触发审批或脚本。
+- 子代理默认最多 30 轮，具名子代理可通过插件 frontmatter `max_turns` 或用户配置 `maxTurns` 覆盖（范围 1-100）；工具调用同样经过 `PreToolUse` / `PostToolUse` hooks 与权限审批；定时任务及其派生的子代理无人值守，需审批即拒绝，主对话派生的子代理仍走主界面确认。工具白名单在 hook 执行前先判定，白名单外调用不会触发审批或脚本。
 
 ## config.json 相关字段
 
@@ -121,6 +121,7 @@
       "name": "reviewer",
       "description": "代码审查子代理",
       "model": "gpt-4o",
+      "maxTurns": 20,
       "tools": ["read_file", "glob", "mcp__my-plugin__*"],
       "mcpServers": ["my-plugin__fetch"],
       "skills": ["my-plugin:review"]
@@ -129,5 +130,5 @@
 }
 ```
 
-- `subagents[].name`：小写字母/数字/连字符，1–64 字符；同名保存覆盖，删除不存在名称报错；`allMcpServers` / `allSkills` 为通配标记；`prompt` 上限 64KB，`description` 上限 500 字符。
+- `subagents[].name`：小写字母/数字/连字符，1–64 字符；同名保存覆盖，删除不存在名称报错；`allMcpServers` / `allSkills` 为通配标记；`maxTurns` 为轮次上限（1-100，省略或 0 使用默认 30 轮）；`prompt` 上限 64KB，`description` 上限 500 字符。
 - `pluginUserConfig` 含敏感值，随 `config.json` 以 0600 落盘；移除插件时自动清理对应条目。

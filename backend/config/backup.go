@@ -64,6 +64,9 @@ func (c *Config) ApplyBackup(data []byte) error {
 				log.Warn("config: skip invalid backup MCP server", "name", name, "error", err)
 				continue
 			}
+			if clean.AuthType == MCPAuthOAuth && clean.AuthKey == "" {
+				clean.AuthKey = GenerateMCPAuthKey(name)
+			}
 			scCopy := clean
 			mergedMCP[name] = &scCopy
 		}
@@ -199,6 +202,10 @@ func resolveBackupActive(models []ModelConfig, active string) string {
 // header / env 凭据从本机同名服务器或同名 Key 保留；headers/env 深拷贝避免共享引用。
 func mergeBackupMCPServer(backup *MCPServerConfig, current *MCPServerConfig) MCPServerConfig {
 	out := cloneMCPServerConfig(*backup)
+	if out.AuthKey == "" && current != nil &&
+		NormalizeMCPAuthType(out.AuthType) == MCPAuthOAuth && NormalizeMCPAuthType(current.AuthType) == MCPAuthOAuth {
+		out.AuthKey = current.AuthKey
+	}
 	if backup.Headers != nil {
 		out.Headers = make(map[string]string, len(backup.Headers))
 		for k, v := range backup.Headers {

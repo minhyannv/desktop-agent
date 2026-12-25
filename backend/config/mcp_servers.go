@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"sort"
@@ -14,6 +16,12 @@ const (
 	TransportHTTP  = "http"  // Streamable HTTP（远程传输）
 )
 
+// MCP 认证方式常量。
+const (
+	MCPAuthNone  = "none"  // 无认证（可使用自定义 HTTP 头）
+	MCPAuthOAuth = "oauth" // OAuth 2.0 浏览器授权（仅远程传输）
+)
+
 // MCPServerConfig 描述一个 MCP 服务器的启动配置（可持久化）。
 // stdio 传输使用 Command/Args/Env；sse/http 传输使用 URL 与 Headers。
 type MCPServerConfig struct {
@@ -25,6 +33,23 @@ type MCPServerConfig struct {
 	Env           []string          `json:"env,omitempty"`           // 环境变量（KEY=VALUE，stdio）
 	Enabled       bool              `json:"enabled"`                 // 是否启用（禁用后不可连接、不参与工具池）
 	DisabledTools []string          `json:"disabledTools,omitempty"` // 该服务器中被禁用的工具名（原始名）
+	AuthType      string            `json:"authType,omitempty"`      // 认证方式：none / oauth
+	AuthKey       string            `json:"authKey,omitempty"`       // 密钥串中保存 OAuth 令牌的标识（不存明文令牌）
+}
+
+// NormalizeMCPAuthType 归一化认证方式：空值视为 none，其余去空白转小写。
+func NormalizeMCPAuthType(authType string) string {
+	authType = strings.ToLower(strings.TrimSpace(authType))
+	if authType == "" {
+		return MCPAuthNone
+	}
+	return authType
+}
+
+// GenerateMCPAuthKey 按服务器名生成稳定的 OAuth 密钥标识（仅作钥匙串条目名，不含任何秘密）。
+func GenerateMCPAuthKey(name string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(name)))
+	return "mcp-" + hex.EncodeToString(sum[:12])
 }
 
 // ValidTransport 报告传输类型是否是受支持的显式取值。
@@ -64,6 +89,23 @@ func ValidateMCPServerConfig(sc MCPServerConfig) error {
 			return fmt.Errorf("请求头名称或内容非法：%q", k)
 		}
 	}
+	authType := NormalizeMCPAuthType(sc.AuthType)
+	if authType != MCPAuthNone && authType != MCPAuthOAuth {
+		return fmt.Errorf("不支持的 MCP 认证方式：%q", sc.AuthType)
+	}
+	if authType == MCPAuthOAuth {
+		if sc.Transport == TransportStdio {
+			return fmt.Errorf("OAuth 认证仅支持远程 MCP 服务器（sse/http）")
+		}
+		for k := range sc.Headers {
+			if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
+				return fmt.Errorf("OAuth 认证与自定义 Authorization 请求头不能同时配置")
+			}
+		}
+	}
+	if len(sc.AuthKey) > 128 || strings.ContainsAny(sc.AuthKey, "\r\n") {
+		return fmt.Errorf("OAuth 密钥标识非法")
+	}
 	return nil
 }
 
@@ -75,6 +117,11 @@ func NormalizeMCPServerConfig(sc MCPServerConfig) (MCPServerConfig, error) {
 	out := cloneMCPServerConfig(sc)
 	out.Command = strings.TrimSpace(out.Command)
 	out.URL = strings.TrimSpace(out.URL)
+	out.AuthType = NormalizeMCPAuthType(out.AuthType)
+	out.AuthKey = strings.TrimSpace(out.AuthKey)
+	if out.AuthType != MCPAuthOAuth {
+		out.AuthKey = ""
+	}
 	env := make([]string, 0, len(out.Env))
 	for _, item := range out.Env {
 		item = strings.TrimSpace(item)
@@ -248,8 +295,14 @@ func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 	if existing, ok := c.mcpServers[name]; ok {
 		sc.Enabled = existing.Enabled // 编辑：保留现有开关状态
 		sc.DisabledTools = append([]string(nil), existing.DisabledTools...)
+		if sc.AuthType == MCPAuthOAuth && sc.AuthKey == "" && existing.AuthType == MCPAuthOAuth && existing.AuthKey != "" {
+			sc.AuthKey = existing.AuthKey // 编辑保留已有密钥标识（避免已保存的 OAuth 令牌失联）
+		}
 	} else {
 		sc.Enabled = true // 新建：默认启用
+	}
+	if sc.AuthType == MCPAuthOAuth && sc.AuthKey == "" {
+		sc.AuthKey = GenerateMCPAuthKey(name)
 	}
 	c.mcpServers[name] = &sc
 	return c.saveOrRestore(snap)

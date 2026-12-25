@@ -259,7 +259,7 @@ func TestFacadeMemorySkillsAndMCP(t *testing.T) {
 		t.Error("删除不存在的技能应报错")
 	}
 
-	if err := sys.AddMCPServer("demo", config.TransportStdio, "", "echo", []string{"hi"}, nil, nil); err != nil {
+	if err := sys.AddMCPServer("demo", config.TransportStdio, "", "echo", []string{"hi"}, nil, nil, ""); err != nil {
 		t.Fatalf("AddMCPServer: %v", err)
 	}
 	mc, ok := sys.GetMCPServerConfig("demo")

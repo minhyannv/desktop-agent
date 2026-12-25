@@ -114,6 +114,7 @@ name: reviewer
 description: 代码审查子代理
 tools: Read, Bash, Glob, mcp__demo__fetch, WebFetch
 model: gpt-4.1
+max_turns: 12
 ---
 你是审查者，请仔细检查。
 `)
@@ -123,6 +124,29 @@ tools: read_file write_file
 ---
 你是计划者。
 `)
+}
+
+func TestParseAgentMaxTurns(t *testing.T) {
+	valid := []struct {
+		frontmatter map[string]string
+		want        int
+	}{
+		{map[string]string{}, 0},
+		{map[string]string{"max_turns": " 12 "}, 12},
+		{map[string]string{"maxTurns": "1"}, 1},
+		{map[string]string{"max_turns": "100"}, 100},
+	}
+	for _, tc := range valid {
+		got, err := parseAgentMaxTurns(tc.frontmatter)
+		if err != nil || got != tc.want {
+			t.Errorf("parseAgentMaxTurns(%v) = %d, %v; want %d", tc.frontmatter, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"abc", "0", "-1", "101", "1.5"} {
+		if _, err := parseAgentMaxTurns(map[string]string{"max_turns": raw}); err == nil {
+			t.Errorf("max_turns=%q 应报错", raw)
+		}
+	}
 }
 
 func TestLoadBundleExtensionsParsing(t *testing.T) {
@@ -156,7 +180,7 @@ func TestLoadBundleExtensionsParsing(t *testing.T) {
 		t.Errorf("planner tools = %q", got)
 	}
 	reviewer := b.Agents[1]
-	if reviewer.Name != "reviewer" || reviewer.Description != "代码审查子代理" || reviewer.Model != "gpt-4.1" {
+	if reviewer.Name != "reviewer" || reviewer.Description != "代码审查子代理" || reviewer.Model != "gpt-4.1" || reviewer.MaxTurns != 12 {
 		t.Errorf("reviewer 解析不符: %+v", reviewer)
 	}
 	// Claude 工具别名映射，且 mcp__xxx 保持不变。

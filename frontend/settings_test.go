@@ -104,7 +104,7 @@ func TestWriteLogsExportShowsPathOrError(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.exportErr = errors.New("磁盘已满")
 	app.openSettings()
-	app.settings.tab = 5
+	app.settings.tab = 4
 	app.writeLogsExport("logs.zip")
 	if app.settings.diagErr == "" || !strings.Contains(app.settings.diagErr, "磁盘已满") {
 		t.Fatalf("导出失败原因未记录：%q", app.settings.diagErr)
@@ -170,7 +170,7 @@ func TestSettingsRendersModelList(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2", BaseURL: "https://alt"}}
 	fake.cfg.ActiveModel = "m1"
-	app.openSettings() // 设置是模态弹窗：先打开，默认「常规」分类展示模型列表
+	app.openSettings() // 设置是模态弹窗：先打开，默认「模型」分组展示模型列表
 	tt := ui.NewTester(app.view, 900, 640)
 	if !tt.HasText("模型（2）") {
 		t.Errorf("设置页应展示模型数量，texts=%v", tt.Texts())
@@ -377,9 +377,9 @@ func TestAssistantSettings(t *testing.T) {
 		t.Errorf("草稿未初始化为空: %q", app.settings.timezoneDraft)
 	}
 
-	// 打开设置页助手分组应展示时区设置与保存入口。
+	// 打开设置页系统分组应展示时区设置与保存入口。
 	app.settings.open = true
-	app.settings.tab = 0
+	app.settings.tab = 4
 	app.settings.loaded = true
 	tt := ui.NewTester(app.view, 1000, 760)
 	expectLabel(t, tt, "时区", true)

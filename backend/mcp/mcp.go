@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/keychain"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
 
@@ -197,6 +198,9 @@ type MCPManager struct {
 
 	root context.Context
 	stop context.CancelFunc
+
+	secrets keychain.Store // OAuth 令牌持久化存储（由组装根注入）
+	openURL func(string)   // 打开浏览器授权页的回调（由前端注入）
 }
 
 // logger 返回注入的日志器（未注入时回退进程默认日志器）。
@@ -225,6 +229,20 @@ func NewMCPManager(cfg ServerCatalog, root context.Context, loggers ...*slog.Log
 		root:       root,
 		stop:       stop,
 	}
+}
+
+// SetSecretStore 注入 OAuth 令牌使用的密钥存储。
+func (m *MCPManager) SetSecretStore(store keychain.Store) {
+	m.mu.Lock()
+	m.secrets = store
+	m.mu.Unlock()
+}
+
+// SetURLOpener 注入打开外部授权页的回调（如前端 mygo.Shell.OpenExternal）。
+func (m *MCPManager) SetURLOpener(fn func(string)) {
+	m.mu.Lock()
+	m.openURL = fn
+	m.mu.Unlock()
 }
 
 // availableServers 返回已配置的 MCP 服务器名列表（排序）。
@@ -387,12 +405,23 @@ func (m *MCPManager) registerLocked(name string, attempt *connectAttempt, mcpCli
 	return ""
 }
 
-// Connect 连接一个 MCP 服务器并发现工具，支持 stdio / sse / http 三种传输。
+// Connect 连接一个 MCP 服务器并发现工具（非交互，后台重连/启用自动连接使用）。
 // 返回空串表示连接成功（工具列表记日志并经状态快照查询）；非空为失败原因。
-// 仅 beginConnect 校验标记与 registerLocked 登记两处短临界区持锁，网络与工具发现在锁外进行。
-// 同服务器并发 Connect 由 connecting 标记串行化。
-// 握手 ctx 由管理器生命周期派生、在飞连接计入 connWg，全部调用方都在 Shutdown 管控之内。
+// OAuth 服务器在缺少有效令牌时不会弹浏览器，而是返回需在设置页点击「授权并连接」的提示。
 func (m *MCPManager) Connect(name string) string {
+	return m.connect(name, false)
+}
+
+// ConnectInteractive 与 Connect 相同，但允许用户显式触发 OAuth 浏览器授权
+// （由 UI 点击连接/授权按钮调用）。
+func (m *MCPManager) ConnectInteractive(name string) string {
+	return m.connect(name, true)
+}
+
+// connect 仅 beginConnect 校验标记与 registerLocked 登记两处短临界区持锁，
+// 网络与工具发现在锁外进行。同服务器并发 Connect 由 connecting 标记串行化。
+// 握手 ctx 由管理器生命周期派生、在飞连接计入 connWg，全部调用方都在 Shutdown 管控之内。
+func (m *MCPManager) connect(name string, interactive bool) string {
 	cfg, attempt, msg := m.beginConnect(name)
 	if msg != "" {
 		return msg
@@ -411,8 +440,25 @@ func (m *MCPManager) Connect(name string) string {
 		m.mu.Unlock()
 	}()
 
+	m.mu.Lock()
+	secrets := m.secrets
+	openURL := m.openURL
+	m.mu.Unlock()
+	oauth, err := newMCPOAuth(*cfg, name, secrets, openURL, interactive, m.logger())
+	if err != nil {
+		m.mu.Lock()
+		msg := m.failAttemptLocked(name, attempt, err.Error())
+		m.mu.Unlock()
+		return msg
+	}
+	if oauth != nil {
+		// 授权窗口只在本次 Connect 期间开放；返回后关闭本地回调监听，
+		// 后续连接（含后台/定时任务里的 401）不会意外弹出浏览器。
+		defer oauth.Close()
+	}
+
 	// 按传输类型构建 transport（锁外）；stdio 子进程挂在管理器生命周期 ctx 上。
-	transport, stderr, err := buildTransport(m.root, *cfg, name, m.logger())
+	transport, stderr, err := buildTransportWithOAuth(m.root, *cfg, name, oauth, m.logger())
 	if err != nil {
 		m.mu.Lock()
 		msg := m.failAttemptLocked(name, attempt, err.Error())
@@ -429,8 +475,13 @@ func (m *MCPManager) Connect(name string) string {
 	// attempt.ctx 是整条连接的生命周期 ctx（Disconnect/CloseAll 取消）；SSE 等长连接会
 	// 持有 Connect 传入的 ctx，连接成功后不能在 Connect 返回时 cancel，否则长连接立即断开。
 	// 握手/发现工具各自叠加 30s 超时；超时通过定时器取消 attempt.ctx 兜底卡死握手。
+	// 交互式 OAuth 授权需要用户在浏览器中操作，放宽整段握手超时。
+	handshakeTimeout := 30 * time.Second
+	if interactive && oauth != nil {
+		handshakeTimeout = oauthInteractiveTimeout
+	}
 	var connected atomic.Bool
-	timer := time.AfterFunc(30*time.Second, func() {
+	timer := time.AfterFunc(handshakeTimeout, func() {
 		if !connected.Load() {
 			attempt.cancel()
 		}
@@ -488,6 +539,7 @@ type MCPServerStatus struct {
 	Name      string
 	Transport string // 传输类型：stdio / sse / http
 	Endpoint  string // 展示用端点：stdio 为命令，sse/http 为 URL
+	AuthType  string // 认证方式：none / oauth
 	Enabled   bool   // 是否启用
 	Connected bool
 	Plugin    string // 提供该服务器的插件名；用户自行配置的服务器为空
@@ -508,6 +560,7 @@ func (m *MCPManager) ServerStatuses() []MCPServerStatus {
 			Name:      name,
 			Transport: cfg.Transport,
 			Endpoint:  cfg.Command,
+			AuthType:  config.NormalizeMCPAuthType(cfg.AuthType),
 			Enabled:   cfg.Enabled,
 		}
 		if cfg.Transport != config.TransportStdio {

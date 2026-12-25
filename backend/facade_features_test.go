@@ -185,7 +185,7 @@ func TestBackupSanitizesModelKeychainMCPAndPluginConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := sys.AddMCPServer("remote", config.TransportHTTP, "https://mcp.example", "", nil,
-		[]string{"API_KEY=env-secret", "PLAIN=value"}, map[string]string{"Authorization": "Bearer hdr-secret"}); err != nil {
+		[]string{"API_KEY=env-secret", "PLAIN=value"}, map[string]string{"Authorization": "Bearer hdr-secret"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := sys.cfg.SetPluginUserConfig("demo", map[string]any{"token": "plugin-secret"}); err != nil {

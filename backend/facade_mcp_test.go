@@ -20,7 +20,7 @@ func TestFacadeMCPConfigRoundTrip(t *testing.T) {
 
 	args := []string{"-y", "server-filesystem", "/tmp"}
 	env := []string{"TOKEN=a=b"}
-	if err := sys.AddMCPServer("fs", "stdio", "", "npx", args, env, nil); err != nil {
+	if err := sys.AddMCPServer("fs", "stdio", "", "npx", args, env, nil, ""); err != nil {
 		t.Fatalf("AddMCPServer: %v", err)
 	}
 	got, ok := sys.GetMCPServerConfig("fs")

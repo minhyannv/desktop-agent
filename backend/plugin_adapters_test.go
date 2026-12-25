@@ -37,6 +37,7 @@ name: reviewer
 description: Alpha 审查者
 tools: Read, Bash, mcp__alpha__fetch
 model: alpha-model
+max_turns: 15
 ---
 你是 Alpha 审查者。
 `)
@@ -90,7 +91,7 @@ description: Beta 计划者
 		t.Fatal("应有 alpha:reviewer")
 	}
 	if def.Type != "alpha:reviewer" || def.Description != "Alpha 审查者" || def.Prompt != "你是 Alpha 审查者。" ||
-		def.Model != "alpha-model" {
+		def.Model != "alpha-model" || def.MaxTurns != 15 {
 		t.Errorf("具名子代理定义不符: %+v", def)
 	}
 	if got := strings.Join(def.Tools, ","); got != "read_file,bash,mcp__alpha__fetch" {
@@ -246,6 +247,7 @@ tools: read_file
 		Name:        "reviewer",
 		Description: "用户审查者",
 		Model:       "user-model",
+		MaxTurns:    18,
 		Tools:       []string{"read_file", "mcp__alpha__*"},
 		Prompt:      "用户提示",
 		MCPServers:  []string{"alpha__fetch", "user-fs"},
@@ -264,7 +266,7 @@ tools: read_file
 	// 用户定义优先于插件唯一短名；插件限定名仍指向插件定义。
 	def, ok := catalog.ResolveSubagent("reviewer")
 	if !ok || def.Type != "reviewer" || def.Description != "用户审查者" || def.Model != "user-model" ||
-		def.Prompt != "用户提示" || strings.Join(def.Tools, ",") != "read_file,mcp__alpha__*" {
+		def.MaxTurns != 18 || def.Prompt != "用户提示" || strings.Join(def.Tools, ",") != "read_file,mcp__alpha__*" {
 		t.Errorf("用户子代理解析不符: %+v ok=%v", def, ok)
 	}
 	acc := catalog.SubagentAccess(&def)

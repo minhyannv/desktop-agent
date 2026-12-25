@@ -15,11 +15,18 @@ type SubagentDef struct {
 	Model         string   `json:"model,omitempty"` // 可选模型覆盖；空 = 沿用当前主模型
 	Tools         []string `json:"tools,omitempty"` // 工具白名单；空 = 全部默认子代理工具，支持 * 后缀通配
 	Prompt        string   `json:"prompt,omitempty"`
+	MaxTurns      int      `json:"maxTurns,omitempty"`      // 轮次上限；0 = 使用默认值 DefaultSubagentMaxTurns
 	MCPServers    []string `json:"mcpServers,omitempty"`    // 允许访问的 MCP 服务器名（含插件命名空间键）
 	Skills        []string `json:"skills,omitempty"`        // 允许访问的插件技能限定名（用户技能始终可见）
 	AllMCPServers bool     `json:"allMcpServers,omitempty"` // 允许全部 MCP 服务器
 	AllSkills     bool     `json:"allSkills,omitempty"`     // 允许全部插件技能
 }
+
+// 子代理轮次上限：未单独配置时使用默认值，具名子代理可覆盖，但限制在 1-100 轮。
+const (
+	DefaultSubagentMaxTurns = 30
+	MaxSubagentMaxTurns     = 100
+)
 
 var subagentNameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
 
@@ -77,6 +84,10 @@ func normalizeSubagentDef(def SubagentDef) (SubagentDef, error) {
 	def.Prompt = strings.TrimSpace(def.Prompt)
 	if len(def.Prompt) > maxSubagentPromptBytes {
 		return SubagentDef{}, fmt.Errorf("子代理 %q 的提示正文超过 64KB 上限", name)
+	}
+	if def.MaxTurns < 0 || def.MaxTurns > MaxSubagentMaxTurns {
+		return SubagentDef{}, fmt.Errorf("子代理 %q 的轮次上限 %d 非法：需在 1-%d 之间（0 表示使用默认 %d 轮）",
+			name, def.MaxTurns, MaxSubagentMaxTurns, DefaultSubagentMaxTurns)
 	}
 	def.Tools = normalizeSubagentList(def.Tools)
 	for _, tool := range def.Tools {

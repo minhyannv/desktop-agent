@@ -99,6 +99,17 @@ type MarketplacePluginInfo = plugin.MarketplacePluginInfo
 // OfficialMarketplaceSource 是官方插件市场的 GitHub 仓库（owner/repo）。
 const OfficialMarketplaceSource = plugin.OfficialMarketplaceSource
 
+// MCP 认证方式（与 config 包常量保持一致，供前端表单使用）。
+const (
+	MCPAuthNone  = config.MCPAuthNone
+	MCPAuthOAuth = config.MCPAuthOAuth
+)
+
+const (
+	DefaultSubagentMaxTurns = config.DefaultSubagentMaxTurns
+	MaxSubagentMaxTurns     = config.MaxSubagentMaxTurns
+)
+
 // MemoryEntry 对应一条记忆的标题和正文。
 // 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
 type MemoryEntry = memory.MemoryEntry

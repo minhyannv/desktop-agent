@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,8 +26,7 @@ const maxRawResponseBytes = 16 << 20
 const anthropicThinkingField = "anthropic_thinking_blocks"
 
 // callRawModel 分发 anthropic / responses 协议的原生非流式适配器。
-// 主对话、子代理与压缩摘要共用此入口；原生协议即使配置了 stream 也走非流式请求，
-// 因此消息/工具参数的转换与校验在各调用路径间完全一致。
+// 子代理、压缩摘要与非流式回退共用此入口，保持既有行为与消息/工具转换一致。
 func callRawModel(ctx context.Context, cfg config.ModelConfig, system string,
 	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
 	maxTokens int64) (*openai.ChatCompletion, error) {
@@ -35,6 +37,22 @@ func callRawModel(ctx context.Context, cfg config.ModelConfig, system string,
 		return callResponses(ctx, cfg, system, msgs, toolDefs, maxTokens)
 	default:
 		return nil, fmt.Errorf("unsupported raw API kind %q", cfg.APIKind)
+	}
+}
+
+// callRawModelStreaming 分发 anthropic / responses 协议的原生 SSE 流式适配器。
+// onText / onReasoning 接收增量文本（可为 nil）；返回与非流式等价的 ChatCompletion
+// 以及累积的思考文本。请求体与消息转换复用非流式路径的构造逻辑。
+func callRawModelStreaming(ctx context.Context, cfg config.ModelConfig, system string,
+	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
+	maxTokens int64, onText, onReasoning func(string)) (*openai.ChatCompletion, string, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.APIKind)) {
+	case config.APIKindAnthropic:
+		return callAnthropicStream(ctx, cfg, system, msgs, toolDefs, maxTokens, onText, onReasoning)
+	case config.APIKindResponses:
+		return callResponsesStream(ctx, cfg, system, msgs, toolDefs, maxTokens, onText, onReasoning)
+	default:
+		return nil, "", fmt.Errorf("unsupported raw API kind %q", cfg.APIKind)
 	}
 }
 
@@ -51,6 +69,16 @@ type anthropicRequestBody struct {
 	Tools         []anthropicToolDef     `json:"tools,omitempty"`
 	ToolChoice    *anthropicToolChoice   `json:"tool_choice,omitempty"`
 	Thinking      *anthropicThinkingSpec `json:"thinking,omitempty"`
+	Stream        bool                   `json:"stream,omitempty"`
+}
+
+// anthropicUsage 用指针区分「字段缺失」与「字段为 0」，
+// 供流式事件的增量 usage 合并不覆盖已有计数。
+type anthropicUsage struct {
+	InputTokens              *int64 `json:"input_tokens"`
+	OutputTokens             *int64 `json:"output_tokens"`
+	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
 }
 
 type anthropicToolChoice struct {
@@ -516,9 +544,11 @@ func mergeExtraBody(typedBody any, extra map[string]any) (map[string]json.RawMes
 	return fields, nil
 }
 
-func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
+// buildAnthropicRequest 构造 Anthropic Messages 请求（流式与非流式共用）。
+// system/cache 断点与消息转换只维护这一份，避免两条路径行为漂移。
+func buildAnthropicRequest(cfg config.ModelConfig, system string,
 	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
-	maxTokens int64) (*openai.ChatCompletion, error) {
+	maxTokens int64, stream bool) (string, map[string]json.RawMessage, error) {
 	base := strings.TrimSpace(cfg.BaseURL)
 	if base == "" {
 		base = "https://api.anthropic.com/v1"
@@ -526,7 +556,7 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 	endpoint := strings.TrimRight(base, "/") + "/messages"
 	converted, systemParts, err := buildAnthropicMessages(msgs)
 	if err != nil {
-		return nil, fmt.Errorf("构造 Anthropic 消息失败：%w", err)
+		return "", nil, fmt.Errorf("构造 Anthropic 消息失败：%w", err)
 	}
 	if strings.TrimSpace(system) != "" {
 		systemParts = append([]string{system}, systemParts...)
@@ -538,6 +568,7 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 		Temperature:   cfg.Temperature,
 		TopP:          cfg.TopP,
 		StopSequences: cfg.Stop,
+		Stream:        stream,
 	}
 	if len(systemParts) > 0 {
 		reqBody.System = strings.Join(systemParts, "\n\n")
@@ -565,15 +596,34 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 	}
 	body, err := mergeExtraBody(reqBody, cfg.ExtraBody)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	rawResp, err := doRawJSON(ctx, cfg, endpoint, body, map[string]string{
+	return endpoint, body, nil
+}
+
+func anthropicRequestHeaders(cfg config.ModelConfig) map[string]string {
+	return map[string]string{
 		"x-api-key":         cfg.APIKey,
 		"anthropic-version": "2023-06-01",
-	})
+	}
+}
+
+func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
+	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
+	maxTokens int64) (*openai.ChatCompletion, error) {
+	endpoint, body, err := buildAnthropicRequest(cfg, system, msgs, toolDefs, maxTokens, false)
 	if err != nil {
 		return nil, err
 	}
+	rawResp, err := doRawJSON(ctx, cfg, endpoint, body, anthropicRequestHeaders(cfg))
+	if err != nil {
+		return nil, err
+	}
+	return parseAnthropicResponse(rawResp, cfg)
+}
+
+// parseAnthropicResponse 解析非流式 Anthropic 响应并归一化为 ChatCompletion。
+func parseAnthropicResponse(rawResp []byte, cfg config.ModelConfig) (*openai.ChatCompletion, error) {
 	var parsed struct {
 		Content []struct {
 			Type      string `json:"type"`
@@ -585,13 +635,8 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 			Name      string `json:"name"`
 			Input     any    `json:"input"`
 		} `json:"content"`
-		StopReason string `json:"stop_reason"`
-		Usage      struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
+		StopReason string         `json:"stop_reason"`
+		Usage      anthropicUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return nil, fmt.Errorf("解析 anthropic 响应失败：%w", err)
@@ -622,16 +667,61 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 			})
 		}
 	}
+	return anthropicCompletion(cfg, text.String(), thinking.String(), thinkingBlocks, toolCalls,
+		parsed.StopReason, parsed.Usage.signatureValues()), nil
+}
+
+// anthropicUsageValues 是解引用后的 usage 计数快照。
+type anthropicUsageValues struct {
+	input, output, cacheRead, cacheCreate int64
+}
+
+func (u anthropicUsage) signatureValues() anthropicUsageValues {
+	deref := func(p *int64) int64 {
+		if p == nil {
+			return 0
+		}
+		return *p
+	}
+	return anthropicUsageValues{
+		input:       deref(u.InputTokens),
+		output:      deref(u.OutputTokens),
+		cacheRead:   deref(u.CacheReadInputTokens),
+		cacheCreate: deref(u.CacheCreationInputTokens),
+	}
+}
+
+// mergeAnthropicUsage 把事件里的 usage 非空字段合并进累积值。
+func mergeAnthropicUsage(dst *anthropicUsage, src *anthropicUsage) {
+	if src == nil {
+		return
+	}
+	set := func(target **int64, source *int64) {
+		if source == nil {
+			return
+		}
+		v := *source
+		*target = &v
+	}
+	set(&dst.InputTokens, src.InputTokens)
+	set(&dst.OutputTokens, src.OutputTokens)
+	set(&dst.CacheReadInputTokens, src.CacheReadInputTokens)
+	set(&dst.CacheCreationInputTokens, src.CacheCreationInputTokens)
+}
+
+// anthropicCompletion 把解析结果组装成与 OpenAI 口径一致的 ChatCompletion。
+func anthropicCompletion(cfg config.ModelConfig, text, thinking string,
+	thinkingBlocks, toolCalls []any, stopReason string, usage anthropicUsageValues) *openai.ChatCompletion {
 	finish := "stop"
-	switch parsed.StopReason {
+	switch stopReason {
 	case "max_tokens":
 		finish = "length"
 	case "tool_use":
 		finish = "tool_calls"
 	}
-	message := map[string]any{"role": "assistant", "content": text.String()}
-	if thinking.Len() > 0 {
-		message["reasoning_content"] = thinking.String()
+	message := map[string]any{"role": "assistant", "content": text}
+	if thinking != "" {
+		message["reasoning_content"] = thinking
 	}
 	if len(thinkingBlocks) > 0 {
 		message[anthropicThinkingField] = thinkingBlocks
@@ -641,20 +731,268 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 	}
 	// Anthropic 的 input_tokens 不含缓存读取/写入，而归一化后的 prompt_tokens
 	// 与 OpenAI 口径一致，应包含总输入（未缓存 + 缓存读取 + 缓存写入）。
-	promptTokens := parsed.Usage.InputTokens + parsed.Usage.CacheReadInputTokens + parsed.Usage.CacheCreationInputTokens
-	cachedTokens := parsed.Usage.CacheReadInputTokens + parsed.Usage.CacheCreationInputTokens
-	return chatCompletionFromMap(map[string]any{
+	promptTokens := usage.input + usage.cacheRead + usage.cacheCreate
+	cachedTokens := usage.cacheRead + usage.cacheCreate
+	resp, _ := chatCompletionFromMap(map[string]any{
 		"id": "anthropic", "object": "chat.completion", "created": time.Now().Unix(),
 		"model": cfg.RequestModel(),
 		"choices": []any{map[string]any{
 			"index": 0, "finish_reason": finish, "message": message,
 		}},
 		"usage": map[string]any{
-			"prompt_tokens": promptTokens, "completion_tokens": parsed.Usage.OutputTokens,
-			"total_tokens":          promptTokens + parsed.Usage.OutputTokens,
+			"prompt_tokens": promptTokens, "completion_tokens": usage.output,
+			"total_tokens":          promptTokens + usage.output,
 			"prompt_tokens_details": map[string]any{"cached_tokens": cachedTokens},
 		},
 	})
+	return resp
+}
+
+// anthropicStreamError 把 Anthropic 流内 error 事件映射为带状态码的
+// *recovery.HTTPError，让 429/5xx 走既有重试机制而不是直接失败。
+func anthropicStreamError(errType, msg string) error {
+	code := 0
+	switch errType {
+	case "invalid_request_error":
+		code = 400
+	case "authentication_error":
+		code = 401
+	case "permission_error":
+		code = 403
+	case "not_found_error":
+		code = 404
+	case "request_too_large":
+		code = 413
+	case "rate_limit_error":
+		code = 429
+	case "api_error":
+		code = 500
+	case "overloaded_error":
+		code = 529
+	}
+	if code != 0 {
+		return &recovery.HTTPError{Code: code, Body: strings.TrimSpace(errType + ": " + msg)}
+	}
+	return fmt.Errorf("anthropic stream error: %s: %s", errType, msg)
+}
+
+// anthropicStreamBlock 累积单个 content block 的增量内容。
+type anthropicStreamBlock struct {
+	typ       string
+	text      strings.Builder
+	thinking  strings.Builder
+	signature strings.Builder
+	data      string
+	id        string
+	name      string
+	input     any
+	partial   strings.Builder
+}
+
+// callAnthropicStream 发起 Anthropic SSE 流式请求：逐块上报 text/thinking 增量，
+// 结束时组装与非流式等价的 ChatCompletion（保留 thinking blocks/signature 与 usage 缓存字段）。
+func callAnthropicStream(ctx context.Context, cfg config.ModelConfig, system string,
+	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
+	maxTokens int64, onText, onReasoning func(string)) (*openai.ChatCompletion, string, error) {
+	endpoint, body, err := buildAnthropicRequest(cfg, system, msgs, toolDefs, maxTokens, true)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := doRawRequest(ctx, cfg, endpoint, body, anthropicRequestHeaders(cfg), "text/event-stream")
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	// 部分兼容端点忽略 stream 标志直接返回 JSON：识别后按非流式响应解析。
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json") {
+		payload, err := readLimitedBody(resp.Body)
+		if err != nil {
+			return nil, "", err
+		}
+		comp, err := parseAnthropicResponse(payload, cfg)
+		if err != nil {
+			return nil, "", err
+		}
+		return comp, extractReasoningMessage(comp.RawJSON()), nil
+	}
+
+	blocks := make(map[int]*anthropicStreamBlock)
+	var stopReason string
+	var usage anthropicUsage
+	err = readSSEEvents(resp.Body, func(event string, data []byte) error {
+		var ev struct {
+			Type    string `json:"type"`
+			Index   *int   `json:"index"`
+			Message *struct {
+				Usage anthropicUsage `json:"usage"`
+			} `json:"message"`
+			ContentBlock *struct {
+				Type      string `json:"type"`
+				Text      string `json:"text"`
+				Thinking  string `json:"thinking"`
+				Signature string `json:"signature"`
+				Data      string `json:"data"`
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+				Input     any    `json:"input"`
+			} `json:"content_block"`
+			Delta *struct {
+				Type        string `json:"type"`
+				Text        string `json:"text"`
+				Thinking    string `json:"thinking"`
+				Signature   string `json:"signature"`
+				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
+			} `json:"delta"`
+			Usage *anthropicUsage `json:"usage"`
+			Error *struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(data, &ev); err != nil {
+			return fmt.Errorf("解析 anthropic 流事件失败：%w", err)
+		}
+		typ := ev.Type
+		if typ == "" {
+			typ = event
+		}
+		block := func(idx int) *anthropicStreamBlock {
+			b := blocks[idx]
+			if b == nil {
+				b = &anthropicStreamBlock{}
+				blocks[idx] = b
+			}
+			return b
+		}
+		switch typ {
+		case "message_start":
+			if ev.Message != nil {
+				mergeAnthropicUsage(&usage, &ev.Message.Usage)
+			}
+		case "content_block_start":
+			idx := 0
+			if ev.Index != nil {
+				idx = *ev.Index
+			}
+			b := block(idx)
+			if cb := ev.ContentBlock; cb != nil {
+				b.typ = cb.Type
+				if cb.Text != "" {
+					b.text.WriteString(cb.Text)
+				}
+				if cb.Thinking != "" {
+					b.thinking.WriteString(cb.Thinking)
+				}
+				if cb.Signature != "" {
+					b.signature.WriteString(cb.Signature)
+				}
+				b.data = cb.Data
+				b.id = cb.ID
+				b.name = cb.Name
+				b.input = cb.Input
+			}
+		case "content_block_delta":
+			idx := 0
+			if ev.Index != nil {
+				idx = *ev.Index
+			}
+			b := block(idx)
+			if ev.Delta == nil {
+				return nil
+			}
+			switch ev.Delta.Type {
+			case "text_delta":
+				if b.typ == "" {
+					b.typ = "text"
+				}
+				b.text.WriteString(ev.Delta.Text)
+				if ev.Delta.Text != "" && onText != nil {
+					onText(ev.Delta.Text)
+				}
+			case "thinking_delta":
+				if b.typ == "" {
+					b.typ = "thinking"
+				}
+				b.thinking.WriteString(ev.Delta.Thinking)
+				if ev.Delta.Thinking != "" && onReasoning != nil {
+					onReasoning(ev.Delta.Thinking)
+				}
+			case "signature_delta":
+				if b.typ == "" {
+					b.typ = "thinking"
+				}
+				b.signature.WriteString(ev.Delta.Signature)
+			case "input_json_delta":
+				if b.typ == "" {
+					b.typ = "tool_use"
+				}
+				b.partial.WriteString(ev.Delta.PartialJSON)
+			}
+		case "message_delta":
+			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				stopReason = ev.Delta.StopReason
+			}
+			mergeAnthropicUsage(&usage, ev.Usage)
+		case "message_stop":
+			return errRawStreamDone
+		case "error":
+			if ev.Error != nil && (ev.Error.Type != "" || ev.Error.Message != "") {
+				return anthropicStreamError(ev.Error.Type, ev.Error.Message)
+			}
+			return fmt.Errorf("anthropic stream error: %s", strings.TrimSpace(string(data)))
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errRawStreamDone) {
+		return nil, "", err
+	}
+
+	indexes := make([]int, 0, len(blocks))
+	for idx := range blocks {
+		indexes = append(indexes, idx)
+	}
+	sort.Ints(indexes)
+	var text, thinking strings.Builder
+	var thinkingBlocks, toolCalls []any
+	for _, idx := range indexes {
+		b := blocks[idx]
+		switch b.typ {
+		case "text":
+			text.WriteString(b.text.String())
+		case "thinking":
+			thinking.WriteString(b.thinking.String())
+			thinkingBlocks = append(thinkingBlocks, map[string]any{
+				"type": "thinking", "thinking": b.thinking.String(), "signature": b.signature.String(),
+			})
+		case "redacted_thinking":
+			if b.data != "" {
+				thinkingBlocks = append(thinkingBlocks, map[string]any{
+					"type": "redacted_thinking", "data": b.data,
+				})
+			}
+		case "tool_use":
+			var input any
+			if b.partial.Len() > 0 {
+				if uerr := json.Unmarshal([]byte(b.partial.String()), &input); uerr != nil {
+					return nil, "", fmt.Errorf("解析 Anthropic 流式工具参数失败：%w", uerr)
+				}
+			} else {
+				input = b.input
+			}
+			if input == nil {
+				input = map[string]any{}
+			}
+			args, _ := json.Marshal(input)
+			toolCalls = append(toolCalls, map[string]any{
+				"id": b.id, "type": "function",
+				"function": map[string]any{"name": b.name, "arguments": string(args)},
+			})
+		}
+	}
+	comp := anthropicCompletion(cfg, text.String(), thinking.String(), thinkingBlocks, toolCalls,
+		stopReason, usage.signatureValues())
+	return comp, thinking.String(), nil
 }
 
 // ---- OpenAI Responses 强类型请求结构 ----
@@ -670,6 +1008,7 @@ type responsesRequestBody struct {
 	Tools           []responsesToolDef        `json:"tools,omitempty"`
 	ToolChoice      string                    `json:"tool_choice,omitempty"`
 	Reasoning       *responsesReasoningConfig `json:"reasoning,omitempty"`
+	Stream          bool                      `json:"stream,omitempty"`
 }
 
 type responsesTextFormat struct {
@@ -836,9 +1175,10 @@ func buildResponsesInput(msgs []openai.ChatCompletionMessageParamUnion, system s
 	return input, strings.Join(instructions, "\n\n"), nil
 }
 
-func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
+// buildResponsesRequest 构造 Responses 请求（流式与非流式共用）。
+func buildResponsesRequest(cfg config.ModelConfig, system string,
 	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
-	maxTokens int64) (*openai.ChatCompletion, error) {
+	maxTokens int64, stream bool) (string, map[string]json.RawMessage, error) {
 	base := strings.TrimSpace(cfg.BaseURL)
 	if base == "" {
 		base = "https://api.openai.com/v1"
@@ -846,7 +1186,7 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 	endpoint := strings.TrimRight(base, "/") + "/responses"
 	input, instructions, err := buildResponsesInput(msgs, system)
 	if err != nil {
-		return nil, fmt.Errorf("构造 Responses 输入失败：%w", err)
+		return "", nil, fmt.Errorf("构造 Responses 输入失败：%w", err)
 	}
 	reqBody := responsesRequestBody{
 		Model:           cfg.RequestModel(),
@@ -855,6 +1195,7 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 		Instructions:    instructions,
 		Temperature:     cfg.Temperature,
 		TopP:            cfg.TopP,
+		Stream:          stream,
 	}
 	if cfg.ResponseFormat == "json_object" {
 		reqBody.Text = &responsesTextFormat{Format: responsesTextFormatType{Type: "json_object"}}
@@ -870,44 +1211,77 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 	}
 	body, err := mergeExtraBody(reqBody, cfg.ExtraBody)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	rawResp, err := doRawJSON(ctx, cfg, endpoint, body, map[string]string{
-		"Authorization": "Bearer " + cfg.APIKey,
-	})
+	return endpoint, body, nil
+}
+
+func responsesRequestHeaders(cfg config.ModelConfig) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + cfg.APIKey}
+}
+
+func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
+	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
+	maxTokens int64) (*openai.ChatCompletion, error) {
+	endpoint, body, err := buildResponsesRequest(cfg, system, msgs, toolDefs, maxTokens, false)
 	if err != nil {
 		return nil, err
 	}
-	var parsed struct {
-		Output []struct {
-			Type    string `json:"type"`
-			ID      string `json:"id"`
-			CallID  string `json:"call_id"`
-			Name    string `json:"name"`
-			Args    string `json:"arguments"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			Summary []struct {
-				Text string `json:"text"`
-			} `json:"summary"`
-		} `json:"output"`
-		Status            string `json:"status"`
-		IncompleteDetails struct {
-			Reason string `json:"reason"`
-		} `json:"incomplete_details"`
-		Usage struct {
-			InputTokens        int64 `json:"input_tokens"`
-			OutputTokens       int64 `json:"output_tokens"`
-			InputTokensDetails struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-		} `json:"usage"`
+	rawResp, err := doRawJSON(ctx, cfg, endpoint, body, responsesRequestHeaders(cfg))
+	if err != nil {
+		return nil, err
 	}
+	return parseResponsesResponse(rawResp, cfg)
+}
+
+// responsesOutputItem 是 Responses output 数组元素的共享解析结构。
+type responsesOutputItem struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Content   []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	Summary []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"summary"`
+}
+
+// responsesResponsePayload 是完整 Responses 响应对象，流式 completed 事件复用同一结构。
+type responsesResponsePayload struct {
+	Output            []responsesOutputItem `json:"output"`
+	Status            string                `json:"status"`
+	IncompleteDetails struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
+	Usage struct {
+		InputTokens        int64 `json:"input_tokens"`
+		OutputTokens       int64 `json:"output_tokens"`
+		InputTokensDetails struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
+	} `json:"usage"`
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// parseResponsesResponse 解析非流式 Responses 响应。
+func parseResponsesResponse(rawResp []byte, cfg config.ModelConfig) (*openai.ChatCompletion, error) {
+	var parsed responsesResponsePayload
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return nil, fmt.Errorf("解析 responses 响应失败：%w", err)
 	}
+	return responsesCompletionFromPayload(cfg, parsed)
+}
+
+// responsesCompletionFromPayload 把 Responses 响应对象归一化为 ChatCompletion。
+func responsesCompletionFromPayload(cfg config.ModelConfig, parsed responsesResponsePayload) (*openai.ChatCompletion, error) {
 	var text, thinking strings.Builder
 	var toolCalls []any
 	for _, item := range parsed.Output {
@@ -925,7 +1299,7 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 			}
 			toolCalls = append(toolCalls, map[string]any{
 				"id": id, "type": "function",
-				"function": map[string]any{"name": item.Name, "arguments": item.Args},
+				"function": map[string]any{"name": item.Name, "arguments": item.Arguments},
 			})
 		case "reasoning":
 			for _, s := range item.Summary {
@@ -958,6 +1332,266 @@ func callResponses(ctx context.Context, cfg config.ModelConfig, system string,
 			"prompt_tokens_details": map[string]any{"cached_tokens": parsed.Usage.InputTokensDetails.CachedTokens},
 		},
 	})
+}
+
+// responsesStreamTool 累积流式 function_call 的 id/name/arguments 分片。
+type responsesStreamTool struct {
+	id     string
+	callID string
+	name   string
+	args   strings.Builder
+}
+
+// callResponsesStream 发起 Responses SSE 流式请求：逐块上报文本/推理摘要增量，
+// 以 completed/incomplete 事件中的完整 response 为准归一化（与解析非流式响应一致）。
+func callResponsesStream(ctx context.Context, cfg config.ModelConfig, system string,
+	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
+	maxTokens int64, onText, onReasoning func(string)) (*openai.ChatCompletion, string, error) {
+	endpoint, body, err := buildResponsesRequest(cfg, system, msgs, toolDefs, maxTokens, true)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := doRawRequest(ctx, cfg, endpoint, body, responsesRequestHeaders(cfg), "text/event-stream")
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	// 部分兼容端点忽略 stream 标志直接返回 JSON：识别后按非流式响应解析。
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json") {
+		payload, err := readLimitedBody(resp.Body)
+		if err != nil {
+			return nil, "", err
+		}
+		comp, err := parseResponsesResponse(payload, cfg)
+		if err != nil {
+			return nil, "", err
+		}
+		return comp, extractReasoningMessage(comp.RawJSON()), nil
+	}
+
+	tools := make(map[int]*responsesStreamTool)
+	seenTextItems := make(map[int]bool)
+	seenReasoningItems := make(map[int]bool)
+	var text, reasoning strings.Builder
+	var completed *responsesResponsePayload
+
+	ensureTool := func(idx int) *responsesStreamTool {
+		t := tools[idx]
+		if t == nil {
+			t = &responsesStreamTool{}
+			tools[idx] = t
+		}
+		return t
+	}
+	err = readSSEEvents(resp.Body, func(event string, data []byte) error {
+		var ev struct {
+			Type        string               `json:"type"`
+			OutputIndex int                  `json:"output_index"`
+			Item        *responsesOutputItem `json:"item"`
+			Delta       string               `json:"delta"`
+			Arguments   string               `json:"arguments"`
+			Response    json.RawMessage      `json:"response"`
+			Error       *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(data, &ev); err != nil {
+			return fmt.Errorf("解析 responses 流事件失败：%w", err)
+		}
+		typ := ev.Type
+		if typ == "" {
+			typ = event
+		}
+		switch typ {
+		case "response.output_text.delta":
+			if ev.Delta != "" {
+				seenTextItems[ev.OutputIndex] = true
+				text.WriteString(ev.Delta)
+				if onText != nil {
+					onText(ev.Delta)
+				}
+			}
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+			if ev.Delta != "" {
+				seenReasoningItems[ev.OutputIndex] = true
+				reasoning.WriteString(ev.Delta)
+				if onReasoning != nil {
+					onReasoning(ev.Delta)
+				}
+			}
+		case "response.output_item.added":
+			if item := ev.Item; item != nil && item.Type == "function_call" {
+				t := ensureTool(ev.OutputIndex)
+				t.id = item.ID
+				t.callID = item.CallID
+				t.name = item.Name
+				if item.Arguments != "" {
+					t.args.WriteString(item.Arguments)
+				}
+			}
+		case "response.function_call_arguments.delta":
+			t := ensureTool(ev.OutputIndex)
+			t.args.WriteString(ev.Delta)
+		case "response.function_call_arguments.done":
+			t := ensureTool(ev.OutputIndex)
+			if ev.Arguments != "" {
+				t.args.Reset()
+				t.args.WriteString(ev.Arguments)
+			} else if ev.Delta != "" {
+				t.args.WriteString(ev.Delta)
+			}
+		case "response.output_item.done":
+			item := ev.Item
+			if item == nil {
+				return nil
+			}
+			switch item.Type {
+			case "function_call":
+				t := ensureTool(ev.OutputIndex)
+				if item.ID != "" {
+					t.id = item.ID
+				}
+				if item.CallID != "" {
+					t.callID = item.CallID
+				}
+				if item.Name != "" {
+					t.name = item.Name
+				}
+				if item.Arguments != "" {
+					t.args.Reset()
+					t.args.WriteString(item.Arguments)
+				}
+			case "message":
+				if !seenTextItems[ev.OutputIndex] {
+					for _, c := range item.Content {
+						if c.Type == "output_text" || c.Type == "text" {
+							if c.Text != "" {
+								text.WriteString(c.Text)
+								if onText != nil {
+									onText(c.Text)
+								}
+							}
+						}
+					}
+					seenTextItems[ev.OutputIndex] = true
+				}
+			case "reasoning":
+				if !seenReasoningItems[ev.OutputIndex] {
+					for _, s := range item.Summary {
+						if s.Text != "" {
+							reasoning.WriteString(s.Text)
+							if onReasoning != nil {
+								onReasoning(s.Text)
+							}
+						}
+					}
+					seenReasoningItems[ev.OutputIndex] = true
+				}
+			}
+		case "response.completed", "response.incomplete":
+			var payload responsesResponsePayload
+			if err := json.Unmarshal(ev.Response, &payload); err != nil {
+				return fmt.Errorf("解析 responses 完成事件失败：%w", err)
+			}
+			if payload.Error != nil && (payload.Error.Code != "" || payload.Error.Message != "") {
+				return fmt.Errorf("responses stream error: %s: %s", payload.Error.Code, payload.Error.Message)
+			}
+			completed = &payload
+			return errRawStreamDone
+		case "response.failed":
+			var payload responsesResponsePayload
+			_ = json.Unmarshal(ev.Response, &payload)
+			code, msg := ev.Code, ev.Message
+			if payload.Error != nil {
+				if payload.Error.Code != "" {
+					code = payload.Error.Code
+				}
+				if payload.Error.Message != "" {
+					msg = payload.Error.Message
+				}
+			}
+			if code == "" && msg == "" {
+				return fmt.Errorf("responses stream failed: %s", strings.TrimSpace(string(data)))
+			}
+			return fmt.Errorf("responses stream error: %s: %s", code, msg)
+		case "error":
+			code, msg := ev.Code, ev.Message
+			if ev.Error != nil {
+				if ev.Error.Code != "" {
+					code = ev.Error.Code
+				}
+				if ev.Error.Message != "" {
+					msg = ev.Error.Message
+				}
+			}
+			if code == "" && msg == "" {
+				return fmt.Errorf("responses stream error: %s", strings.TrimSpace(string(data)))
+			}
+			return fmt.Errorf("responses stream error: %s: %s", code, msg)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errRawStreamDone) {
+		return nil, "", err
+	}
+	if completed != nil {
+		comp, err := responsesCompletionFromPayload(cfg, *completed)
+		if err != nil {
+			return nil, "", err
+		}
+		return comp, extractReasoningMessage(comp.RawJSON()), nil
+	}
+
+	// 未收到终态事件但已有增量：按累积内容兜底组装，避免整轮内容丢失。
+	indexes := make([]int, 0, len(tools))
+	for idx := range tools {
+		indexes = append(indexes, idx)
+	}
+	sort.Ints(indexes)
+	var toolCalls []any
+	for _, idx := range indexes {
+		t := tools[idx]
+		id := t.callID
+		if id == "" {
+			id = t.id
+		}
+		toolCalls = append(toolCalls, map[string]any{
+			"id": id, "type": "function",
+			"function": map[string]any{"name": t.name, "arguments": t.args.String()},
+		})
+	}
+	if text.Len() == 0 && reasoning.Len() == 0 && len(toolCalls) == 0 {
+		return nil, "", fmt.Errorf("responses stream ended without completion")
+	}
+	finish := "stop"
+	if len(toolCalls) > 0 {
+		finish = "tool_calls"
+	}
+	message := map[string]any{"role": "assistant", "content": text.String()}
+	if reasoning.Len() > 0 {
+		message["reasoning_content"] = reasoning.String()
+	}
+	if len(toolCalls) > 0 {
+		message["tool_calls"] = toolCalls
+	}
+	comp, err := chatCompletionFromMap(map[string]any{
+		"id": "responses", "object": "chat.completion", "created": time.Now().Unix(),
+		"model": cfg.RequestModel(),
+		"choices": []any{map[string]any{
+			"index": 0, "finish_reason": finish, "message": message,
+		}},
+		"usage": map[string]any{
+			"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 0},
+		},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return comp, reasoning.String(), nil
 }
 
 // assistantMessageParam 把响应消息转成历史参数，并保留 Anthropic thinking block
@@ -996,7 +1630,13 @@ func chatCompletionFromMap(m map[string]any) (*openai.ChatCompletion, error) {
 	return &resp, nil
 }
 
-func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, body map[string]json.RawMessage, headers map[string]string) ([]byte, error) {
+// errRawStreamDone 是 SSE 事件处理回调的提前停止信号：
+// 收到 message_stop / response.completed 后无需等待连接 EOF。
+var errRawStreamDone = errors.New("raw stream done")
+
+// doRawRequest 发送原生协议 POST 请求并返回成功响应；非 2xx 读取错误正文并返回
+// *recovery.HTTPError，供恢复阶梯按状态码判定瞬态/流式不支持。
+func doRawRequest(ctx context.Context, cfg config.ModelConfig, endpoint string, body map[string]json.RawMessage, headers map[string]string, accept string) (*http.Response, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -1006,6 +1646,9 @@ func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, bod
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 	for k, v := range headers {
 		if v != "" {
 			req.Header.Set(k, v)
@@ -1020,16 +1663,98 @@ func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, bod
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxRawResponseBytes+1))
+	if resp.StatusCode >= 400 {
+		payload, rerr := io.ReadAll(io.LimitReader(resp.Body, maxRawResponseBytes+1))
+		resp.Body.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if len(payload) > maxRawResponseBytes {
+			payload = payload[:maxRawResponseBytes]
+		}
+		return nil, &recovery.HTTPError{Code: resp.StatusCode, Body: strings.TrimSpace(string(payload))}
+	}
+	return resp, nil
+}
+
+// readLimitedBody 读取有上限的响应正文，超限报错。
+func readLimitedBody(r io.Reader) ([]byte, error) {
+	payload, err := io.ReadAll(io.LimitReader(r, maxRawResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(payload) > maxRawResponseBytes {
 		return nil, fmt.Errorf("API 响应超过大小上限")
 	}
-	if resp.StatusCode >= 400 {
-		return nil, &recovery.HTTPError{Code: resp.StatusCode, Body: strings.TrimSpace(string(payload))}
-	}
 	return payload, nil
+}
+
+func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, body map[string]json.RawMessage, headers map[string]string) ([]byte, error) {
+	resp, err := doRawRequest(ctx, cfg, endpoint, body, headers, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return readLimitedBody(resp.Body)
+}
+
+// readSSEEvents 解析 text/event-stream：按 SSE 规范累积多行 data/event，
+// 空行触发回调；不做固定行长限制（bufio.Reader 读行），总字节数设上限。
+func readSSEEvents(r io.Reader, handle func(event string, data []byte) error) error {
+	br := bufio.NewReader(r)
+	var event string
+	var dataLines []string
+	total := 0
+	dispatch := func() error {
+		if len(dataLines) == 0 {
+			event = ""
+			return nil
+		}
+		data := strings.Join(dataLines, "\n")
+		ev := event
+		event = ""
+		dataLines = dataLines[:0]
+		trimmed := strings.TrimSpace(data)
+		if trimmed == "" || trimmed == "[DONE]" {
+			return nil
+		}
+		return handle(ev, []byte(data))
+	}
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			total += len(line)
+			if total > maxRawResponseBytes {
+				return fmt.Errorf("API 流式响应超过大小上限")
+			}
+			line = bytes.TrimRight(line, "\r\n")
+			if len(line) == 0 {
+				if derr := dispatch(); derr != nil {
+					return derr
+				}
+			} else if line[0] != ':' {
+				field, value, found := bytes.Cut(line, []byte(":"))
+				if !found {
+					field = line
+				} else if len(value) > 0 && value[0] == ' ' {
+					value = value[1:]
+				}
+				switch string(field) {
+				case "event":
+					event = string(value)
+				case "data":
+					dataLines = append(dataLines, string(value))
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if derr := dispatch(); derr != nil {
+					return derr
+				}
+				return nil
+			}
+			return err
+		}
+	}
 }

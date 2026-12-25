@@ -318,39 +318,37 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "模型（2）", true)
-	expectLabel(t, tt, "通用", true)
+	expectLabel(t, tt, "系统", true)
 	expectLabel(t, tt, "服务", true)
+	expectLabel(t, tt, "通用", false)
 
-	if err := tt.Click("通用"); err != nil {
-		t.Fatalf("点击通用分组: %v", err)
-	}
 	if app.settings.tab != 0 {
-		t.Fatalf("点击通用分组后 tab = %d, want 0", app.settings.tab)
+		t.Fatalf("默认应打开模型分组，tab = %d", app.settings.tab)
 	}
-	expectLabel(t, tt, "时区", true)
-	expectLabel(t, tt, "外观", true)
-	expectLabel(t, tt, "模型（2）", false)
 
 	if err := tt.Click("助手"); err != nil {
 		t.Fatalf("点击助手分组: %v", err)
 	}
-	if app.settings.tab != 2 {
-		t.Fatalf("点击助手分组后 tab = %d, want 2", app.settings.tab)
+	if app.settings.tab != 1 {
+		t.Fatalf("点击助手分组后 tab = %d, want 1", app.settings.tab)
 	}
-	expectLabel(t, tt, "时区", false)
+	expectLabel(t, tt, "外观", false)
 
 	if err := tt.Click("服务"); err != nil {
 		t.Fatalf("点击服务分组: %v", err)
 	}
-	if app.settings.tab != 3 {
-		t.Fatalf("点击服务分组后 tab = %d, want 3", app.settings.tab)
+	if app.settings.tab != 2 {
+		t.Fatalf("点击服务分组后 tab = %d, want 2", app.settings.tab)
 	}
 	expectLabel(t, tt, "邮件发送", true)
 	expectLabel(t, tt, "联网搜索", true)
-	expectLabel(t, tt, "时区", false)
+	expectLabel(t, tt, "外观", false)
 
 	if err := tt.Click("审批与安全"); err != nil {
 		t.Fatalf("点击审批与安全分组: %v", err)
+	}
+	if app.settings.tab != 3 {
+		t.Fatalf("点击审批与安全分组后 tab = %d, want 3", app.settings.tab)
 	}
 	expectLabel(t, tt, "权限审批", true)
 	expectLabel(t, tt, "敏感词检测", true)
@@ -358,14 +356,39 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 	if err := tt.Click("系统"); err != nil {
 		t.Fatalf("点击系统分组: %v", err)
 	}
+	if app.settings.tab != 4 {
+		t.Fatalf("点击系统分组后 tab = %d, want 4", app.settings.tab)
+	}
+	expectLabel(t, tt, "外观", true)
+	expectLabel(t, tt, "时区", true)
 	expectLabel(t, tt, "环境信息", true)
 	expectLabel(t, tt, "快捷键", true)
+	expectLabel(t, tt, "模型（2）", false)
 
 	if err := tt.Click("关闭"); err != nil {
 		t.Fatalf("点击弹窗关闭按钮: %v", err)
 	}
 	if app.settings.open {
 		t.Fatal("点击关闭按钮应关闭设置弹窗")
+	}
+}
+
+// 未配置模型时欢迎页引导用户手动打开设置，启动过程不自动弹出设置模态。
+func TestWelcomeWithoutModelsGuidesInsteadOfAutoOpeningSettings(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.cfg.Models = nil
+	app.model.models = nil
+	if app.settings.open {
+		t.Fatal("启动时不应自动打开设置弹窗")
+	}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "尚未配置模型", true)
+	expectLabel(t, tt, "去设置", true)
+	if err := tt.Click("去设置"); err != nil {
+		t.Fatalf("点击去设置: %v", err)
+	}
+	if !app.settings.open || app.settings.tab != 0 {
+		t.Fatalf("点击去设置应打开设置并停留在模型分组: open=%v tab=%d", app.settings.open, app.settings.tab)
 	}
 }
 

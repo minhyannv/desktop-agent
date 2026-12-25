@@ -151,6 +151,13 @@ func (s *System) DeleteMemory(title string) error {
 	return nil
 }
 
+// SetURLOpener 注册打开外部链接的回调（MCP OAuth 浏览器授权经此前端打开系统浏览器）。
+func (s *System) SetURLOpener(fn func(string)) {
+	if s.mcp != nil {
+		s.mcp.SetURLOpener(fn)
+	}
+}
+
 // SetOnEvent 注册 agent 回合事件回调（见 agent.Agent.SetOnEvent）。
 func (s *System) SetOnEvent(fn func(AgentEvent)) {
 	if fn == nil {

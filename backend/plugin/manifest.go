@@ -71,6 +71,7 @@ type AgentDef struct {
 	Tools       []string
 	Model       string
 	Prompt      string
+	MaxTurns    int // 轮次上限；0 表示使用默认值（30）
 }
 
 // UserConfigField 是 manifest 中 userConfig 声明的一项用户配置。

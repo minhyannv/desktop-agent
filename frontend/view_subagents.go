@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -19,7 +20,7 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 	t := c.Theme()
 	subagents := filterByKey(a.snapshots.subagents, a.lists.subagentSearch, func(d backend.SubagentDef) string {
 		return strings.Join([]string{
-			d.Name, d.Description, d.Model,
+			d.Name, d.Description, d.Model, strconv.Itoa(d.MaxTurns),
 			strings.Join(d.Tools, " "),
 			strings.Join(d.MCPServers, " "),
 			strings.Join(d.Skills, " "),
@@ -86,6 +87,11 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 		if d.Description != "" {
 			components.Text(c, d.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		}
+		turnText := fmt.Sprintf("默认（%d 轮）", backend.DefaultSubagentMaxTurns)
+		if d.MaxTurns > 0 {
+			turnText = fmt.Sprintf("%d 轮", d.MaxTurns)
+		}
+		pluginDetailLine(c, "轮次上限", turnText)
 		tools := "全部默认子代理工具"
 		if len(d.Tools) > 0 {
 			tools = strings.Join(d.Tools, "、")
@@ -134,6 +140,9 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		st.name = d.Name
 		st.description = d.Description
 		st.model = d.Model
+		if d.MaxTurns > 0 {
+			st.maxTurns = strconv.Itoa(d.MaxTurns)
+		}
 		st.tools = strings.Join(d.Tools, "\n")
 		st.mcpServers = strings.Join(d.MCPServers, "\n")
 		st.skills = strings.Join(d.Skills, "\n")
@@ -255,6 +264,9 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 				settingsField(c, "描述", &st.description, "一句话说明该子代理的职责", false, "")
 				settingsField(c, "模型", &st.model, "留空沿用当前主模型", false,
 					"指定模型名覆盖当前主模型，等价于插件 agents frontmatter 的 model")
+				settingsField(c, "轮次上限", &st.maxTurns,
+					fmt.Sprintf("留空默认 %d，范围 1-%d", backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns), false,
+					"子代理最多执行的 LLM 轮次；等价于插件 agents frontmatter 的 max_turns")
 				subagentMultilineField(c, "工具白名单", &st.tools,
 					"留空允许全部默认子代理工具；逗号或换行分隔，支持 * 后缀通配（如 mcp__server__*）", false)
 				components.Checkbox(c, &st.allMCP, "允许全部 MCP 服务器")
@@ -316,10 +328,21 @@ func (a *chatApp) saveSubagent() {
 			}
 		}
 	}
+	maxTurns := 0
+	if raw := strings.TrimSpace(st.maxTurns); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > backend.MaxSubagentMaxTurns {
+			st.err = fmt.Sprintf("轮次上限非法：需为 1-%d 的整数，留空使用默认 %d 轮",
+				backend.MaxSubagentMaxTurns, backend.DefaultSubagentMaxTurns)
+			return
+		}
+		maxTurns = n
+	}
 	def := backend.SubagentDef{
 		Name:          name,
 		Description:   strings.TrimSpace(st.description),
 		Model:         strings.TrimSpace(st.model),
+		MaxTurns:      maxTurns,
 		Tools:         splitSubagentToolList(st.tools),
 		Prompt:        strings.TrimSpace(st.prompt),
 		MCPServers:    splitSubagentList(st.mcpServers),

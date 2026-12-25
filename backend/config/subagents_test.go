@@ -20,6 +20,7 @@ func TestSubagentPersistenceAndNormalization(t *testing.T) {
 		Name:          "reviewer",
 		Description:   "  代码审查  ",
 		Model:         "  gpt-4.1  ",
+		MaxTurns:      12,
 		Tools:         []string{" read_file ", "read_file", "", "mcp__demo__*"},
 		Prompt:        "  你是审查者。  ",
 		MCPServers:    []string{"demo__fetch", " demo__fetch ", "*"},
@@ -33,7 +34,7 @@ func TestSubagentPersistenceAndNormalization(t *testing.T) {
 	if !ok {
 		t.Fatal("应能读到 reviewer")
 	}
-	if got.Description != "代码审查" || got.Model != "gpt-4.1" || got.Prompt != "你是审查者。" || !got.AllMCPServers {
+	if got.Description != "代码审查" || got.Model != "gpt-4.1" || got.MaxTurns != 12 || got.Prompt != "你是审查者。" || !got.AllMCPServers {
 		t.Errorf("归一化结果不符: %+v", got)
 	}
 	if !reflect.DeepEqual(got.Tools, []string{"read_file", "mcp__demo__*"}) {
@@ -102,6 +103,8 @@ func TestSubagentValidationAndNoise(t *testing.T) {
 		{"工具项含空白", SubagentDef{Name: "ok", Tools: []string{"read file"}}, "工具"},
 		{"非法通配", SubagentDef{Name: "ok", Tools: []string{"a*b"}}, "工具"},
 		{"提示超限", SubagentDef{Name: "ok", Prompt: strings.Repeat("x", maxSubagentPromptBytes+1)}, "64KB"},
+		{"轮次上限为负", SubagentDef{Name: "ok", MaxTurns: -1}, "轮次上限"},
+		{"轮次上限超限", SubagentDef{Name: "ok", MaxTurns: MaxSubagentMaxTurns + 1}, "轮次上限"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := c.SaveSubagent(tc.def); err == nil || !strings.Contains(err.Error(), tc.want) {

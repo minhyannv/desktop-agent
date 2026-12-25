@@ -214,6 +214,48 @@ func TestSpawnSubagentReportsMaxTurns(t *testing.T) {
 	}
 }
 
+// 具名子代理可覆盖轮次上限：撞顶文案、进度事件与请求次数都遵循配置值。
+func TestSpawnSubagentConfigurableMaxTurns(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"我先看看","tool_calls":[{"id":"tc1","type":"function","function":{"name":"noop","arguments":"{}"}}]}}],"usage":{}}`)
+	}))
+	defer srv.Close()
+
+	client := openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithUnsafeAllowHTTP())
+	ag := &Agent{llm: ModelSelector{client: client, model: "m"}, hooks: hooks.NewHookSystem(), subTools: tools.NewToolRegistry()}
+	var events []AgentEvent
+	ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
+
+	result := ag.spawnSubagentWithDef(context.Background(), &SubagentDef{Type: "quick", MaxTurns: 2}, "两步就停")
+	if calls != 2 {
+		t.Errorf("LLM 调用次数 = %d, want 2", calls)
+	}
+	if !strings.Contains(result, "2-turn limit") {
+		t.Errorf("撞顶结果应说明配置的轮次上限: %q", result)
+	}
+	var turns []string
+	for _, ev := range events {
+		if ev.Kind == EventSubTurn {
+			turns = append(turns, ev.Detail)
+		}
+	}
+	if len(turns) != 2 || !strings.Contains(turns[0], "第 1/2 轮") || !strings.Contains(turns[1], "第 2/2 轮") {
+		t.Errorf("sub_turn 进度应显示 1/2、2/2: %v", turns)
+	}
+	var end *AgentEvent
+	for i := range events {
+		if events[i].Kind == EventSubEnd {
+			end = &events[i]
+		}
+	}
+	if end == nil || end.Status != "max_turns" {
+		t.Errorf("sub_end 应为 max_turns, got %+v", end)
+	}
+}
+
 // 具名子代理的 Model 覆盖当前主模型：每轮请求都使用 def.Model；为空时沿用主模型。
 func TestSubagentModelOverride(t *testing.T) {
 	var models []string

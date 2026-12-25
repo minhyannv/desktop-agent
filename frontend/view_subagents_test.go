@@ -17,7 +17,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 		version: 1,
 		subagents: []backend.SubagentDef{
 			{
-				Name: "reviewer", Description: "代码审查", Model: "gpt-4.1",
+				Name: "reviewer", Description: "代码审查", Model: "gpt-4.1", MaxTurns: 20,
 				Tools: []string{"read_file", "mcp__demo__*"}, Prompt: "你是审查者。",
 				MCPServers: []string{"demo__fetch"}, Skills: []string{"alpha:hello"},
 			},
@@ -32,7 +32,8 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
-		"2 个自定义子代理", "reviewer", "代码审查", "模型：gpt-4.1",
+		"2 个自定义子代理", "reviewer", "代码审查", "模型：gpt-4.1", "轮次上限", "20 轮",
+		"默认（30 轮）",
 		"工具：read_file、mcp__demo__*", "插件技能：alpha:hello", "MCP：demo__fetch",
 		"all-access", "插件技能：全部", "MCP：全部",
 	} {
@@ -58,7 +59,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	}
 	dialog := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
-		"新建子代理", "名称", "描述", "模型", "工具白名单", "允许全部 MCP 服务器",
+		"新建子代理", "名称", "描述", "模型", "轮次上限", "工具白名单", "允许全部 MCP 服务器",
 		"可用 MCP 服务器：demo__fetch、user-fs", "允许全部插件技能",
 		"可用插件技能：alpha:hello", "系统提示", "保存",
 	} {
@@ -71,7 +72,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	app.openSubagentEdit(false, "reviewer")
 	st := app.subagentEdit
 	if !st.open || st.isNew || st.originalName != "reviewer" ||
-		st.model != "gpt-4.1" || st.tools != "read_file\nmcp__demo__*" ||
+		st.model != "gpt-4.1" || st.maxTurns != "20" || st.tools != "read_file\nmcp__demo__*" ||
 		st.mcpServers != "demo__fetch" || st.skills != "alpha:hello" || st.prompt != "你是审查者。" {
 		t.Errorf("编辑对话框回填不符: %+v", st)
 	}
@@ -98,6 +99,7 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 	st.name = "custom"
 	st.description = "  自定义  "
 	st.model = " model-x "
+	st.maxTurns = " 12 "
 	st.tools = "read_file, mcp__demo__*"
 	st.mcpServers = "demo__fetch\nuser-fs"
 	st.skills = "alpha:hello"
@@ -109,7 +111,7 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 		t.Fatalf("SaveSubagent 调用次数 = %d", len(fake.subagentSaves))
 	}
 	saved := fake.subagentSaves[0]
-	if saved.Name != "custom" || saved.Description != "自定义" || saved.Model != "model-x" ||
+	if saved.Name != "custom" || saved.Description != "自定义" || saved.Model != "model-x" || saved.MaxTurns != 12 ||
 		saved.Prompt != "提示正文" || !saved.AllSkills || saved.AllMCPServers || len(saved.Tools) != 2 ||
 		len(saved.MCPServers) != 2 || len(saved.Skills) != 1 {
 		t.Errorf("保存定义不符: %+v", saved)
@@ -140,6 +142,15 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 	app.saveSubagent()
 	if len(fake.subagentSaves) != 2 || fake.subagentSaves[1].Name != "old" || fake.subagentSaves[1].Description != "已更新" {
 		t.Errorf("编辑保存结果不符: %+v", fake.subagentSaves)
+	}
+
+	// 非法轮次上限本地拦截，不调用后端。
+	app.openSubagentEdit(true, "")
+	app.subagentEdit.name = "bad-turns"
+	app.subagentEdit.maxTurns = "0"
+	app.saveSubagent()
+	if len(fake.subagentSaves) != 2 || !app.subagentEdit.open || !strings.Contains(app.subagentEdit.err, "轮次上限") {
+		t.Errorf("非法轮次上限应本地拦截: saves=%d err=%q", len(fake.subagentSaves), app.subagentEdit.err)
 	}
 
 	// 后端失败：保留对话框并就地报错，不显示成功提示。

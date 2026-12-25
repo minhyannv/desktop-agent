@@ -709,7 +709,7 @@ func (f *fakeBackend) GetMCPServerConfig(name string) (backend.MCPServerConfig, 
 	return cfg, ok
 }
 
-func (f *fakeBackend) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error {
+func (f *fakeBackend) AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string, authType string) error {
 	cfg := backend.MCPServerConfig{
 		Transport: transport,
 		URL:       url,
@@ -717,6 +717,7 @@ func (f *fakeBackend) AddMCPServer(name, transport, url, command string, args, e
 		Args:      append([]string(nil), args...),
 		Env:       append([]string(nil), env...),
 		Headers:   headers,
+		AuthType:  authType,
 	}
 	if f.mcpConfigs == nil {
 		f.mcpConfigs = map[string]backend.MCPServerConfig{}

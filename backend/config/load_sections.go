@@ -140,6 +140,9 @@ func normalizeLoadedMCPServers(raw map[string]MCPServerConfig, log *slog.Logger)
 			warn("config: skip invalid MCP server", "name", name, "error", err)
 			continue
 		}
+		if clean.AuthType == MCPAuthOAuth && clean.AuthKey == "" {
+			clean.AuthKey = GenerateMCPAuthKey(name)
+		}
 		sc := clean
 		out[name] = &sc
 	}

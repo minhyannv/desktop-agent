@@ -86,6 +86,12 @@ func alignTailToBatchStart(messages []openai.ChatCompletionMessageParamUnion, id
 
 // Snip L1: 裁剪中间消息，保留 head 3 + tail，不切断 tool_use→tool_result 对。
 func Snip(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int) []openai.ChatCompletionMessageParamUnion {
+	return SnipWithArchive(messages, maxMsgs, "", nil)
+}
+
+// SnipWithArchive 与 Snip 相同，但在实际裁剪前把原文写入 transcriptDir，
+// 并在占位提示中带上归档路径，保证被裁掉的中间历史可追溯。
+func SnipWithArchive(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int, transcriptDir string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	if len(messages) <= maxMsgs {
 		return messages
 	}
@@ -122,10 +128,16 @@ func Snip(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int) []open
 		return messages
 	}
 	snipped := tailStart - headEnd
+	note := fmt.Sprintf("[snipped %d messages]", snipped)
+	if transcriptDir != "" {
+		if path := WriteTranscript(transcriptDir, messages, loggers...); path != "" {
+			note += fmt.Sprintf(" Full transcript: %s", path)
+		}
+	}
 
 	out := make([]openai.ChatCompletionMessageParamUnion, 0, headEnd+1+len(messages)-tailStart)
 	out = append(out, messages[:headEnd]...)
-	out = append(out, openai.UserMessage(fmt.Sprintf("[snipped %d messages]", snipped)))
+	out = append(out, openai.UserMessage(note))
 	out = append(out, messages[tailStart:]...)
 	return out
 }
@@ -133,6 +145,12 @@ func Snip(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int) []open
 // Micro L2: 旧工具结果替换为占位符，保留最近 KeepRecent 个。
 // 不修改调用方传入的切片：有变化时在副本上改写。
 func Micro(messages []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
+	return MicroWithArchive(messages, "", nil)
+}
+
+// MicroWithArchive 与 Micro 相同，但在实际替换前把原文写入 transcriptDir，
+// 让占位提示可指向完整历史。
+func MicroWithArchive(messages []openai.ChatCompletionMessageParamUnion, transcriptDir string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	var indices []int
 	for i, m := range messages {
 		if m.OfTool != nil {
@@ -143,21 +161,24 @@ func Micro(messages []openai.ChatCompletionMessageParamUnion) []openai.ChatCompl
 		return messages
 	}
 
-	var out []openai.ChatCompletionMessageParamUnion
+	var targets []int
 	for _, idx := range indices[:len(indices)-KeepRecent] {
-		if len(toolContent(messages[idx])) <= 120 {
-			continue
+		if len(toolContent(messages[idx])) > 120 {
+			targets = append(targets, idx)
 		}
-		if out == nil {
-			out = append([]openai.ChatCompletionMessageParamUnion(nil), messages...)
-		}
-		out[idx] = openai.ToolMessage(
-			"[Earlier tool result compacted. Re-run if needed.]",
-			messages[idx].OfTool.ToolCallID,
-		)
 	}
-	if out == nil {
+	if len(targets) == 0 {
 		return messages
+	}
+	placeholder := "[Earlier tool result compacted. Re-run if needed.]"
+	if transcriptDir != "" {
+		if path := WriteTranscript(transcriptDir, messages, loggers...); path != "" {
+			placeholder = "[Earlier tool result compacted. Full transcript: " + path + ". Re-run if needed.]"
+		}
+	}
+	out := append([]openai.ChatCompletionMessageParamUnion(nil), messages...)
+	for _, idx := range targets {
+		out[idx] = openai.ToolMessage(placeholder, messages[idx].OfTool.ToolCallID)
 	}
 	return out
 }
@@ -413,7 +434,7 @@ func CompactPrefix(ctx context.Context, log *slog.Logger, call ChatCompletionFun
 func ReactiveCompact(ctx context.Context, log *slog.Logger, call ChatCompletionFunc, model, transcriptDir, instructions string,
 	messages []openai.ChatCompletionMessageParamUnion, extraOpts ...option.RequestOption) (out []openai.ChatCompletionMessageParamUnion, trimmed bool) {
 	log = logkit.Or(log)
-	_ = WriteTranscript(transcriptDir, messages, log)
+	transcriptPath := WriteTranscript(transcriptDir, messages, log)
 
 	// 起点不能落在 tool 批次中间：起点是 result 而其配对 assistant 在
 	// 摘要区 → tail 开头是无 tool_calls 的孤儿 result，API 一律 400。
@@ -424,7 +445,7 @@ func ReactiveCompact(ctx context.Context, log *slog.Logger, call ChatCompletionF
 	summary, err := Summarize(ctx, call, model, instructions, messages[:tailStart], extraOpts...)
 	if err != nil {
 		log.Warn("reactive compact: summary failed, falling back to tail trim", "error", err)
-		return ReactiveTailTrim(messages, log), true
+		return reactiveTailTrimWithPath(messages, transcriptPath, log), true
 	}
 	out = []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("[Reactive compact]\n\n" + summary),
@@ -436,17 +457,39 @@ func ReactiveCompact(ctx context.Context, log *slog.Logger, call ChatCompletionF
 // 前置一条说明。ReactiveCompact 仍不够时的最后手段，每回合至多执行
 // 一次（由调用方的回合级恢复状态门控）。
 func ReactiveTailTrim(messages []openai.ChatCompletionMessageParamUnion, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
-	// 起点不能落在 tool 批次中间：起点是 tool result 而其配对 assistant 在
-	// 裁剪区 → tail 开头是无 tool_calls 的孤儿 result，API 直接 400。
-	// 回退到批次 assistant，让整个批次完整进 tail。
+	return ReactiveTailTrimWithArchive(messages, "", loggers...)
+}
+
+// ReactiveTailTrimWithArchive 与 ReactiveTailTrim 相同，但在实际裁剪前把
+// 原文写入 transcriptDir，占位提示带归档路径。
+func ReactiveTailTrimWithArchive(messages []openai.ChatCompletionMessageParamUnion, transcriptDir string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	start := alignTailToBatchStart(messages, max(0, len(messages)-reactiveTailKeep))
 	if start == 0 {
 		// 已无可裁内容：保持原样，避免只为前置说明反而让历史变长。
 		return messages
 	}
-	logkit.Or(loggers...).Warn("reactive compact: trimming to last 5 messages")
-	out := []openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("[Reactive compact] Earlier conversation trimmed. Continue from where you left off."),
+	path := ""
+	if transcriptDir != "" {
+		path = WriteTranscript(transcriptDir, messages, loggers...)
 	}
+	return reactiveTailTrimWithPath(messages, path, loggers...)
+}
+
+// reactiveTailTrimWithPath 执行尾部裁剪；path 是裁剪前已归档的 transcript 路径
+// （空表示归档失败或无需归档），会被写入说明消息便于追溯。
+func reactiveTailTrimWithPath(messages []openai.ChatCompletionMessageParamUnion, path string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
+	// 起点不能落在 tool 批次中间：起点是 tool result 而其配对 assistant 在
+	// 裁剪区 → tail 开头是无 tool_calls 的孤儿 result，API 直接 400。
+	// 回退到批次 assistant，让整个批次完整进 tail。
+	start := alignTailToBatchStart(messages, max(0, len(messages)-reactiveTailKeep))
+	if start == 0 {
+		return messages
+	}
+	logkit.Or(loggers...).Warn("reactive compact: trimming to last 5 messages")
+	note := "[Reactive compact] Earlier conversation trimmed. Continue from where you left off."
+	if path != "" {
+		note = "[Reactive compact] Earlier conversation trimmed. Full transcript: " + path + ". Continue from where you left off."
+	}
+	out := []openai.ChatCompletionMessageParamUnion{openai.UserMessage(note)}
 	return append(out, messages[start:]...)
 }

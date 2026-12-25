@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"desktop-agent/backend/hooks"
@@ -177,16 +178,45 @@ func collectAgents(root string, rawPaths json.RawMessage) ([]AgentDef, error) {
 		if len([]rune(desc)) > maxAgentDescriptionRunes {
 			desc = string([]rune(desc)[:maxAgentDescriptionRunes])
 		}
+		maxTurns, err := parseAgentMaxTurns(doc.frontmatter)
+		if err != nil {
+			return nil, fmt.Errorf("子代理 %s 的 max_turns 非法: %w", f.rel, err)
+		}
 		out = append(out, AgentDef{
 			Name:        name,
 			Description: desc,
 			Tools:       parseAgentTools(doc.frontmatter["tools"]),
 			Model:       strings.TrimSpace(doc.frontmatter["model"]),
 			Prompt:      doc.body,
+			MaxTurns:    maxTurns,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// 插件子代理轮次上限：默认 30 轮（未配置时由运行时使用），允许 1-100 轮。
+const (
+	agentMaxTurnsLimit = 100
+)
+
+// parseAgentMaxTurns 解析 frontmatter 的 max_turns（兼容 maxTurns 别名）；缺省/空返回 0（使用默认值）。
+func parseAgentMaxTurns(frontmatter map[string]string) (int, error) {
+	raw := strings.TrimSpace(frontmatter["max_turns"])
+	if raw == "" {
+		raw = strings.TrimSpace(frontmatter["maxTurns"])
+	}
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("需为 1-%d 的整数（当前为 %q）", agentMaxTurnsLimit, raw)
+	}
+	if n < 1 || n > agentMaxTurnsLimit {
+		return 0, fmt.Errorf("需在 1-%d 之间（当前为 %d）", agentMaxTurnsLimit, n)
+	}
+	return n, nil
 }
 
 // parseAgentTools 解析 frontmatter.tools（逗号或空白分隔），并复用 hooks.ToolAliases 做 Claude 工具名别名映射。
