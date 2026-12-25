@@ -23,7 +23,10 @@ func widePageLayout(c *ui.Context, body func()) {
 }
 
 func pageLayoutWidth(c *ui.Context, width float32, body func()) {
-	ui.Column(c).Fill().AlignItems(ui.Center).Children(func() {
+	// 外层常驻左右安全边距（24px），内层再按 MaxWidth 居中：
+	// 仅靠 MaxWidth 留白会在内容区宽度 <= width 时归零（如默认 1080 窗口内容区 860 小于管理页 1020），
+	// 导致标题/卡片直接贴在侧栏分隔线上；外层固定 gutter 保证任何窗口宽度与侧栏拖拽宽度下都有留白。
+	ui.Column(c).Fill().Padding(0, space24, 0, space24).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).MaxWidth(width).Fill().Padding(space28, 0, space24, 0).Gap(space24).Children(body)
 	})
 }

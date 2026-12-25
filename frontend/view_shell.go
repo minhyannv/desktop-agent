@@ -141,8 +141,8 @@ func (a *chatApp) leftNav(c *ui.Context) {
 		}
 	}
 	ui.Column(c).Fill().Padding(shell.HeaderHeight(c), 0, 0, 0).
-		// 极浅暖灰：侧栏与白色内容区拉开层次。
-		Background(t.Background.Mix(t.Text, .03)).
+		// 浅灰侧栏（5% 对比度）：与右侧暖白内容区拉开层次（3% 在 #fcfbf9 底色上过淡，左右像连成一片）。
+		Background(t.Background.Mix(t.Text, .05)).
 		Children(func() {
 			// 上部两个分组占满剩余高度，把设置入口推到侧栏底部。
 			ui.Column(c).FillWidth().Grow(1).Children(func() {
