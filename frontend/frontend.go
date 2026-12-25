@@ -188,6 +188,7 @@ type settingsState struct {
 	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
 	tab                   int                  // 设置弹窗当前分组：0 通用 / 1 模型 / 2 助手 / 3 服务 / 4 审批与安全 / 5 系统
 	permSaving            bool                 // 审批模式下拉后台保存进行中
+	modelSaving           bool                 // 模型与路由后台保存进行中
 	instantSaving         map[string]bool      // 即时偏好后台保存进行中（按 key 防重入）
 	modelTest             map[uint64]string    // 模型连通性测试/拉取状态（稳定行 ID → 文本）
 	modelFetch            map[uint64][]string  // 拉取到的模型列表（稳定行 ID → 模型 ID）
@@ -464,6 +465,7 @@ type chatApp struct {
 	nextTool    int         // 工具调用 ID 分配器
 
 	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
+	branchBusy    bool // 分支会话后台创建进行中（防连点重复建分支）
 
 	session      sessionState       // 会话列表、当前会话与历史抽屉
 	workspace    workspaceState     // 当前工作目录、最近目录与切换弹窗状态

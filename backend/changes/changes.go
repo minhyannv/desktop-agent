@@ -310,7 +310,11 @@ func (t *Tracker) Rollback(id string) error {
 		if err := os.MkdirAll(filepath.Dir(rec.AbsPath), 0o755); err != nil {
 			return fmt.Errorf("创建目标目录失败: %w", err)
 		}
-		if err := fileutil.AtomicWrite(rec.AbsPath, before, 0o644); err != nil {
+		perm := os.FileMode(0o644)
+		if st, serr := os.Stat(rec.AbsPath); serr == nil {
+			perm = st.Mode().Perm() // 保留原文件权限（0600 私密文件不变全局可读、0755 脚本保留可执行位）
+		}
+		if err := fileutil.AtomicWrite(rec.AbsPath, before, perm); err != nil {
 			return fmt.Errorf("恢复文件失败: %w", err)
 		}
 	} else if exists {

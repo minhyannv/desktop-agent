@@ -110,14 +110,13 @@ func (s *System) MemoryEnabled() bool { return s.cfg.MemoryEnabled() }
 func (s *System) SetMemoryEnabled(enabled bool) error {
 	defer s.bumpStateVersion()
 
+	// 配置先落盘（Config 写盘失败自动回滚内存），成功后才切换运行时开关，保证三者一致。
+	if err := s.cfg.SetMemoryEnabled(enabled); err != nil {
+		return err
+	}
 	s.memory.SetEnabled(enabled)
-	err := s.cfg.SetMemoryEnabled(enabled)
-	// 写盘失败时内存开关也已生效，上下文必须同步刷新，避免系统提示残留旧索引/旧提示。
 	if s.agent != nil {
 		s.agent.RefreshContext()
-	}
-	if err != nil {
-		return err
 	}
 	s.logConfigUpdated("setMemoryEnabled", "enabled", enabled)
 	return nil
@@ -160,8 +159,15 @@ func (s *System) SetOnEvent(fn func(AgentEvent)) {
 	}
 	s.agent.SetOnEvent(func(e agent.AgentEvent) {
 		ev := toAgentEvent(e)
-		// 先推进状态版本再投递事件：前端收到事件时本地记录的版本号不早于该事件对应的状态。
-		ev.Version = s.bumpStateVersion()
+		// 纯流式增量（每个 token 都可能一条）不改变列表/配置/运行态快照结构：
+		// 不推进全局状态版本，否则前端快照采集的 v1==v2 seqlock 会在流式期间反复失败丢帧。
+		switch e.Kind {
+		case agent.EventTextDelta, agent.EventReasoningDelta:
+			ev.Version = s.stateVersion.Load()
+		default:
+			// 其余事件先推进状态版本再投递：前端收到事件时本地记录的版本号不早于该事件对应的状态。
+			ev.Version = s.bumpStateVersion()
+		}
 		fn(ev)
 	})
 }

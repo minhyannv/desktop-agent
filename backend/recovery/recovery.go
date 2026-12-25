@@ -3,6 +3,7 @@ package recovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"regexp"
@@ -12,6 +13,17 @@ import (
 
 	"github.com/openai/openai-go/v3"
 )
+
+// HTTPError 是带明确 HTTP 状态码的接口错误（供不走 openai SDK 的原生协议适配器返回）。
+// 让 IsTransient 优先按状态码精确判定，避免 400 响应正文里偶然含 "timeout"/"500" 字样被误判重试。
+type HTTPError struct {
+	Code int
+	Body string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("API error %d: %s", e.Code, e.Body)
+}
 
 // MaxRetries 是瞬时错误的最大重试次数。
 const MaxRetries = 5
@@ -145,6 +157,11 @@ func IsTransient(err error) bool {
 		return apiErr.StatusCode == 408 || apiErr.StatusCode == 429 ||
 			(apiErr.StatusCode >= 500 && apiErr.StatusCode <= 599)
 	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Code == 408 || httpErr.Code == 429 ||
+			(httpErr.Code >= 500 && httpErr.Code <= 599)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
@@ -164,6 +181,9 @@ func IsPromptTooLongErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "prompt_too_long") ||
+		strings.Contains(msg, "prompt is too long") || // Anthropic 官方原文：prompt is too long: N > M maximum
+		strings.Contains(msg, "context_length_exceeded") || // OpenAI / Azure / vLLM error.code
+		strings.Contains(msg, "context length") ||
 		strings.Contains(msg, "too many tokens") ||
 		strings.Contains(msg, "maximum context length")
 }

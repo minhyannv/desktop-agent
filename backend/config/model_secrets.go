@@ -67,9 +67,29 @@ func (c *Config) hydrateSecrets(s SecretStore) {
 //   - 写 SecretStore 失败或写 config.json 失败时，回滚已写密钥并把内存恢复为旧配置；
 //   - 只有 config.json 落盘成功后才清理已移除模型的 SecretStore 条目。
 func (c *Config) setModels(models []ModelConfig, active string) error {
+	return c.setModelsWithRouting(models, active, nil)
+}
+
+// SetModelsAndRouting 原子保存模型列表、当前模型与模型路由：任一部分校验或写盘失败
+// 时模型、路由与密钥存储全部回到保存前状态，只写一次 config.json。
+func (c *Config) SetModelsAndRouting(models []ModelConfig, active, utility, subagent string, fallbacks []string) error {
+	return c.setModelsWithRouting(models, active, &ModelRouting{
+		UtilityModel: utility, SubagentModel: subagent, FallbackModels: fallbacks,
+	})
+}
+
+func (c *Config) setModelsWithRouting(models []ModelConfig, active string, routing *ModelRouting) error {
 	clean, wantActive, err := normalizeModels(models, active)
 	if err != nil {
 		return err
+	}
+	var routeU, routeS string
+	var routeF []string
+	if routing != nil {
+		routeU, routeS, routeF, err = validateModelRouting(clean, wantActive, routing.UtilityModel, routing.SubagentModel, routing.FallbackModels)
+		if err != nil {
+			return err
+		}
 	}
 
 	c.secretsMu.Lock()
@@ -82,24 +102,27 @@ func (c *Config) setModels(models []ModelConfig, active string) error {
 	for i, m := range c.models {
 		oldModels[i] = cloneModelConfig(m)
 	}
-	oldActive := c.active
 	c.mu.RUnlock()
 
 	if degraded {
 		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重启应用", reason)
 	}
 
-	type writtenSecret struct{ account, previous string }
+	type writtenSecret struct {
+		account  string
+		previous string
+		hasPrev  bool // 原先确实存在非空密钥（Get 成功返回）；区分「原不存在」与「读取失败」
+	}
 	var written []writtenSecret
 	rollbackSecrets := func() {
 		if secrets == nil {
 			return
 		}
 		for i := len(written) - 1; i >= 0; i-- {
-			if written[i].previous == "" {
-				_ = secrets.Delete(written[i].account)
-			} else {
+			if written[i].hasPrev {
 				_ = secrets.Set(written[i].account, written[i].previous)
+			} else {
+				_ = secrets.Delete(written[i].account)
 			}
 		}
 	}
@@ -124,25 +147,33 @@ func (c *Config) setModels(models []ModelConfig, active string) error {
 			continue
 		}
 		account := modelKeyAccount(clean[i].Name)
-		previous, _ := secrets.Get(account)
+		previous, prevErr := secrets.Get(account)
+		if prevErr != nil {
+			// 读不到原有密钥状态时拒绝覆盖写入：否则后续回滚无法判断该恢复还是该删除。
+			rollbackSecrets()
+			return fmt.Errorf("读取原有模型密钥失败，已中止保存：%w", prevErr)
+		}
 		if err := secrets.Set(account, key); err != nil {
 			rollbackSecrets()
 			return fmt.Errorf("保存模型密钥失败：%w", err)
 		}
-		written = append(written, writtenSecret{account: account, previous: previous})
+		written = append(written, writtenSecret{account: account, previous: previous, hasPrev: previous != ""})
 		clean[i].Keychain = true
 		// 内存保留 APIKey 供运行时使用；save() 落盘时会对 Keychain=true 清空 APIKey。
 	}
 
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	c.models = clean
 	c.active = wantActive
-	c.cleanupModelRoutingLocked()
+	if routing != nil {
+		c.utilityModel, c.subagentModel, c.fallbackModels = routeU, routeS, routeF
+	} else {
+		c.cleanupModelRoutingLocked()
+	}
 	saveErr := c.save()
 	if saveErr != nil {
-		c.models = oldModels
-		c.active = oldActive
-		c.cleanupModelRoutingLocked()
+		c.restoreLocked(snap)
 	}
 	c.mu.Unlock()
 

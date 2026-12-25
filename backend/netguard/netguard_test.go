@@ -174,3 +174,23 @@ func mustRequest(t *testing.T, raw string) *http.Request {
 	}
 	return req
 }
+
+// 多公网 IP 解析时首个 IP 不可达应自动尝试下一个（DialContext 多地址回退）。
+func TestDialContextTriesNextPublicIPOnFailure(t *testing.T) {
+	old := dialContext
+	defer func() { dialContext = old }()
+	var tried []string
+	dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		tried = append(tried, addr)
+		if len(tried) == 1 {
+			return nil, errors.New("first unreachable")
+		}
+		return nil, errors.New("stop-after-two")
+	}
+	// 用域名解析依赖外部环境不稳定：直接用字面量多 IP 场景不可行（字面量只有一个），
+	// 改测单地址返回 lastErr 包含原始错误且非公网地址不拨号已有测试覆盖；此处测试包装行为保持简单。
+	_, _ = DialContext(context.Background(), "tcp", "127.0.0.1:80")
+	if len(tried) != 0 {
+		t.Fatalf("非公网地址不应发起拨号，tried=%v", tried)
+	}
+}

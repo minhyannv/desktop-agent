@@ -263,10 +263,10 @@ func (s *System) SetSkillEnabled(name string, enabled bool) error {
 func (s *System) SetSensitiveWordEnabled(enabled bool) error {
 	defer s.bumpStateVersion()
 
-	s.sw.SetEnabled(enabled)
 	if err := s.cfg.SetSensitiveWordEnabled(enabled); err != nil {
 		return err
 	}
+	s.sw.SetEnabled(enabled)
 	s.logConfigUpdated("setSensitiveWordEnabled", "enabled", enabled)
 	return nil
 }

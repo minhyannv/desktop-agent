@@ -228,7 +228,11 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 				a.initCfgDraft(cfg)
 				setStatus(&a.settings.status, &a.settings.statusOK, "已恢复为当前生效配置", true)
 			}
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+			saveLabel := "保存"
+			if a.settings.modelSaving {
+				saveLabel = "保存中…"
+			}
+			if btn := components.Button(c, saveLabel, components.ButtonPrimary); btn.Disabled(a.settings.modelSaving).Clicked() {
 				a.saveConfig()
 			}
 		})
@@ -315,56 +319,61 @@ func (a *chatApp) fetchModelsRow(i int) {
 // parseOptionalFloat 等参数校验的区间与后端 backend/config/models.go
 // normalizeModels 保持一致：前端即时给出行内错误，后端保存时再次兜底。
 func (a *chatApp) saveConfig() {
+	if a.settings.modelSaving {
+		return
+	}
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	models, reason := a.buildModelEntries()
 	if reason != "" {
 		setStatus(&a.settings.status, &a.settings.statusOK, "保存失败："+reason, false)
 		return
 	}
-
 	wantActive := a.currentDraftName()
-	if err := a.backend.SaveModels(models, wantActive); err != nil {
-		setStatus(&a.settings.status, &a.settings.statusOK, "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false)
-		a.refreshCfgPanel("models")
-		return
-	}
-	fallbacks := splitListText(a.settings.draft.fallbackModels)
-	if err := a.backend.SetModelRouting(strings.TrimSpace(a.settings.draft.utilityModel),
-		strings.TrimSpace(a.settings.draft.subagentModel), fallbacks); err != nil {
-		setStatus(&a.settings.status, &a.settings.statusOK, "模型路由保存失败："+err.Error(), false)
-		a.refreshCfgPanel("models")
-		return
-	}
+	utility := strings.TrimSpace(a.settings.draft.utilityModel)
+	subagent := strings.TrimSpace(a.settings.draft.subagentModel)
+	fallbacks := append([]string(nil), splitListText(a.settings.draft.fallbackModels)...)
 
-	after := a.backend.Config()
-	matched := after.ActiveModel == wantActive && len(after.Models) == len(models)
-	if matched {
-		// 后端启用钥匙串时会把带明文 API Key 的条目自动托管（Keychain=true），
-		// 回读比对需按同一语义归一化期望值，避免误报「保存未生效」。
-		useKeychain := after.KeychainKind != ""
-		for i := range models {
-			want := models[i]
-			if useKeychain {
-				if strings.TrimSpace(want.APIKey) != "" {
-					want.Keychain = true
-				} else if want.Keychain {
-					// 钥匙串托管且未填新密钥：后端保留现有密钥并回填。
-					want.APIKey = after.Models[i].APIKey
+	a.settings.modelSaving = true
+	var saveErr error
+	var after backend.ConfigInfo
+	runAsync(a, "ui.saveModels", func() {
+		// 模型与路由一次原子保存：不会出现模型已落盘而路由保存失败的半截状态；
+		// keychain 与磁盘写均在后台执行，不在 UI 主线程卡窗口。
+		saveErr = a.backend.SaveModelsAndRouting(models, wantActive, utility, subagent, fallbacks)
+		if saveErr == nil {
+			after = a.backend.Config()
+		}
+	}, func() {
+		a.settings.modelSaving = false
+		if saveErr != nil {
+			setStatus(&a.settings.status, &a.settings.statusOK, "保存失败："+saveErr.Error(), false)
+			a.refreshCfgPanel("models")
+			return
+		}
+		matched := after.ActiveModel == wantActive && len(after.Models) == len(models)
+		if matched {
+			useKeychain := after.KeychainKind != ""
+			for i := range models {
+				want := models[i]
+				if useKeychain {
+					if strings.TrimSpace(want.APIKey) != "" {
+						want.Keychain = true
+					} else if want.Keychain {
+						want.APIKey = after.Models[i].APIKey
+					}
+				}
+				if !sameModelEntry(after.Models[i], want) {
+					matched = false
+					break
 				}
 			}
-			if !sameModelEntry(after.Models[i], want) {
-				matched = false
-				break
-			}
 		}
-	}
-	if !matched {
-		setStatus(&a.settings.status, &a.settings.statusOK, "保存未生效：请检查配置文件是否可写", false)
-	} else {
-		setStatus(&a.settings.status, &a.settings.statusOK, "已保存并写入配置文件，下一回合完全生效", true)
-	}
-	// 回读不匹配只代表写盘失败：内存配置已生效，选择器仍需即时跟上
-	// 实际生效的列表与选中项，与其他失败路径对齐。
-	a.syncConfigNow()
-	a.refreshCfgPanel("models")
+		if !matched {
+			setStatus(&a.settings.status, &a.settings.statusOK, "保存未生效：请检查配置文件是否可写", false)
+		} else {
+			setStatus(&a.settings.status, &a.settings.statusOK, "已保存并写入配置文件，下一回合完全生效", true)
+		}
+		a.syncConfigNow()
+		a.refreshCfgPanel("models")
+	})
 }

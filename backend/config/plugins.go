@@ -15,11 +15,12 @@ func (c *Config) SetPluginEnabled(name string, enabled bool) error {
 		return fmt.Errorf("插件名不能为空")
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if enabled {
 		c.enabledPlugins[name] = true
 	} else {
 		delete(c.enabledPlugins, name)
 	}
-	return c.save()
+	return c.saveOrRestore(snap)
 }

@@ -153,12 +153,13 @@ func (c *Config) SaveSubagent(def SubagentDef) error {
 		return err
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if c.subagents == nil {
 		c.subagents = make(map[string]SubagentDef)
 	}
 	c.subagents[norm.Name] = cloneSubagentDef(norm)
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // DeleteSubagent 删除指定用户自定义子代理定义并落盘；不存在返回错误。
@@ -168,10 +169,11 @@ func (c *Config) DeleteSubagent(name string) error {
 		return fmt.Errorf("子代理名称不能为空")
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if _, ok := c.subagents[name]; !ok {
 		return fmt.Errorf("子代理不存在：%s", name)
 	}
 	delete(c.subagents, name)
-	return c.save()
+	return c.saveOrRestore(snap)
 }

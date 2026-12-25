@@ -53,18 +53,20 @@ func (c *Config) UIPreferencesInfo() UIPreferences {
 func (c *Config) SetTheme(theme string) error {
 	theme = normalizeTheme(theme)
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.theme = theme
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // SetLanguage 更新界面语言（zh/en）并落盘。
 func (c *Config) SetLanguage(lang string) error {
 	lang = normalizeLanguage(lang)
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.language = lang
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // SetUpdateSource 更新更新检查源地址并落盘（空串表示未配置）。
@@ -74,7 +76,8 @@ func (c *Config) SetUpdateSource(url string) error {
 		return fmt.Errorf("更新源需为 http/https 地址")
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.updateSource = url
-	return c.save()
+	return c.saveOrRestore(snap)
 }

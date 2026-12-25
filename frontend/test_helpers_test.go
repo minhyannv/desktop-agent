@@ -258,9 +258,12 @@ func (f *fakeBackend) SearchMemories(query string) []backend.MemorySummary {
 func (f *fakeBackend) MemoryEnabled() bool { return !f.memDisabled }
 
 func (f *fakeBackend) SetMemoryEnabled(enabled bool) error {
+	if f.memSetErr != nil {
+		return f.memSetErr
+	}
 	f.memDisabled = !enabled
 	f.cfg.MemoryEnabled = enabled
-	return f.memSetErr
+	return nil
 }
 
 func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
@@ -843,6 +846,13 @@ func (f *fakeBackend) DeleteUserCommand(name string) error {
 func (f *fakeBackend) CheckUpdate() (backend.UpdateInfo, error) {
 	return backend.UpdateInfo{}, nil
 }
+func (f *fakeBackend) SaveModelsAndRouting(models []backend.ModelEntry, active, utility, subagent string, fallbacks []string) error {
+	if err := f.SaveModels(models, active); err != nil {
+		return err
+	}
+	return f.SetModelRouting(utility, subagent, fallbacks)
+}
+
 func (f *fakeBackend) SetModelRouting(utility, subagent string, fallbacks []string) error {
 	f.modelRoutingSet = [3]any{utility, subagent, fallbacks}
 	return nil

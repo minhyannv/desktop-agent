@@ -233,7 +233,7 @@ func TestModelRowVisionCapabilityRoundTrip(t *testing.T) {
 }
 
 // 记忆开关写盘失败时提示本次运行内已生效，并同步设置页缓存。
-func TestSettingsMemorySaveFailureNotesRuntimeEffect(t *testing.T) {
+func TestSettingsMemorySaveFailureRollsBackConsistently(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg.MemoryEnabled = true
 	fake.memSetErr = errors.New("磁盘只读")
@@ -241,11 +241,13 @@ func TestSettingsMemorySaveFailureNotesRuntimeEffect(t *testing.T) {
 	app.settings.memEnabledDraft = false
 
 	app.saveMemoryEnabled()
-	if app.settings.memStatusOK || !strings.Contains(app.settings.memStatus, "保存失败") ||
-		!strings.Contains(app.settings.memStatus, "本次运行内已生效") {
+	if app.settings.memStatusOK || !strings.Contains(app.settings.memStatus, "保存失败") {
 		t.Errorf("失败回执 = %q ok=%v", app.settings.memStatus, app.settings.memStatusOK)
 	}
-	if app.settings.cfg.MemoryEnabled || fake.cfg.MemoryEnabled {
-		t.Error("写盘失败后本次运行内的开关状态仍应同步为关闭")
+	if !app.settings.memEnabledDraft {
+		t.Error("写盘失败后草稿开关应回滚到已保存值 true（不残留未生效新值）")
+	}
+	if !app.settings.cfg.MemoryEnabled || !fake.cfg.MemoryEnabled {
+		t.Error("写盘失败后后端与缓存配置应保持原开启状态")
 	}
 }

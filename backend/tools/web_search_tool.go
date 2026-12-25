@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,6 +159,11 @@ func (t *WebSearchTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 执行搜索；任何失败都作为可重试的错误文本回给模型，回合不中断。
 func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
+	return t.ExecuteWithContext(context.Background(), args)
+}
+
+// ExecuteWithContext 实现 ContextTool：用户 Stop / Shutdown 取消时立即中止搜索请求。
+func (t *WebSearchTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
 	params, err := parseToolArgs[webSearchParams](args)
 	if err != nil {
 		return toolError(err)
@@ -184,11 +190,11 @@ func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
 	var results []webSearchResult
 	switch opts.Provider {
 	case "brave":
-		results, err = t.searchBrave(query, limit, opts.BraveAPIKey)
+		results, err = t.searchBrave(ctx, query, limit, opts.BraveAPIKey)
 	case "tavily":
-		results, err = t.searchTavily(query, limit, opts.TavilyAPIKey)
+		results, err = t.searchTavily(ctx, query, limit, opts.TavilyAPIKey)
 	default:
-		results, err = t.searchDuckDuckGo(query, limit)
+		results, err = t.searchDuckDuckGo(ctx, query, limit)
 	}
 	if err != nil {
 		return toolError(err)
@@ -200,8 +206,8 @@ func (t *WebSearchTool) Execute(args string) (string, ToolStatus) {
 }
 
 // doRequest 发送请求并读取响应体，统一执行状态码与读取上限检查。
-func (t *WebSearchTool) doRequest(req *http.Request) ([]byte, error) {
-	resp, err := t.client.Do(req)
+func (t *WebSearchTool) doRequest(ctx context.Context, req *http.Request) ([]byte, error) {
+	resp, err := t.client.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("web_search: 请求失败: %w", err)
 	}
@@ -217,7 +223,7 @@ func (t *WebSearchTool) doRequest(req *http.Request) ([]byte, error) {
 }
 
 // searchBrave 调用 Brave Search API。
-func (t *WebSearchTool) searchBrave(query string, limit int, apiKey string) ([]webSearchResult, error) {
+func (t *WebSearchTool) searchBrave(ctx context.Context, query string, limit int, apiKey string) ([]webSearchResult, error) {
 	if apiKey == "" {
 		return nil, errors.New("web_search: 未配置 Brave API Key")
 	}
@@ -236,7 +242,7 @@ func (t *WebSearchTool) searchBrave(query string, limit int, apiKey string) ([]w
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Subscription-Token", apiKey)
-	body, err := t.doRequest(req)
+	body, err := t.doRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +271,7 @@ func (t *WebSearchTool) searchBrave(query string, limit int, apiKey string) ([]w
 }
 
 // searchTavily 调用 Tavily Search API（JSON POST）。
-func (t *WebSearchTool) searchTavily(query string, limit int, apiKey string) ([]webSearchResult, error) {
+func (t *WebSearchTool) searchTavily(ctx context.Context, query string, limit int, apiKey string) ([]webSearchResult, error) {
 	if apiKey == "" {
 		return nil, errors.New("web_search: 未配置 Tavily API Key")
 	}
@@ -283,7 +289,7 @@ func (t *WebSearchTool) searchTavily(query string, limit int, apiKey string) ([]
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	body, err := t.doRequest(req)
+	body, err := t.doRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +317,7 @@ func (t *WebSearchTool) searchTavily(query string, limit int, apiKey string) ([]
 
 // searchDuckDuckGo 抓取 DuckDuckGo 的 HTML 结果页并解析。
 // 结果链接常被包装成 //duckduckgo.com/l/?uddg=<encoded>，需要还原真实地址。
-func (t *WebSearchTool) searchDuckDuckGo(query string, limit int) ([]webSearchResult, error) {
+func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
 	u, err := url.Parse(t.ddgEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("web_search: 端点地址非法: %w", err)
@@ -326,7 +332,7 @@ func (t *WebSearchTool) searchDuckDuckGo(query string, limit int) ([]webSearchRe
 	}
 	req.Header.Set("User-Agent", "desktop-agent/1.0")
 	req.Header.Set("Accept", "text/html")
-	body, err := t.doRequest(req)
+	body, err := t.doRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}

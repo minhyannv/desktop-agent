@@ -344,6 +344,11 @@ func (a *chatApp) handlePluginSwitch(p backend.PluginInfo, on bool) {
 }
 
 func (a *chatApp) setPluginEnabledAsyncWithPrev(name string, enabled, prev bool) error {
+	return a.setPluginEnabledCallback(name, enabled, prev, nil)
+}
+
+// setPluginEnabledCallback 同 setPluginEnabledAsyncWithPrev，并允许在完成回调末尾（busy 已释放后）串接下一个任务。
+func (a *chatApp) setPluginEnabledCallback(name string, enabled, prev bool, onDone func()) error {
 	if a.pluginBusy {
 		return fmt.Errorf("插件操作进行中")
 	}
@@ -371,6 +376,9 @@ func (a *chatApp) setPluginEnabledAsyncWithPrev(name string, enabled, prev bool)
 			}
 		}
 		a.pollSnapshotsAsync()
+		if onDone != nil {
+			onDone()
+		}
 	})
 	return err
 }

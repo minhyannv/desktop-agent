@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sort"
@@ -20,6 +22,38 @@ func truncateMCPName(name string, max int) string {
 		return name
 	}
 	return name[:max]
+}
+
+// stableSafeServerPrefixes 为给定服务器集合计算稳定的 normalize 前缀：基于全部已配置服务器做撞名判定，
+// 某服务器断开连接时不会触发剩余服务器前缀从哈希形态变回裸前缀（保持跨轮工具名稳定）。
+func (m *MCPManager) stableSafeServerPrefixes(connected []string) map[string]string {
+	all := make(map[string]bool)
+	if m.cfg != nil {
+		for name := range m.cfg.MCPServerConfigs() {
+			all[name] = true
+		}
+	}
+	for _, name := range connected {
+		all[name] = true
+	}
+	byNorm := make(map[string][]string, len(all))
+	for name := range all {
+		n := normalizeMCPName(name)
+		byNorm[n] = append(byNorm[n], name)
+	}
+	out := make(map[string]string, len(all))
+	for n, names := range byNorm {
+		if len(names) == 1 {
+			out[names[0]] = n
+			continue
+		}
+		for _, name := range names {
+			sum := sha256.Sum256([]byte(name))
+			suffix := hex.EncodeToString(sum[:3]) // 6 个十六进制字符的稳定后缀
+			out[name] = truncateMCPName(n, mcpMaxToolNameLen-len(suffix)-1) + "-" + suffix
+		}
+	}
+	return out
 }
 
 // uniqueToolName 在 taken 中为 base 登记唯一名：撞名时追加 -2/-3… 确定性
@@ -83,6 +117,9 @@ func (m *MCPManager) poolToolsFiltered(reserved map[string]bool, allowServer fun
 		taken[name] = true
 	}
 
+	// safeServer 消歧基于「全部已配置/已知服务器集合」而非当前已连接子集：
+	// 两个服务器名 normalize 后撞名（如 srv.a 与 srv-a）时各带稳定哈希后缀，任意一方上下线都不会改变另一方工具前缀。
+	safePrefixes := m.stableSafeServerPrefixes(serverNames)
 	var out []poolTool
 	for _, serverName := range serverNames {
 		mcpClient := m.clients[serverName]
@@ -90,7 +127,7 @@ func (m *MCPManager) poolToolsFiltered(reserved map[string]bool, allowServer fun
 			continue // 服务器已被禁用：整体退出工具池
 		}
 		disabledTools := m.cfg.MCPServerDisabledTools(serverName)
-		safeServer := normalizeMCPName(serverName)
+		safeServer := safePrefixes[serverName]
 		for _, toolDef := range mcpClient.Tools {
 			if strings.TrimSpace(toolDef.Name) == "" || disabledTools[toolDef.Name] {
 				continue // 空名或该工具已被禁用

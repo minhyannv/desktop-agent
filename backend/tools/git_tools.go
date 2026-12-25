@@ -87,7 +87,12 @@ func (t *GitStatusTool) Definition() openai.ChatCompletionToolUnionParam {
 	})
 }
 func (t *GitStatusTool) Execute(args string) (string, ToolStatus) {
-	return runGit(context.Background(), t.workDir, "status", "--short", "--branch")
+	return t.ExecuteWithContext(context.Background(), args)
+}
+
+// ExecuteWithContext 实现 ContextTool：Stop/Shutdown 取消时立即终止 git 子进程。
+func (t *GitStatusTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
+	return runGit(ctx, t.workDir, "status", "--short", "--branch")
 }
 
 const gitStatusToolDescription = "Show the git status of the current workspace: branch and changed files."
@@ -121,6 +126,11 @@ func (t *GitDiffTool) Definition() openai.ChatCompletionToolUnionParam {
 }
 
 func (t *GitDiffTool) Execute(args string) (string, ToolStatus) {
+	return t.ExecuteWithContext(context.Background(), args)
+}
+
+// ExecuteWithContext 实现 ContextTool。
+func (t *GitDiffTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
 	params, err := parseToolArgs[gitDiffParams](args)
 	if err != nil {
 		return toolError(err)
@@ -142,7 +152,7 @@ func (t *GitDiffTool) Execute(args string) (string, ToolStatus) {
 		}
 		gitArgs = append(gitArgs, "--", rel)
 	}
-	return runGit(context.Background(), t.workDir, gitArgs...)
+	return runGit(ctx, t.workDir, gitArgs...)
 }
 
 const gitDiffToolDescription = "Show the git diff of uncommitted changes in the workspace. Optionally limit to one path or show staged changes."
@@ -171,6 +181,11 @@ func (t *GitLogTool) Definition() openai.ChatCompletionToolUnionParam {
 }
 
 func (t *GitLogTool) Execute(args string) (string, ToolStatus) {
+	return t.ExecuteWithContext(context.Background(), args)
+}
+
+// ExecuteWithContext 实现 ContextTool。
+func (t *GitLogTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
 	params, err := parseToolArgs[gitLogParams](args)
 	if err != nil {
 		return toolError(err)
@@ -182,7 +197,7 @@ func (t *GitLogTool) Execute(args string) (string, ToolStatus) {
 	if limit > 100 {
 		limit = 100
 	}
-	return runGit(context.Background(), t.workDir, "log", fmt.Sprintf("-%d", limit),
+	return runGit(ctx, t.workDir, "log", fmt.Sprintf("-%d", limit),
 		"--date=short", "--pretty=format:%h %ad %s")
 }
 

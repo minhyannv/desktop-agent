@@ -72,32 +72,14 @@ func (a *chatApp) memoryPanel(c *ui.Context) {
 // saveMemoryEnabled 保存记忆功能总开关：后端先切内存（即时生效）并刷新提示上下文，再落盘。
 func (a *chatApp) saveMemoryEnabled() {
 	draft := a.settings.memEnabledDraft
-	if a.settings.instantSaving == nil {
-		a.settings.instantSaving = map[string]bool{}
-	}
-	if a.settings.instantSaving["memory"] {
-		return
-	}
-	a.settings.instantSaving["memory"] = true
-	var err error
-	runAsync(a, "ui.memorySwitch", func() { err = a.backend.SetMemoryEnabled(draft) }, func() {
-		a.settings.instantSaving["memory"] = false
-		if err != nil {
-			// 后端已先切运行时开关：保持指针与运行时一致，如实说明仅本次运行生效。
-			if a.settings.cfg != nil {
-				a.settings.cfg.MemoryEnabled = draft
-			}
-			setStatus(&a.settings.memStatus, &a.settings.memStatusOK,
-				"保存失败（本次运行内已生效，重启后恢复）："+err.Error(), false)
-			a.pollSnapshotsAsync()
-			return
-		}
-		setStatus(&a.settings.memStatus, &a.settings.memStatusOK, "已保存（即时生效）", true)
+	prev := !draft
+	a.saveInstantPref("memory", func() error { return a.backend.SetMemoryEnabled(draft) }, func() {
+		a.settings.memEnabledDraft = prev
+	}, &a.settings.memStatus, &a.settings.memStatusOK, "已保存（即时生效）", func() {
+		a.settings.baseline.memory = draft
 		if a.settings.cfg != nil {
 			a.settings.cfg.MemoryEnabled = draft
 		}
-		a.settings.baseline.memory = draft
-		a.pollSnapshotsAsync()
 	})
 }
 

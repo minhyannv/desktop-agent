@@ -60,10 +60,10 @@ func (a *Agent) dispatchToolCallsParallel(ctx context.Context, st *turnState,
 	sem := make(chan struct{}, 4)
 	for i, tc := range msg.ToolCalls {
 		i, tc := i, tc
+		sem <- struct{}{} // 先占并发名额再启动 goroutine：模型一次给出几十条调用时也不会瞬间拉起上百个 goroutine
 		wg.Add(1)
 		safego.Go("agent.tool.parallel", func() {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 			// 工具执行 panic 不能吞掉协议回填：必须写入带 callID 的错误结果，
 			// 否则 outcomes[i] 保持零值会回填空 tool_call_id 的 ToolMessage 导致下一请求非法。
@@ -83,7 +83,8 @@ func (a *Agent) dispatchToolCallsParallel(ctx context.Context, st *turnState,
 			}()
 			if ctx.Err() != nil {
 				outcomes[i] = toolOutcome{
-					callID: tc.ID, result: "Error: turn cancelled before tool execution",
+					name: tc.Function.Name, callID: tc.ID, started: false,
+					result:    "Error: turn cancelled before tool execution",
 					endStatus: toolEndCancelled, endText: "回合已取消", status: tools.ToolStatusError,
 				}
 				return
@@ -92,17 +93,19 @@ func (a *Agent) dispatchToolCallsParallel(ctx context.Context, st *turnState,
 		})
 	}
 	wg.Wait()
-	if ctx.Err() != nil {
-		return nil, true
-	}
+	// 已执行完成/已启动的工具步骤如实记入 st.steps；未开始的取消占位结果只用于协议配对、不伪造工具步骤。
 	results := make([]openai.ChatCompletionMessageParamUnion, 0, len(outcomes))
 	for _, oc := range outcomes {
 		if oc.started {
 			st.steps = append(st.steps, sessionTurnStep(oc.name, oc.detail, oc.endText, oc.endStatus))
 		}
-		results = append(results, openai.ToolMessage(oc.result, oc.callID))
+		text := oc.result
+		if text == "" {
+			text = "Error: tool execution interrupted"
+		}
+		results = append(results, openai.ToolMessage(text, oc.callID))
 	}
-	return results, false
+	return results, ctx.Err() != nil
 }
 
 // executeOneToolCall 执行单个工具调用（含事件、hook、输出落盘），可在并发下调用。

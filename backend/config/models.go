@@ -357,6 +357,7 @@ func (c *Config) hydrateModelKeysFrom(get func(account string) (string, error)) 
 // 只改选中项，不动列表与密钥，供输入框左下角的模型选择器即时调用。
 func (c *Config) SetActiveModel(name string) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	found := false
 	for _, m := range c.models {
@@ -373,7 +374,7 @@ func (c *Config) SetActiveModel(name string) error {
 		return fmt.Errorf("模型 %q 不在配置列表中", name)
 	}
 	c.active = name
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // ValidateModels 校验并规范化一份模型列表（不修改配置），供调用方在

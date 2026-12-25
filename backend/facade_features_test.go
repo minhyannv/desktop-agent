@@ -80,7 +80,7 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	if err := sys.DeleteSkill("demo-skill"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sys.ImportBackup(backupPath); err != nil {
+	if _, err := sys.ImportBackup(backupPath); err != nil {
 		t.Fatalf("ImportBackup: %v", err)
 	}
 	if sys.cfg.TimezoneInfo() != "Asia/Shanghai" {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"desktop-agent/backend/netguard"
 	"desktop-agent/backend/safego"
@@ -100,12 +101,17 @@ func (p *gitHTTPProxy) handle(conn net.Conn) {
 	// 不跟随重定向：git 侧已禁用重定向，代理也只转发单跳响应；
 	// 即使有后续请求也会重新经过本代理逐跳校验。
 	transport := &http.Transport{
-		Proxy:             nil,
-		DialContext:       gitProxyDial,
-		DisableKeepAlives: true,
+		Proxy:                 nil,
+		DialContext:           gitProxyDial,
+		DisableKeepAlives:     true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
 	}
+	// 超时上限防止挂起不返回响应头或无限慢速滴水的上游把代理 goroutine 与连接永久占住；
+	// 注意不从 br 另起 goroutine 探读（req.Body 仍由 outReq 读取，并发读会抢字节）。
 	client := &http.Client{
 		Transport: transport,
+		Timeout:   5 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

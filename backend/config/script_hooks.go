@@ -67,7 +67,8 @@ func (c *Config) SetScriptHooks(list []hooks.ScriptHookConfig) error {
 		norm = nil
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.scriptHooks = norm
-	return c.save()
+	return c.saveOrRestore(snap)
 }

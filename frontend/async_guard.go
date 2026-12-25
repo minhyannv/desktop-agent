@@ -56,43 +56,47 @@ func (g *requestGuard[K]) reset() {
 }
 
 // versionWatermark 是一个领域的服务端版本水印：本地乐观更新后，
-// 只有服务端版本 >= minVersion 的一致快照才允许覆盖该领域。
-// 零值（minVersion=0, pending=false）表示无乐观覆盖，任意快照可采信。
+// 只有没有未返回的后台变更且服务端版本 >= minVersion 的一致快照才允许覆盖该领域。
+// pendingCount 是引用计数而非布尔：同领域多个并发后台变更必须全部 settle 后才解除 pending，
+// 先完成的回调不会提前为仍在执行的慢请求打开快照覆盖闸门。
 type versionWatermark struct {
-	minVersion uint64 // 允许覆盖的最小服务端版本；0 = 未设屏障
-	pending    bool   // 后台变更 work 尚未返回：期间一律不覆盖本领域本地状态
+	minVersion   uint64 // 允许覆盖的最小服务端版本（单调递增）；0 = 未设屏障
+	pendingCount int    // 尚未返回的后台变更数：>0 期间一律不覆盖本领域本地状态
 }
 
-// beginPending 标记后台变更进行中：返回前阻止任何快照覆盖本领域乐观态。
+// beginPending 标记一个后台变更进行中：返回前阻止任何快照覆盖本领域乐观态。
 func (w *versionWatermark) beginPending() {
-	w.pending = true
+	w.pendingCount++
 }
 
-// settle 标记后台变更已返回：记录变更提交后的服务端版本作为覆盖下界。
-// 由于后端写方法在返回前已推进版本，后续采到的 version >= minVersion 的一致快照
-// 必然包含本次已提交的变更（拉取前后版本号一致的 seqlock 保证）。
+// settle 标记一个后台变更已返回：递减 pending 计数，并把提交后的服务端版本纳入覆盖下界。
+// minVersion 单调不减：并发写乱序返回时，旧请求的较低版本不会把下界拉低而放进更老的快照。
 func (w *versionWatermark) settle(postVersion uint64) {
-	w.pending = false
-	w.minVersion = postVersion
-	if postVersion == 0 {
-		w.clear()
+	if w.pendingCount > 0 {
+		w.pendingCount--
+	}
+	if postVersion > w.minVersion {
+		w.minVersion = postVersion
 	}
 }
 
-// markCommitted 记录一次已同步完成的后端变更或事件对应的服务端版本。
+// markCommitted 记录一次已同步完成的后端变更或事件对应的服务端版本：
+// 只推进 minVersion，不影响其他在途 beginPending 的计数与闸门。
 func (w *versionWatermark) markCommitted(v uint64) {
-	w.settle(v)
+	if v > w.minVersion {
+		w.minVersion = v
+	}
 }
 
-// clear 清除乐观水印（采信到足够新快照后恢复常规覆盖）。
+// clear 清除乐观水印（采信到足够新快照后恢复常规覆盖；仅允许在 allows 通过后调用）。
 func (w *versionWatermark) clear() {
 	w.minVersion = 0
-	w.pending = false
+	w.pendingCount = 0
 }
 
 // allows 报告服务端版本为 v 的快照是否允许覆盖本领域。
 func (w *versionWatermark) allows(v uint64) bool {
-	return !w.pending && (w.minVersion == 0 || v >= w.minVersion)
+	return w.pendingCount == 0 && (w.minVersion == 0 || v >= w.minVersion)
 }
 
 // domainVersions 汇总前端各领域的服务端版本水印（全部只在 UI 主线程读写）。

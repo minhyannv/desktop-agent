@@ -185,19 +185,21 @@ func (c *Config) MCPServerDisabledTools(server string) map[string]bool {
 // SetMCPServerEnabled 设置 MCP 服务器启用状态并落盘；服务器不存在返回错误。
 func (c *Config) SetMCPServerEnabled(name string, enabled bool) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	sc, ok := c.mcpServers[name]
 	if !ok {
 		return fmt.Errorf("MCP 服务器不存在：%s", name)
 	}
 	sc.Enabled = enabled
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // SetMCPToolEnabled 设置服务器内单个 MCP 工具的启用状态并落盘。
 // 服务器不存在或工具名为空时返回错误。
 func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	sc, ok := c.mcpServers[server]
 	if !ok {
@@ -223,7 +225,7 @@ func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	}
 	sort.Strings(tools)
 	sc.DisabledTools = tools
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // SetMCPServer 新增或更新一个 MCP 服务器配置并落盘。
@@ -241,6 +243,7 @@ func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 		return err
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if existing, ok := c.mcpServers[name]; ok {
 		sc.Enabled = existing.Enabled // 编辑：保留现有开关状态
@@ -249,16 +252,17 @@ func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 		sc.Enabled = true // 新建：默认启用
 	}
 	c.mcpServers[name] = &sc
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // RemoveMCPServer 删除一个 MCP 服务器配置并落盘；服务器不存在返回错误。
 func (c *Config) RemoveMCPServer(name string) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if _, ok := c.mcpServers[name]; !ok {
 		return fmt.Errorf("MCP 服务器不存在：%s", name)
 	}
 	delete(c.mcpServers, name)
-	return c.save()
+	return c.saveOrRestore(snap)
 }

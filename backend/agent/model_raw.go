@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/recovery"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -553,6 +554,13 @@ func callAnthropic(ctx context.Context, cfg config.ModelConfig, system string,
 		}
 	}
 	if cfg.ReasoningBudget != nil && *cfg.ReasoningBudget > 0 {
+		budget := int64(*cfg.ReasoningBudget)
+		// Anthropic 强制要求 max_tokens > thinking.budget_tokens：预算高于配置/默认 maxTokens 时
+		// 自动抬高输出上限并留出正文余量，避免默认 maxTokens=8192 下填大预算必被 400 拒绝。
+		// （temperature/top_p 透传与 ExtraBody 覆盖为契约测试锁定的设计，不在此改写。）
+		if reqBody.MaxTokens <= budget {
+			reqBody.MaxTokens = budget + 1024
+		}
 		reqBody.Thinking = &anthropicThinkingSpec{Type: "enabled", BudgetTokens: *cfg.ReasoningBudget}
 	}
 	body, err := mergeExtraBody(reqBody, cfg.ExtraBody)
@@ -1021,7 +1029,7 @@ func doRawJSON(ctx context.Context, cfg config.ModelConfig, endpoint string, bod
 		return nil, fmt.Errorf("API 响应超过大小上限")
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, strings.TrimSpace(string(payload)))
+		return nil, &recovery.HTTPError{Code: resp.StatusCode, Body: strings.TrimSpace(string(payload))}
 	}
 	return payload, nil
 }

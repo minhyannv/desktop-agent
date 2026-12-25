@@ -106,9 +106,14 @@ func (noopBackend) SetUpdateSource(string) error { return nil }
 func (noopBackend) CheckUpdate() (backend.UpdateInfo, error) {
 	return backend.UpdateInfo{}, nil
 }
-func (noopBackend) DownloadUpdate(string, string, string) error    { return nil }
-func (noopBackend) ExportBackup(string) error                      { return nil }
-func (noopBackend) ImportBackup(string) error                      { return nil }
+func (noopBackend) DownloadUpdate(string, string, string) error { return nil }
+func (noopBackend) ExportBackup(string) error                   { return nil }
+func (noopBackend) ImportBackup(string) (*backend.BackupImportSummary, error) {
+	return &backend.BackupImportSummary{}, nil
+}
+func (noopBackend) SaveModelsAndRouting([]backend.ModelEntry, string, string, string, []string) error {
+	return nil
+}
 func (noopBackend) SetModelRouting(string, string, []string) error { return nil }
 func (noopBackend) ExportUsage(string) error                       { return nil }
 func (noopBackend) TestModel(backend.ModelEntry) error             { return nil }

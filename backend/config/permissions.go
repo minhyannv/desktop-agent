@@ -126,6 +126,7 @@ func (c *Config) SetPermission(target, mode string) error {
 		return fmt.Errorf("非法的审批模式：%q", mode)
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	switch target {
 	case PermissionTargetDefault:
@@ -148,5 +149,5 @@ func (c *Config) SetPermission(target, mode string) error {
 		// 新建 map 而非原地改：Permissions() 的副本可能仍引用旧 map
 		c.permissions.Tools = tools
 	}
-	return c.save()
+	return c.saveOrRestore(snap)
 }

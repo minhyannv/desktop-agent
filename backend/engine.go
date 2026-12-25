@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -164,10 +165,35 @@ func (e *TurnEngine) BeginShutdown() {
 // dispatchLocked 派发一次异步回合（调用方已持有 mu）。
 // 返回 false 表示 Shutdown 已关门，未派发；此时 mu 仍由调用方持有并负责释放。
 func (e *TurnEngine) dispatchLocked(input string, atts []agent.Attachment) bool {
+	return e.dispatchWithHookLocked(input, atts, nil) == nil
+}
+
+// SubmitWithEdit 在独占回合锁内原子完成「前置变更（如截断会话到指定回合）+ 派发新回合」：
+// 前置失败不派发、解锁返回错误；派发关门失败也不单独执行截断，杜绝「历史已删但消息没发出」的窗口。
+func (e *TurnEngine) SubmitWithEdit(input string, atts []agent.Attachment, hook func() error) error {
+	if !e.tryLockOpen() {
+		return fmt.Errorf("应用正在关闭或上一回合尚未结束")
+	}
+	if err := e.dispatchWithHookLocked(input, atts, hook); err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// dispatchWithHookLocked 调用方已持有 e.mu；hook 与 inflight.Add 同在 gate 临界区内执行，
+// 使 BeginShutdown 要么在 hook 之前关门（零副作用），要么在 Add 之后看到在飞计数并等待回合收尾。
+func (e *TurnEngine) dispatchWithHookLocked(input string, atts []agent.Attachment, hook func() error) error {
 	e.gate.Lock()
-	if e.shuttingDown {
+	if e.shuttingDown || e.ctx.Err() != nil {
 		e.gate.Unlock()
-		return false
+		return fmt.Errorf("应用正在关闭，无法提交")
+	}
+	if hook != nil {
+		if err := hook(); err != nil {
+			e.gate.Unlock()
+			return err
+		}
 	}
 	// 计数在派发前置位：否则 Shutdown 的 Wait 可能赶在 goroutine 首行
 	// Add 之前返回，回合在清理后「复活」。
@@ -200,7 +226,7 @@ func (e *TurnEngine) dispatchLocked(input string, atts []agent.Attachment) bool 
 			e.runTurn(ctx, input, atts)
 		}
 	})
-	return true
+	return nil
 }
 
 // TryLockIdle 尝试在无回合进行时独占回合锁，返回释放函数；忙或已进入关闭返回 false。

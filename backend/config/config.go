@@ -433,9 +433,10 @@ func (c *Config) SensitiveWordEnabled() bool {
 // SetSensitiveWordEnabled 更新敏感词检测开关并落盘。
 func (c *Config) SetSensitiveWordEnabled(enabled bool) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.sensitiveWord.Enabled = enabled
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // MemoryEnabled 返回记忆功能总开关（默认开启）。
@@ -448,9 +449,10 @@ func (c *Config) MemoryEnabled() bool {
 // SetMemoryEnabled 更新记忆功能总开关并落盘。
 func (c *Config) SetMemoryEnabled(enabled bool) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.memoryEnabled = enabled
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // IsToolEnabled 返回内置工具是否启用（默认启用）。
@@ -463,13 +465,14 @@ func (c *Config) IsToolEnabled(name string) bool {
 // SetToolEnabled 设置内置工具开关并落盘。
 func (c *Config) SetToolEnabled(name string, enabled bool) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if enabled {
 		delete(c.disabledTools, name)
 	} else {
 		c.disabledTools[name] = true
 	}
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // IsSkillEnabled 返回技能是否启用（默认启用）。
@@ -482,11 +485,12 @@ func (c *Config) IsSkillEnabled(name string) bool {
 // SetSkillEnabled 设置技能开关并落盘。
 func (c *Config) SetSkillEnabled(name string, enabled bool) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if enabled {
 		delete(c.disabledSkills, name)
 	} else {
 		c.disabledSkills[name] = true
 	}
-	return c.save()
+	return c.saveOrRestore(snap)
 }

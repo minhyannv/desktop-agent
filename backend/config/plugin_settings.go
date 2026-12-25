@@ -48,13 +48,14 @@ func (c *Config) SetPluginUserConfig(name string, values map[string]any) error {
 		return fmt.Errorf("插件名不能为空")
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if len(values) == 0 {
 		delete(c.pluginConfigs, name)
 	} else {
 		c.pluginConfigs[name] = copyAnyMap(values)
 	}
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // PluginMarketplaces 返回已添加插件市场记录副本（名称 → 来源）。
@@ -74,18 +75,20 @@ func (c *Config) SetPluginMarketplace(name, source string) error {
 		return fmt.Errorf("插件市场名称与来源不能为空")
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.marketplaces[name] = source
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // RemovePluginMarketplace 删除一条插件市场记录并落盘；不存在返回错误。
 func (c *Config) RemovePluginMarketplace(name string) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if _, ok := c.marketplaces[name]; !ok {
 		return fmt.Errorf("插件市场不存在：%s", name)
 	}
 	delete(c.marketplaces, name)
-	return c.save()
+	return c.saveOrRestore(snap)
 }

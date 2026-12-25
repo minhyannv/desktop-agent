@@ -171,10 +171,9 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 		}
 	case backend.EventTextCommit:
 		if tr := a.liveTurn(); tr != nil {
-			if tr.final != "" {
-				tr.final += "\n\n"
-			}
-			tr.final += ev.Text
+			// tr.final 对应持久化 TurnSummary.Final（只代表最终答复而非各轮中间讲解累加）：
+			// 每次定稿替换为最新答复块，保证实时显示与切换/重启恢复后的展示一致。
+			tr.final = ev.Text
 			tr.stream = ""
 			tr.reasoningStream = ""
 			tr.streamID = ""

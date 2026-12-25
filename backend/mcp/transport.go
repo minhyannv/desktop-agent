@@ -91,6 +91,7 @@ func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string
 		cmd.Env = append(base, cfg.Env...)
 		stderr := &stderrBuf{}
 		cmd.Stderr = stderr
+		configureStdioProcess(cmd) // 设置进程组/进程树取消与 WaitDelay，杜绝孙进程孤儿
 		return &mcp.CommandTransport{Command: cmd}, stderr, nil
 	}
 	return nil, nil, fmt.Errorf("MCP server '%s' has unsupported transport %q", name, cfg.Transport)
@@ -108,16 +109,18 @@ type headerRoundTripper struct {
 }
 
 func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.sameOrigin(req.URL) {
+	// RoundTripper 不应原地改写调用方请求：克隆后改头，避免 SDK 重试或并发复用同一请求模板时串头/竞态。
+	out := req.Clone(req.Context())
+	if t.sameOrigin(out.URL) {
 		for k, v := range t.headers {
-			req.Header.Set(k, v)
+			out.Header.Set(k, v)
 		}
 	} else {
 		for k := range t.headers {
-			req.Header.Del(k)
+			out.Header.Del(k)
 		}
 	}
-	return t.base.RoundTrip(req)
+	return t.base.RoundTrip(out)
 }
 
 // sameOrigin 以首次请求的 scheme+host 为准：同主机换路径或 http→https 升级

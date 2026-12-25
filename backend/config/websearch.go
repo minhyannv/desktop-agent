@@ -60,7 +60,8 @@ func (c *Config) WebSearchInfo() WebSearchConfig {
 // 结果数限制在允许区间（避免把无约束的数值直接透给后端）。
 func (c *Config) SetWebSearch(cfg WebSearchConfig) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.webSearch = normalizeWebSearch(cfg)
-	return c.save()
+	return c.saveOrRestore(snap)
 }

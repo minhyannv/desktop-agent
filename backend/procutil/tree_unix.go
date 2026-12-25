@@ -13,7 +13,10 @@ import (
 // Unix 把子进程归入独立进程组（Setpgid），Cancel 时对 -pgid 发 SIGKILL。
 // 返回的 cleanup 在 Wait 结束后调用（Unix 为空操作）。
 func StartTree(cmd *exec.Cmd) (func(), error) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

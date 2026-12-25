@@ -82,34 +82,35 @@ type SettingsAPI interface {
 	SwitchWorkspace(dir string) error
 	// RecentWorkspaces 返回最近使用过的工作目录（最近在前，不含当前目录）
 	RecentWorkspaces() []string
-	ExportLogs(path string) error                                                                           // 把日志文件夹打包为 zip 写入用户选定路径
-	SetActiveModel(name string) error                                                                       // 切换当前模型
-	SaveModels(models []backend.ModelEntry, active string) error                                            // 整体替换模型列表
-	SetSMTP(cfg backend.SMTPConfig) error                                                                   // 更新 send_email 工具使用的 SMTP 配置
-	ScriptHooks() []backend.ScriptHookConfig                                                                // 用户脚本 hook 配置快照（按配置顺序）
-	SetScriptHooks(list []backend.ScriptHookConfig) error                                                   // 整体替换用户脚本 hook 列表（下一次事件触发生效）
-	TestSMTP(cfg backend.SMTPConfig, to string) error                                                       // 用给定配置发测试邮件（不落盘）
-	SetWebSearch(cfg backend.WebSearchConfig) error                                                         // 更新联网搜索配置（web_search 工具后端/Key/结果数）
-	MemoryEnabled() bool                                                                                    // 记忆功能总开关当前状态
-	SetMemoryEnabled(enabled bool) error                                                                    // 更新记忆功能总开关并落盘
-	SetTimezone(name string) error                                                                          // 更新时区配置（空 = 跟随系统；get_current_time 使用）
-	SetToolEnabled(name string, enabled bool) error                                                         // 内置工具开关
-	Permissions() backend.PermissionSettings                                                                // 工具审批配置快照（默认/越过工作区/按工具）
-	SetPermissionMode(target, mode string) error                                                            // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）
-	SetSkillEnabled(name string, enabled bool) error                                                        // 技能开关
-	SetSensitiveWordEnabled(enabled bool) error                                                             // 敏感词检测开关
-	SetMCPServerEnabled(name string, enabled bool) error                                                    // MCP 服务器开关
-	SetMCPToolEnabled(server, tool string, enabled bool) error                                              // 服务器内单个 MCP 工具开关
-	GetMCPServerConfig(name string) (backend.MCPServerConfig, bool)                                         // 读取单个 MCP 服务器完整配置（编辑回填用）
-	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error // 新增/更新 MCP 服务器
-	RemoveMCPServer(name string) error                                                                      // 删除 MCP 服务器
+	ExportLogs(path string) error                                                                                 // 把日志文件夹打包为 zip 写入用户选定路径
+	SetActiveModel(name string) error                                                                             // 切换当前模型
+	SaveModels(models []backend.ModelEntry, active string) error                                                  // 整体替换模型列表
+	SaveModelsAndRouting(models []backend.ModelEntry, active, utility, subagent string, fallbacks []string) error // 原子保存模型与路由
+	SetSMTP(cfg backend.SMTPConfig) error                                                                         // 更新 send_email 工具使用的 SMTP 配置
+	ScriptHooks() []backend.ScriptHookConfig                                                                      // 用户脚本 hook 配置快照（按配置顺序）
+	SetScriptHooks(list []backend.ScriptHookConfig) error                                                         // 整体替换用户脚本 hook 列表（下一次事件触发生效）
+	TestSMTP(cfg backend.SMTPConfig, to string) error                                                             // 用给定配置发测试邮件（不落盘）
+	SetWebSearch(cfg backend.WebSearchConfig) error                                                               // 更新联网搜索配置（web_search 工具后端/Key/结果数）
+	MemoryEnabled() bool                                                                                          // 记忆功能总开关当前状态
+	SetMemoryEnabled(enabled bool) error                                                                          // 更新记忆功能总开关并落盘
+	SetTimezone(name string) error                                                                                // 更新时区配置（空 = 跟随系统；get_current_time 使用）
+	SetToolEnabled(name string, enabled bool) error                                                               // 内置工具开关
+	Permissions() backend.PermissionSettings                                                                      // 工具审批配置快照（默认/越过工作区/按工具）
+	SetPermissionMode(target, mode string) error                                                                  // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）
+	SetSkillEnabled(name string, enabled bool) error                                                              // 技能开关
+	SetSensitiveWordEnabled(enabled bool) error                                                                   // 敏感词检测开关
+	SetMCPServerEnabled(name string, enabled bool) error                                                          // MCP 服务器开关
+	SetMCPToolEnabled(server, tool string, enabled bool) error                                                    // 服务器内单个 MCP 工具开关
+	GetMCPServerConfig(name string) (backend.MCPServerConfig, bool)                                               // 读取单个 MCP 服务器完整配置（编辑回填用）
+	AddMCPServer(name, transport, url, command string, args, env []string, headers map[string]string) error       // 新增/更新 MCP 服务器
+	RemoveMCPServer(name string) error                                                                            // 删除 MCP 服务器
 	SetTheme(theme string) error
 	SetLanguage(lang string) error
 	SetUpdateSource(url string) error
 	CheckUpdate() (backend.UpdateInfo, error)
 	DownloadUpdate(url, destPath, sha string) error
 	ExportBackup(path string) error
-	ImportBackup(path string) error
+	ImportBackup(path string) (*backend.BackupImportSummary, error)
 	SetModelRouting(utility, subagent string, fallbacks []string) error
 	ExportUsage(path string) error
 	TestModel(entry backend.ModelEntry) error

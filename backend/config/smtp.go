@@ -46,6 +46,7 @@ func normalizeSMTPPort(port int) int {
 // SetSMTP 更新 SMTP 配置并落盘。对地址/账号/密码等做 strip，端口非法时回退 465。
 func (c *Config) SetSMTP(cfg SMTPConfig) error {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	cfg.Host = strings.TrimSpace(cfg.Host)
 	cfg.User = strings.TrimSpace(cfg.User)
@@ -53,5 +54,5 @@ func (c *Config) SetSMTP(cfg SMTPConfig) error {
 	cfg.From = strings.TrimSpace(cfg.From)
 	cfg.Port = normalizeSMTPPort(cfg.Port)
 	c.smtp = cfg
-	return c.save()
+	return c.saveOrRestore(snap)
 }

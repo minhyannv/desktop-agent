@@ -26,12 +26,25 @@ func (c *Config) ModelRoutingInfo() ModelRouting {
 // SetModelRouting 校验并保存模型路由配置：utility/subagent 为空表示沿用当前模型；
 // fallbacks 为失败回退链（去重、不能是当前模型）。
 func (c *Config) SetModelRouting(utility, subagent string, fallbacks []string) error {
+	c.mu.Lock()
+	snap := c.snapshotLocked()
+	defer c.mu.Unlock()
+	utility, subagent, clean, err := validateModelRouting(c.models, c.active, utility, subagent, fallbacks)
+	if err != nil {
+		return err
+	}
+	c.utilityModel = utility
+	c.subagentModel = subagent
+	c.fallbackModels = clean
+	return c.saveOrRestore(snap)
+}
+
+// validateModelRouting 纯函数校验路由配置相对目标模型列表可用（不依赖 Config 锁或全局状态）。
+func validateModelRouting(models []ModelConfig, active, utility, subagent string, fallbacks []string) (string, string, []string, error) {
 	utility = strings.TrimSpace(utility)
 	subagent = strings.TrimSpace(subagent)
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	usable := func(name string) bool {
-		for _, m := range c.models {
+		for _, m := range models {
 			if m.Name == name && !m.Disabled {
 				return true
 			}
@@ -39,28 +52,25 @@ func (c *Config) SetModelRouting(utility, subagent string, fallbacks []string) e
 		return false
 	}
 	if utility != "" && !usable(utility) {
-		return fmt.Errorf("辅助模型 %q 不存在或已停用", utility)
+		return "", "", nil, fmt.Errorf("辅助模型 %q 不存在或已停用", utility)
 	}
 	if subagent != "" && !usable(subagent) {
-		return fmt.Errorf("默认子代理模型 %q 不存在或已停用", subagent)
+		return "", "", nil, fmt.Errorf("默认子代理模型 %q 不存在或已停用", subagent)
 	}
 	seen := map[string]bool{}
 	clean := make([]string, 0, len(fallbacks))
 	for _, raw := range fallbacks {
 		name := strings.TrimSpace(raw)
-		if name == "" || seen[name] || name == c.active {
+		if name == "" || seen[name] || name == active {
 			continue
 		}
 		if !usable(name) {
-			return fmt.Errorf("回退模型 %q 不存在或已停用", name)
+			return "", "", nil, fmt.Errorf("回退模型 %q 不存在或已停用", name)
 		}
 		seen[name] = true
 		clean = append(clean, name)
 	}
-	c.utilityModel = utility
-	c.subagentModel = subagent
-	c.fallbackModels = clean
-	return c.save()
+	return utility, subagent, clean, nil
 }
 
 // SessionModel 返回会话生效模型：存在有效会话覆盖时用覆盖，否则用全局当前模型。
@@ -86,10 +96,11 @@ func (c *Config) SetSessionModel(sessionID, modelName string) error {
 	}
 	modelName = strings.TrimSpace(modelName)
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if modelName == "" || modelName == c.active {
 		delete(c.sessionModels, sessionID)
-		return c.save()
+		return c.saveOrRestore(snap)
 	}
 	found := false
 	for _, m := range c.models {
@@ -108,18 +119,19 @@ func (c *Config) SetSessionModel(sessionID, modelName string) error {
 		c.sessionModels = make(map[string]string)
 	}
 	c.sessionModels[sessionID] = modelName
-	return c.save()
+	return c.saveOrRestore(snap)
 }
 
 // DropSessionModel 删除会话级模型覆盖（会话删除时调用）。
 func (c *Config) DropSessionModel(sessionID string) {
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if _, ok := c.sessionModels[sessionID]; !ok {
 		return
 	}
 	delete(c.sessionModels, sessionID)
-	_ = c.save()
+	_ = c.saveOrRestore(snap)
 }
 
 // cleanupModelRoutingLocked 在模型列表变更后清理失效的路由与会话覆盖（调用方持写锁）。

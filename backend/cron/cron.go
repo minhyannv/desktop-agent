@@ -652,6 +652,78 @@ func (cs *CronScheduler) GetJob(id string) (CronJob, bool) {
 
 // Reload 重新读取持久化任务文件并全量重建内存任务与调度（备份恢复后使用）。
 // 读取/解析失败时保持现有内存状态不变并返回错误，不破坏当前调度。
+// ValidateJobsJSON 纯校验备份/导入的任务定义 JSON（不读磁盘、不改内存），
+// 供备份导入在覆盖 config.json 之前先行验证 cron 段合法性。
+func (cs *CronScheduler) ValidateJobsJSON(data []byte) error {
+	_, err := parseImportJobs(data)
+	return err
+}
+
+func parseImportJobs(data []byte) ([]CronJob, error) {
+	var jobs []CronJob
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		return nil, fmt.Errorf("定时任务定义不是合法 JSON 数组：%w", err)
+	}
+	seen := make(map[string]bool, len(jobs))
+	out := make([]CronJob, 0, len(jobs))
+	for _, j := range jobs {
+		j.ID = strings.TrimSpace(j.ID)
+		if j.ID == "" {
+			return nil, fmt.Errorf("任务 ID 不能为空")
+		}
+		if seen[j.ID] {
+			return nil, fmt.Errorf("任务 ID 重复：%s", j.ID)
+		}
+		seen[j.ID] = true
+		if strings.TrimSpace(j.Prompt) == "" {
+			return nil, fmt.Errorf("任务 %s 的提示不能为空", j.ID)
+		}
+		switch j.Kind {
+		case KindRecurring:
+			if err := validateExpr(j.Cron); err != nil {
+				return nil, fmt.Errorf("任务 %s 的 cron 表达式非法：%w", j.ID, err)
+			}
+		case KindOnce:
+			if j.OnceAt == nil || j.OnceAt.IsZero() {
+				return nil, fmt.Errorf("一次性任务 %s 缺少执行时刻", j.ID)
+			}
+		default:
+			return nil, fmt.Errorf("任务 %s 的类型 %q 非法", j.ID, j.Kind)
+		}
+		switch j.State {
+		case StateActive, StatePaused, StateCompleted, StateMissed:
+		default:
+			return nil, fmt.Errorf("任务 %s 的状态 %q 非法", j.ID, j.State)
+		}
+		j.NextRun = time.Time{}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+// ImportJobsData 原子替换定时任务定义：先完整校验 JSON 与每条任务定义，
+// 再落盘文件，最后替换内存与 gocron 注册；任一步失败都恢复原文件与旧内存定义，
+// 杜绝「导入报错但磁盘已被坏文件覆盖、重启后 cron 降级锁死」。
+func (cs *CronScheduler) ImportJobsData(data []byte) error {
+	jobs, err := parseImportJobs(data)
+	if err != nil {
+		return err
+	}
+	cs.lock.Lock()
+	defer cs.lock.Unlock()
+	if cs.loadDegraded {
+		return fmt.Errorf("任务文件处于降级状态，请先修复后重启")
+	}
+	if err := fileutil.WriteFile(cs.jobsPath, data); err != nil {
+		return fmt.Errorf("写入定时任务文件失败：%w", err)
+	}
+	missed := cs.installJobsLocked(jobs)
+	if missed > 0 {
+		cs.saveJobsLocked()
+	}
+	return nil
+}
+
 func (cs *CronScheduler) Reload() error {
 	data, err := os.ReadFile(cs.jobsPath)
 	if err != nil {

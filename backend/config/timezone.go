@@ -68,7 +68,8 @@ func (c *Config) SetTimezone(name string) error {
 		}
 	}
 	c.mu.Lock()
+	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	c.timezone = name
-	return c.save()
+	return c.saveOrRestore(snap)
 }

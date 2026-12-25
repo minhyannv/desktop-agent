@@ -60,6 +60,9 @@ func (c *pluginMCPCatalog) MCPServerConfigs() map[string]*config.MCPServerConfig
 	for _, b := range c.plugins.EnabledBundles() {
 		for _, srv := range b.MCPServers {
 			id := b.QualifiedServer(srv.Name)
+			if _, exists := out[id]; exists {
+				continue // 与用户自配服务器键撞名时不覆盖用户配置（用户条目优先，插件条目跳过）
+			}
 			headers := make(map[string]string, len(srv.Headers))
 			for k, v := range srv.Headers {
 				headers[k] = v
@@ -98,6 +101,11 @@ func (c *pluginMCPCatalog) MCPServerDisabledTools(name string) map[string]bool {
 func (c *pluginMCPCatalog) MCPServerOrigin(name string) string {
 	if c.plugins == nil {
 		return ""
+	}
+	if c.cfg != nil {
+		if _, ok := c.cfg.MCPServerConfigs()[name]; ok {
+			return "" // 用户自配同名键不被标成插件来源
+		}
 	}
 	for _, b := range c.plugins.EnabledBundles() {
 		for _, srv := range b.MCPServers {

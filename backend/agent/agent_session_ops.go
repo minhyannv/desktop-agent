@@ -55,6 +55,8 @@ func (a *Agent) TruncateForEdit(turnIndex int) error {
 	}
 	if len(turns) > 0 {
 		a.sessions.UpdateIndex(id, session.Title(turns[0].Prompt))
+	} else {
+		a.sessions.UpdateIndex(id, "新对话")
 	}
 	a.bindSession(id, msgs, turns)
 	return nil

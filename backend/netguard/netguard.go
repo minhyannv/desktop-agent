@@ -103,18 +103,28 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	var chosen netip.Addr
+	// 依次尝试所有公网解析结果（多 A/AAAA 记录站点单个 IP 故障时可自动回退其余地址）；
+	// 每次连接用解析出的 IP，TLS 仍由 net/http 按原 URL 主机名做 SNI 与证书校验。
+	var lastErr error
+	attempted := 0
 	for _, ip := range ips {
-		if !IsBlockedIP(ip) {
-			chosen = ip
-			break
+		if IsBlockedIP(ip) {
+			continue
+		}
+		attempted++
+		conn, err := dialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 	}
-	if !chosen.IsValid() {
+	if attempted == 0 {
 		return nil, fmt.Errorf("%q 解析到非公网地址，已拒绝", host)
 	}
-	// 连接用 IP，TLS 仍由 net/http 按原 URL 的主机名做 SNI 与证书校验。
-	return dialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
+	return nil, fmt.Errorf("连接 %q 的公网地址失败: %w", host, lastErr)
 }
 
 // ValidateHost 解析主机名并确认其全部地址均为公网地址；
@@ -172,6 +182,7 @@ func NewClient(timeout time.Duration, maxRedirects int) *http.Client {
 		DialContext:         DialContext,
 		TLSHandshakeTimeout: 5 * time.Second,
 		DisableKeepAlives:   true,
+		ForceAttemptHTTP2:   true,
 	}
 	client := &http.Client{Transport: transport, Timeout: timeout}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {

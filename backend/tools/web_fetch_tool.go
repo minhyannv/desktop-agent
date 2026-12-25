@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -48,6 +49,11 @@ func (t *WebFetchTool) Definition() openai.ChatCompletionToolUnionParam {
 
 // Execute 抓取网页；任何失败都作为可重试的错误文本回给模型，回合不中断。
 func (t *WebFetchTool) Execute(args string) (string, ToolStatus) {
+	return t.ExecuteWithContext(context.Background(), args)
+}
+
+// ExecuteWithContext 实现 ContextTool：用户 Stop / Shutdown 取消回合 ctx 时立即中止在途 HTTP 请求。
+func (t *WebFetchTool) ExecuteWithContext(ctx context.Context, args string) (string, ToolStatus) {
 	params, err := parseToolArgs[webFetchParams](args)
 	if err != nil {
 		return toolError(err)
@@ -55,7 +61,7 @@ func (t *WebFetchTool) Execute(args string) (string, ToolStatus) {
 	if params.URL == "" {
 		return toolError(errors.New("web_fetch: url 不能为空"))
 	}
-	out, err := fetchWebPage(t.client, params.URL)
+	out, err := fetchWebPageWithContext(ctx, t.client, params.URL)
 	if err != nil {
 		return toolError(err)
 	}

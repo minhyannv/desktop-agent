@@ -42,8 +42,8 @@ func (a *chatApp) view(c *ui.Context) {
 			a.chatView(c)
 		}
 	})
-	// 普通弹窗在有阻断式弹窗时暂停渲染：它们会与权限/提问/确认形成双重模态，
-	// 互相抢焦点并遮挡。保留 open 状态，阻断弹窗关闭后原样恢复。
+	// 普通弹窗在阻断式弹窗期间也保持挂载（在底层保留滚动位置、焦点与草稿），
+	// 阻断弹窗最后渲染并压在上方，接管 Esc 与点击结算。
 	a.renderOrdinaryDialogs(c)
 	// 阻断式弹窗最后渲染，保证永远在最上层：它们会阻塞回合 goroutine，
 	// 被设置等弹窗盖住会让用户看不到请求、回合卡死。
@@ -56,7 +56,7 @@ func (a *chatApp) view(c *ui.Context) {
 }
 
 // blockingModalOpen 报告是否存在必须立即处理的阻断式弹窗（权限确认、
-// 模型提问、危险操作确认）。这类弹窗独占最上层，普通弹窗在它们存在期间暂停。
+// 模型提问、危险操作确认）。这类弹窗独占最上层，拦截全局新建/打开设置等动作。
 func (a *chatApp) blockingModalOpen() bool {
 	return a.perm.pending != nil || a.askUser.pending != nil || a.confirm.pending != nil
 }

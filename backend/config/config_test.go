@@ -38,7 +38,7 @@ func TestConfigPathFollowsDataDir(t *testing.T) {
 	}
 }
 
-// 写盘失败必须由 setter 返回 error（内存值仍会更新，但不能谎报已保存）。
+// 写盘失败必须由 setter 返回 error 且内存回滚到保存前状态（磁盘未变 = 内存未变）。
 // 把配置文件路径指向一个已存在的目录，让原子 rename 必定失败。
 func TestSetActiveModelReturnsPersistError(t *testing.T) {
 	dir := t.TempDir()
@@ -51,8 +51,8 @@ func TestSetActiveModelReturnsPersistError(t *testing.T) {
 	if err := c.SetActiveModel("m2"); err == nil {
 		t.Fatal("写盘失败应返回 error")
 	}
-	if got := c.LLMInfo().Model; got != "m2" {
-		t.Errorf("内存值仍应热切换，Model = %q", got)
+	if got := c.LLMInfo().Model; got != "m1" {
+		t.Errorf("写盘失败后内存应回滚为 m1，Model = %q", got)
 	}
 }
 

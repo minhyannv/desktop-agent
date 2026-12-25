@@ -540,11 +540,11 @@ func (s *Store) loadSessionIOMuLocked(id string) ([]openai.ChatCompletionMessage
 			var msgs []openai.ChatCompletionMessageParamUnion
 			msgs, perr = decodeLoggedMessages(parsed.messages)
 			if perr == nil {
-				s.cache[id] = &sessionCache{
+				s.putCacheLocked(id, &sessionCache{
 					messages:     parsed.messages,
 					turns:        parsed.turns,
 					needsRewrite: parsed.needsRewrite,
-				}
+				})
 				return msgs, parsed.turnSummaries
 			}
 		}
@@ -557,6 +557,25 @@ func (s *Store) loadSessionIOMuLocked(id string) ([]openai.ChatCompletionMessage
 	}
 	delete(s.cache, id)
 	return nil, nil
+}
+
+// maxCachedSessions 限制会话增量基线缓存的驻留数量（防止搜索/浏览大量历史会话后原始 JSON 无限驻留内存）。
+const maxCachedSessions = 32
+
+// putCacheLocked 写入缓存并在超出上限时淘汰一个非当前会话的条目（调用方须持 s.ioMu）。
+func (s *Store) putCacheLocked(id string, c *sessionCache) {
+	if s.cache == nil {
+		s.cache = make(map[string]*sessionCache)
+	}
+	if _, exists := s.cache[id]; !exists && len(s.cache) >= maxCachedSessions {
+		for k := range s.cache {
+			if k != id {
+				delete(s.cache, k)
+				break
+			}
+		}
+	}
+	s.cache[id] = c
 }
 
 // Save 增量持久化会话历史。
@@ -620,7 +639,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 					turns:        parsed.turns,
 					needsRewrite: parsed.needsRewrite,
 				}
-				s.cache[id] = cache
+				s.putCacheLocked(id, cache)
 			}
 		} else if !errors.Is(readErr, fs.ErrNotExist) {
 			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", readErr))
@@ -646,10 +665,10 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 			delete(s.cache, id)
 			return err
 		}
-		s.cache[id] = &sessionCache{
+		s.putCacheLocked(id, &sessionCache{
 			messages: append([]string(nil), newMsgs...),
 			turns:    append([]string(nil), newTurns...),
-		}
+		})
 		return nil
 	}
 
@@ -663,10 +682,10 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	if err := fileutil.WriteFile(logPath, buf.Bytes()); err != nil {
 		return err
 	}
-	s.cache[id] = &sessionCache{
+	s.putCacheLocked(id, &sessionCache{
 		messages: append([]string(nil), newMsgs...),
 		turns:    append([]string(nil), newTurns...),
-	}
+	})
 	return nil
 }
 
@@ -794,6 +813,25 @@ func searchSnippet(text, lowerQuery string, maxRunes int) (string, bool) {
 
 // Search 在全部会话的标题与回合内容中做大小写不敏感的全文搜索，
 // 返回按会话更新时间倒序排列的命中（最多 limit 条，limit<=0 时默认 50）。
+// turnsForSearch 只读取并解析会话的回合摘要，不反序列化全部 messages（可能含大量工具输出与 base64 图片），
+// 也不写入 s.cache：全文检索不应为读 turns 付出解码全部消息和撑爆缓存的代价；偶发读失败只跳过该会话、不标记降级。
+func (s *Store) turnsForSearch(id string) []TurnSummary {
+	if !validSessionID(id) || s.degradedSession(id) {
+		return nil
+	}
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	data, err := os.ReadFile(filepath.Join(s.dir, id, sessionLogName))
+	if err != nil {
+		return nil
+	}
+	parsed, err := parseSessionLog(data)
+	if err != nil {
+		return nil
+	}
+	return parsed.turnSummaries
+}
+
 func (s *Store) Search(query string, limit int) []SearchHit {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -815,7 +853,7 @@ func (s *Store) Search(query string, limit int) []SearchHit {
 				break
 			}
 		}
-		_, turns := s.Load(meta.ID)
+		turns := s.turnsForSearch(meta.ID)
 		for ti := len(turns) - 1; ti >= 0 && len(out) < limit; ti-- {
 			t := turns[ti]
 			type field struct{ name, text string }

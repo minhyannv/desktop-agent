@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -51,8 +52,9 @@ type mcpClient struct {
 	log    *slog.Logger       // 未注入时回退进程默认日志器
 	cancel context.CancelFunc // 连接会话生命周期 ctx（SSE 等长连接随 Close/Disconnect 取消）
 
-	mu     sync.Mutex // 保护 closed：Disconnect 后，回合已组装的 handler 闭包仍持有本 client
-	closed bool       // session 已关闭：后续调用直接返回友好错误，防 use-after-close
+	mu       sync.Mutex // 保护 closed：Disconnect 后，回合已组装的 handler 闭包仍持有本 client
+	closed   bool       // session 已关闭：后续调用直接返回友好错误，防 use-after-close
+	stdioCmd *exec.Cmd  // 仅 stdio 传输非空：关闭会话后兜底回收残留孙进程
 }
 
 // logger 返回注入的日志器（未注入时回退进程默认日志器）。
@@ -101,10 +103,15 @@ func (c *mcpClient) Close() error {
 		c.cancel()
 		c.cancel = nil
 	}
+	var err error
 	if c.session != nil {
-		return c.session.Close()
+		err = c.session.Close()
 	}
-	return nil
+	// SDK 的 CommandTransport 只 SIGTERM/SIGKILL 主 PID：会话关闭后兜底清掉仍滞留在该进程组/树里的孙进程。
+	if c.stdioCmd != nil {
+		killStdioTree(c.stdioCmd)
+	}
+	return err
 }
 
 // truncateBytes 按字节上限截断字符串，且不切断 UTF-8 字符。
@@ -450,6 +457,9 @@ func (m *MCPManager) Connect(name string) string {
 		return msg
 	}
 	mcpClient.cancel = attempt.cancel
+	if ct, ok := transport.(*mcp.CommandTransport); ok {
+		mcpClient.stdioCmd = ct.Command
+	}
 
 	// 锁内登记结果；关闭/代际失效/服务器已禁用时放弃本次连接
 	if msg := m.registerLocked(name, attempt, mcpClient, session); msg != "" {

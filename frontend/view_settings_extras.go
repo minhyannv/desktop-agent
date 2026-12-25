@@ -340,17 +340,14 @@ func (a *chatApp) importBackup() {
 		Title:   "导入备份",
 		Filters: []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
-		if err != nil {
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "打开文件框失败："+err.Error(), false)
-			return
-		}
-		if path == "" {
+		if err != nil || path == "" {
 			return
 		}
 		a.settings.backupBusy = true
+		var summary *backend.BackupImportSummary
 		var importErr error
 		runAsync(a, "ui.importBackup", func() {
-			importErr = a.backend.ImportBackup(path)
+			summary, importErr = a.backend.ImportBackup(path)
 		}, func() {
 			a.settings.backupBusy = false
 			if importErr != nil {
@@ -358,6 +355,41 @@ func (a *chatApp) importBackup() {
 				return
 			}
 			a.afterBackupImported()
+			if summary != nil && len(summary.Warnings) > 0 {
+				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK,
+					"备份已导入，但部分项目未成功："+strings.Join(summary.Warnings, "；"), false)
+			}
+			if summary != nil && len(summary.PendingPlugins) > 0 {
+				a.askConfirmImportPlugins(summary.PendingPlugins)
+			}
 		})
+	})
+}
+
+// askConfirmImportPlugins 对备份建议恢复的插件逐项展示名称与其外部命令说明并请求用户确认：
+// 未经明确确认绝不把插件置为启用；确认后逐个走完整启用流程（SetPluginEnabled）。
+func (a *chatApp) askConfirmImportPlugins(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	lines := make([]string, 0, len(names))
+	for _, n := range names {
+		lines = append(lines, "- "+n)
+	}
+	body := "以下插件在备份中处于启用状态，本机已安装但当前未启用。\n\n恢复启用后其脚本 Hooks、MCP 服务器与指令将接入当前环境，是否逐个启用？\n\n" + strings.Join(lines, "\n")
+	a.askConfirm("启用备份中的插件", body, "启用这些插件", func() {
+		a.enableImportedPluginsSequentially(append([]string(nil), names...), 0)
+	})
+}
+
+// enableImportedPluginsSequentially 串行链式启用待确认插件（每次 SetPluginEnabled 自带插件 busy 单飞，串行调用避免互相拒绝）。
+func (a *chatApp) enableImportedPluginsSequentially(names []string, idx int) {
+	if idx >= len(names) {
+		a.pollSnapshotsAsync()
+		return
+	}
+	name := names[idx]
+	_ = a.setPluginEnabledCallback(name, true, false, func() {
+		a.enableImportedPluginsSequentially(names, idx+1)
 	})
 }

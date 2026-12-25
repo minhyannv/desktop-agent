@@ -35,7 +35,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			return a.dispatchToolCallsParallel(ctx, st, msg, mcpHandlers)
 		}
 	}
-	for _, tc := range msg.ToolCalls {
+	for i := range msg.ToolCalls {
+		tc := msg.ToolCalls[i]
 		if tc.Type != "function" {
 			// 非 function 类型无法执行：回填错误 result 保证协议配对，
 			// 模型下轮自行纠正，而不是把孤儿 tool_use 留给 API 拒绝
@@ -44,7 +45,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 			continue
 		}
 		if a.cancelled(st, ctx) {
-			return results, true
+			return appendCancelledToolResults(results, msg.ToolCalls[i:]), true
 		}
 		name := tc.Function.Name
 		a.logger().Info("tool: call", "tool", name)
@@ -111,7 +112,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		// hook 执行期间可能被 Stop/Shutdown 取消：不再执行不接收 ctx 的工具。
 		if ctx.Err() != nil {
 			finish("Error: turn cancelled before tool execution", toolEndCancelled, "回合已取消")
-			return results, true
+			return appendCancelledToolResults(results, msg.ToolCalls[i+1:]), true
 		}
 		argsJSON := tc.Function.Arguments
 		if tcc.InputUpdated {
@@ -142,6 +143,16 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 		results = append(results, openai.ToolMessage(output, tc.ID))
 	}
 	return results, false
+}
+
+// appendCancelledToolResults 为尚未执行的剩余 tool_calls 回填统一的取消结果消息，
+// 保证入史时每个 tool_use 都有对应 tool result（不产生孤儿 tool_use 被 API 拒绝）。
+func appendCancelledToolResults(results []openai.ChatCompletionMessageParamUnion,
+	tcs []openai.ChatCompletionMessageToolCallUnion) []openai.ChatCompletionMessageParamUnion {
+	for _, tc := range tcs {
+		results = append(results, openai.ToolMessage("Error: turn cancelled before tool execution", tc.ID))
+	}
+	return results
 }
 
 // mcpOutputStatus 依据 MCP 客户端约定的错误前缀判定调用状态；

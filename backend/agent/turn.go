@@ -209,11 +209,12 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 
 	a.roundsSinceTodo.Add(1)
 	results, interrupted := a.dispatchToolCalls(ctx, st, msg, in.mcpHandlers)
+	// 已执行的结果必须连同未执行调用的取消占位结果一并入史：
+	// 既保证 assistant(tool_calls) ↔ tool 严格配对，又保留本轮已发生的真实副作用供后续上下文参考。
+	a.msgsAppend(results...)
 	if interrupted {
-		// 已收集的部分结果有意不入史，悬挂 tool_use 由 finishTurn 清理。
 		return roundFinish
 	}
-	a.msgsAppend(results...)
 	// 安全注入点：工具结果已全部落史，下一次 LLM 请求前并入运行中引导消息。
 	a.applySteering(st, a.drainSteering())
 	return roundRetry

@@ -6,6 +6,7 @@ package keychain
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -308,12 +309,66 @@ func (s *systemStore) Delete(account string) error {
 	}
 }
 
+// keychainCmdTimeout 单次系统钥匙串 CLI 调用超时上限：
+// 钥匙串锁屏/授权弹窗或 D-Bus 守护进程无响应时必须有界返回，绝不无限卡死调用方。
+const keychainCmdTimeout = 15 * time.Second
+
+// keychainCommand 构造带超时 context 的子进程命令；调用方须在完成后调用 cancel。
+func keychainCommand(name string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), keychainCmdTimeout)
+	return exec.CommandContext(ctx, name, args...), cancel
+}
+
+// classifyDarwinLookup macOS `security` 退出码分类：
+// 44 = errSecItemNotFound（条目确实不存在）；其余非零退出（如锁定/拒绝授权/取消交互）一律视为错误，
+// 绝不能把「钥匙串打不开」伪装成「没有密钥」返回 ("", nil)。
+func classifyDarwinLookup(exitCode int, stderr string) (bool, error) {
+	if exitCode == 44 {
+		return true, nil
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg != "" {
+		return false, fmt.Errorf("security exit %d: %s", exitCode, msg)
+	}
+	return false, fmt.Errorf("security exit %d", exitCode)
+}
+
+// classifyLinuxLookup Linux `secret-tool lookup` 结果分类：
+// 未找到匹配项时退出码为 1 且不输出 stderr；D-Bus/钥匙串守护进程报错时会向 stderr 打印 `secret-tool: ...`。
+func classifyLinuxLookup(exitCode int, stderr string) (bool, error) {
+	if exitCode == 1 && strings.TrimSpace(stderr) == "" {
+		return true, nil
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg != "" {
+		return false, fmt.Errorf("secret-tool exit %d: %s", exitCode, msg)
+	}
+	return false, fmt.Errorf("secret-tool exit %d", exitCode)
+}
+
+func isItemNotFoundErr(err error, classify func(int, string) (bool, error)) (bool, error) {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return false, err
+	}
+	notFound, classifyErr := classify(exitErr.ExitCode(), string(exitErr.Stderr))
+	if classifyErr != nil {
+		return false, classifyErr
+	}
+	return notFound, nil
+}
+
 func (s *systemStore) getDarwin(account string) (string, error) {
-	out, err := exec.Command("security", "find-generic-password", "-s", s.service, "-a", account, "-w").Output()
+	cmd, cancel := keychainCommand("security", "find-generic-password", "-s", s.service, "-a", account, "-w")
+	defer cancel()
+	out, err := cmd.Output()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return "", nil // 条目不存在或不可读时按空值处理。
+		notFound, nerr := isItemNotFoundErr(err, classifyDarwinLookup)
+		if nerr != nil {
+			return "", fmt.Errorf("读取系统钥匙串失败: %w", nerr)
+		}
+		if notFound {
+			return "", nil
 		}
 		return "", fmt.Errorf("读取系统钥匙串失败: %w", err)
 	}
@@ -321,7 +376,9 @@ func (s *systemStore) getDarwin(account string) (string, error) {
 }
 
 func (s *systemStore) setDarwin(account, secret string) error {
-	cmd := exec.Command("security", "add-generic-password", "-U", "-s", s.service, "-a", account, "-w", secret)
+	// 纯 Go（无 cgo）下 `security` CLI 只能通过 -w 传密钥；参数在进程存续瞬间对同机 ps 可见是 CLI 方案的已知限制。
+	cmd, cancel := keychainCommand("security", "add-generic-password", "-U", "-s", s.service, "-a", account, "-w", secret)
+	defer cancel()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("写入系统钥匙串失败: %s", commandError(err, out))
 	}
@@ -329,11 +386,12 @@ func (s *systemStore) setDarwin(account, secret string) error {
 }
 
 func (s *systemStore) deleteDarwin(account string) error {
-	cmd := exec.Command("security", "delete-generic-password", "-s", s.service, "-a", account)
+	cmd, cancel := keychainCommand("security", "delete-generic-password", "-s", s.service, "-a", account)
+	defer cancel()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil // 条目不存在视为删除成功。
+		notFound, _ := isItemNotFoundErr(err, classifyDarwinLookup)
+		if notFound {
+			return nil // 条目不存在视为删除成功；真实权限/锁定错误如实返回。
 		}
 		return fmt.Errorf("删除系统钥匙串失败: %s", commandError(err, out))
 	}
@@ -341,11 +399,15 @@ func (s *systemStore) deleteDarwin(account string) error {
 }
 
 func (s *systemStore) getLinux(account string) (string, error) {
-	cmd := exec.Command("secret-tool", "lookup", "service", s.service, "account", account)
+	cmd, cancel := keychainCommand("secret-tool", "lookup", "service", s.service, "account", account)
+	defer cancel()
 	out, err := cmd.Output()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		notFound, nerr := isItemNotFoundErr(err, classifyLinuxLookup)
+		if nerr != nil {
+			return "", fmt.Errorf("读取系统钥匙串失败: %w", nerr)
+		}
+		if notFound {
 			return "", nil
 		}
 		return "", fmt.Errorf("读取系统钥匙串失败: %w", err)
@@ -355,7 +417,8 @@ func (s *systemStore) getLinux(account string) (string, error) {
 
 func (s *systemStore) setLinux(account, secret string) error {
 	label := s.service + ":" + account
-	cmd := exec.Command("secret-tool", "store", "--label", label, "service", s.service, "account", account)
+	cmd, cancel := keychainCommand("secret-tool", "store", "--label", label, "service", s.service, "account", account)
+	defer cancel()
 	cmd.Stdin = strings.NewReader(secret)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("写入系统钥匙串失败: %s", commandError(err, out))
@@ -364,10 +427,11 @@ func (s *systemStore) setLinux(account, secret string) error {
 }
 
 func (s *systemStore) deleteLinux(account string) error {
-	cmd := exec.Command("secret-tool", "clear", "service", s.service, "account", account)
+	cmd, cancel := keychainCommand("secret-tool", "clear", "service", s.service, "account", account)
+	defer cancel()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		notFound, _ := isItemNotFoundErr(err, classifyLinuxLookup)
+		if notFound {
 			return nil
 		}
 		return fmt.Errorf("删除系统钥匙串失败: %s", commandError(err, out))

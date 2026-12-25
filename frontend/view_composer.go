@@ -200,13 +200,15 @@ func (a *chatApp) startEditTurn(tr *turnRecord) {
 
 // branchFromTurn 从指定回合创建分支会话并切换过去。
 func (a *chatApp) branchFromTurn(idx int) {
-	if a.runningNow() || idx < 0 {
+	if a.runningNow() || idx < 0 || a.branchBusy {
 		return
 	}
+	a.branchBusy = true
 	var branchErr error
 	runAsync(a, "ui.branchSession", func() {
 		_, branchErr = a.backend.BranchSession(idx)
 	}, func() {
+		a.branchBusy = false
 		if branchErr != nil {
 			a.showNotice("创建分支失败："+branchErr.Error(), false)
 			return

@@ -63,6 +63,20 @@ func (s *System) SetActiveModel(name string) error {
 	return nil
 }
 
+// SaveModelsAndRouting 原子保存模型列表、当前模型与模型路由（单次 config.json 落盘），
+// 任一步校验或写盘失败时全部保持原值。
+func (s *System) SaveModelsAndRouting(models []ModelEntry, active, utility, subagent string, fallbacks []string) error {
+	defer s.bumpStateVersion()
+	if err := s.cfg.SetModelsAndRouting(models, active, utility, subagent, fallbacks); err != nil {
+		return err
+	}
+	if s.agent != nil {
+		s.agent.ApplyConfig()
+	}
+	s.logConfigUpdated("saveModelsAndRouting", "count", len(models))
+	return nil
+}
+
 // SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
 // 密钥写 SecretStore 与配置落盘的一致性由 config.Config.SetModels 统一收口。
 func (s *System) SaveModels(models []ModelEntry, active string) error {
@@ -113,19 +127,11 @@ func (s *System) EditAndResend(turnIndex int, input string, files []string) erro
 	if strings.TrimSpace(input) == "" && len(atts) == 0 {
 		return fmt.Errorf("消息不能为空")
 	}
-	unlock, ok := s.engine.TryLockIdle()
-	if !ok {
-		return fmt.Errorf("回合进行中，无法编辑历史消息")
-	}
-	err := s.agent.TruncateForEdit(turnIndex)
-	unlock()
-	if err != nil {
-		return err
-	}
-	if !s.engine.SubmitWithAttachments(input, atts) {
-		return fmt.Errorf("提交失败：应用正在关闭或上一回合尚未结束")
-	}
-	return nil
+	// 截断会话与回合派发在同一把引擎回合锁和 Shutdown 门禁内原子完成：
+	// 任何失败都不会出现「历史已截断落盘、新消息却没提交」的中间态。
+	return s.engine.SubmitWithEdit(input, atts, func() error {
+		return s.agent.TruncateForEdit(turnIndex)
+	})
 }
 
 // BranchSession 从指定回合创建分支会话并切换过去。

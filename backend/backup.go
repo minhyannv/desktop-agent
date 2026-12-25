@@ -258,50 +258,127 @@ func readBackupZip(path string) (map[string][]byte, error) {
 	return out, nil
 }
 
-// ImportBackup 导入备份：合并配置（保留本机密钥）、导入记忆/命令/技能并重载定时任务。
-func (s *System) ImportBackup(path string) error {
+// BackupImportSummary 备份导入结果摘要：
+//   - PendingPlugins：备份建议启用、但本机尚未启用的插件名。出于安全考虑后端绝不自动启用，
+//     由 UI 展示 hooks/MCP 命令清单征得用户确认后再逐个走 SetPluginEnabled。
+//   - Warnings：非致命但未成功写入的项目说明（如某条记忆/技能写入失败），必须展示给用户而非只记日志。
+type BackupImportSummary struct {
+	PendingPlugins []string
+	Warnings       []string
+}
+
+// ImportBackup 导入备份：合并配置（保留本机密钥与本地插件启停态）、导入记忆/命令/技能并原子替换定时任务。
+// 写任何文件之前先完整校验所有 JSON 段，配置层失败也会回滚内存，绝不留下半导入磁盘状态。
+func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
+	defer s.bumpStateVersion()
+
+	// 回合或定时任务运行中拒绝导入：导入会改权限/模型/hooks/工作配置，不能中途热换活动回合的策略。
+	if s.engine != nil {
+		release, ok := s.engine.TryLockIdle()
+		if !ok {
+			return nil, fmt.Errorf("有回合正在运行，请等待回合结束后再导入备份")
+		}
+		defer release()
+	}
+	if s.cronR != nil && len(s.cronR.RunningJobs()) > 0 {
+		return nil, fmt.Errorf("有定时任务正在运行，暂不能导入备份")
+	}
+
 	files, err := readBackupZip(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	manifestRaw, ok := files["manifest.json"]
 	if !ok {
-		return fmt.Errorf("不是有效的 desktop-agent 备份：缺少 manifest.json")
+		return nil, fmt.Errorf("不是有效的 desktop-agent 备份：缺少 manifest.json")
 	}
 	var manifest backupManifest
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil || manifest.App != "desktop-agent" {
-		return fmt.Errorf("备份清单无效")
+		return nil, fmt.Errorf("备份清单无效")
 	}
-	// 1. 配置
+
+	// ---- 预校验阶段：任何文件被写入前，把需要完整解析的 JSON 段全部验完 ----
+	var backupCfg struct {
+		EnabledPlugins []string `json:"enabledPlugins"`
+	}
+	if cfgRaw, ok := files["config.json"]; ok {
+		if err := json.Unmarshal(cfgRaw, &backupCfg); err != nil {
+			return nil, fmt.Errorf("备份配置不是合法 JSON：%w", err)
+		}
+	}
+	if cronRaw, ok := files["scheduled_tasks.json"]; ok {
+		if s.cron == nil {
+			return nil, fmt.Errorf("定时任务调度器未初始化")
+		}
+		if err := s.cron.ValidateJobsJSON(cronRaw); err != nil {
+			return nil, fmt.Errorf("备份中的定时任务定义无效，未导入任何内容：%w", err)
+		}
+	}
+	type backupMemoryEntry struct {
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		UpdatedAt int64  `json:"updatedAt"`
+	}
+	var memEntries []backupMemoryEntry
+	if memRaw, ok := files["memory.json"]; ok {
+		if err := json.Unmarshal(memRaw, &memEntries); err != nil {
+			return nil, fmt.Errorf("备份中的记忆数据无效，未导入任何内容：%w", err)
+		}
+	}
+
+	summary := &BackupImportSummary{}
+
+	// ---- 应用阶段 ----
+	// 1. 配置（ApplyBackup 内部带内存快照，写盘失败回滚且不改动本地插件启停集合）。
 	if cfgRaw, ok := files["config.json"]; ok {
 		if err := s.cfg.ApplyBackup(cfgRaw); err != nil {
-			return err
+			return nil, err
 		}
 		if s.agent != nil {
 			s.agent.ApplyConfig()
 		}
 	}
-	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆；
-	// 保留备份中的更新时间）
-	if memRaw, ok := files["memory.json"]; ok {
-		var entries []struct {
-			Title     string `json:"title"`
-			Body      string `json:"body"`
-			UpdatedAt int64  `json:"updatedAt"`
-		}
-		if err := json.Unmarshal(memRaw, &entries); err != nil {
-			return fmt.Errorf("备份中的记忆数据无效：%w", err)
-		}
-		for _, e := range entries {
-			if strings.TrimSpace(e.Title) == "" {
+
+	// 计算需要用户确认后才启用的插件名单（本机已安装、加载正常、当前未启用、必填配置已齐）。
+	if len(backupCfg.EnabledPlugins) > 0 && s.plugins != nil {
+		sort.Strings(backupCfg.EnabledPlugins)
+		seenP := make(map[string]bool, len(backupCfg.EnabledPlugins))
+		for _, name := range backupCfg.EnabledPlugins {
+			name = strings.TrimSpace(name)
+			if name == "" || seenP[name] {
 				continue
 			}
-			if err := s.memory.SaveMemoryAt(e.Title, e.Body, e.UpdatedAt); err != nil {
-				s.logger().Warn("backup: import memory failed", "title", e.Title, "error", err)
+			seenP[name] = true
+			if s.cfg.PluginEnabled(name) {
+				continue // 本地已经启用，保持启用且无需再问
 			}
+			info, ok := s.plugins.Get(name)
+			if !ok {
+				continue // 本机未安装：不恢复启用位
+			}
+			if info.Error != "" {
+				summary.Warnings = append(summary.Warnings, "插件「"+name+"」当前加载异常，未列入恢复启用")
+				continue
+			}
+			if cfgInfo, cfgErr := s.plugins.UserConfig(name); cfgErr == nil && len(cfgInfo.Missing) > 0 {
+				summary.Warnings = append(summary.Warnings, "插件「"+name+"」缺少必填配置（"+strings.Join(cfgInfo.Missing, "、")+"），未自动启用")
+				continue
+			}
+			summary.PendingPlugins = append(summary.PendingPlugins, name)
 		}
 	}
-	// 3. 命令
+
+	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆；保留备份中的更新时间）
+	for _, e := range memEntries {
+		if strings.TrimSpace(e.Title) == "" {
+			continue
+		}
+		if err := s.memory.SaveMemoryAt(e.Title, e.Body, e.UpdatedAt); err != nil {
+			s.logger().Warn("backup: import memory failed", "title", e.Title, "error", err)
+			summary.Warnings = append(summary.Warnings, "记忆「"+e.Title+"」导入失败："+err.Error())
+		}
+	}
+	// 3. 自定义指令
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -312,6 +389,9 @@ func (s *System) ImportBackup(path string) error {
 			continue
 		}
 		base := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+		if base == "" || base == "." || strings.Contains(base, "..") {
+			continue
+		}
 		srcName := ""
 		if s.commands != nil {
 			if _, exists := s.commands.Get(base); exists {
@@ -319,6 +399,7 @@ func (s *System) ImportBackup(path string) error {
 			}
 			if err := s.commands.Save(srcName, string(files[name])); err != nil {
 				s.logger().Warn("backup: import command failed", "name", name, "error", err)
+				summary.Warnings = append(summary.Warnings, "指令「"+base+"」导入失败："+err.Error())
 			}
 		}
 	}
@@ -338,7 +419,13 @@ func (s *System) ImportBackup(path string) error {
 		}
 		skillFiles[parts[0]][parts[1]] = files[name]
 	}
-	for dirName, entries := range skillFiles {
+	skillDirs := make([]string, 0, len(skillFiles))
+	for d := range skillFiles {
+		skillDirs = append(skillDirs, d)
+	}
+	sort.Strings(skillDirs)
+	for _, dirName := range skillDirs {
+		entries := skillFiles[dirName]
 		md, ok := entries["SKILL.md"]
 		if !ok {
 			continue
@@ -346,6 +433,7 @@ func (s *System) ImportBackup(path string) error {
 		fm, _, err := skill.ParseSKILLMD(md)
 		if err != nil {
 			s.logger().Warn("backup: skip invalid skill", "dir", dirName, "error", err)
+			summary.Warnings = append(summary.Warnings, "技能目录「"+dirName+"」的 SKILL.md 非法："+err.Error())
 			continue
 		}
 		srcName := ""
@@ -355,6 +443,7 @@ func (s *System) ImportBackup(path string) error {
 			}
 			if err := s.skills.WriteSkill(srcName, string(md)); err != nil {
 				s.logger().Warn("backup: import skill failed", "name", fm.Name, "error", err)
+				summary.Warnings = append(summary.Warnings, "技能「"+fm.Name+"」导入失败："+err.Error())
 				continue
 			}
 		}
@@ -368,28 +457,25 @@ func (s *System) ImportBackup(path string) error {
 			if err != nil || strings.HasPrefix(relCheck, "..") {
 				continue
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := fileutil.MkdirAll(filepath.Dir(target)); err != nil {
+				summary.Warnings = append(summary.Warnings, "技能「"+fm.Name+"」资源目录创建失败："+err.Error())
 				continue
 			}
 			if err := fileutil.WriteFile(target, data); err != nil {
 				s.logger().Warn("backup: write skill resource failed", "path", rel, "error", err)
+				summary.Warnings = append(summary.Warnings, "技能「"+fm.Name+"」资源「"+rel+"」写入失败："+err.Error())
 			}
 		}
 	}
-	// 5. 定时任务
+	// 5. 定时任务（ImportJobsData 自带预校验与原子替换；前面已预校验一次，不会写坏磁盘）
 	if cronRaw, ok := files["scheduled_tasks.json"]; ok {
-		if err := fileutil.WriteFile(filepath.Join(s.dataDir, ".scheduled_tasks.json"), cronRaw); err != nil {
-			return fmt.Errorf("写入定时任务失败：%w", err)
-		}
-		if s.cron != nil {
-			if err := s.cron.Reload(); err != nil {
-				return fmt.Errorf("重载定时任务失败：%w", err)
-			}
+		if err := s.cron.ImportJobsData(cronRaw); err != nil {
+			return summary, fmt.Errorf("导入定时任务失败：%w", err)
 		}
 	}
 	if s.agent != nil {
 		s.agent.RefreshContext()
 	}
-	s.logger().Info("backup imported", "path", path)
-	return nil
+	s.logger().Info("backup imported", "path", path, "pendingPlugins", len(summary.PendingPlugins), "warnings", len(summary.Warnings))
+	return summary, nil
 }
