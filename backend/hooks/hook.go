@@ -129,10 +129,6 @@ type PermissionRequest struct {
 	Scope  string         // 审批对象键（展示用；记忆逻辑由 HookSystem 内部按闸门 scope 处理）
 	Input  map[string]any // 工具调用参数（供 UI 展示细节）
 	Ctx    context.Context
-
-	// SessionAllowed 报告本次确认是否提供「本会话允许」选项：
-	// 仅当待确认的闸门里有会话级审批模式时为 true（每次审批模式只允许「允许一次」）。
-	SessionAllowed bool
 }
 
 // PermissionDecision 是权限确认的显式决策语义；拒绝是安全默认值。

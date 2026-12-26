@@ -104,7 +104,6 @@ func (s *ApprovalStore) AskPermissionIf(req PermissionRequest, sessionScopes []s
 	if fn == nil {
 		return PermissionDeny
 	}
-	req.SessionAllowed = len(sessionScopes) > 0
 	// 串行化 UI 弹窗：并行工具调用同时需要审批时按 FIFO 排队，避免互相覆盖待确认请求；
 	// 排队期间同时监听 ctx：Stop/超时取消在等待阶段即放弃，不会排在弹窗后面继续闪出旧请求。
 	s.mu.Lock()

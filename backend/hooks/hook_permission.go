@@ -18,7 +18,7 @@ import (
 type PermissionMode string
 
 const (
-	ModeAsk     PermissionMode = "ask"     // 每次审批：每次调用都确认，仅可「允许一次」
+	ModeAsk     PermissionMode = "ask"     // 每次审批：默认每次调用都确认（弹窗中仍可选「本会话允许」临时记住）
 	ModeSession PermissionMode = "session" // 本会话审批：当前会话内确认一次
 	ModeAllow   PermissionMode = "allow"   // 无需审批：直接放行
 )
@@ -85,7 +85,7 @@ func NewPermissionHook(approvals *ApprovalStore, policy PermissionPolicy, logger
 			dec := approvals.AskPermissionIf(PermissionRequest{
 				Tool: tc.Name, Reason: strings.Join(reason, "；"), Scope: tc.Name,
 				Input: tc.Input, Ctx: tc.Ctx,
-			}, sessionScopes(pending), func() bool {
+			}, gateScopes(pending), func() bool {
 				// 排队等弹窗期间，同批并行调用可能已被用户授予「本会话允许」，无需重复询问。
 				return len(pendingGates(approvals, gates)) == 0
 			})
@@ -127,31 +127,24 @@ func modeOrAsk(policy PermissionPolicy, get func(PermissionPolicy) PermissionMod
 }
 
 // pendingGates 过滤出仍需用户确认的闸门：无需审批的直接放行，
-// 本会话审批且当前会话已批准过的放行，其余保留。
+// 当前会话已批准过的审批对象（无论配置为每次审批还是本会话审批）放行，其余保留。
 func pendingGates(approvals *ApprovalStore, gates []approvalGate) []approvalGate {
 	pending := make([]approvalGate, 0, len(gates))
 	for _, g := range gates {
-		switch g.mode {
-		case ModeAllow:
+		if g.mode == ModeAllow || approvals.IsAllowed(g.scope) {
 			continue
-		case ModeSession:
-			if approvals.IsAllowed(g.scope) {
-				continue
-			}
 		}
 		pending = append(pending, g)
 	}
 	return pending
 }
 
-// sessionScopes 返回待确认闸门中会话级审批的对象键：
-// 用户选「本会话允许」后，这些对象在当前会话内不再询问。
-func sessionScopes(pending []approvalGate) []string {
-	var scopes []string
+// gateScopes 返回待确认闸门的审批对象键：
+// 弹窗统一提供「本会话允许」，用户选择后这些对象在当前会话内不再询问。
+func gateScopes(pending []approvalGate) []string {
+	scopes := make([]string, 0, len(pending))
 	for _, g := range pending {
-		if g.mode == ModeSession {
-			scopes = append(scopes, g.scope)
-		}
+		scopes = append(scopes, g.scope)
 	}
 	return scopes
 }

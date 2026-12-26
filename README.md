@@ -323,7 +323,7 @@ mygo vet .
 }
 ```
 
-取值：`ask`（每次审批，仅「允许一次」）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。内置默认：`read_file`、`glob`、`grep`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
+取值：`ask`（每次审批，弹窗可选「允许一次」或「本会话允许」临时在会话内记住）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。内置默认：`read_file`、`glob`、`grep`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
 
 ### 用户脚本 hooks
 

@@ -65,9 +65,6 @@ func TestAskPermissionHonorsCanceledContext(t *testing.T) {
 func TestSessionApprovalMemory(t *testing.T) {
 	h := NewHookSystem()
 	h.SetAsker(func(_ context.Context, req PermissionRequest) PermissionDecision {
-		if !req.SessionAllowed {
-			t.Error("存在会话级闸门时应提供「本会话允许」选项")
-		}
 		return PermissionAllowSession
 	})
 
@@ -131,7 +128,7 @@ func runHook(h *HookSystem, policy PermissionPolicy, cwd, name string, input map
 func TestPermissionHookModes(t *testing.T) {
 	ask := map[string]any{"question": "hi"}
 
-	t.Run("每次审批：每次调用都弹窗，且不提供本会话允许", func(t *testing.T) {
+	t.Run("每次审批：选择允许一次后每次调用都弹窗", func(t *testing.T) {
 		h, asked := recordingHook(PermissionAllowOnce)
 		for i := 0; i < 2; i++ {
 			if out, _ := runHook(h, fakePolicy{}, t.TempDir(), "spawn_subagent", ask); out != "" {
@@ -142,12 +139,31 @@ func TestPermissionHookModes(t *testing.T) {
 			t.Fatalf("每次审批应弹窗 2 次，got %d", len(*asked))
 		}
 		for _, req := range *asked {
-			if req.SessionAllowed {
-				t.Error("每次审批模式不应提供「本会话允许」")
-			}
 			if req.Tool != "spawn_subagent" || req.Reason == "" {
 				t.Errorf("请求应带工具名与原因，got %+v", req)
 			}
+		}
+	})
+
+	t.Run("每次审批：弹窗选择本会话允许后当前会话免确认", func(t *testing.T) {
+		h, asked := recordingHook(PermissionAllowSession)
+		dir := t.TempDir()
+		if out, _ := runHook(h, fakePolicy{}, dir, "bash", map[string]any{"command": "ls"}); out != "" {
+			t.Fatalf("本会话允许应放行，got %q", out)
+		}
+		if len(*asked) != 1 {
+			t.Fatalf("首次调用应弹窗一次，got %d", len(*asked))
+		}
+		if out, _ := runHook(h, fakePolicy{}, dir, "bash", map[string]any{"command": "ls"}); out != "" {
+			t.Fatalf("同会话再次调用应免确认，got %q", out)
+		}
+		if len(*asked) != 1 {
+			t.Fatalf("选择本会话允许后不应再次弹窗，got %d 次", len(*asked))
+		}
+		// 切到其他会话不继承临场授予的会话记忆。
+		h.SetSession("other")
+		if out, _ := runHook(h, fakePolicy{}, dir, "bash", map[string]any{"command": "ls"}); out != "" || len(*asked) != 2 {
+			t.Fatalf("新会话应重新确认，out=%q asked=%d", out, len(*asked))
 		}
 	})
 
@@ -158,8 +174,8 @@ func TestPermissionHookModes(t *testing.T) {
 		if out, _ := runHook(h, policy, dir, "write_file", map[string]any{"path": "a.txt"}); out != "" {
 			t.Fatalf("本会话允许应放行，got %q", out)
 		}
-		if len(*asked) != 1 || !(*asked)[0].SessionAllowed {
-			t.Fatalf("会话级闸门应弹窗一次并提供本会话允许，got %+v", *asked)
+		if len(*asked) != 1 {
+			t.Fatalf("会话级闸门应弹窗一次，got %+v", *asked)
 		}
 		if out, _ := runHook(h, policy, dir, "write_file", map[string]any{"path": "b.txt"}); out != "" {
 			t.Fatalf("同会话再次调用应免确认，got %q", out)
@@ -237,9 +253,6 @@ func TestPermissionHookOutsideWorkspace(t *testing.T) {
 		if !strings.Contains((*asked)[0].Reason, "工作区外路径") {
 			t.Errorf("原因应说明越界，got %q", (*asked)[0].Reason)
 		}
-		if (*asked)[0].SessionAllowed {
-			t.Error("越界为每次审批时不应提供本会话允许")
-		}
 		if !tc.OutsideApproved {
 			t.Error("批准越界后应置位 OutsideApproved")
 		}
@@ -253,8 +266,8 @@ func TestPermissionHookOutsideWorkspace(t *testing.T) {
 		if out, _ := runHook(h, policy, dir, "read_file", in); out != "" {
 			t.Fatalf("本会话允许应放行，got %q", out)
 		}
-		if len(*asked) != 1 || !(*asked)[0].SessionAllowed {
-			t.Fatalf("越界会话级闸门应弹窗一次并提供本会话允许，got %+v", *asked)
+		if len(*asked) != 1 {
+			t.Fatalf("越界会话级闸门应弹窗一次，got %+v", *asked)
 		}
 		// 另一个工具越界：审批对象按工具隔离，需重新确认
 		if out, _ := runHook(h, policy, dir, "edit_file", in); out != "" || len(*asked) != 2 {

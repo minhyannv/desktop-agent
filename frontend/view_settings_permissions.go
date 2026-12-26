@@ -19,7 +19,7 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 	sel := &a.settings.permSel
 	settingsCard(c, func() {
 		components.Text(c, "权限审批").FontSize(fontBody).Bold()
-		components.Text(c, "「本会话审批」仅当前会话有效，同一操作只确认一次。").
+		components.Text(c, "「本会话审批」仅当前会话有效，同一操作只确认一次；任何弹窗都可临场选择「本会话允许」。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		components.Text(c, "定时任务无人值守，仅能执行「无需审批」的工具。").
 			FontSize(fontCaption).TextColor(t.TextMuted)

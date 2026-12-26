@@ -10,7 +10,7 @@ import (
 // 工具审批模式的取值（permissions 段）。
 // 直接复用 hooks 的审批模式常量，避免同一套取值在配置与执行两处各写一份。
 const (
-	PermissionAsk     = string(hooks.ModeAsk)     // 每次审批：每次调用都弹窗确认，仅可「允许一次」
+	PermissionAsk     = string(hooks.ModeAsk)     // 每次审批：默认每次弹窗确认（弹窗中仍可选「本会话允许」临时记住）
 	PermissionSession = string(hooks.ModeSession) // 本会话审批：当前会话内同一审批对象确认一次，之后免确认
 	PermissionAllow   = string(hooks.ModeAllow)   // 无需审批：直接放行
 )

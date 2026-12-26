@@ -55,10 +55,9 @@ func TestPermissionDialogLongCommandActionsReachable(t *testing.T) {
 	cmd := strings.Repeat(" echo 你好世界;", 3000) + marker
 	ch := make(chan backend.PermissionDecision, 1)
 	app.perm.pending = &backend.PermissionRequest{
-		Tool:           "bash",
-		Reason:         "run command",
-		SessionAllowed: true,
-		Input:          map[string]any{"command": cmd},
+		Tool:   "bash",
+		Reason: "run command",
+		Input:  map[string]any{"command": cmd},
 	}
 	app.perm.result = ch
 	app.perm.open = true

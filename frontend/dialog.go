@@ -306,7 +306,7 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 // permissionDialog 渲染权限确认对话框（全局浮层）。
 // Esc / 点击背景关闭（perm.open 被置 false）视为拒绝，避免回合 goroutine 悬挂。
 // 决策两档：允许一次 / 本会话允许（当前会话内同一审批对象不再询问）。
-// 「本会话允许」仅在存在会话级审批的闸门时提供：审批模式为「每次审批」的对象只允许允许一次。
+// 无论配置为每次审批还是本会话审批，弹窗都同时提供这两档。
 func (a *chatApp) permissionDialog(c *ui.Context) {
 	req := a.perm.pending
 	if req == nil {
@@ -331,25 +331,19 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				}
 			})
 			// 最小授权优先：主按钮给「允许一次」，放权更广的「本会话允许」降为次级按钮。
-			actions := []dialogAction{
-				{label: "拒绝", variant: components.ButtonOutline, onClick: func() {
+			dialogActions(c,
+				dialogAction{label: "拒绝", variant: components.ButtonOutline, onClick: func() {
 					a.resolvePermission(backend.PermissionDeny)
 				}},
-			}
-			if req.SessionAllowed {
-				actions = append(actions, dialogAction{label: "本会话允许", variant: components.ButtonSecondary, onClick: func() {
+				dialogAction{label: "本会话允许", variant: components.ButtonSecondary, onClick: func() {
 					a.resolvePermission(backend.PermissionAllowSession)
-				}})
-			}
-			actions = append(actions, dialogAction{label: "允许一次", variant: components.ButtonPrimary, onClick: func() {
-				a.resolvePermission(backend.PermissionAllowOnce)
-			}})
-			dialogActions(c, actions...)
-			hint := "Esc 拒绝；该操作每次调用都需确认（可在设置 → 安全与隐私中调整）。"
-			if req.SessionAllowed {
-				hint = "Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。"
-			}
-			components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted)
+				}},
+				dialogAction{label: "允许一次", variant: components.ButtonPrimary, onClick: func() {
+					a.resolvePermission(backend.PermissionAllowOnce)
+				}},
+			)
+			components.Text(c, "Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。").
+				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
 	// 用户真实 Esc / 背景点击关闭（Dismissed 通知）：按拒绝结算，回合 goroutine 不悬挂。
