@@ -20,30 +20,31 @@ func (s *System) UsageStats() usage.Snapshot {
 	return s.usage.Snapshot(s.SessionID())
 }
 
-// ListFileChanges 返回工作区文件变更记录（最新在前）。
+// ListFileChanges 返回当前会话的文件变更记录（最新在前）。
+// 其他会话、定时任务与旧版本未归属会话的记录不会混入当前会话。
 func (s *System) ListFileChanges() []changes.Change {
-	if s.changes == nil {
+	if s.changes == nil || s.agent == nil {
 		return []changes.Change{}
 	}
-	return s.changes.List()
+	return s.changes.ListForSession(s.agent.SessionID())
 }
 
-// RollbackFileChange 回滚一条文件变更。
+// RollbackFileChange 回滚当前会话的一条文件变更；跨会话记录一律拒绝。
 func (s *System) RollbackFileChange(id string) error {
 	defer s.bumpStateVersion()
 
-	if s.changes == nil {
+	if s.changes == nil || s.agent == nil {
 		return fmt.Errorf("变更跟踪未初始化")
 	}
-	return s.changes.Rollback(id)
+	return s.changes.RollbackForSession(s.agent.SessionID(), id)
 }
 
-// ClearFileChanges 清空文件变更记录与备份。
+// ClearFileChanges 清空当前会话的文件变更记录与备份（不影响其他会话）。
 func (s *System) ClearFileChanges() {
 	defer s.bumpStateVersion()
 
-	if s.changes != nil {
-		s.changes.Clear()
+	if s.changes != nil && s.agent != nil {
+		s.changes.DeleteSession(s.agent.SessionID())
 	}
 }
 

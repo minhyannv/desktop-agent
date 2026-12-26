@@ -411,3 +411,64 @@ func TestFetchStateSnapshotsSeqlockSkipsTornRead(t *testing.T) {
 	}
 	app.applyStateSnapshots(torn)
 }
+
+// 文件变更属于当前会话：切换会话立即清空旧缓存，旧会话在途快照不得回写，
+// 新会话快照到达后再回填当前会话记录。
+func TestChangesClearedAndGuardedAcrossSessionSwitch(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.sessionID = "s1"
+	app.session.sessionID = "s1"
+	fake.fileChanges = []backend.FileChange{{ID: "c1", SessionID: "s1", Path: "a.txt"}}
+	app.applyStateSnapshots(app.fetchStateSnapshots("chat"))
+	if len(app.snapshots.changes) != 1 {
+		t.Fatalf("初始会话变更未应用: %+v", app.snapshots.changes)
+	}
+
+	fake.sessionID = "s2"
+	fake.stateVersion = 2
+	fake.fileChanges = []backend.FileChange{{ID: "c2", SessionID: "s2", Path: "b.txt"}}
+	app.refreshSessions()
+	if app.session.sessionID != "s2" {
+		t.Fatalf("会话未同步到 s2: %q", app.session.sessionID)
+	}
+	if len(app.snapshots.changes) != 0 {
+		t.Fatalf("切换会话后应立即清空旧会话变更: %+v", app.snapshots.changes)
+	}
+
+	// 在途旧会话快照（版本更低）即使晚到也不能把旧变更写回。
+	app.applyStateSnapshots(stateSnapshots{
+		version:   1,
+		sessionID: "s1",
+		changes:   []backend.FileChange{{ID: "c1", SessionID: "s1", Path: "a.txt"}},
+	})
+	if len(app.snapshots.changes) != 0 {
+		t.Fatalf("旧会话快照不应覆盖当前会话变更: %+v", app.snapshots.changes)
+	}
+
+	app.applyStateSnapshots(app.fetchStateSnapshots("chat"))
+	if len(app.snapshots.changes) != 1 || app.snapshots.changes[0].ID != "c2" {
+		t.Fatalf("新会话快照应回填当前变更: %+v", app.snapshots.changes)
+	}
+}
+
+// write_file / edit_file 完成事件立即刷新当前会话变更，无需等待 2 秒轮询。
+func TestToolEndRefreshesFileChanges(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.sessionID = "s1"
+	app.session.sessionID = "s1"
+	fake.fileChanges = []backend.FileChange{{ID: "c1", SessionID: "s1", Path: "a.txt"}}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "write_file"})
+	if len(app.snapshots.changes) != 1 {
+		t.Fatalf("write_file 完成应即时刷新变更: %+v", app.snapshots.changes)
+	}
+	fake.fileChanges = append(fake.fileChanges, backend.FileChange{ID: "c2", SessionID: "s1", Path: "b.txt"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "edit_file"})
+	if len(app.snapshots.changes) != 2 {
+		t.Fatalf("edit_file 完成应即时刷新变更: %+v", app.snapshots.changes)
+	}
+	calls := fake.fileChangeCalls
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, Tool: "read_file"})
+	if fake.fileChangeCalls != calls {
+		t.Fatal("其他工具完成不应触发变更刷新")
+	}
+}

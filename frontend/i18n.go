@@ -7,6 +7,7 @@ import "strings"
 var i18nDict = map[string]string{
 	"协作": "Workspace", "能力": "Capabilities", "设置": "Settings",
 	"对话": "Chat", "定时任务": "Scheduled", "文件变更": "File Changes",
+	"本会话变更": "Session changes", "收起变更": "Collapse changes", "最近": "Latest",
 	"工具": "Tools", "技能": "Skills", "子代理": "Subagents", "插件": "Plugins", "记忆": "Memory", "指令": "Commands",
 	"新建对话": "New Chat", "历史对话": "History", "搜索会话": "Search sessions",
 	"搜索会话标题或消息内容": "Search session titles or messages",

@@ -100,6 +100,9 @@ func (s *System) DeleteSession(id string) bool {
 	if s.usage != nil {
 		s.usage.DeleteSession(id)
 	}
+	if s.changes != nil {
+		s.changes.DeleteSession(id)
+	}
 	s.hooks.SetSession(s.agent.SessionID())
 	return true
 }

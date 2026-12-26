@@ -37,10 +37,11 @@ const (
 // Change 描述一次工作区文件变更。
 type Change struct {
 	ID           string `json:"id"`
-	Path         string `json:"path"`     // 工作区相对路径（统一使用 / 分隔）
-	AbsPath      string `json:"abs_path"` // 变更文件的绝对路径
-	Op           string `json:"op"`       // "write" 或 "edit"
-	Time         int64  `json:"time"`     // 记录时间（Unix 毫秒）
+	SessionID    string `json:"session_id,omitempty"` // 归属会话（空 = 旧版本未归属记录）
+	Path         string `json:"path"`                 // 工作区相对路径（统一使用 / 分隔）
+	AbsPath      string `json:"abs_path"`             // 变更文件的绝对路径
+	Op           string `json:"op"`                   // "write" 或 "edit"
+	Time         int64  `json:"time"`                 // 记录时间（Unix 毫秒）
 	BeforeExists bool   `json:"before_exists"`
 	BeforeSize   int    `json:"before_size"`
 	AfterSize    int    `json:"after_size"`
@@ -189,9 +190,16 @@ func contentHash(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Record 记录一次文件变更。beforeExists=false 表示新建文件（无需备份）。
-// 失败只记录 warn，不 panic。
+// Record 记录一次未归属会话的文件变更（兼容旧调用方）。
+// 新代码应使用 RecordForSession 把变更归属到当前会话。
 func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExists bool, after []byte) {
+	t.RecordForSession("", absPath, relPath, op, before, beforeExists, after)
+}
+
+// RecordForSession 记录一次属于指定会话的文件变更。beforeExists=false 表示新建文件（无需备份）。
+// 同一会话最多保留 maxRecords 条记录，超出后只淘汰该会话最旧的记录；
+// 不同会话的额度互不占用。失败只记录 warn，不 panic。
+func (t *Tracker) RecordForSession(sessionID, absPath, relPath, op string, before []byte, beforeExists bool, after []byte) {
 	if op != "edit" {
 		op = "write"
 	}
@@ -205,6 +213,7 @@ func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExist
 
 	change := Change{
 		ID:           id,
+		SessionID:    sessionID,
 		Path:         filepath.ToSlash(relPath),
 		AbsPath:      absPath,
 		Op:           op,
@@ -232,18 +241,29 @@ func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExist
 		t.diffPersisted[id] = true
 	}
 
-	// 最新在前。
+	// 最新在前；按会话独立限额淘汰各自最旧记录。
 	t.records = append([]Change{change}, t.records...)
-	for len(t.records) > maxRecords {
-		oldest := t.records[len(t.records)-1]
-		t.records = t.records[:len(t.records)-1]
-		if err := os.Remove(t.backupPath(oldest.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.warn("changes: 删除淘汰备份失败", "id", oldest.ID, "err", err)
+	count := 0
+	for _, rec := range t.records {
+		if rec.SessionID == sessionID {
+			count++
 		}
-		if err := os.Remove(t.diffPath(oldest.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.warn("changes: 删除淘汰 diff 失败", "id", oldest.ID, "err", err)
+	}
+	for count > maxRecords {
+		idx := -1
+		for i := len(t.records) - 1; i >= 0; i-- {
+			if t.records[i].SessionID == sessionID {
+				idx = i
+				break
+			}
 		}
-		delete(t.diffPersisted, oldest.ID)
+		if idx < 0 {
+			break
+		}
+		oldest := t.records[idx]
+		t.records = append(t.records[:idx], t.records[idx+1:]...)
+		t.removeArtifactsLocked(oldest.ID)
+		count--
 	}
 
 	if err := t.saveLocked(); err != nil {
@@ -251,12 +271,41 @@ func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExist
 	}
 }
 
-// List 返回最新在前的变更记录副本。
+// removeArtifactsLocked 删除一条记录的 diff 与备份文件并清理持久化标记。
+// 调用方须持有 t.mu。
+func (t *Tracker) removeArtifactsLocked(id string) {
+	if err := os.Remove(t.backupPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.warn("changes: 删除备份失败", "id", id, "err", err)
+	}
+	if err := os.Remove(t.diffPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.warn("changes: 删除 diff 失败", "id", id, "err", err)
+	}
+	delete(t.diffPersisted, id)
+}
+
+// List 返回全部会话最新在前的变更记录副本（内部/兼容用）。
 func (t *Tracker) List() []Change {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := make([]Change, len(t.records))
 	copy(out, t.records)
+	return out
+}
+
+// ListForSession 返回指定会话最新在前的变更记录副本。
+// 会话 ID 为空时返回空列表，避免未归属的旧记录混入任何会话视图。
+func (t *Tracker) ListForSession(sessionID string) []Change {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]Change, 0)
+	if sessionID == "" {
+		return out
+	}
+	for _, rec := range t.records {
+		if rec.SessionID == sessionID {
+			out = append(out, rec)
+		}
+	}
 	return out
 }
 
@@ -272,23 +321,44 @@ func (t *Tracker) Get(id string) (Change, bool) {
 	return Change{}, false
 }
 
-// Rollback 将指定记录的文件恢复到变更前状态。
+// Rollback 将指定记录的文件恢复到变更前状态（不检查会话归属，供兼容/内部调用）。
 // 只允许回滚记录中的路径，不接受外部传入的路径。
 func (t *Tracker) Rollback(id string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	idx := -1
-	var rec Change
-	for i, r := range t.records {
-		if r.ID == id {
-			idx, rec = i, r
-			break
-		}
-	}
-	if idx < 0 {
+	idx, rec, ok := t.findLocked(id)
+	if !ok {
 		return fmt.Errorf("变更记录不存在: %s", id)
 	}
+	return t.rollbackLocked(idx, rec)
+}
+
+// RollbackForSession 只允许回滚属于指定会话的变更记录，防止跨会话覆盖文件。
+func (t *Tracker) RollbackForSession(sessionID, id string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	idx, rec, ok := t.findLocked(id)
+	if !ok {
+		return fmt.Errorf("变更记录不存在: %s", id)
+	}
+	if sessionID == "" || rec.SessionID != sessionID {
+		return fmt.Errorf("变更记录不属于当前会话，无法回滚: %s", rec.Path)
+	}
+	return t.rollbackLocked(idx, rec)
+}
+
+func (t *Tracker) findLocked(id string) (int, Change, bool) {
+	for i, rec := range t.records {
+		if rec.ID == id {
+			return i, rec, true
+		}
+	}
+	return -1, Change{}, false
+}
+
+// rollbackLocked 执行回滚并移除记录；调用方须持有 t.mu 且 rec 位于 idx。
+func (t *Tracker) rollbackLocked(idx int, rec Change) error {
+	id := rec.ID
 	if rec.AbsPath == "" || !filepath.IsAbs(rec.AbsPath) {
 		return fmt.Errorf("变更记录的路径无效: %q", rec.AbsPath)
 	}
@@ -326,18 +396,39 @@ func (t *Tracker) Rollback(id string) error {
 	// 移除记录与备份，并落盘。
 	t.records = append(t.records[:idx], t.records[idx+1:]...)
 	saveErr := t.saveLocked()
-	if err := os.Remove(t.backupPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.warn("changes: 删除回滚备份失败", "id", id, "err", err)
-	}
-	if err := os.Remove(t.diffPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.warn("changes: 删除回滚 diff 失败", "id", id, "err", err)
-	}
-	delete(t.diffPersisted, id)
+	t.removeArtifactsLocked(id)
 	if saveErr != nil {
 		t.warn("changes: 回滚后写入元数据失败", "err", saveErr)
 		return fmt.Errorf("保存变更记录失败: %w", saveErr)
 	}
 	return nil
+}
+
+// DeleteSession 删除指定会话的全部变更记录与备份（删除会话或清空当前会话记录时调用）。
+func (t *Tracker) DeleteSession(sessionID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sessionID == "" {
+		return
+	}
+
+	kept := make([]Change, 0, len(t.records))
+	removed := false
+	for _, rec := range t.records {
+		if rec.SessionID == sessionID {
+			t.removeArtifactsLocked(rec.ID)
+			removed = true
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	if !removed {
+		return
+	}
+	t.records = kept
+	if err := t.saveLocked(); err != nil {
+		t.warn("changes: 清理会话记录后写入元数据失败", "err", err)
+	}
 }
 
 // Clear 清空所有变更记录与备份。

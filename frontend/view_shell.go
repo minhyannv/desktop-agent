@@ -34,8 +34,6 @@ func (a *chatApp) view(c *ui.Context) {
 			a.pluginsView(c)
 		case "memory":
 			a.memoryView(c)
-		case "changes":
-			a.changesView(c)
 		case "commands":
 			a.commandsView(c)
 		default:
@@ -152,7 +150,6 @@ func (a *chatApp) leftNav(c *ui.Context) {
 					a.navSection(c, a.tr("协作"), func() {
 						item("chat", "对话", acceleratorLabel("CmdOrCtrl+N")+" 新建对话", lucide.MessageCircle(), 0)
 						item("cron", "定时任务", "徽标为当前正在运行的任务数", lucide.AlarmClock(), runningCron)
-						item("changes", "文件变更", "", lucide.FileDiff(), 0)
 					})
 					a.navSection(c, a.tr("能力"), func() {
 						item("tools", "工具", "内置工具与 MCP 服务器（徽标为连接失败的 MCP 数）", lucide.Wrench(), mcpFailed)

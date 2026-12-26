@@ -172,13 +172,14 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		modelHealth:      nonNilSlice(a.backend.ModelHealth()),
 		memoryEnabled:    a.backend.MemoryEnabled(),
 		memoryEnabledSet: true,
-		// 变更与自定义指令是内存快照，每轮同步一次保持本地缓存新鲜。
-		changes:      nonNilSlice(a.backend.ListFileChanges()),
+		// 自定义指令是全局内存快照，每轮同步一次保持本地缓存新鲜。
 		userCommands: nonNilSlice(a.backend.ListUserCommands()),
 	}
 	switch nav {
 	case "chat":
 		sn.todos = nonNilSlice(a.backend.ListTodos())
+		// 文件变更与待办一样只属于当前会话，只在对话页拉取当前会话记录。
+		sn.changes = nonNilSlice(a.backend.ListFileChanges())
 		sn.ctxUsage = a.backend.ContextUsage()
 		sn.ctxUsageSet = true
 		sn.sessions = nonNilSlice(a.backend.ListSessions())
@@ -225,9 +226,6 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 
 // applyCoreSnapshots 应用与本地乐观态无关的轻量快照字段。
 func (a *chatApp) applyCoreSnapshots(sn stateSnapshots) {
-	if sn.changes != nil {
-		a.snapshots.changes = sn.changes
-	}
 	if sn.userCommands != nil {
 		a.snapshots.userCommands = sn.userCommands
 	}
@@ -266,7 +264,8 @@ func (a *chatApp) applyCronSnapshot(sn stateSnapshots) {
 	}
 }
 
-// applySessionSnapshot 应用待办、上下文占用与会话快照；本地会话变更后的旧版本快照不得覆盖。
+// applySessionSnapshot 应用待办、上下文占用、文件变更与会话快照；
+// 这些数据都归属当前会话，本地会话变更后的旧版本快照不得覆盖。
 func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
 	if !a.domains.session.allows(sn.version) {
 		return
@@ -282,6 +281,9 @@ func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
 		a.session.sessions = sn.sessions
 	}
 	a.syncSessionID(sn.sessionID)
+	if sn.changes != nil {
+		a.snapshots.changes = sn.changes
+	}
 }
 
 // applyToolSnapshots 应用内置工具、MCP 与技能快照；内容未变化时跳过重建以保持开关指针稳定。

@@ -228,14 +228,7 @@ func NewAgent(p Params) *Agent {
 	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
 	// 不含 task/todo_write（禁止递归）。技能工具在每次派生子代理时按访问策略构建受限视图。
 	tools.RegisterWorkspaceTools(a.subTools, p.Workspace)
-	if p.Changes != nil {
-		if wt, ok := a.subTools.Get("write_file").(*tools.WriteFileTool); ok {
-			wt.SetTracker(p.Changes)
-		}
-		if et, ok := a.subTools.Get("edit_file").(*tools.EditFileTool); ok {
-			et.SetTracker(p.Changes)
-		}
-	}
+	a.bindChangeTracking(p.Changes)
 	// 子代理同样需要准确的当前日期/时间：与主 Agent 共用配置中心，
 	// 设置页保存时区后下一次查询立即生效。
 	a.subTools.Register(tools.NewGetCurrentTimeToolWithProvider(p.Cfg))
@@ -246,6 +239,36 @@ func NewAgent(p Params) *Agent {
 	}
 
 	return a
+}
+
+// bindChangeTracking 为本 Agent 的文件写入/编辑工具绑定变更跟踪器与当前会话读取函数。
+// 每个 Agent 使用自己的工具实例：主代理与 cron 共享同一个 Tracker，但记录必须
+// 归属各自当前会话；子代理复用父 Agent 的当前会话，变更显示在父会话下。
+func (a *Agent) bindChangeTracking(tracker *changes.Tracker) {
+	if tracker == nil {
+		return
+	}
+	bind := func(toolsReg *tools.ToolRegistry) {
+		if wt, ok := toolsReg.Get("write_file").(*tools.WriteFileTool); ok {
+			wt.SetTracker(tracker)
+			wt.SetSessionProvider(a.currentSessionID)
+		}
+		if et, ok := toolsReg.Get("edit_file").(*tools.EditFileTool); ok {
+			et.SetTracker(tracker)
+			et.SetSessionProvider(a.currentSessionID)
+		}
+	}
+	// 主代理从共享表克隆的是共享工具实例；这里替换为本 Agent 专属实例，
+	// 避免不同 Agent 的会话 ID 互相覆盖。
+	wt := tools.NewWriteFileTool(a.workspace)
+	wt.SetTracker(tracker)
+	wt.SetSessionProvider(a.currentSessionID)
+	a.tools.Register(wt)
+	et := tools.NewEditFileTool(a.workspace)
+	et.SetTracker(tracker)
+	et.SetSessionProvider(a.currentSessionID)
+	a.tools.Register(et)
+	bind(a.subTools)
 }
 
 // logger 返回注入的日志器；零值 Agent（测试字面量）回退默认日志器。

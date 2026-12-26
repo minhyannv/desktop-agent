@@ -423,7 +423,6 @@ type listStates struct {
 	memList        components.ListState // 记忆列表状态
 	pluginList     components.ListState // 插件列表状态
 	commandList    components.ListState // 指令列表状态
-	changeList     components.ListState // 文件变更列表状态
 	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
 	memSearch      string               // 记忆页搜索词（全文搜索标题与正文）
 	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
@@ -453,12 +452,13 @@ type chatApp struct {
 	snapshotFetching atomic.Bool // 单飞：上一轮后台拉取未结束时跳过本轮
 	snapshotRerun    atomic.Bool // 拉取进行中收到新请求：完成后立即补拉一轮
 
-	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
-	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
-	ctxUsage     backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
-	todoExpanded bool                   // 对话页内嵌待办条是否展开（默认收起）
-	importing    bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
-	pluginBusy   bool                   // 插件安装/移除进行中（防重复提交）
+	md              markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
+	conv            chat.ConversationState // 对话滚动状态（回到底部/跟随）
+	ctxUsage        backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
+	todoExpanded    bool                   // 对话页内嵌待办条是否展开（默认收起）
+	changesExpanded bool                   // 对话页本会话文件变更条是否展开（默认展开）
+	importing       bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
+	pluginBusy      bool                   // 插件安装/移除进行中（防重复提交）
 
 	entries     []convEntry // 对话流：回合与系统提示
 	draft       string      // 输入框内容
@@ -499,10 +499,11 @@ type chatApp struct {
 // 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
 func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
-		backend:        bk,
-		nav:            "chat",
-		editingTurn:    -1,
-		changeExpanded: map[string]bool{},
+		backend:         bk,
+		nav:             "chat",
+		editingTurn:     -1,
+		changesExpanded: true,
+		changeExpanded:  map[string]bool{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
@@ -31,7 +32,8 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	todoStore := plan.NewStore()
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, nil)
+	changeTracker := changes.NewTracker(dataDir)
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker)
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, context.Background())
 	swSvc := setupSensitiveWord(dataDir, cfg)
@@ -53,6 +55,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
+		Changes:   changeTracker,
 	})
 	askUser := func(ctx context.Context, question string, options []string) (string, bool, bool) {
 		ans, ok := hookSys.AskUser(ctx, hooks.UserQuestion{
@@ -68,6 +71,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		newAgentCronExecutor(agent.Params{
 			Cfg: cfg, Tools: toolReg, Catalog: catalog, Memory: memSys,
 			Workspace: ws, DataDir: dataDir, MCP: mcpManager, Sessions: cronSessions,
+			Changes: changeTracker,
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
@@ -82,7 +86,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
 		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys,
-		cronR: cronRunner, sw: swSvc, usage: usageStore,
+		changes: changeTracker, cronR: cronRunner, sw: swSvc, usage: usageStore,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	t.Cleanup(func() {

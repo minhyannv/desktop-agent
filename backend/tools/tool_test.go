@@ -108,3 +108,41 @@ func TestWriteFileSkipsBackupForOversizedExistingFile(t *testing.T) {
 		t.Fatalf("小文件覆盖应记录备份: %+v", records)
 	}
 }
+
+// 写入/编辑工具每次执行时读取当前会话 ID，变更记录归属执行时所在会话。
+func TestFileToolsRecordChangesUnderCurrentSession(t *testing.T) {
+	dir := t.TempDir()
+	root := workspace.NewRoot(dir, workspace.Options{})
+	tr := changes.NewTracker(filepath.Join(t.TempDir(), "changes"))
+	session := "s1"
+
+	wt := NewWriteFileTool(root)
+	wt.SetTracker(tr)
+	wt.SetSessionProvider(func() string { return session })
+	if out, st := wt.Execute(`{"path":"a.txt","content":"one"}`); st != ToolStatusSuccess {
+		t.Fatalf("写入 a.txt 失败: (%s, %q)", st, out)
+	}
+	session = "s2"
+	if out, st := wt.Execute(`{"path":"b.txt","content":"one\n"}`); st != ToolStatusSuccess {
+		t.Fatalf("写入 b.txt 失败: (%s, %q)", st, out)
+	}
+
+	et := NewEditFileTool(root)
+	et.SetTracker(tr)
+	et.SetSessionProvider(func() string { return session })
+	if out, st := et.Execute(`{"path":"b.txt","old_text":"one","new_text":"two"}`); st != ToolStatusSuccess {
+		t.Fatalf("编辑 b.txt 失败: (%s, %q)", st, out)
+	}
+
+	s1 := tr.ListForSession("s1")
+	if len(s1) != 1 || s1[0].Path != "a.txt" || s1[0].Op != "write" {
+		t.Fatalf("s1 记录不对: %+v", s1)
+	}
+	s2 := tr.ListForSession("s2")
+	if len(s2) != 2 || s2[0].Path != "b.txt" || s2[0].Op != "edit" || s2[1].Op != "write" {
+		t.Fatalf("s2 记录不对: %+v", s2)
+	}
+	if all := tr.List(); len(all) != 3 {
+		t.Fatalf("全量记录数 = %d, want 3", len(all))
+	}
+}

@@ -23,6 +23,7 @@ const maxTrackedBeforeBytes = 1 << 20 // 1 MiB
 type WriteFileTool struct {
 	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
 	tracker *changes.Tracker   // 可选：记录文件变更用于审阅与回滚
+	session func() string      // 可选：当前会话 ID（每次执行时读取，支持会话切换）
 }
 
 // writeFileParams 定义 write_file 工具接收的参数。
@@ -40,6 +41,16 @@ func NewWriteFileTool(workDir workspace.Provider) *WriteFileTool {
 
 // SetTracker 注入文件变更跟踪器（装配根在注册工具后调用）。
 func (w *WriteFileTool) SetTracker(t *changes.Tracker) { w.tracker = t }
+
+// SetSessionProvider 注入当前会话 ID 读取函数，变更记录按会话隔离。
+func (w *WriteFileTool) SetSessionProvider(fn func() string) { w.session = fn }
+
+func (w *WriteFileTool) sessionID() string {
+	if w.session == nil {
+		return ""
+	}
+	return w.session()
+}
 
 // writeFileToolDescription 是 write_file 工具的人类可读描述，Definition 与 Description 共用。
 const writeFileToolDescription = "Write content to a file, overwriting it if it already exists. Parent directories are created as needed."
@@ -131,7 +142,7 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 				rel = filepath.ToSlash(r)
 			}
 		}
-		w.tracker.Record(abs, rel, "write", before, beforeExists, []byte(content))
+		w.tracker.RecordForSession(w.sessionID(), abs, rel, "write", before, beforeExists, []byte(content))
 	}
 
 	return fmt.Sprintf("Wrote %d bytes to %s", len(content), params.Path), ToolStatusSuccess

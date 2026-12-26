@@ -17,6 +17,7 @@ import (
 type EditFileTool struct {
 	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
 	tracker *changes.Tracker   // 可选：记录文件变更用于审阅与回滚
+	session func() string      // 可选：当前会话 ID（每次执行时读取，支持会话切换）
 }
 
 // editFileParams 定义 edit_file 工具接收的参数。
@@ -33,6 +34,16 @@ func NewEditFileTool(workDir workspace.Provider) *EditFileTool {
 
 // SetTracker 注入文件变更跟踪器。
 func (e *EditFileTool) SetTracker(t *changes.Tracker) { e.tracker = t }
+
+// SetSessionProvider 注入当前会话 ID 读取函数，变更记录按会话隔离。
+func (e *EditFileTool) SetSessionProvider(fn func() string) { e.session = fn }
+
+func (e *EditFileTool) sessionID() string {
+	if e.session == nil {
+		return ""
+	}
+	return e.session()
+}
 
 // editFileToolDescription 是 edit_file 工具的人类可读描述，Definition 与 Description 共用。
 const editFileToolDescription = "Replace exact text in a file once."
@@ -141,7 +152,7 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 				rel = filepath.ToSlash(r)
 			}
 		}
-		e.tracker.Record(abs, rel, "edit", data, true, []byte(updated))
+		e.tracker.RecordForSession(e.sessionID(), abs, rel, "edit", data, true, []byte(updated))
 	}
 
 	return fmt.Sprintf("Edited %s", params.Path), ToolStatusSuccess

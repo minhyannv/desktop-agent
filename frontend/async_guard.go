@@ -109,5 +109,5 @@ type domainVersions struct {
 	perm      versionWatermark // 审批模式下拉（后端写盘期间防在途快照回写）
 	plugins   versionWatermark // 插件/市场列表与插件开关
 	subagents versionWatermark // 自定义子代理列表
-	session   versionWatermark // 会话 ID、会话列表、待办与上下文占用
+	session   versionWatermark // 会话 ID、会话列表、待办、文件变更与上下文占用
 }

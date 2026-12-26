@@ -275,3 +275,125 @@ func TestLegacyInlineFieldsIgnored(t *testing.T) {
 		t.Fatalf("拒绝回滚不应修改文件: %q", data)
 	}
 }
+
+// 变更按会话隔离：列表、回滚与删除只作用于指定会话，旧版本未归属记录不混入。
+func TestSessionIsolationRollbackAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	workspace := t.TempDir()
+	tr := NewTracker(dir)
+
+	fileA := filepath.Join(workspace, "a.txt")
+	fileB := filepath.Join(workspace, "b.txt")
+	fileC := filepath.Join(workspace, "c.txt")
+	for _, f := range []string{fileA, fileB, fileC} {
+		if err := os.WriteFile(f, []byte("after"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr.RecordForSession("s1", fileA, "a.txt", "edit", []byte("before-a"), true, []byte("after"))
+	tr.RecordForSession("s2", fileB, "b.txt", "edit", []byte("before-b"), true, []byte("after"))
+	tr.RecordForSession("s3", fileC, "c.txt", "edit", []byte("before-c"), true, []byte("after"))
+	// 未经会话归属的记录（旧版本/兼容调用）不得出现在任何会话视图中。
+	tr.Record(fileA, "legacy.txt", "write", nil, false, []byte("after"))
+
+	s1 := tr.ListForSession("s1")
+	s2 := tr.ListForSession("s2")
+	if len(s1) != 1 || s1[0].SessionID != "s1" || s1[0].Path != "a.txt" {
+		t.Fatalf("s1 列表不对: %+v", s1)
+	}
+	if len(s2) != 1 || s2[0].SessionID != "s2" || s2[0].Path != "b.txt" {
+		t.Fatalf("s2 列表不对: %+v", s2)
+	}
+	if got := tr.ListForSession("missing"); len(got) != 0 {
+		t.Fatalf("未知会话应返回空列表: %+v", got)
+	}
+	if all := tr.List(); len(all) != 4 {
+		t.Fatalf("全量记录数 = %d, want 4", len(all))
+	}
+
+	// 跨会话回滚被拒绝，且不改文件、不删记录。
+	if err := tr.RollbackForSession("s2", s1[0].ID); err == nil || !strings.Contains(err.Error(), "不属于当前会话") {
+		t.Fatalf("跨会话回滚应被拒绝, got %v", err)
+	}
+	if data, _ := os.ReadFile(fileA); string(data) != "after" {
+		t.Fatalf("拒绝跨会话回滚不应改写文件: %q", data)
+	}
+	if len(tr.ListForSession("s1")) != 1 {
+		t.Fatal("拒绝跨会话回滚不应删除记录")
+	}
+
+	// 本会话回滚正常恢复并移除记录。
+	if err := tr.RollbackForSession("s1", s1[0].ID); err != nil {
+		t.Fatalf("本会话回滚失败: %v", err)
+	}
+	if data, _ := os.ReadFile(fileA); string(data) != "before-a" {
+		t.Fatalf("回滚后内容 = %q", data)
+	}
+	if got := tr.ListForSession("s1"); len(got) != 0 {
+		t.Fatalf("回滚后 s1 应为空: %+v", got)
+	}
+
+	// 删除会话只清该会话记录与备份，其他会话与未归属记录保持。
+	tr.DeleteSession("s2")
+	if got := tr.ListForSession("s2"); len(got) != 0 {
+		t.Fatalf("删除 s2 后列表应为空: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".change-backups", s2[0].ID)); !os.IsNotExist(err) {
+		t.Fatalf("删除会话后备份应被清理, err=%v", err)
+	}
+	if got := tr.ListForSession("s3"); len(got) != 1 {
+		t.Fatalf("删除 s2 不应影响 s3: %+v", got)
+	}
+	if all := tr.List(); len(all) != 2 { // s3 + legacy
+		t.Fatalf("删除 s2 后全量记录数 = %d, want 2", len(all))
+	}
+	// 空会话 ID 不得列出旧未归属记录，也不得删除任何记录。
+	if got := tr.ListForSession(""); len(got) != 0 {
+		t.Fatalf("空会话不应列出记录: %+v", got)
+	}
+	tr.DeleteSession("")
+	if all := tr.List(); len(all) != 2 {
+		t.Fatalf("空会话删除不应影响记录: %+v", all)
+	}
+}
+
+// 每个会话独立限额：一个会话记录超限只淘汰本会话最旧记录，不挤占其他会话额度。
+func TestSessionRetentionLimitIsPerSession(t *testing.T) {
+	dir := t.TempDir()
+	workspace := t.TempDir()
+	tr := NewTracker(dir)
+
+	absA := filepath.Join(workspace, "a.txt")
+	absB := filepath.Join(workspace, "b.txt")
+	tr.RecordForSession("s2", absB, "b.txt", "edit",
+		[]byte("same"), true, []byte("same"))
+	s2ID := tr.ListForSession("s2")[0].ID
+
+	var firstS1ID string
+	for i := 0; i < maxRecords+5; i++ {
+		tr.RecordForSession("s1", absA, "a.txt", "edit",
+			[]byte("same"), true, []byte("same"))
+		list := tr.ListForSession("s1")
+		if i == 0 {
+			// 第一条 s1 记录最终会被淘汰，记下其 ID 验证备份清理。
+			firstS1ID = list[0].ID
+		}
+	}
+
+	if got := len(tr.ListForSession("s1")); got != maxRecords {
+		t.Fatalf("s1 记录数 = %d, want %d", got, maxRecords)
+	}
+	s2List := tr.ListForSession("s2")
+	if len(s2List) != 1 || s2List[0].ID != s2ID {
+		t.Fatalf("s2 记录应完整保留: %+v", s2List)
+	}
+	if _, ok := tr.Get(s2ID); !ok {
+		t.Fatal("s2 记录不应被 s1 的超限淘汰")
+	}
+	if _, ok := tr.Get(firstS1ID); ok {
+		t.Fatalf("s1 最旧记录应被淘汰: %s", firstS1ID)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".change-backups", firstS1ID)); !os.IsNotExist(err) {
+		t.Fatalf("被淘汰的 s1 备份应删除, err=%v", err)
+	}
+}
