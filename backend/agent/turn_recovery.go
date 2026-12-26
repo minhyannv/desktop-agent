@@ -226,10 +226,35 @@ func (a *Agent) handleLengthFinish(st *turnState, msg *openai.ChatCompletionMess
 		return false
 	}
 	a.logger().Warn("max_tokens: recovery limit reached")
-	// 重试耗尽也要置位结束状态：否则回合摘要以 done 收尾并携带半截文本。
+	// 重试耗尽也要置位结束状态并显式上报错误、写入错误历史：
+	// 否则前端收不到 EventError 会把失败回合当成「正常完成但无回复」显示占位，
+	// 下一回合上下文也缺少上一轮异常终止的收尾说明。
+	errText := "max_tokens: recovery limit reached"
 	st.status = turnMaxTokens
-	st.errText = "max_tokens: recovery limit reached"
+	st.errText = errText
+	a.Emit(AgentEvent{Kind: EventError, Text: errText})
+	a.appendErrorHistoryMessage(errText)
 	return true
+}
+
+// appendErrorHistoryMessage 把终止错误写入模型历史，供下一回合上下文引用。
+// 若历史末尾已是 assistant 消息（本次截断响应保留了半截正文），把错误说明合并进同一条，
+// 避免产生连续两条 assistant 消息。
+func (a *Agent) appendErrorHistoryMessage(errText string) {
+	note := "[Error] " + errText
+	msgs := a.msgsSnapshot()
+	if len(msgs) > 0 && msgs[len(msgs)-1].OfAssistant != nil {
+		if s := msgs[len(msgs)-1].OfAssistant.Content.OfString; s.Valid() {
+			content := strings.TrimSpace(s.Value)
+			if content != "" {
+				content += "\n\n"
+			}
+			msgs[len(msgs)-1] = openai.AssistantMessage(content + note)
+			a.msgsReplace(msgs)
+			return
+		}
+	}
+	a.msgsAppend(openai.AssistantMessage(note))
 }
 
 // appendContinuationPrompt 追加 max_tokens 续写提示；若历史末尾已是 user 消息
