@@ -15,7 +15,6 @@ const maxStopHookNags = 3
 // 压缩流水线可能移动历史，所以记忆注入位置每轮动态定位，不存索引。
 type turnInputs struct {
 	system      string
-	memories    string
 	toolDefs    []openai.ChatCompletionToolUnionParam
 	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string
 }
@@ -79,11 +78,7 @@ func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts [
 	// 回合起点刷新系统提示上下文，再现场组装系统提示：
 	// 同一回合内保持不变，不破坏回合内提示词缓存。
 	a.setSysCtx()
-	memories := ""
-	if a.memory != nil && a.memoryFeatureEnabled() {
-		memories = a.memory.LoadMemories()
-	}
-	in := turnInputs{system: a.systemPrompt(), memories: memories}
+	in := turnInputs{system: a.systemPrompt()}
 	in.toolDefs, in.mcpHandlers = a.assembleToolPool()
 
 	a.runTurnLoop(ctx, st, in)
@@ -173,7 +168,7 @@ func (a *Agent) runTurnRound(ctx context.Context, st *turnState, in turnInputs) 
 	requestMessages := a.compressPipeline(st, a.msgsSnapshot())
 
 	resp, err := a.callLLM(ctx, st, in.system,
-		buildRequestMessagesWithContext(requestMessages, in.memories, a.requestHookContexts(st)...), in.toolDefs)
+		buildRequestMessagesWithContext(requestMessages, a.requestHookContexts(st)...), in.toolDefs)
 	if err != nil {
 		if a.handleLLMError(ctx, st, err) {
 			return roundFinish

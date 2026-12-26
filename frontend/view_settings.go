@@ -123,8 +123,8 @@ func settingsScrollHeight(c *ui.Context) float32 {
 	return height
 }
 
-// settingsDialog 渲染设置弹窗（全局模态浮层）：按分组标签（模型 / 助手 /
-// 服务 / 审批与安全 / 系统）组织内容，一次只展示当前分组，减少单页纵向长度。
+// settingsDialog 渲染设置弹窗（全局模态浮层）：按「配置作用对象」分为 5 组
+// （模型 / 工具与服务 / 安全与隐私 / 界面与偏好 / 系统与维护），一次只展示当前分组。
 // 各面板独立成函数，此处只负责装配。
 func (a *chatApp) settingsDialog(c *ui.Context) {
 	if !a.settings.open {
@@ -173,33 +173,33 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 				components.Text(c, "回合进行中：保存的配置下一回合生效").
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
-			// 分组标签：外观、时区并入系统，与系统信息、用量、更新、备份和快捷键集中维护。
+			// 分组按「配置作用对象」划分：模型 / 工具与服务 / 安全与隐私 / 界面与偏好 / 系统与维护。
 			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				a.tr("模型"), a.tr("助手"), a.tr("服务"), a.tr("审批与安全"), a.tr("系统"))
+				a.tr("模型"), a.tr("工具与服务"), a.tr("安全与隐私"), a.tr("界面与偏好"), a.tr("系统与维护"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
 				switch a.settings.tab {
-				case 0:
+				case 0: // 模型
 					a.modelsPanel(c)
-				case 1:
+				case 1: // 工具与服务：各内置工具与自动化的后端/行为参数
 					a.hooksPanel(c)
-				case 2:
 					a.webSearchPanel(c)
 					a.smtpPanel(c)
-				case 3:
+					a.timezonePanel(c, cfg)
+				case 2: // 安全与隐私
 					a.permissionsPanel(c)
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
 					a.memoryPanel(c)
-				default: // 4 系统
+				case 3: // 界面与偏好
 					a.uiPreferencesPanel(c)
-					a.timezonePanel(c, cfg)
+					a.shortcutsPanel(c)
+				default: // 4 系统与维护
 					a.envPanel(c, cfg)
 					a.usagePanel(c)
 					a.updatePanel(c)
 					a.backupPanel(c)
-					a.shortcutsPanel(c)
 				}
 			})
 		})

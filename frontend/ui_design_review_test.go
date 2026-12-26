@@ -161,10 +161,10 @@ func TestInstantControlsSaveOnUserActionOnly(t *testing.T) {
 	app.settings.baseline.sensitiveWord = false
 	app.settings.baseline.theme = "system"
 
-	// 审批与安全分组渲染多次不应触发任何 Set 写调用，且该组已无「保存」按钮。
+	// 安全与隐私分组渲染多次不应触发任何 Set 写调用，且该组已无「保存」按钮。
 	app.settings.open = true
 	app.settings.loaded = true
-	app.settings.tab = 3
+	app.settings.tab = 2
 	for i := 0; i < 3; i++ {
 		_ = renderChatView(app, 1000, 760)
 	}

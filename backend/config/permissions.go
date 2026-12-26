@@ -53,9 +53,6 @@ func defaultPermissions() PermissionsConfig {
 			"edit_file":           PermissionSession,
 			"web_fetch":           PermissionSession, // 每会话确认一次：URL 可能来自网页里的提示词注入
 			"web_search":          PermissionSession, // 与 web_fetch 同属外发，会话确认一次
-			"git_status":          PermissionAllow,   // 只读 git 查询
-			"git_diff":            PermissionAllow,
-			"git_log":             PermissionAllow,
 		},
 	}
 }

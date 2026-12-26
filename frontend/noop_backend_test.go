@@ -37,36 +37,31 @@ func (noopBackend) ListCronJobs() []backend.CronJob           { return nil }
 func (noopBackend) CreateCronJob(backend.JobSpec) (backend.CronJob, error) {
 	return backend.CronJob{}, nil
 }
-func (noopBackend) UpdateCronJob(string, backend.JobSpec) error  { return nil }
-func (noopBackend) DeleteCronJob(string) bool                    { return false }
-func (noopBackend) CronRuns(string) []backend.CronRunRecord      { return nil }
-func (noopBackend) CronRunning() map[string]bool                 { return nil }
-func (noopBackend) RunCronNow(string) bool                       { return false }
-func (noopBackend) PauseCronJob(string, bool) bool               { return false }
-func (noopBackend) CancelCronRun(string) bool                    { return false }
-func (noopBackend) ListTools() []backend.ToolInfo                { return nil }
-func (noopBackend) ListMCPServers() []backend.MCPServerStatus    { return nil }
-func (noopBackend) ListSkills() []backend.SkillEntry             { return nil }
-func (noopBackend) ListMemories() []backend.MemorySummary        { return nil }
-func (noopBackend) GetMemory(string) (backend.MemoryEntry, bool) { return backend.MemoryEntry{}, false }
-func (noopBackend) WriteMemory(string, string) error             { return nil }
-func (noopBackend) DeleteMemory(string) error                    { return nil }
-func (noopBackend) GetSoul() string                              { return "" }
-func (noopBackend) WriteSoul(string) error                       { return nil }
-func (noopBackend) GetSkill(string) (backend.Skill, bool)        { return backend.Skill{}, false }
-func (noopBackend) WriteSkill(string, string) error              { return nil }
-func (noopBackend) ImportSkillZip(string) (string, error)        { return "", nil }
-func (noopBackend) DeleteSkill(string) error                     { return nil }
-func (noopBackend) ConnectMCPServer(string) string               { return "" }
-func (noopBackend) DisconnectMCPServer(string)                   {}
-func (noopBackend) SetURLOpener(func(string))                    {}
-func (noopBackend) ListSubagents() []backend.SubagentDef         { return nil }
-func (noopBackend) SaveSubagent(backend.SubagentDef) error       { return nil }
-func (noopBackend) DeleteSubagent(string) error                  { return nil }
-func (noopBackend) ListFileChanges() []backend.FileChange        { return nil }
-func (noopBackend) RollbackFileChange(string) error              { return nil }
-func (noopBackend) ClearFileChanges()                            {}
-func (noopBackend) ListUserCommands() []backend.UserCommandInfo  { return nil }
+func (noopBackend) UpdateCronJob(string, backend.JobSpec) error { return nil }
+func (noopBackend) DeleteCronJob(string) bool                   { return false }
+func (noopBackend) CronRuns(string) []backend.CronRunRecord     { return nil }
+func (noopBackend) CronRunning() map[string]bool                { return nil }
+func (noopBackend) RunCronNow(string) bool                      { return false }
+func (noopBackend) PauseCronJob(string, bool) bool              { return false }
+func (noopBackend) CancelCronRun(string) bool                   { return false }
+func (noopBackend) ListTools() []backend.ToolInfo               { return nil }
+func (noopBackend) ListMCPServers() []backend.MCPServerStatus   { return nil }
+func (noopBackend) ListSkills() []backend.SkillEntry            { return nil }
+func (noopBackend) GetMemory() string                           { return "" }
+func (noopBackend) WriteMemory(string) error                    { return nil }
+func (noopBackend) GetSoul() string                             { return "" }
+func (noopBackend) WriteSoul(string) error                      { return nil }
+func (noopBackend) GetSkill(string) (backend.Skill, bool)       { return backend.Skill{}, false }
+func (noopBackend) WriteSkill(string, string) error             { return nil }
+func (noopBackend) ImportSkillZip(string) (string, error)       { return "", nil }
+func (noopBackend) DeleteSkill(string) error                    { return nil }
+func (noopBackend) ConnectMCPServer(string) string              { return "" }
+func (noopBackend) DisconnectMCPServer(string)                  {}
+func (noopBackend) SetURLOpener(func(string))                   {}
+func (noopBackend) ListSubagents() []backend.SubagentDef        { return nil }
+func (noopBackend) SaveSubagent(backend.SubagentDef) error      { return nil }
+func (noopBackend) DeleteSubagent(string) error                 { return nil }
+func (noopBackend) ListUserCommands() []backend.UserCommandInfo { return nil }
 func (noopBackend) GetUserCommand(string) (backend.UserCommand, bool) {
 	return backend.UserCommand{}, false
 }

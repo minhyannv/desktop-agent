@@ -186,7 +186,7 @@ type settingsBaseline struct {
 type settingsState struct {
 	// 普通弹窗状态：含未保存修改时关闭需二次确认，避免静默丢草稿。
 	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
-	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 助手 / 2 服务 / 3 审批与安全 / 4 系统
+	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 工具与服务 / 2 安全与隐私 / 3 界面与偏好 / 4 系统与维护
 	permSaving            bool                 // 审批模式下拉后台保存进行中
 	modelSaving           bool                 // 模型与路由后台保存进行中
 	instantSaving         map[string]bool      // 即时偏好后台保存进行中（按 key 防重入）
@@ -270,18 +270,12 @@ type skillEditState struct {
 	gen        requestSeq // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
-// memEditState：记忆新建/编辑对话框状态。
-type memEditState struct {
-	open       bool
-	isNew      bool
-	target     string // 编辑已有时的目标标题（标题即标识，用于拦截过期的异步加载结果）
-	title      string
-	body       string
-	err        string
-	loading    bool       // 正在读取既有记忆正文（读取完成前禁止保存，避免覆盖为空）
-	loadFailed bool       // 读取失败：关闭重开可重试，期间禁止保存
-	saving     bool       // 后台保存进行中（防重复提交）
-	gen        requestSeq // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
+// memoryState：记忆设定（MEMORY.md）页面状态，与 soulState 对称。
+type memoryState struct {
+	loaded  bool   // 是否已从后端载入当前保存内容
+	content string // 最近一次同步到的已保存内容
+	draft   string // 页面编辑草稿
+	saving  bool   // 后台保存进行中（防重复提交）
 }
 
 // soulState：人格设定（SOUL.md）页面状态。
@@ -395,14 +389,12 @@ type snapshotsState struct {
 	modelHealth   []backend.ModelHealthInfo // 模型健康状态
 	usage         backend.UsageSnapshot     // token 用量统计快照
 	usageSet      bool
-	changes       []backend.FileChange       // 工作区文件变更记录
 	userCommands  []backend.UserCommandInfo  // 用户自定义斜杠命令
 	todos         []backend.Todo             // agent 计划快照（每 2 秒刷新）
 	tools         []backend.ToolInfo         // 内置工具快照
 	mcps          []backend.MCPServerStatus  // MCP 服务器状态快照
 	skills        []backend.SkillEntry       // 技能快照
-	memories      []backend.MemorySummary    // 记忆摘要快照（正文经 GetMemory 按需读取）
-	memoryEnabled bool                       // 记忆功能总开关状态（记忆页拟停用提示）
+	memoryEnabled bool                       // 记忆功能总开关状态（记忆页停用提示）
 	plugins       []backend.PluginInfo       // 已安装插件快照（插件页）
 	marketplaces  []backend.MarketplaceInfo  // 插件市场快照（插件页）
 	slashCommands []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
@@ -427,7 +419,6 @@ type listStates struct {
 	subagentList   components.ListState // 子代理列表状态
 	subagentSearch string               // 子代理页搜索词
 	skillList      components.ListState // 技能列表状态
-	memList        components.ListState // 记忆列表状态
 	pluginList     components.ListState // 插件列表状态
 	commandList    components.ListState // 指令列表状态
 	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
@@ -445,12 +436,11 @@ type chatApp struct {
 	sh      *shell.Shell
 	log     *slog.Logger // 未注入时回退进程默认日志器
 
-	lang           string          // 界面文案语言（当前完整支持 zh）
-	pendingFiles   []string        // 待随下一条消息提交的本地附件路径
-	editingTurn    int             // 正在编辑重发的历史回合下标（-1 = 未编辑）
-	changeExpanded map[string]bool // 文件变更 diff 展开态
-	commandEdit    skillEditState  // 用户斜杠命令编辑器状态
-	soul           soulState       // 人格设定（SOUL.md）页面状态
+	lang         string         // 界面文案语言（当前完整支持 zh）
+	pendingFiles []string       // 待随下一条消息提交的本地附件路径
+	editingTurn  int            // 正在编辑重发的历史回合下标（-1 = 未编辑）
+	commandEdit  skillEditState // 用户斜杠命令编辑器状态
+	soul         soulState      // 人格设定（SOUL.md）页面状态
 
 	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "subagents" | "plugins" | "soul" | "memory" | "commands" | "settings"
 	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
@@ -459,13 +449,12 @@ type chatApp struct {
 	snapshotFetching atomic.Bool // 单飞：上一轮后台拉取未结束时跳过本轮
 	snapshotRerun    atomic.Bool // 拉取进行中收到新请求：完成后立即补拉一轮
 
-	md              markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
-	conv            chat.ConversationState // 对话滚动状态（回到底部/跟随）
-	ctxUsage        backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
-	todoExpanded    bool                   // 对话页内嵌待办条是否展开（默认收起）
-	changesExpanded bool                   // 对话页本会话文件变更条是否展开（默认展开）
-	importing       bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
-	pluginBusy      bool                   // 插件安装/移除进行中（防重复提交）
+	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
+	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
+	ctxUsage     backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
+	todoExpanded bool                   // 对话页内嵌待办条是否展开（默认收起）
+	importing    bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
+	pluginBusy   bool                   // 插件安装/移除进行中（防重复提交）
 
 	entries     []convEntry // 对话流：回合与系统提示
 	draft       string      // 输入框内容
@@ -489,7 +478,7 @@ type chatApp struct {
 	toolPanel    toolsPanelState
 	settings     settingsState
 	skillEdit    skillEditState
-	memEdit      memEditState
+	memory       memoryState
 	subagentEdit subagentEditState
 	pluginConfig pluginConfigState
 	marketAdd    marketAddState
@@ -505,11 +494,9 @@ type chatApp struct {
 // 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
 func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
-		backend:         bk,
-		nav:             "chat",
-		editingTurn:     -1,
-		changesExpanded: true,
-		changeExpanded:  map[string]bool{},
+		backend:     bk,
+		nav:         "chat",
+		editingTurn: -1,
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{

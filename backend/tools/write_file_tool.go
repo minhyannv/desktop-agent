@@ -1,29 +1,20 @@
 package tools
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"desktop-agent/backend/changes"
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// maxTrackedBeforeBytes 是写入前旧文件做变更备份的内存上限。
-// 超过上限的旧文件不做整读备份与差异记录，避免超大文件耗尽内存/磁盘；
-// 跳过记录而不是截断备份，保证不会生成错误的回滚点。
-const maxTrackedBeforeBytes = 1 << 20 // 1 MiB
-
 // WriteFileTool 实现文件写入工具。
 type WriteFileTool struct {
 	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
-	tracker *changes.Tracker   // 可选：记录文件变更用于审阅与回滚
-	session func() string      // 可选：当前会话 ID（每次执行时读取，支持会话切换）
 }
 
 // writeFileParams 定义 write_file 工具接收的参数。
@@ -37,19 +28,6 @@ type writeFileParams struct {
 // NewWriteFileTool 创建 WriteFileTool。
 func NewWriteFileTool(workDir workspace.Provider) *WriteFileTool {
 	return &WriteFileTool{workDir: workDir}
-}
-
-// SetTracker 注入文件变更跟踪器（装配根在注册工具后调用）。
-func (w *WriteFileTool) SetTracker(t *changes.Tracker) { w.tracker = t }
-
-// SetSessionProvider 注入当前会话 ID 读取函数，变更记录按会话隔离。
-func (w *WriteFileTool) SetSessionProvider(fn func() string) { w.session = fn }
-
-func (w *WriteFileTool) sessionID() string {
-	if w.session == nil {
-		return ""
-	}
-	return w.session()
 }
 
 // writeFileToolDescription 是 write_file 工具的人类可读描述，Definition 与 Description 共用。
@@ -111,23 +89,6 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 		return toolError(err)
 	}
 
-	before, beforeExists := []byte(nil), false
-	trackChange := true
-	if info, serr := os.Stat(abs); serr == nil {
-		switch {
-		case info.Size() > maxTrackedBeforeBytes:
-			trackChange = false // 旧文件过大：跳过备份记录，不整读入内存
-		default:
-			data, rerr := os.ReadFile(abs)
-			if rerr != nil {
-				trackChange = false // 读不到旧内容时不能记录为新建，否则回滚会误删
-			} else {
-				before, beforeExists = data, true
-			}
-		}
-	} else if !errors.Is(serr, os.ErrNotExist) {
-		trackChange = false
-	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return toolError(err)
 	}
@@ -135,15 +96,5 @@ func (w *WriteFileTool) ExecuteWithOutside(args string, allowOutside bool) (stri
 	if err := writeFileAtomic(abs, []byte(content), 0o644); err != nil {
 		return toolError(err)
 	}
-	if w.tracker != nil && trackChange {
-		rel := params.Path
-		if root := providerDir(w.workDir); root != "" {
-			if r, err := filepath.Rel(root, abs); err == nil {
-				rel = filepath.ToSlash(r)
-			}
-		}
-		w.tracker.RecordForSession(w.sessionID(), abs, rel, "write", before, beforeExists, []byte(content))
-	}
-
 	return fmt.Sprintf("Wrote %d bytes to %s", len(content), params.Path), ToolStatusSuccess
 }

@@ -156,38 +156,3 @@ func TestPluginConfigLoadFailureBlocksSave(t *testing.T) {
 		t.Errorf("读取失败时不应保存空配置: %+v", fake.pluginConfigSet)
 	}
 }
-
-// 编辑记忆时先展示标题并加载正文；加载失败给出原地错误且禁止保存为空正文。
-func TestMemoryEditLoadStates(t *testing.T) {
-	app, fake := newTestApp("memory")
-	fake.memoryEntries = map[string]backend.MemoryEntry{
-		"偏好": {Title: "偏好", Body: "回答使用简体中文"},
-	}
-	app.openMemEdit(false, "偏好")
-	if app.memEdit.loading || app.memEdit.loadFailed {
-		t.Fatalf("加载完成后状态不符: %+v", app.memEdit)
-	}
-	if app.memEdit.title != "偏好" || app.memEdit.body != "回答使用简体中文" {
-		t.Errorf("编辑草稿未回填: %+v", app.memEdit)
-	}
-
-	// 读取不存在的记忆：展示错误并禁止保存，避免用空正文覆盖/创建。
-	app.memEdit = memEditState{}
-	app.openMemEdit(false, "已删除")
-	if !app.memEdit.open || app.memEdit.loading || !app.memEdit.loadFailed || app.memEdit.err == "" {
-		t.Fatalf("读取失败状态不符: %+v", app.memEdit)
-	}
-	app.saveMemory()
-	if len(fake.memoryWrites) != 0 {
-		t.Errorf("读取失败时不应保存: %+v", fake.memoryWrites)
-	}
-	tt := renderChatView(app, 1000, 700)
-	expectLabel(t, tt, "读取记忆失败：记忆不存在或无法读取", true)
-
-	// 重新打开同一标题应重试加载，而不是复用失败态。
-	fake.memoryEntries["已删除"] = backend.MemoryEntry{Title: "已删除", Body: "新内容"}
-	app.openMemEdit(false, "已删除")
-	if app.memEdit.loadFailed || app.memEdit.body != "新内容" {
-		t.Errorf("重试打开应重新加载: %+v", app.memEdit)
-	}
-}

@@ -135,19 +135,11 @@ func (s *System) ExportBackup(path string) error {
 	if err := add("config.json", cfgBytes); err != nil {
 		return err
 	}
-	// 记忆
-	type backupMemoryEntry struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-	}
-	entries := s.memory.ListEntries()
-	memEntries := make([]backupMemoryEntry, 0, len(entries))
-	for _, e := range entries {
-		memEntries = append(memEntries, backupMemoryEntry{Title: e.Title, Body: e.Body})
-	}
-	memBytes, _ := json.MarshalIndent(memEntries, "", "  ")
-	if err := add("memory.json", memBytes); err != nil {
-		return err
+	// 记忆（单份纯文本，与人格 SOUL.md 对称）
+	if memoryText := s.memory.Read(); memoryText != "" {
+		if err := add("memory.md", []byte(memoryText)); err != nil {
+			return err
+		}
 	}
 	// 人格设定（SOUL.md）
 	if s.soul != nil {
@@ -321,17 +313,6 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 			return nil, fmt.Errorf("备份中的定时任务定义无效，未导入任何内容：%w", err)
 		}
 	}
-	type backupMemoryEntry struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-	}
-	var memEntries []backupMemoryEntry
-	if memRaw, ok := files["memory.json"]; ok {
-		if err := json.Unmarshal(memRaw, &memEntries); err != nil {
-			return nil, fmt.Errorf("备份中的记忆数据无效，未导入任何内容：%w", err)
-		}
-	}
-
 	summary := &BackupImportSummary{}
 
 	// ---- 应用阶段 ----
@@ -374,14 +355,11 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 		}
 	}
 
-	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆）
-	for _, e := range memEntries {
-		if strings.TrimSpace(e.Title) == "" {
-			continue
-		}
-		if err := s.memory.SaveMemory(e.Title, e.Body); err != nil {
-			s.logger().Warn("backup: import memory failed", "title", e.Title, "error", err)
-			summary.Warnings = append(summary.Warnings, "记忆「"+e.Title+"」导入失败："+err.Error())
+	// 2. 记忆（单份文本：备份中存在时整份覆盖，导入失败记警告不中断）
+	if memRaw, ok := files["memory.md"]; ok && s.memory != nil {
+		if err := s.memory.Save(string(memRaw)); err != nil {
+			s.logger().Warn("backup: import memory failed", "error", err)
+			summary.Warnings = append(summary.Warnings, "记忆导入失败："+err.Error())
 		}
 	}
 	// 3. 人格设定（SOUL.md）：备份中存在时覆盖，导入失败记警告不中断。

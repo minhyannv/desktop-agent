@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
-	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/fileutil"
@@ -56,7 +55,6 @@ type System struct {
 	cronR       *cron.Runner               // cron 执行器（面板运行史/手动触发经此访问）
 	sw          *sensitiveword.Service     // 敏感词检测服务（始终非 nil；开关在 Service 内）
 	usage       *usage.Store               // token 用量统计
-	changes     *changes.Tracker           // 工作区文件变更审阅与回滚
 	secrets     keychain.Store             // 模型 API Key 钥匙串
 	modelHealth *config.ModelHealthTracker // 模型运行时冷却健康状态（主代理、cron 与门面共享）
 
@@ -210,9 +208,8 @@ func Setup(rootCtx context.Context) *System {
 	soulStore := soul.NewStore(dataDir, log)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
-	changeTracker := changes.NewTracker(dataDir, log)
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker, log)
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
 	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
 	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
@@ -241,7 +238,6 @@ func Setup(rootCtx context.Context) *System {
 		Sessions:  sessions,
 		Subagents: pluginSubagents,
 		Usage:     usageStore,
-		Changes:   changeTracker,
 		Health:    modelHealth,
 		Log:       log,
 	})
@@ -273,7 +269,6 @@ func Setup(rootCtx context.Context) *System {
 			Sessions:  cronSessions,
 			Subagents: pluginSubagents,
 			Usage:     usageStore,
-			Changes:   changeTracker,
 			Health:    modelHealth,
 			Log:       log,
 		}, swSvc, pluginHooksProvider(pluginMgr)),
@@ -312,7 +307,6 @@ func Setup(rootCtx context.Context) *System {
 		cronR:       cronRunner,
 		sw:          swSvc,
 		usage:       usageStore,
-		changes:     changeTracker,
 		secrets:     secrets,
 		modelHealth: modelHealth,
 		commands:    userCommands,
@@ -386,19 +380,10 @@ func (p configToolPorts) Send(to, subject, body string) error {
 	return mailer.New(p.cfg.SMTPInfo()).Send(to, subject, body)
 }
 
-// setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件），
-// tracker 非 nil 时为 write_file / edit_file 注入文件变更跟踪器。
-func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, tracker *changes.Tracker, loggers ...*slog.Logger) *tools.ToolRegistry {
+// setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
+func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
 	tools.RegisterWorkspaceTools(toolReg, workDir)
-	if tracker != nil {
-		if wt, ok := toolReg.Get("write_file").(*tools.WriteFileTool); ok {
-			wt.SetTracker(tracker)
-		}
-		if et, ok := toolReg.Get("edit_file").(*tools.EditFileTool); ok {
-			et.SetTracker(tracker)
-		}
-	}
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore, loggers...))
 	toolReg.Register(tools.NewLoadSkillTool(catalog))
 	toolReg.Register(tools.NewListSkillsTool(catalog))

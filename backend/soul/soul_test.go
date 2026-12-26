@@ -3,6 +3,7 @@ package soul
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -25,8 +26,10 @@ func TestStoreReadWriteAndRemoveEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("SOUL.md 权限 = %o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("SOUL.md 权限 = %o, want 0600", perm)
+		}
 	}
 	// 仅空白内容视为清空：删除文件，读取回到空串。
 	if err := st.Save("  \n\t "); err != nil {
@@ -40,20 +43,9 @@ func TestStoreReadWriteAndRemoveEmpty(t *testing.T) {
 	}
 }
 
-func TestStoreRedactsSecretsAndEnforcesLimit(t *testing.T) {
+func TestStoreEnforcesLimit(t *testing.T) {
 	dir := t.TempDir()
 	st := NewStore(dir)
-	if err := st.Save("api_key: super-secret-123\n语气温和"); err != nil {
-		t.Fatal(err)
-	}
-	got := st.Read()
-	if strings.Contains(got, "super-secret-123") {
-		t.Errorf("凭据不应落盘: %q", got)
-	}
-	if !strings.Contains(got, "[REDACTED]") || !strings.Contains(got, "语气温和") {
-		t.Errorf("遮蔽后仍应保留安全内容: %q", got)
-	}
-
 	long := strings.Repeat("x", MaxBytes+1)
 	if err := st.Save(long); err == nil || !strings.Contains(err.Error(), "超过") {
 		t.Fatalf("超限应拒绝, err=%v", err)

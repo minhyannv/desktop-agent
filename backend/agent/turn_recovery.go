@@ -120,16 +120,13 @@ func appendUserMessageText(m openai.ChatCompletionMessageParamUnion, suffix stri
 	return openai.UserMessage(copied), true
 }
 
-// buildRequestMessagesWithContext 构造本轮请求消息：把记忆内容与 hook 附加上下文
-// 注入到最后一条 user 消息（纯文本或带图片/音频的 content parts）。注入位置每轮
-// 动态定位（压缩流水线可能移动历史，固定索引会错位）；不写入持久化历史，不作为
-// 聊天消息展示。
+// buildRequestMessagesWithContext 构造本轮请求消息：把 hook 附加上下文
+// 注入到最后一条 user 消息（纯文本或带图片/音频的 content parts）。记忆与人格一样
+// 走系统提示注入，不在此处拼接。注入位置每轮动态定位（压缩流水线可能移动历史，
+// 固定索引会错位）；不写入持久化历史，不作为聊天消息展示。
 func buildRequestMessagesWithContext(msgs []openai.ChatCompletionMessageParamUnion,
-	memoriesContent string, hookContexts ...string) []openai.ChatCompletionMessageParamUnion {
+	hookContexts ...string) []openai.ChatCompletionMessageParamUnion {
 	var parts []string
-	if memoriesContent != "" {
-		parts = append(parts, memoriesContent)
-	}
 	if reminder := hooks.SystemReminderBlocks(hookContexts...); reminder != "" {
 		parts = append(parts, reminder)
 	}

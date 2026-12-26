@@ -111,24 +111,6 @@ func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
 	expectLabel(t, after, "已保存测试配置", true)
 }
 
-func TestMemoryCardClampsLongBody(t *testing.T) {
-	app, _ := newTestApp("memory")
-	longBody := "第一行摘要\n" + strings.Repeat("这是一段很长的记忆正文内容\n", 40)
-	app.snapshots.memories = []backend.MemorySummary{{Title: "长记忆", Preview: longBody}}
-
-	tt := ui.NewTester(app.view, 1000, 700)
-	if _, ok := tt.Find("长记忆"); !ok {
-		t.Fatalf("记忆标题应展示，texts=%v", tt.Texts())
-	}
-	bodyRect, ok := tt.Find(strings.TrimSpace(longBody))
-	if !ok {
-		t.Fatalf("记忆正文摘要应渲染，texts=%v", tt.Texts())
-	}
-	if bodyRect.H > 80 {
-		t.Errorf("长正文应被限制为 3 行摘要，实际高度 %.1f", bodyRect.H)
-	}
-}
-
 func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
 	app, _ := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
@@ -318,51 +300,57 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "模型（2）", true)
-	expectLabel(t, tt, "系统", true)
-	expectLabel(t, tt, "服务", true)
+	expectLabel(t, tt, "工具与服务", true)
+	expectLabel(t, tt, "安全与隐私", true)
+	expectLabel(t, tt, "界面与偏好", true)
+	expectLabel(t, tt, "系统与维护", true)
 	expectLabel(t, tt, "通用", false)
 
 	if app.settings.tab != 0 {
 		t.Fatalf("默认应打开模型分组，tab = %d", app.settings.tab)
 	}
 
-	if err := tt.Click("助手"); err != nil {
-		t.Fatalf("点击助手分组: %v", err)
+	if err := tt.Click("工具与服务"); err != nil {
+		t.Fatalf("点击工具与服务分组: %v", err)
 	}
 	if app.settings.tab != 1 {
-		t.Fatalf("点击助手分组后 tab = %d, want 1", app.settings.tab)
+		t.Fatalf("点击工具与服务分组后 tab = %d, want 1", app.settings.tab)
 	}
+	expectLabel(t, tt, "联网搜索", true)
+	expectLabel(t, tt, "邮件发送", true)
+	expectLabel(t, tt, "时区", true)
+	expectLabel(t, tt, "脚本 Hooks", true)
 	expectLabel(t, tt, "外观", false)
 
-	if err := tt.Click("服务"); err != nil {
-		t.Fatalf("点击服务分组: %v", err)
+	if err := tt.Click("安全与隐私"); err != nil {
+		t.Fatalf("点击安全与隐私分组: %v", err)
 	}
 	if app.settings.tab != 2 {
-		t.Fatalf("点击服务分组后 tab = %d, want 2", app.settings.tab)
-	}
-	expectLabel(t, tt, "邮件发送", true)
-	expectLabel(t, tt, "联网搜索", true)
-	expectLabel(t, tt, "外观", false)
-
-	if err := tt.Click("审批与安全"); err != nil {
-		t.Fatalf("点击审批与安全分组: %v", err)
-	}
-	if app.settings.tab != 3 {
-		t.Fatalf("点击审批与安全分组后 tab = %d, want 3", app.settings.tab)
+		t.Fatalf("点击安全与隐私分组后 tab = %d, want 2", app.settings.tab)
 	}
 	expectLabel(t, tt, "权限审批", true)
 	expectLabel(t, tt, "敏感词检测", true)
+	expectLabel(t, tt, "跨会话记忆", true)
 
-	if err := tt.Click("系统"); err != nil {
-		t.Fatalf("点击系统分组: %v", err)
+	if err := tt.Click("界面与偏好"); err != nil {
+		t.Fatalf("点击界面与偏好分组: %v", err)
 	}
-	if app.settings.tab != 4 {
-		t.Fatalf("点击系统分组后 tab = %d, want 4", app.settings.tab)
+	if app.settings.tab != 3 {
+		t.Fatalf("点击界面与偏好分组后 tab = %d, want 3", app.settings.tab)
 	}
 	expectLabel(t, tt, "外观", true)
-	expectLabel(t, tt, "时区", true)
-	expectLabel(t, tt, "环境信息", true)
 	expectLabel(t, tt, "快捷键", true)
+	expectLabel(t, tt, "时区", false)
+
+	if err := tt.Click("系统与维护"); err != nil {
+		t.Fatalf("点击系统与维护分组: %v", err)
+	}
+	if app.settings.tab != 4 {
+		t.Fatalf("点击系统与维护分组后 tab = %d, want 4", app.settings.tab)
+	}
+	expectLabel(t, tt, "环境信息", true)
+	expectLabel(t, tt, "用量统计", true)
+	expectLabel(t, tt, "外观", false)
 	expectLabel(t, tt, "模型（2）", false)
 
 	if err := tt.Click("关闭"); err != nil {
@@ -602,9 +590,7 @@ func TestRestoreHistoryRestoresSteers(t *testing.T) {
 func TestEmptyStatesGuideNextStep(t *testing.T) {
 	app, _ := newTestApp("memory")
 	tt := ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "暂无记忆", true)
-	expectLabel(t, tt, "新建记忆", true)
-	expectLabel(t, tt, "保存长期偏好或约定，随时可编辑。", true)
+	expectLabel(t, tt, "正在加载记忆设定…", true)
 
 	appNav, _ := newTestApp("skills")
 	tt2 := ui.NewTester(appNav.view, 900, 700)

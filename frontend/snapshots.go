@@ -109,7 +109,8 @@ type stateSnapshots struct {
 	marketplaces     []backend.MarketplaceInfo
 	slashCommands    []backend.SlashCommandInfo
 	subagents        []backend.SubagentDef
-	memories         []backend.MemorySummary
+	memory           string
+	memorySet        bool
 	memoryEnabled    bool
 	memoryEnabledSet bool
 	soul             string
@@ -121,7 +122,6 @@ type stateSnapshots struct {
 	perm             backend.PermissionSettings // 工具审批配置
 	usage            backend.UsageSnapshot
 	usageSet         bool
-	changes          []backend.FileChange
 	userCommands     []backend.UserCommandInfo
 	modelHealth      []backend.ModelHealthInfo
 }
@@ -180,8 +180,6 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 	switch nav {
 	case "chat":
 		sn.todos = nonNilSlice(a.backend.ListTodos())
-		// 文件变更与待办一样只属于当前会话，只在对话页拉取当前会话记录。
-		sn.changes = nonNilSlice(a.backend.ListFileChanges())
 		sn.ctxUsage = a.backend.ContextUsage()
 		sn.ctxUsageSet = true
 		sn.sessions = nonNilSlice(a.backend.ListSessions())
@@ -194,7 +192,8 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 	case "subagents":
 		sn.subagents = nonNilSlice(a.backend.ListSubagents())
 	case "memory":
-		sn.memories = nonNilSlice(a.backend.ListMemories())
+		sn.memory = a.backend.GetMemory()
+		sn.memorySet = true
 	case "soul":
 		sn.soul = a.backend.GetSoul()
 		sn.soulSet = true
@@ -270,7 +269,7 @@ func (a *chatApp) applyCronSnapshot(sn stateSnapshots) {
 	}
 }
 
-// applySessionSnapshot 应用待办、上下文占用、文件变更与会话快照；
+// applySessionSnapshot 应用待办、上下文占用与会话快照；
 // 这些数据都归属当前会话，本地会话变更后的旧版本快照不得覆盖。
 func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
 	if !a.domains.session.allows(sn.version) {
@@ -287,9 +286,6 @@ func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
 		a.session.sessions = sn.sessions
 	}
 	a.syncSessionID(sn.sessionID)
-	if sn.changes != nil {
-		a.snapshots.changes = sn.changes
-	}
 }
 
 // applyToolSnapshots 应用内置工具、MCP 与技能快照；内容未变化时跳过重建以保持开关指针稳定。
@@ -349,11 +345,17 @@ func (a *chatApp) applySubagentSnapshot(sn stateSnapshots) {
 	}
 }
 
-// applyMemorySnapshot 应用记忆摘要快照。
+// applyMemorySnapshot 应用整份记忆快照：首次载入或本地草稿与已保存内容一致时同步，
+// 草稿有未保存修改时保留草稿，避免轮询冲掉用户输入（与人格页同口径）。
 func (a *chatApp) applyMemorySnapshot(sn stateSnapshots) {
-	if sn.memories != nil {
-		a.snapshots.memories = sn.memories
+	if !sn.memorySet {
+		return
 	}
+	if !a.memory.loaded || (!a.memory.saving && a.memory.draft == a.memory.content) {
+		a.memory.content = sn.memory
+		a.memory.draft = sn.memory
+	}
+	a.memory.loaded = true
 }
 
 // applySoulSnapshot 应用人格设定快照：首次载入或本地草稿与已保存内容一致时同步，

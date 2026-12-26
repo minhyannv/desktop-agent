@@ -345,7 +345,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				a.resolvePermission(backend.PermissionAllowOnce)
 			}})
 			dialogActions(c, actions...)
-			hint := "Esc 拒绝；该操作每次调用都需确认（可在设置 → 审批与安全中调整）。"
+			hint := "Esc 拒绝；该操作每次调用都需确认（可在设置 → 安全与隐私中调整）。"
 			if req.SessionAllowed {
 				hint = "Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。"
 			}

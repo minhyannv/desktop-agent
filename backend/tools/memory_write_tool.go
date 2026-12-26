@@ -1,32 +1,27 @@
 package tools
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// MemoryWriter 是记忆写入端口。*memory.MemorySystem 的 SaveMemory /
-// DeleteMemory 天然满足此接口，组装根无需额外适配器。
+// MemoryWriter 是记忆写入端口。*memory.MemorySystem 的 Save 天然满足此接口。
 type MemoryWriter interface {
-	// SaveMemory 新建或覆盖一条记忆；标题即标识，同标题原地覆盖。
-	SaveMemory(title, body string) error
-	// DeleteMemory 按标题删除一条记忆；标题不存在时返回错误。
-	DeleteMemory(title string) error
+	// Save 覆盖整份记忆；空内容清除记忆。
+	Save(content string) error
 }
 
-// MemoryWriteTool 实现 cross-session 记忆的显式写入工具。
+// MemoryWriteTool 实现跨会话记忆的整份写入工具。
 type MemoryWriteTool struct {
 	mem MemoryWriter
 }
 
 // memoryWriteParams 定义 memory_write 接收的参数。
+// Content 用指针以区分「缺字段」（nil，报错）与「显式传空串」（清空记忆）。
 type memoryWriteParams struct {
-	Action string `json:"action"` // upsert / delete
-	Title  string `json:"title"`  // 标题，兼作记忆标识：同标题覆盖，按标题删除
-	Body   string `json:"body"`   // 完整正文
+	Content *string `json:"content"` // 整份记忆内容（markdown）
 }
 
 // NewMemoryWriteTool 创建绑定记忆系统的 memory_write 工具。
@@ -34,15 +29,15 @@ func NewMemoryWriteTool(mem MemoryWriter) *MemoryWriteTool {
 	return &MemoryWriteTool{mem: mem}
 }
 
-// memoryWriteToolDescription 与 Definition 共用，必须讲清「何时写、何时不写」
-// 以及同名覆盖语义，否则模型会在每回合都写、或纠正偏好时留下两条矛盾记忆。
+// memoryWriteToolDescription 与 Definition 共用，必须讲清「整份覆盖、先读后写」
+// 以及何时写、何时不写，否则模型会在每回合都写或覆盖掉已有内容。
 // 描述里不复述自身工具名，也不点名其他工具。
-const memoryWriteToolDescription = "Persist a durable fact across sessions. " +
-	"Call it immediately when the user says 'remember', 'forget', or corrects a previously stated preference; " +
+const memoryWriteToolDescription = "Persist durable facts across sessions by writing the complete memory document. " +
+	"Call it when the user says 'remember', 'forget', or corrects a previously stated preference; " +
 	"also use it for stable preferences, project constraints, and feedback the user confirms. " +
-	"Stored memories are injected into every future conversation, so keep entries concise and update them in place. " +
-	"Reuse the SAME title to update an existing memory. " +
-	"Use action 'delete' with the exact title when the user retracts something. " +
+	"The memory is one plain Markdown document injected into every future conversation. " +
+	"Always read the current content first and pass the FULL updated document so existing memories are preserved; " +
+	"pass an empty string to clear all memories. " +
 	"Do NOT store what can be derived from the code or git history, transient debugging state, " +
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call it on every turn."
@@ -62,27 +57,16 @@ func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 	return functionTool("memory_write", memoryWriteToolDescription, shared.FunctionParameters{
 		"type": "object",
 		"properties": map[string]any{
-			"action": map[string]any{
+			"content": map[string]any{
 				"type":        "string",
-				"enum":        []string{"upsert", "delete"},
-				"description": "'upsert' to create or update, 'delete' to remove.",
-			},
-			"title": map[string]any{
-				"type":        "string",
-				"description": "One-line title of the memory, at most 100 characters. It is also the identity: reusing an existing title updates that memory in place, so keep titles short and stable.",
-			},
-			"body": map[string]any{
-				"type":        "string",
-				"description": "Full detail in markdown, at most 32 KB. Required for upsert.",
+				"description": "The complete memory document in markdown, at most 32 KB. Include all existing memories you want to keep; pass an empty string to clear.",
 			},
 		},
-		// action 与 title 恒必填（两个分支都需要）；body 仅 upsert 需要，
-		// 条件式必填由 Execute 运行时校验（JSON Schema 无法表达 if/then）。
-		"required": []string{"action", "title"},
+		"required": []string{"content"},
 	})
 }
 
-// Execute 解析参数并执行记忆写入 / 删除，返回结果字符串与执行状态。
+// Execute 解析参数并执行整份记忆写入，返回结果字符串与执行状态。
 func (t *MemoryWriteTool) Execute(args string) (string, ToolStatus) {
 	// 参数解析为局部变量：工具是注册表中的单例，实例字段会被
 	// 主回合与子代理并发读写造成数据竞争。
@@ -94,37 +78,17 @@ func (t *MemoryWriteTool) Execute(args string) (string, ToolStatus) {
 		return "Error: memory system unavailable", ToolStatusError
 	}
 
-	action := strings.ToLower(strings.TrimSpace(params.Action))
-	title := strings.TrimSpace(params.Title)
-	body := strings.TrimSpace(params.Body)
-
-	switch action {
-	// 只认 schema 声明的值：action 必填且限 upsert/delete，
-	// 漏传或传未声明别名一律走 default 报错，实现与 Definition 声明严格一致。
-	case "upsert":
-		if title == "" {
-			return "Error: 'title' is required for upsert", ToolStatusError
-		}
-		if body == "" {
-			return "Error: 'body' is required for upsert", ToolStatusError
-		}
-		// 凭据遮蔽收口在 memory 包的 SaveMemory 单点：无论从哪条链路
-		// 写入，对话里出现过的 API Key、token 都不会被永久保存。
-		if err := t.mem.SaveMemory(title, body); err != nil {
-			return toolError(err)
-		}
-		return fmt.Sprintf("Saved memory %q", title), ToolStatusSuccess
-
-	case "delete":
-		if title == "" {
-			return "Error: 'title' is required for delete", ToolStatusError
-		}
-		if err := t.mem.DeleteMemory(title); err != nil {
-			return toolError(err)
-		}
-		return fmt.Sprintf("Deleted memory %q", title), ToolStatusSuccess
-
-	default:
-		return fmt.Sprintf("Error: unknown action %q (use upsert or delete)", action), ToolStatusError
+	if params.Content == nil {
+		return "Error: 'content' is required", ToolStatusError
 	}
+	content := *params.Content
+	// 凭据遮蔽收口在 memory 包的 Save 单点：无论从哪条链路
+	// 写入，对话里出现过的 API Key、token 都不会被永久保存。
+	if err := t.mem.Save(content); err != nil {
+		return toolError(err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return "Cleared all memories", ToolStatusSuccess
+	}
+	return "Saved memory", ToolStatusSuccess
 }

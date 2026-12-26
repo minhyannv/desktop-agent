@@ -19,7 +19,7 @@ func TestToolRegistryBulkViews(t *testing.T) {
 	reg := NewToolRegistry()
 	RegisterWorkspaceTools(reg, workspace.NewRoot(dir, workspace.Options{}))
 
-	want := []string{"bash", "edit_file", "git_diff", "git_log", "git_status", "glob", "grep", "read_file", "write_file"}
+	want := []string{"bash", "edit_file", "glob", "grep", "read_file", "write_file"}
 	names := reg.Names()
 	if len(names) != len(want) {
 		t.Fatalf("注册工具数=%d, want %d (%v)", len(names), len(want), names)
@@ -77,9 +77,6 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewEditFileTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewGlobTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewGrepTool(workspace.NewRoot(dir, workspace.Options{})),
-		NewGitStatusTool(workspace.NewRoot(dir, workspace.Options{})),
-		NewGitDiffTool(workspace.NewRoot(dir, workspace.Options{})),
-		NewGitLogTool(workspace.NewRoot(dir, workspace.Options{})),
 		NewCompactTool(),
 		NewTodoWriteToolWithStore(plan.NewStore()),
 		NewMemoryWriteTool(nil),

@@ -377,9 +377,9 @@ func TestAssistantSettings(t *testing.T) {
 		t.Errorf("草稿未初始化为空: %q", app.settings.timezoneDraft)
 	}
 
-	// 打开设置页系统分组应展示时区设置与保存入口。
+	// 打开设置页「工具与服务」分组应展示时区设置与保存入口。
 	app.settings.open = true
-	app.settings.tab = 4
+	app.settings.tab = 1
 	app.settings.loaded = true
 	tt := ui.NewTester(app.view, 1000, 760)
 	expectLabel(t, tt, "时区", true)

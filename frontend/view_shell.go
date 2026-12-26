@@ -91,7 +91,7 @@ func (a *chatApp) noticeToast(c *ui.Context) {
 }
 
 // leftNav 渲染左侧导航：上部为协作（对话 / 定时任务）与能力（工具 / 技能 / 记忆）两组，
-// 设置作为独立顶层入口固定在侧栏底部。选中项强调色加粗，悬停显示快捷键提示。
+// 设置作为独立顶层入口固定在侧栏底部。选中项强调色加粗，仅带快捷键的入口悬停显示提示。
 // 徽标只展示有意义的数字：定时任务数、已启用的工具数/技能数；记忆无启用态不占徽标。
 func (a *chatApp) leftNav(c *ui.Context) {
 	t := c.Theme()
@@ -151,16 +151,16 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				components.Sidebar(c).Children(func() {
 					a.navSection(c, a.tr("协作"), func() {
 						item("chat", "对话", acceleratorLabel("CmdOrCtrl+N")+" 新建对话", lucide.MessageCircle(), 0)
-						item("cron", "定时任务", "徽标为当前正在运行的任务数", lucide.AlarmClock(), runningCron)
+						item("cron", "定时任务", "", lucide.AlarmClock(), runningCron)
 					})
 					a.navSection(c, a.tr("能力"), func() {
-						item("tools", "工具", "内置工具与 MCP 服务器（徽标为连接失败的 MCP 数）", lucide.Wrench(), mcpFailed)
+						item("tools", "工具", "", lucide.Wrench(), mcpFailed)
 						item("skills", "技能", "", lucide.BookOpen(), 0)
 						item("subagents", "子代理", "", lucide.Bot(), 0)
 						item("plugins", "插件", "", lucide.Plug(), 0)
-						item("soul", "人格", "人格设定（SOUL.md）", lucide.Sparkles(), 0)
+						item("soul", "人格", "", lucide.Sparkles(), 0)
 						item("memory", "记忆", "", lucide.Brain(), 0)
-						item("commands", "指令", "自定义 / 斜杠指令", lucide.Command(), 0)
+						item("commands", "指令", "", lucide.Command(), 0)
 					})
 				})
 			})

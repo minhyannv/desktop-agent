@@ -165,7 +165,7 @@ func TestHookSettingsAddEditDelete(t *testing.T) {
 	}
 }
 
-// TestHooksPanelRendersInAssistantSettings 验证设置页「助手」分组展示脚本 Hooks
+// TestHooksPanelRendersInAssistantSettings 验证设置页「工具与服务」分组展示脚本 Hooks
 // 卡片、已有 hook 摘要，且点击「新增 Hook」可展开表单。
 func TestHooksPanelRendersInAssistantSettings(t *testing.T) {
 	app, fake := newTestApp("settings")
@@ -173,8 +173,8 @@ func TestHooksPanelRendersInAssistantSettings(t *testing.T) {
 	app.openSettings()
 
 	tt := ui.NewTester(app.view, 1000, 800)
-	if err := tt.Click("助手"); err != nil {
-		t.Fatalf("点击助手分组：%v", err)
+	if err := tt.Click("工具与服务"); err != nil {
+		t.Fatalf("点击工具与服务分组：%v", err)
 	}
 	expectLabel(t, tt, "脚本 Hooks", true)
 	expectLabel(t, tt, "新增 Hook", true)

@@ -4,12 +4,10 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
-	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/mcp"
-	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/session"
@@ -46,9 +44,6 @@ type SessionSearchHit = session.SearchHit
 // UsageSnapshot / UsageBucket 是 token 用量统计快照。
 type UsageSnapshot = usage.Snapshot
 type UsageBucket = usage.Bucket
-
-// FileChange 是一条工作区文件变更记录。
-type FileChange = changes.Change
 
 // UserCommand / UserCommandInfo 是用户自定义斜杠命令。
 type UserCommand = usercommand.Command
@@ -109,13 +104,6 @@ const (
 	DefaultSubagentMaxTurns = config.DefaultSubagentMaxTurns
 	MaxSubagentMaxTurns     = config.MaxSubagentMaxTurns
 )
-
-// MemoryEntry 对应一条记忆的标题和正文。
-// 标题即标识：同标题是同一条记忆，不单独暴露存储主键。
-type MemoryEntry = memory.MemoryEntry
-
-// MemorySummary 是记忆列表的轻量条目（标题 + 正文摘要），正文按需读取。
-type MemorySummary = memory.MemorySummary
 
 // SMTPConfig 是 send_email 工具使用的 SMTP 发信配置（设置页编辑用）。
 type SMTPConfig = config.SMTPConfig

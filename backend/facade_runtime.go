@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/updatecheck"
@@ -18,34 +17,6 @@ func (s *System) UsageStats() usage.Snapshot {
 		return usage.Snapshot{Models: map[string]usage.Bucket{}}
 	}
 	return s.usage.Snapshot(s.SessionID())
-}
-
-// ListFileChanges 返回当前会话的文件变更记录（最新在前）。
-// 其他会话与定时任务的记录不会混入当前会话。
-func (s *System) ListFileChanges() []changes.Change {
-	if s.changes == nil || s.agent == nil {
-		return []changes.Change{}
-	}
-	return s.changes.ListForSession(s.agent.SessionID())
-}
-
-// RollbackFileChange 回滚当前会话的一条文件变更；跨会话记录一律拒绝。
-func (s *System) RollbackFileChange(id string) error {
-	defer s.bumpStateVersion()
-
-	if s.changes == nil || s.agent == nil {
-		return fmt.Errorf("变更跟踪未初始化")
-	}
-	return s.changes.RollbackForSession(s.agent.SessionID(), id)
-}
-
-// ClearFileChanges 清空当前会话的文件变更记录与备份（不影响其他会话）。
-func (s *System) ClearFileChanges() {
-	defer s.bumpStateVersion()
-
-	if s.changes != nil && s.agent != nil {
-		s.changes.DeleteSession(s.agent.SessionID())
-	}
 }
 
 // ListUserCommands 返回用户自定义斜杠命令列表。

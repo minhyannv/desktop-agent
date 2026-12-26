@@ -27,7 +27,6 @@ func TestSystemStateVersionMonotonicAndReadsStable(t *testing.T) {
 	_ = sys.UsageStats()
 	_ = sys.ModelHealth()
 	_ = sys.MemoryEnabled()
-	_ = sys.ListFileChanges()
 	_ = sys.ListUserCommands()
 	if got := sys.StateVersion(); got != v1 {
 		t.Fatalf("纯读接口改变了状态版本: before=%d after=%d（会导致 seqlock 无法稳定）", v1, got)

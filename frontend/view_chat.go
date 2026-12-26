@@ -57,9 +57,8 @@ func (a *chatApp) chatView(c *ui.Context) {
 				}
 			})
 		}
-		// 待办条、本会话文件变更条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
+		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
 		a.todoSection(c)
-		a.changesSection(c)
 		a.slashHint(c)
 		a.composer(c)
 		a.contextBar(c)

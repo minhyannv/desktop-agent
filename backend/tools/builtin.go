@@ -20,7 +20,4 @@ func RegisterWorkspaceTools(reg *ToolRegistry, workDir workspace.Provider) {
 	reg.Register(NewEditFileTool(workDir))
 	reg.Register(NewGlobTool(workDir))
 	reg.Register(NewGrepTool(workDir))
-	reg.Register(NewGitStatusTool(workDir))
-	reg.Register(NewGitDiffTool(workDir))
-	reg.Register(NewGitLogTool(workDir))
 }

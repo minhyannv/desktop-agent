@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"desktop-agent/backend/agent"
-	"desktop-agent/backend/changes"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
@@ -34,8 +33,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	soulStore := soul.NewStore(dataDir)
 	todoStore := plan.NewStore()
-	changeTracker := changes.NewTracker(dataDir)
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker)
+	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg})
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, context.Background())
 	swSvc := setupSensitiveWord(dataDir, cfg)
@@ -58,7 +56,6 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
-		Changes:   changeTracker,
 	})
 	askUser := func(ctx context.Context, question string, options []string) (string, bool, bool) {
 		ans, ok := hookSys.AskUser(ctx, hooks.UserQuestion{
@@ -74,7 +71,6 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		newAgentCronExecutor(agent.Params{
 			Cfg: cfg, Tools: toolReg, Catalog: catalog, Memory: memSys, Soul: soulStore,
 			Workspace: ws, DataDir: dataDir, MCP: mcpManager, Sessions: cronSessions,
-			Changes: changeTracker,
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
@@ -89,7 +85,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
 		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys, soul: soulStore,
-		changes: changeTracker, cronR: cronRunner, sw: swSvc, usage: usageStore,
+		cronR: cronRunner, sw: swSvc, usage: usageStore,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	t.Cleanup(func() {
@@ -233,20 +229,17 @@ func TestFacadeConfigAndPermissions(t *testing.T) {
 func TestFacadeMemorySkillsAndMCP(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
 
-	if err := sys.WriteMemory("标题", "正文内容"); err != nil {
+	if err := sys.WriteMemory("- 偏好：正文内容"); err != nil {
 		t.Fatalf("WriteMemory: %v", err)
 	}
-	if entry, ok := sys.GetMemory("标题"); !ok || entry.Body != "正文内容" {
-		t.Errorf("GetMemory = %+v, %v", entry, ok)
+	if got := sys.GetMemory(); got != "- 偏好：正文内容" {
+		t.Errorf("GetMemory = %q", got)
 	}
-	if list := sys.ListMemories(); len(list) != 1 {
-		t.Errorf("ListMemories = %+v", list)
+	if err := sys.WriteMemory(""); err != nil {
+		t.Errorf("清空记忆: %v", err)
 	}
-	if err := sys.DeleteMemory("标题"); err != nil {
-		t.Errorf("DeleteMemory: %v", err)
-	}
-	if err := sys.DeleteMemory("标题"); err == nil {
-		t.Error("删除不存在的记忆应报错")
+	if got := sys.GetMemory(); got != "" {
+		t.Errorf("清空后 GetMemory = %q", got)
 	}
 
 	content := "---\nname: demo\ndescription: 演示技能\n---\n\n做演示。\n"

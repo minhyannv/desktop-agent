@@ -50,29 +50,24 @@ type CronAPI interface {
 }
 
 type CapabilityAPI interface {
-	ListTools() []backend.ToolInfo                      // 内置工具快照
-	ListMCPServers() []backend.MCPServerStatus          // MCP 服务器状态快照
-	ListSkills() []backend.SkillEntry                   // 技能快照
-	ListMemories() []backend.MemorySummary              // 记忆摘要快照（列表轻量加载，正文按需读取）
-	GetMemory(title string) (backend.MemoryEntry, bool) // 按标题读取单条记忆（编辑用）
-	WriteMemory(title, body string) error               // 新建/覆盖记忆（同标题原地覆盖）
-	DeleteMemory(title string) error                    // 按标题删除记忆
-	GetSoul() string                                    // 读取人格设定（SOUL.md）当前内容
-	WriteSoul(content string) error                     // 保存人格设定（空内容清除文件）
-	GetSkill(name string) (backend.Skill, bool)         // 读取单个技能完整内容（编辑用）
-	WriteSkill(srcName, content string) error           // 写入完整 SKILL.md（校验错误返回给 UI）
-	ImportSkillZip(zipPath string) (string, error)      // 从 zip 导入技能（返回技能名）
-	DeleteSkill(name string) error                      // 删除技能
-	ConnectMCPServer(name string) string                // 连接一个 MCP 服务器（同步；空串=成功，非空=失败原因；支持 OAuth 交互授权）
-	DisconnectMCPServer(name string)                    // 断开一个 MCP 服务器连接（幂等）
-	SetURLOpener(fn func(string))                       // 注册打开系统浏览器的回调（MCP OAuth 授权用）
-	ListSubagents() []backend.SubagentDef               // 用户自定义具名子代理定义快照（按名称排序）
-	SaveSubagent(def backend.SubagentDef) error         // 新增/覆盖自定义具名子代理并落盘
-	DeleteSubagent(name string) error                   // 删除自定义具名子代理
-	ListFileChanges() []backend.FileChange              // 工作区文件变更记录
-	RollbackFileChange(id string) error                 // 回滚一条文件变更
-	ClearFileChanges()                                  // 清空文件变更记录
-	ListUserCommands() []backend.UserCommandInfo        // 用户自定义斜杠命令
+	ListTools() []backend.ToolInfo                 // 内置工具快照
+	ListMCPServers() []backend.MCPServerStatus     // MCP 服务器状态快照
+	ListSkills() []backend.SkillEntry              // 技能快照
+	GetMemory() string                             // 读取整份记忆（MEMORY.md 纯文本）
+	WriteMemory(content string) error              // 覆盖整份记忆（空内容清除）
+	GetSoul() string                               // 读取人格设定（SOUL.md）当前内容
+	WriteSoul(content string) error                // 保存人格设定（空内容清除文件）
+	GetSkill(name string) (backend.Skill, bool)    // 读取单个技能完整内容（编辑用）
+	WriteSkill(srcName, content string) error      // 写入完整 SKILL.md（校验错误返回给 UI）
+	ImportSkillZip(zipPath string) (string, error) // 从 zip 导入技能（返回技能名）
+	DeleteSkill(name string) error                 // 删除技能
+	ConnectMCPServer(name string) string           // 连接一个 MCP 服务器（同步；空串=成功，非空=失败原因；支持 OAuth 交互授权）
+	DisconnectMCPServer(name string)               // 断开一个 MCP 服务器连接（幂等）
+	SetURLOpener(fn func(string))                  // 注册打开系统浏览器的回调（MCP OAuth 授权用）
+	ListSubagents() []backend.SubagentDef          // 用户自定义具名子代理定义快照（按名称排序）
+	SaveSubagent(def backend.SubagentDef) error    // 新增/覆盖自定义具名子代理并落盘
+	DeleteSubagent(name string) error              // 删除自定义具名子代理
+	ListUserCommands() []backend.UserCommandInfo   // 用户自定义斜杠命令
 	GetUserCommand(name string) (backend.UserCommand, bool)
 	SaveUserCommand(srcName, content string) error
 	DeleteUserCommand(name string) error

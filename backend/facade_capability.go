@@ -88,13 +88,8 @@ func (s *System) DeleteSubagent(name string) error {
 	return nil
 }
 
-// ListMemories 返回全部记忆的轻量摘要（文件顺序；正文经 GetMemory 按需读取）。
-func (s *System) ListMemories() []MemorySummary { return s.memory.ListSummaries() }
-
-// GetMemory 按标题返回单条记忆的完整内容（编辑用）。
-func (s *System) GetMemory(title string) (MemoryEntry, bool) {
-	return s.memory.GetMemory(title)
-}
+// GetMemory 返回整份记忆内容（MEMORY.md 纯文本）；未设置时为空串。
+func (s *System) GetMemory() string { return s.memory.Read() }
 
 // MemoryEnabled 返回记忆功能总开关当前状态。
 func (s *System) MemoryEnabled() bool { return s.cfg.MemoryEnabled() }
@@ -117,31 +112,16 @@ func (s *System) SetMemoryEnabled(enabled bool) error {
 	return nil
 }
 
-// WriteMemory 新建或覆盖一条记忆（UI 编辑入口）。
-// 标题即标识：同标题原地覆盖，要换标题只能删旧建新。
-// 成功后刷新系统提示上下文：记忆索引变化即时反映到下一回合。
-func (s *System) WriteMemory(title, body string) error {
+// WriteMemory 覆盖整份记忆（UI 编辑入口）；空内容清除记忆文件。
+// 成功后刷新系统提示上下文：记忆变化即时反映到下一回合。
+func (s *System) WriteMemory(content string) error {
 	defer s.bumpStateVersion()
 
-	if err := s.memory.SaveMemory(title, body); err != nil {
+	if err := s.memory.Save(content); err != nil {
 		return err
 	}
 	// 成功后才记日志：写失败时不得谎报成功。
-	s.logger().Info("memory written", "title", title)
-	s.agent.RefreshContext()
-	return nil
-}
-
-// DeleteMemory 按标题删除一条记忆（UI 编辑入口）。
-// 成功后刷新系统提示上下文（同 WriteMemory）。
-func (s *System) DeleteMemory(title string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.memory.DeleteMemory(title); err != nil {
-		return err
-	}
-	// 成功后才记日志：删除失败时不得谎报成功。
-	s.logger().Info("memory deleted", "title", title)
+	s.logger().Info("memory written")
 	s.agent.RefreshContext()
 	return nil
 }

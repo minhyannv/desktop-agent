@@ -60,7 +60,7 @@ func TestBuildRequestMessagesWithContextInjectsIntoMultimodalUser(t *testing.T) 
 		openai.AssistantMessage("更早的回答"),
 		multimodal,
 	}
-	got := buildRequestMessagesWithContext(msgs, "<relevant_memories>\n旧偏好\n</relevant_memories>", "hook context")
+	got := buildRequestMessagesWithContext(msgs, "hook context")
 	if len(got) != len(msgs) {
 		t.Fatalf("消息条数变化: %d -> %d", len(msgs), len(got))
 	}
@@ -75,8 +75,7 @@ func TestBuildRequestMessagesWithContextInjectsIntoMultimodalUser(t *testing.T) 
 	if textPart == nil {
 		t.Fatal("文本部分不应丢失")
 	}
-	if !strings.HasPrefix(textPart.Text, "<relevant_memories>") ||
-		!strings.Contains(textPart.Text, "hook context") ||
+	if !strings.Contains(textPart.Text, "hook context") ||
 		!strings.Contains(textPart.Text, "看看这张图") {
 		t.Errorf("注入内容未正确拼接: %q", textPart.Text)
 	}
@@ -84,7 +83,7 @@ func TestBuildRequestMessagesWithContextInjectsIntoMultimodalUser(t *testing.T) 
 		t.Error("图片部分不应丢失")
 	}
 	orig := multimodal.OfUser.Content.OfArrayOfContentParts[0].OfText.Text
-	if strings.Contains(orig, "relevant_memories") {
+	if strings.Contains(orig, "hook context") {
 		t.Errorf("不应修改原消息的 parts 数组: %q", orig)
 	}
 }

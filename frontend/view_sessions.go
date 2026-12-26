@@ -437,10 +437,6 @@ func (a *chatApp) syncSessionID(id string) {
 	}
 	a.rememberCurrentDraft()
 	a.session.sessionID = id
-	// 文件变更列表属于会话：切换后立即清空旧会话缓存，等新会话快照回填，
-	// 避免新会话界面短暂显示上一个会话的变更。
-	a.snapshots.changes = []backend.FileChange{}
-	a.changeExpanded = map[string]bool{}
 	a.rebuildChat()
 	a.restoreSessionDraft(id)
 }

@@ -18,8 +18,8 @@ func TestFacadeListsMainOnlyTools(t *testing.T) {
 			t.Errorf("ListTools 缺少主 Agent 专属工具 %q", name)
 		}
 	}
-	if len(byName) != 25 {
-		t.Errorf("ListTools 工具数 = %d, want 25（新增工具需同步断言）", len(byName))
+	if len(byName) != 22 {
+		t.Errorf("ListTools 工具数 = %d, want 22（新增工具需同步断言）", len(byName))
 	}
 
 	permNames := make(map[string]bool)
@@ -42,7 +42,8 @@ func TestFacadeMemoryToggle(t *testing.T) {
 	if !sys.MemoryEnabled() || !sys.Config().MemoryEnabled {
 		t.Fatal("记忆功能默认应开启")
 	}
-	if err := sys.WriteMemory("项目约定", "接口命名统一使用驼峰风格"); err != nil {
+	const content = "- 项目约定：接口命名统一使用驼峰风格"
+	if err := sys.WriteMemory(content); err != nil {
 		t.Fatalf("WriteMemory: %v", err)
 	}
 	if err := sys.SetMemoryEnabled(false); err != nil {
@@ -51,17 +52,17 @@ func TestFacadeMemoryToggle(t *testing.T) {
 	if sys.MemoryEnabled() || sys.Config().MemoryEnabled {
 		t.Error("关闭后 MemoryEnabled 应为 false")
 	}
-	if _, ok := sys.GetMemory("项目约定"); ok {
-		t.Error("关闭后 GetMemory 应失败")
+	if got := sys.GetMemory(); got != "" {
+		t.Error("关闭后 GetMemory 应为空")
 	}
-	if err := sys.WriteMemory("新", "x"); err == nil {
+	if err := sys.WriteMemory("新"); err == nil {
 		t.Error("关闭后 WriteMemory 应报错")
 	}
 
 	if err := sys.SetMemoryEnabled(true); err != nil {
 		t.Fatalf("SetMemoryEnabled(true): %v", err)
 	}
-	if e, ok := sys.GetMemory("项目约定"); !ok || e.Body != "接口命名统一使用驼峰风格" {
-		t.Errorf("重新开启后应恢复读取: ok=%v entry=%+v", ok, e)
+	if got := sys.GetMemory(); got != content {
+		t.Errorf("重新开启后应恢复读取: %q", got)
 	}
 }

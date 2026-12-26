@@ -93,31 +93,18 @@ func TestSettingsReopenClearsStaleStatuses(t *testing.T) {
 	}
 }
 
-// 用户命令是全局数据每轮拉取；文件变更属于当前会话，只在对话页拉取。
-func TestUserCommandsGlobalAndChangesChatScoped(t *testing.T) {
+// 用户命令是全局数据，每轮快照都会拉取并写入本地缓存。
+func TestUserCommandsFetchedGlobally(t *testing.T) {
 	app, fake := newTestApp("tools")
-	fake.fileChanges = []backend.FileChange{{ID: "c1"}}
 	fake.userCommandInfos = []backend.UserCommandInfo{{Name: "deploy"}}
 
 	toolsSnap := app.fetchStateSnapshots("tools")
-	if toolsSnap.changes != nil {
-		t.Fatalf("非对话页不应拉取会话文件变更: %+v", toolsSnap.changes)
+	if len(toolsSnap.userCommands) != 1 {
+		t.Fatalf("工具页应拉取全局用户命令: commands=%d", len(toolsSnap.userCommands))
 	}
-	if fake.fileChangeCalls != 0 || len(toolsSnap.userCommands) != 1 {
-		t.Fatalf("工具页应拉取全局用户命令且不拉变更: calls=%d commands=%d", fake.fileChangeCalls, len(toolsSnap.userCommands))
-	}
-	app.applyStateSnapshots(stateSnapshots{version: 1, changes: toolsSnap.changes, userCommands: toolsSnap.userCommands})
-	if len(app.snapshots.changes) != 0 || len(app.snapshots.userCommands) != 1 {
-		t.Errorf("工具页快照不应写入变更但应更新命令: changes=%v commands=%v", app.snapshots.changes, app.snapshots.userCommands)
-	}
-
-	chatSnap := app.fetchStateSnapshots("chat")
-	if len(chatSnap.changes) != 1 || fake.fileChangeCalls != 1 {
-		t.Fatalf("对话页应拉取当前会话变更: changes=%d calls=%d", len(chatSnap.changes), fake.fileChangeCalls)
-	}
-	app.applyStateSnapshots(stateSnapshots{version: 2, sessionID: "s1", changes: chatSnap.changes, userCommands: chatSnap.userCommands})
-	if len(app.snapshots.changes) != 1 {
-		t.Errorf("对话页快照应用后变更数据缺失: %v", app.snapshots.changes)
+	app.applyStateSnapshots(stateSnapshots{version: 1, userCommands: toolsSnap.userCommands})
+	if len(app.snapshots.userCommands) != 1 {
+		t.Errorf("快照应写入用户命令: commands=%v", app.snapshots.userCommands)
 	}
 }
 

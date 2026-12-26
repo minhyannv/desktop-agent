@@ -30,7 +30,7 @@ var themeOptions = []components.NativeSelectOption[string]{
 	{Value: "dark", Label: "深色"},
 }
 
-// uiPreferencesPanel 渲染外观设置（「系统」分组）：主题选择立即预览并后台落盘，无需再点保存。
+// uiPreferencesPanel 渲染外观设置（「界面与偏好」分组）：主题选择立即预览并后台落盘，无需再点保存。
 func (a *chatApp) uiPreferencesPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {

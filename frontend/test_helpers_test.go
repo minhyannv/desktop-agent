@@ -45,38 +45,34 @@ type fakeBackend struct {
 	skillCalls     []string                  // WriteSkill/DeleteSkill 调用顺序
 	writeSkillErr  error                     // WriteSkill 固定错误
 
-	plugins             []backend.PluginInfo                // ListPlugins 背景数据
-	pluginListCalls     int                                 // ListPlugins 调用计数（页面裁剪测试用）
-	userCommands        map[string]backend.UserCommand      // GetUserCommand 背景数据
-	userCommandInfos    []backend.UserCommandInfo           // ListUserCommands 快照
-	userCommandSaves    []string                            // SaveUserCommand 调用记录
-	fileChanges         []backend.FileChange                // ListFileChanges 快照
-	fileChangeCalls     int                                 // ListFileChanges 调用计数
-	rollbackChangeCalls []string                            // RollbackFileChange 调用记录
-	rollbackChangeErr   error                               // RollbackFileChange 固定错误
-	pluginInstallDir    string                              // InstallPluginDir 最近一次路径
-	pluginImportZip     string                              // ImportPluginZip 最近一次路径
-	pluginSet           []fakePluginSet                     // SetPluginEnabled 调用记录
-	pluginRemoved       []string                            // RemovePlugin 调用记录
-	pluginErr           error                               // 插件安装/启停/移除固定错误
-	slashCommands       []backend.SlashCommandInfo          // ListSlashCommands 快照
-	expandedInputs      []string                            // ExpandSlashCommand 调用记录
-	expandFunc          func(string) (string, bool)         // 自定义斜杠展开行为
-	pluginConfigs       map[string]backend.PluginConfigInfo // GetPluginConfig 背景数据
-	pluginConfigSet     []fakePluginConfigSet               // SetPluginConfig 调用记录
-	pluginConfigErr     error                               // GetPluginConfig/SetPluginConfig 固定错误
-	marketplaces        []backend.MarketplaceInfo           // ListMarketplaces 快照
-	marketAdded         []string                            // AddMarketplace 调用记录
-	marketRemoved       []string                            // RemoveMarketplace 调用记录
-	marketRefreshed     []string                            // RefreshMarketplace 调用记录
-	marketInstalled     [][2]string                         // InstallMarketplacePlugin 调用记录（market, plugin）
-	marketUpdated       [][2]string                         // UpdateMarketplacePlugin 调用记录（market, plugin）
-	marketErr           error                               // 市场操作固定错误
-	subagents           []backend.SubagentDef               // ListSubagents 背景数据
-	subagentListCall    int                                 // ListSubagents 调用计数
-	subagentSaves       []backend.SubagentDef               // SaveSubagent 调用记录
-	subagentDeletes     []string                            // DeleteSubagent 调用记录
-	subagentErr         error                               // 子代理保存/删除固定错误
+	plugins          []backend.PluginInfo                // ListPlugins 背景数据
+	pluginListCalls  int                                 // ListPlugins 调用计数（页面裁剪测试用）
+	userCommands     map[string]backend.UserCommand      // GetUserCommand 背景数据
+	userCommandInfos []backend.UserCommandInfo           // ListUserCommands 快照
+	userCommandSaves []string                            // SaveUserCommand 调用记录
+	pluginInstallDir string                              // InstallPluginDir 最近一次路径
+	pluginImportZip  string                              // ImportPluginZip 最近一次路径
+	pluginSet        []fakePluginSet                     // SetPluginEnabled 调用记录
+	pluginRemoved    []string                            // RemovePlugin 调用记录
+	pluginErr        error                               // 插件安装/启停/移除固定错误
+	slashCommands    []backend.SlashCommandInfo          // ListSlashCommands 快照
+	expandedInputs   []string                            // ExpandSlashCommand 调用记录
+	expandFunc       func(string) (string, bool)         // 自定义斜杠展开行为
+	pluginConfigs    map[string]backend.PluginConfigInfo // GetPluginConfig 背景数据
+	pluginConfigSet  []fakePluginConfigSet               // SetPluginConfig 调用记录
+	pluginConfigErr  error                               // GetPluginConfig/SetPluginConfig 固定错误
+	marketplaces     []backend.MarketplaceInfo           // ListMarketplaces 快照
+	marketAdded      []string                            // AddMarketplace 调用记录
+	marketRemoved    []string                            // RemoveMarketplace 调用记录
+	marketRefreshed  []string                            // RefreshMarketplace 调用记录
+	marketInstalled  [][2]string                         // InstallMarketplacePlugin 调用记录（market, plugin）
+	marketUpdated    [][2]string                         // UpdateMarketplacePlugin 调用记录（market, plugin）
+	marketErr        error                               // 市场操作固定错误
+	subagents        []backend.SubagentDef               // ListSubagents 背景数据
+	subagentListCall int                                 // ListSubagents 调用计数
+	subagentSaves    []backend.SubagentDef               // SaveSubagent 调用记录
+	subagentDeletes  []string                            // DeleteSubagent 调用记录
+	subagentErr      error                               // 子代理保存/删除固定错误
 
 	perm      backend.PermissionSettings // 工具审批配置快照
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
@@ -96,10 +92,10 @@ type fakeBackend struct {
 	configCalls       int                                // Config() 调用计数（轮询不应触发）
 	todoCalls         int                                // ListTodos() 调用计数
 	mcpListCalls      int                                // ListMCPServers() 调用计数
-	memoryCalls       int                                // ListMemories() 调用计数
-	memories          []backend.MemorySummary            // ListMemories 返回值
-	memoryEntries     map[string]backend.MemoryEntry     // GetMemory 背景数据
-	memoryWrites      []backend.MemoryEntry              // WriteMemory 调用记录
+	memoryCalls       int                                // GetMemory() 调用计数
+	memoryContent     string                             // GetMemory 背景内容
+	memoryWrites      []string                           // WriteMemory 调用记录
+	memoryErr         error                              // WriteMemory 固定错误（保存失败测试用）
 	memDisabled       bool                               // 记忆功能总开关（true = 已关闭）
 	memSetErr         error                              // SetMemoryEnabled 固定错误（写盘失败测试用）
 	soulCalls         int                                // GetSoul 调用计数
@@ -250,11 +246,6 @@ func (f *fakeBackend) ListMCPServers() []backend.MCPServerStatus {
 	return append([]backend.MCPServerStatus(nil), f.mcps...)
 }
 
-func (f *fakeBackend) ListMemories() []backend.MemorySummary {
-	f.memoryCalls++
-	return f.memories
-}
-
 func (f *fakeBackend) MemoryEnabled() bool { return !f.memDisabled }
 
 func (f *fakeBackend) SetMemoryEnabled(enabled bool) error {
@@ -266,13 +257,17 @@ func (f *fakeBackend) SetMemoryEnabled(enabled bool) error {
 	return nil
 }
 
-func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
-	entry, ok := f.memoryEntries[title]
-	return entry, ok
+func (f *fakeBackend) GetMemory() string {
+	f.memoryCalls++
+	return f.memoryContent
 }
 
-func (f *fakeBackend) WriteMemory(title, body string) error {
-	f.memoryWrites = append(f.memoryWrites, backend.MemoryEntry{Title: title, Body: body})
+func (f *fakeBackend) WriteMemory(content string) error {
+	f.memoryWrites = append(f.memoryWrites, content)
+	if f.memoryErr != nil {
+		return f.memoryErr
+	}
+	f.memoryContent = content
 	return nil
 }
 
@@ -772,7 +767,7 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	return app, fake
 }
 
-// ---- 新增能力桩：文件变更 / 用户命令 / 附件 / 搜索 / 编辑 / 主题 / 备份 ----
+// ---- 新增能力桩：用户命令 / 附件 / 搜索 / 编辑 / 主题 / 备份 ----
 
 func (f *fakeBackend) SubmitWithFiles(input string, paths []string) bool {
 	if f.submitBusy {
@@ -837,25 +832,6 @@ func (f *fakeBackend) BranchSession(turnIndex int) (string, error) {
 	return "branch-id", nil
 }
 
-func (f *fakeBackend) ListFileChanges() []backend.FileChange {
-	f.fileChangeCalls++
-	return append([]backend.FileChange(nil), f.fileChanges...)
-}
-
-func (f *fakeBackend) RollbackFileChange(id string) error {
-	f.rollbackChangeCalls = append(f.rollbackChangeCalls, id)
-	if f.rollbackChangeErr != nil {
-		return f.rollbackChangeErr
-	}
-	kept := make([]backend.FileChange, 0, len(f.fileChanges))
-	for _, ch := range f.fileChanges {
-		if ch.ID != id {
-			kept = append(kept, ch)
-		}
-	}
-	f.fileChanges = kept
-	return nil
-}
 func (f *fakeBackend) ListUserCommands() []backend.UserCommandInfo {
 	return append([]backend.UserCommandInfo(nil), f.userCommandInfos...)
 }

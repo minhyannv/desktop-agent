@@ -134,12 +134,6 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 		if ev.Tool == "todo_write" {
 			a.snapshots.todos = a.backend.ListTodos()
 		}
-		// 文件写入/编辑完成后即时刷新本会话变更条（子代理写入由轮询兜底）。
-		// 记录事件版本，版本更低的在途旧快照不得把刚写入的变更回退掉。
-		if ev.Tool == "write_file" || ev.Tool == "edit_file" {
-			a.snapshots.changes = nonNilSlice(a.backend.ListFileChanges())
-			a.domains.session.markCommitted(a.versionForEvent(ev))
-		}
 	case backend.EventTextDelta:
 		if tr := a.liveTurn(); tr != nil {
 			if tr.streamID != ev.StreamID {

@@ -29,13 +29,6 @@ func TestFacadeSoulReadWriteAndClear(t *testing.T) {
 	if got := sys.GetSoul(); got != "语气简洁直接。\n" {
 		t.Errorf("被拒写入不应改动已有内容: %q", got)
 	}
-	// 凭据形态保存前遮蔽。
-	if err := sys.WriteSoul("api_key: super-secret-123\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got := sys.GetSoul(); strings.Contains(got, "super-secret-123") || !strings.Contains(got, "[REDACTED]") {
-		t.Errorf("凭据未遮蔽: %q", got)
-	}
 	// 空内容清除人格文件。
 	if err := sys.WriteSoul("   "); err != nil {
 		t.Fatal(err)

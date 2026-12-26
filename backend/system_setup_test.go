@@ -30,7 +30,6 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 
 	for _, name := range []string{
 		"bash", "read_file", "write_file", "edit_file", "glob", "grep",
-		"git_status", "git_diff", "git_log",
 		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact", "web_fetch", "web_search",
 		"get_current_time", "send_email",
 	} {
@@ -43,8 +42,8 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
 		}
 	}
-	if got := len(reg.Names()); got != 18 {
-		t.Errorf("共享工具数 = %d, want 18；新增内置工具需同步更新本用例", got)
+	if got := len(reg.Names()); got != 15 {
+		t.Errorf("共享工具数 = %d, want 15；新增内置工具需同步更新本用例", got)
 	}
 }
 
@@ -100,11 +99,11 @@ func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(memDir, "memory.db")); err == nil {
 		t.Error("纯文件记忆不应再创建 memory.db")
 	}
-	if got := mem.ReadIndex(); got != "" {
-		t.Errorf("空记忆库索引应为空, got %q", got)
+	if got := mem.Read(); got != "" {
+		t.Errorf("空记忆库应为空, got %q", got)
 	}
-	// 写入一条记忆后应在 dataDir/.memory 下生成单个 MEMORY.md。
-	if err := mem.SaveMemory("路径探针", "正文"); err != nil {
+	// 写入记忆后应在 dataDir/.memory 下生成单个 MEMORY.md。
+	if err := mem.Save("路径探针正文"); err != nil {
 		t.Fatalf("写入记忆失败: %v", err)
 	}
 	entries, err := os.ReadDir(memDir)

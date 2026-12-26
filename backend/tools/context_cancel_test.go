@@ -12,9 +12,6 @@ import (
 var (
 	_ ContextTool = (*WebFetchTool)(nil)
 	_ ContextTool = (*WebSearchTool)(nil)
-	_ ContextTool = (*GitStatusTool)(nil)
-	_ ContextTool = (*GitDiffTool)(nil)
-	_ ContextTool = (*GitLogTool)(nil)
 )
 
 func TestWebFetchExecuteWithContextCancelsImmediately(t *testing.T) {
@@ -61,15 +58,5 @@ func TestWebSearchExecuteWithContextCancelsImmediately(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("取消 ctx 后 web_search 未在 3s 内返回")
-	}
-}
-
-func TestGitToolsContextCancellation(t *testing.T) {
-	g := &GitStatusTool{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	out, status := g.ExecuteWithContext(ctx, `{}`)
-	if status != ToolStatusError || out == "" {
-		t.Fatalf("已取消 ctx 下 git 应立即返回错误：out=%q status=%v", out, status)
 	}
 }

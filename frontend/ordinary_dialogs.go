@@ -8,7 +8,6 @@ type ordinaryDialogID string
 const (
 	dialogSettings     ordinaryDialogID = "settings"
 	dialogSkill        ordinaryDialogID = "skill"
-	dialogMemory       ordinaryDialogID = "memory"
 	dialogCommand      ordinaryDialogID = "command"
 	dialogSubagent     ordinaryDialogID = "subagent"
 	dialogMarketAdd    ordinaryDialogID = "marketAdd"
@@ -31,7 +30,6 @@ func (a *chatApp) ordinaryDialogs() []ordinaryDialogEntry {
 		{dialogRename, &a.session.renameOpen, (*chatApp).renameSessionDialog},
 		{dialogSkill, &a.skillEdit.open, (*chatApp).skillDialog},
 		{dialogCommand, &a.commandEdit.open, (*chatApp).commandDialog},
-		{dialogMemory, &a.memEdit.open, (*chatApp).memDialog},
 		{dialogSubagent, &a.subagentEdit.open, (*chatApp).subagentDialog},
 		{dialogMarketAdd, &a.marketAdd.open, (*chatApp).marketAddDialog},
 		{dialogPluginConfig, &a.pluginConfig.open, (*chatApp).pluginConfigDialog},

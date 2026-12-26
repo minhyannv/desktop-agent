@@ -3,10 +3,8 @@ package tools
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
-	"desktop-agent/backend/changes"
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
@@ -16,8 +14,6 @@ import (
 // EditFileTool 实现文件精确替换工具。
 type EditFileTool struct {
 	workDir workspace.Provider // 当前工作区来源，用于路径安全检查
-	tracker *changes.Tracker   // 可选：记录文件变更用于审阅与回滚
-	session func() string      // 可选：当前会话 ID（每次执行时读取，支持会话切换）
 }
 
 // editFileParams 定义 edit_file 工具接收的参数。
@@ -30,19 +26,6 @@ type editFileParams struct {
 // NewEditFileTool 创建 EditFileTool。
 func NewEditFileTool(workDir workspace.Provider) *EditFileTool {
 	return &EditFileTool{workDir: workDir}
-}
-
-// SetTracker 注入文件变更跟踪器。
-func (e *EditFileTool) SetTracker(t *changes.Tracker) { e.tracker = t }
-
-// SetSessionProvider 注入当前会话 ID 读取函数，变更记录按会话隔离。
-func (e *EditFileTool) SetSessionProvider(fn func() string) { e.session = fn }
-
-func (e *EditFileTool) sessionID() string {
-	if e.session == nil {
-		return ""
-	}
-	return e.session()
 }
 
 // editFileToolDescription 是 edit_file 工具的人类可读描述，Definition 与 Description 共用。
@@ -145,15 +128,5 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 	if err := writeFileAtomic(abs, []byte(updated), 0o644); err != nil {
 		return toolError(err)
 	}
-	if e.tracker != nil {
-		rel := params.Path
-		if root := providerDir(e.workDir); root != "" {
-			if r, err := filepath.Rel(root, abs); err == nil {
-				rel = filepath.ToSlash(r)
-			}
-		}
-		e.tracker.RecordForSession(e.sessionID(), abs, rel, "edit", data, true, []byte(updated))
-	}
-
 	return fmt.Sprintf("Edited %s", params.Path), ToolStatusSuccess
 }

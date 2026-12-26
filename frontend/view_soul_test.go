@@ -106,3 +106,77 @@ func TestSoulEntryInLeftNav(t *testing.T) {
 		t.Errorf("nav = %q, want soul", app.nav)
 	}
 }
+
+// 人格页前端提示不含外部品牌字样；内容为空时编辑框内以参考模板作灰色占位提示，
+// 但不写入草稿，保留「留空保存清除人格」语义，也不出现多余的填入按钮或独立模板框。
+func TestSoulViewEmptyOffersTemplateWithoutBrandName(t *testing.T) {
+	app, fake := newTestApp("soul")
+	fake.soulContent = ""
+	app.applySoulSnapshot(app.fetchStateSnapshots("soul"))
+
+	tt := ui.NewTester(app.view, 1000, 800)
+	for _, text := range tt.Texts() {
+		if strings.Contains(strings.ToLower(text), "openclaw") {
+			t.Fatalf("人格页提示不应出现品牌字样: %q", text)
+		}
+	}
+	var foundPlaceholder bool
+	for _, info := range tt.AccessAll() {
+		for _, text := range []string{info.Name, info.Value, info.Description, info.Placeholder} {
+			if strings.Contains(strings.ToLower(text), "openclaw") {
+				t.Fatalf("人格页提示不应出现品牌字样: %+v", info)
+			}
+		}
+		if info.Role == ui.RoleTextField && info.Placeholder == soulTemplate && info.Value == "" {
+			// 模板只作占位提示，可编辑草稿框此时为空。
+			foundPlaceholder = true
+		}
+		if info.Value == soulTemplate {
+			t.Fatalf("模板不应作为独立只读框渲染: %+v", info)
+		}
+	}
+	if !foundPlaceholder {
+		t.Fatal("内容为空时应以参考模板作占位提示")
+	}
+	expectLabel(t, tt, "填入模板", false)
+	if app.soul.draft != "" {
+		t.Errorf("展示模板不应改动草稿: %q", app.soul.draft)
+	}
+	// 草稿与已保存内容都为空时无改动，保存按钮禁用，不会误把模板正文写入。
+	for _, info := range tt.AccessAll() {
+		if info.Name == "保存人格" && !info.Disabled {
+			t.Error("无改动时保存按钮应禁用")
+		}
+	}
+	if len(fake.soulWrites) != 0 {
+		t.Errorf("展示模板不应触发写入, got %v", fake.soulWrites)
+	}
+}
+
+// 已有内容后清空草稿并保存：写入空串清除人格，且空草稿态展示灰色模板。
+func TestSoulClearByEmptySave(t *testing.T) {
+	app, fake := newTestApp("soul")
+	fake.soulContent = "旧设定"
+	app.applySoulSnapshot(app.fetchStateSnapshots("soul"))
+	app.soul.draft = ""
+	tt := ui.NewTester(app.view, 1000, 800)
+	if err := tt.Click("保存人格"); err != nil {
+		t.Fatalf("点击保存人格: %v", err)
+	}
+	if len(fake.soulWrites) != 1 || fake.soulWrites[0] != "" {
+		t.Errorf("清空保存应写入空串, got %v", fake.soulWrites)
+	}
+}
+
+// 已有非空人格时不展示参考模板占位。
+func TestSoulViewNonEmptyHidesTemplate(t *testing.T) {
+	app, fake := newTestApp("soul")
+	fake.soulContent = "已有语气设定"
+	app.applySoulSnapshot(app.fetchStateSnapshots("soul"))
+	tt := ui.NewTester(app.view, 1000, 800)
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleTextField && (info.Placeholder == soulTemplate || info.Value == soulTemplate) {
+			t.Fatal("已有内容时不应再展示参考模板")
+		}
+	}
+}

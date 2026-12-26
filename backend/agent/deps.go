@@ -37,10 +37,9 @@ type HookRunner interface {
 	TriggerStop(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string
 }
 
-// MemoryReader 是 Agent 对记忆系统的只读面。
+// MemoryReader 是 Agent 对记忆系统的只读面（整份 MEMORY.md）。
 type MemoryReader interface {
-	LoadMemories() string
-	ReadIndex() string
+	Read() string
 }
 
 // SoulReader 是 Agent 对人格设定（SOUL.md）的只读面。

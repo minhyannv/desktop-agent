@@ -150,7 +150,7 @@ func TestPermissionToolCustomizationFolds(t *testing.T) {
 		ToolNames:        []string{"bash", "read_file"},
 		Tools:            map[string]string{"bash": backend.PermissionModeAllow},
 	}
-	app.settings.tab = 3
+	app.settings.tab = 2
 	app.settings.perm = fake.perm
 	app.openSettings()
 
