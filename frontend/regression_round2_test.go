@@ -188,10 +188,11 @@ func TestMCPDeleteAsyncErrorAndSuccess(t *testing.T) {
 // 模型草稿的视觉能力开关保存到 ModelEntry，并参与变更比较。
 func TestModelRowVisionCapabilityRoundTrip(t *testing.T) {
 	row := modelDraftRow{
-		name: "m", baseURL: "https://example.com/v1", apiKey: "k",
+		provider: "custom", name: "m", modelID: "m-id",
 		vision: true, supportsTools: true, streamEnabled: true,
 	}
-	entry, reason := buildModelEntryFromRow(row)
+	prov := providerDraft{id: "custom", label: "自定义", apiKind: "chat", baseURL: "https://example.com/v1", apiKey: "k"}
+	entry, reason := buildModelEntryFromRow(row, prov)
 	if reason != "" {
 		t.Fatalf("buildModelEntryFromRow: %s", reason)
 	}
@@ -199,7 +200,7 @@ func TestModelRowVisionCapabilityRoundTrip(t *testing.T) {
 		t.Fatal("视觉能力应写入 ModelEntry")
 	}
 	row.vision = false
-	entry2, reason := buildModelEntryFromRow(row)
+	entry2, reason := buildModelEntryFromRow(row, prov)
 	if reason != "" {
 		t.Fatalf("buildModelEntryFromRow: %s", reason)
 	}

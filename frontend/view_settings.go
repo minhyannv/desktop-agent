@@ -214,11 +214,17 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 	}
 }
 
-// cloneCfgDraft 深拷贝模型草稿（models 切片与后续编辑隔离）。
+// cloneCfgDraft 深拷贝模型草稿（切片与后续编辑隔离）。
 func cloneCfgDraft(d cfgDraft) cfgDraft {
 	out := d
+	if d.providers != nil {
+		out.providers = append([]providerDraft{}, d.providers...)
+	}
 	if d.models != nil {
 		out.models = append([]modelDraftRow{}, d.models...)
+	}
+	if d.fallbackRows != nil {
+		out.fallbackRows = append([]uint64{}, d.fallbackRows...)
 	}
 	return out
 }

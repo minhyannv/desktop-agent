@@ -20,9 +20,13 @@ func TestSaveConfigReportsResult(t *testing.T) {
 	}
 	app.initCfgDraft(fake.cfg)
 	app.settings.draft = cfgDraft{
+		providers: []providerDraft{
+			{id: "custom", label: "自定义", apiKind: "chat", baseURL: "https://new", apiKey: "sk-new"},
+			{id: "custom-2", label: "自定义 2", apiKind: "chat", baseURL: "https://alt", apiKey: "sk-alt"},
+		},
 		models: []modelDraftRow{
-			{name: "new", baseURL: "https://new", apiKey: "sk-new", current: true},
-			{name: "second", baseURL: "https://alt", apiKey: "sk-alt"},
+			{provider: "custom", name: "new", modelID: "new-id", current: true},
+			{provider: "custom-2", name: "second", modelID: "second-id"},
 		},
 	}
 	app.saveConfig()
@@ -49,7 +53,8 @@ func TestSaveConfigReportsResult(t *testing.T) {
 	fake.cfgReadOnly = true
 	app.settings.loaded = true
 	app.settings.draft = cfgDraft{
-		models: []modelDraftRow{{name: "another", baseURL: "https://another", apiKey: "sk-a", current: true}},
+		providers: []providerDraft{{id: "custom", label: "自定义", apiKind: "chat", baseURL: "https://another", apiKey: "sk-a"}},
+		models:    []modelDraftRow{{provider: "custom", name: "another", current: true}},
 	}
 	app.saveConfig()
 	if app.settings.statusOK || app.settings.status == "" {
@@ -64,18 +69,22 @@ func TestSaveConfigReportsResult(t *testing.T) {
 func TestSaveConfigRejectsInvalidModels(t *testing.T) {
 	app, fake := newTestApp("settings")
 	app.initCfgDraft(fake.cfg)
-	for _, rows := range [][]modelDraftRow{
-		{},                            // 空列表
-		{{name: "  ", current: true}}, // 空名称
-		{{name: "dup", current: true}, {name: "dup"}},           // 重名
-		{{name: "a"}, {name: "b"}},                              // 未指定当前
-		{{name: "no-addr", current: true}},                      // 缺 API 地址
-		{{name: "no-key", baseURL: "https://x", current: true}}, // 缺 API Key
+	okProv := providerDraft{id: "custom", label: "自定义", apiKind: "chat", baseURL: "https://x", apiKey: "sk-x"}
+	noAddr := providerDraft{id: "custom", label: "自定义", apiKind: "chat", apiKey: "sk-x"}
+	noKey := providerDraft{id: "custom", label: "自定义", apiKind: "chat", baseURL: "https://x"}
+	for _, draft := range []cfgDraft{
+		{}, // 空列表
+		{providers: []providerDraft{okProv}, models: []modelDraftRow{{provider: "custom", name: "  ", current: true}}},                                     // 空名称
+		{providers: []providerDraft{okProv}, models: []modelDraftRow{{provider: "custom", name: "dup", current: true}, {provider: "custom", name: "dup"}}}, // 重名
+		{providers: []providerDraft{okProv}, models: []modelDraftRow{{provider: "custom", name: "a"}, {provider: "custom", name: "b"}}},                    // 未指定当前
+		{providers: []providerDraft{noAddr}, models: []modelDraftRow{{provider: "custom", name: "no-addr", current: true}}},                                // 缺 API 地址
+		{providers: []providerDraft{noKey}, models: []modelDraftRow{{provider: "custom", name: "no-key", current: true}}},                                  // 缺 API Key
+		{providers: []providerDraft{okProv}, models: []modelDraftRow{{provider: "missing", name: "orphan", current: true}}},                                // 未归属 Provider
 	} {
-		app.settings.draft = cfgDraft{models: rows}
+		app.settings.draft = draft
 		app.saveConfig()
 		if app.settings.statusOK {
-			t.Errorf("非法草稿应报失败：%+v", rows)
+			t.Errorf("非法草稿应报失败：%+v", draft)
 		}
 	}
 	if got := fake.cfg.Models; len(got) != 1 || got[0].Name != "m1" {
@@ -89,7 +98,8 @@ func TestSaveConfigEarlyReturnOnModelError(t *testing.T) {
 	app.initCfgDraft(fake.cfg)
 	fake.saveModelsErr = errors.New("磁盘已满")
 	app.settings.draft = cfgDraft{
-		models: []modelDraftRow{{name: "new", baseURL: "https://new", apiKey: "sk-new", current: true}},
+		providers: []providerDraft{{id: "custom", label: "自定义", apiKind: "chat", baseURL: "https://new", apiKey: "sk-new"}},
+		models:    []modelDraftRow{{provider: "custom", name: "new", current: true}},
 	}
 	app.saveConfig()
 	if app.settings.statusOK {
@@ -150,7 +160,7 @@ func TestModelDraftEditing(t *testing.T) {
 	if got := app.currentDraftName(); got != "b" {
 		t.Fatalf("初始化应选中 b，got %q", got)
 	}
-	app.addModelRow()
+	app.addModelRow("")
 	app.settings.draft.models[2].name = "c"
 	app.setCurrentRow(2)
 	if got := app.currentDraftName(); got != "c" {
@@ -418,8 +428,8 @@ func TestShortcutsPanelListsQuickAskShortcut(t *testing.T) {
 func TestModelRowStateKeyedByStableID(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg.Models = []backend.ModelEntry{
-		{Name: "a", BaseURL: "https://a", APIKey: "ka"},
-		{Name: "b", BaseURL: "https://b", APIKey: "kb"},
+		{Provider: "custom", Name: "a", BaseURL: "https://a", APIKey: "ka"},
+		{Provider: "custom", Name: "b", BaseURL: "https://a", APIKey: "ka"},
 	}
 	fake.cfg.ActiveModel = "a"
 	app.initCfgDraft(fake.cfg)
@@ -432,33 +442,9 @@ func TestModelRowStateKeyedByStableID(t *testing.T) {
 	app.settings.modelTest[idA] = "连接正常"
 	app.settings.modelFetch[idA] = []string{"model-1"}
 
-	// 移动行使 a 到第二行：状态仍绑定 idA。
-	app.moveModelRow(0, 1)
-	if app.settings.draft.models[0].id != idB || app.settings.draft.models[1].id != idA {
-		t.Fatalf("移动后 ID 顺序不对: %+v", app.settings.draft.models)
-	}
-	if !app.settings.modelAdvanced[idA] || app.settings.modelTest[idA] != "连接正常" ||
-		len(app.settings.modelFetch[idA]) != 1 {
-		t.Errorf("移动后异步状态丢失: advanced=%v test=%v fetch=%v",
-			app.settings.modelAdvanced, app.settings.modelTest, app.settings.modelFetch)
-	}
-
-	// 复制行分配新 ID，不继承原行状态。
-	app.copyModelRow(1)
-	if len(app.settings.draft.models) != 3 {
-		t.Fatalf("复制后行数 = %d", len(app.settings.draft.models))
-	}
-	copyRow := app.settings.draft.models[2]
-	if copyRow.id == 0 || copyRow.id == idA || copyRow.id == idB {
-		t.Errorf("复制行未分配新 ID: %d", copyRow.id)
-	}
-	if app.settings.modelTest[copyRow.id] != "" || app.settings.modelAdvanced[copyRow.id] {
-		t.Error("复制行不应继承原行异步状态")
-	}
-
-	// 删除 a 行只清理 idA 的状态，b 行仍保留。
+	// 删除 a 行只清理 idA 的状态，b 行仍保留（同步与异步状态均按稳定行 ID 绑定）。
 	app.settings.modelTest[idB] = "b-ok"
-	app.removeModelRow(1)
+	app.removeModelRow(0)
 	if app.modelRowIndex(idA) >= 0 {
 		t.Error("删除后不应还能按 idA 找到行")
 	}
@@ -508,28 +494,21 @@ func TestModelAsyncResultRejectsStaleAndRemovedRow(t *testing.T) {
 		t.Errorf("fetch 状态不对: %v / %q", app.settings.modelFetch, app.settings.modelTest[id])
 	}
 
-	// 行移动后异步操作仍作用在正确的行 ID 上。
-	app.addModelRow()
+	// 异步结果只写回对应行：测试 b 行不应改写 a 行状态。
+	app.addModelRow("custom")
 	app.settings.draft.models[1].name = "b"
-	app.settings.draft.models[1].baseURL = "https://b"
-	app.settings.draft.models[1].apiKey = "kb"
 	idB := app.settings.draft.models[1].id
-	app.moveModelRow(1, -1) // b 到索引 0，a 到索引 1
-	app.testModelRow(1)     // 测试 a（现在位于索引 1）
-	if app.settings.modelTest[id] != "连接正常" {
-		t.Errorf("移动后测试结果应写回 a 行: %v", app.settings.modelTest)
+	app.testModelRow(1)
+	if app.settings.modelTest[idB] != "连接正常" {
+		t.Errorf("测试结果应写回 b 行: %v", app.settings.modelTest)
 	}
-	if app.settings.modelTest[idB] == "连接正常" {
-		t.Errorf("测试结果不应写到 b 行: %v", app.settings.modelTest)
-	}
-	app.fetchModelsRow(1)
-	if len(app.settings.modelFetch[id]) != 2 || app.settings.modelTest[id] != "已拉取 2 个模型" {
-		t.Errorf("移动后拉取结果应写回 a 行: %v", app.settings.modelFetch)
+	if app.settings.modelTest[id] != "已拉取 2 个模型" {
+		t.Errorf("a 行状态不应被 b 行测试改写: %v", app.settings.modelTest)
 	}
 
 	// 删除行后，即使序号相同也不得再写入。
 	seq5 := app.beginModelAction(id)
-	app.removeModelRow(1)
+	app.removeModelRow(0) // 删除 a 行
 	if app.applyModelTestResult(id, seq5, "不应写入") {
 		t.Error("已删除行的异步回包应被丢弃")
 	}
@@ -546,7 +525,7 @@ func TestSaveConfigKeychainReadback(t *testing.T) {
 	if app.settings.draft.models[0].keychain {
 		t.Error("明文密钥模型初始化时 keychain 应为 false")
 	}
-	app.settings.draft.models[0].apiKey = "sk-new"
+	app.settings.draft.providers[0].apiKey = "sk-new"
 	app.saveConfig()
 	if !app.settings.statusOK || strings.Contains(app.settings.status, "未生效") {
 		t.Fatalf("钥匙串托管后回读应判定保存成功: %q", app.settings.status)
@@ -581,8 +560,8 @@ func TestSaveConfigAllowsKeychainHostedModelWithoutPlaintextKey(t *testing.T) {
 		KeychainKind: "file",
 	}
 	app.initCfgDraft(fake.cfg)
-	if !app.settings.draft.models[0].keychain || app.settings.draft.models[0].apiKey != "" {
-		t.Fatalf("draft row = %+v", app.settings.draft.models[0])
+	if !app.settings.draft.models[0].keychain || app.settings.draft.providers[0].apiKey != "" {
+		t.Fatalf("draft row = %+v provider = %+v", app.settings.draft.models[0], app.settings.draft.providers[0])
 	}
 	app.saveConfig()
 	if !app.settings.statusOK || strings.Contains(app.settings.status, "未生效") || strings.Contains(app.settings.status, "缺少") {
@@ -594,8 +573,8 @@ func TestSaveConfigAllowsKeychainHostedModelWithoutPlaintextKey(t *testing.T) {
 func TestInitModelDraftDefaultsEmptyAPIKind(t *testing.T) {
 	app, _ := newTestApp("settings")
 	app.initModelDraft(backend.ConfigInfo{Models: []backend.ModelEntry{{Name: "m", BaseURL: "https://example.com/v1"}}})
-	if len(app.settings.draft.models) != 1 || app.settings.draft.models[0].apiKind != "chat" {
-		t.Fatalf("空 apiKind 草稿应归一为 chat: %+v", app.settings.draft.models)
+	if len(app.settings.draft.models) != 1 || len(app.settings.draft.providers) != 1 || app.settings.draft.providers[0].apiKind != "chat" {
+		t.Fatalf("空 apiKind 草稿应归一为 chat: providers=%+v models=%+v", app.settings.draft.providers, app.settings.draft.models)
 	}
 	if !sameModelEntry(backend.ModelEntry{APIKind: ""}, backend.ModelEntry{APIKind: "chat"}) {
 		t.Error("空 apiKind 与 chat 应视为等价")

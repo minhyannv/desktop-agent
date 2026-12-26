@@ -480,6 +480,7 @@ func (a *chatApp) refreshSessions() {
 	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
 	a.domains.session.markCommitted(a.backend.StateVersion())
+	a.model.defaultModel = a.backend.Config().ActiveModel
 	if m := a.backend.SessionModel(); m != "" {
 		a.model.activeModel = m
 	}

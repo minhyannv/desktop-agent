@@ -15,10 +15,11 @@ const DefaultModelTimeoutSeconds = 300
 // 同一个列表可以混用不同供应商的模型，互不共享。
 // 可选生成参数为空（nil / 空串）时不发送，使用端点默认值。
 type ModelConfig struct {
-	Name    string `json:"name"`              // 显示名与配置引用键（唯一）
-	ModelID string `json:"modelId,omitempty"` // 发给 API 的模型 ID；留空使用 Name
-	BaseURL string `json:"baseUrl"`
-	APIKey  string `json:"apiKey"`
+	Provider string `json:"provider,omitempty"` // 所属 Provider 分组标识（界面归类用）
+	Name     string `json:"name"`               // 显示名与配置引用键（唯一）
+	ModelID  string `json:"modelId,omitempty"`  // 发给 API 的模型 ID；留空使用 Name
+	BaseURL  string `json:"baseUrl"`
+	APIKey   string `json:"apiKey"`
 
 	// 协议与连接选项。
 	APIKind        string            `json:"apiKind,omitempty"`        // chat（默认）/ responses / azure / anthropic
@@ -216,6 +217,7 @@ func hasModel(models []ModelConfig, name string) bool {
 // NormalizeModelConfig 校验并规范化单条模型配置：去首尾空白、补齐默认值
 // 并校验各可选参数的取值区间。前端表单与配置保存共用同一套规则。
 func NormalizeModelConfig(m ModelConfig) (ModelConfig, error) {
+	m.Provider = strings.TrimSpace(m.Provider)
 	m.Name = strings.TrimSpace(m.Name)
 	if m.Name == "" {
 		return ModelConfig{}, fmt.Errorf("模型名称不能为空")

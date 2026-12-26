@@ -251,6 +251,10 @@ type settingsState struct {
 	permStatusOK          bool
 	permCustomOpen        bool                // 按工具定制折叠区是否展开（默认只展示全局审批）
 	modelAdvanced         map[uint64]bool     // 模型高级参数折叠状态（稳定行 ID → 是否展开）
+	providerAdvanced      map[string]bool     // Provider 高级连接折叠状态（Provider id → 是否展开）
+	routingOpen           bool                // 「高级路由」折叠区是否展开
+	fallbackPick          uint64              // 「添加回退」下拉当前选中的模型行 ID
+	newProviderKind       string              // 「添加 Provider」下拉当前选中的模板
 	cfg                   *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
 	open                  bool                // 设置弹窗是否打开（全局浮层）
 }
@@ -378,9 +382,10 @@ type noticeState struct {
 // modelState：模型选择状态（全部主线程读写；models/activeModel 每轮
 // 快照从 Config() 同步，选择器切换经 syncConfigNow 即时回读）。
 type modelState struct {
-	models      []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
-	activeModel string               // 当前选中模型名（输入框左下角选择器显示）
-	modelPicker chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
+	models       []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
+	defaultModel string               // 全局默认模型名（设置页「默认模型」，新会话使用）
+	activeModel  string               // 当前会话生效模型名（输入框左下角选择器显示）
+	modelPicker  chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
 }
 
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
@@ -514,10 +519,11 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			draft: mcpServerDraft{transport: "stdio", authType: backend.MCPAuthNone},
 		},
 		settings: settingsState{
-			tab:           0, // 默认打开「模型」分组
-			modelTest:     map[uint64]string{},
-			modelFetch:    map[uint64][]string{},
-			modelAdvanced: map[uint64]bool{},
+			tab:              0, // 默认打开「模型」分组
+			modelTest:        map[uint64]string{},
+			modelFetch:       map[uint64][]string{},
+			modelAdvanced:    map[uint64]bool{},
+			providerAdvanced: map[string]bool{},
 		},
 		toggles: toggleState{
 			toolOn:    newToggleSet(map[string]*bool{}),
@@ -545,7 +551,8 @@ func Run(bk Backend) error {
 	cfg := bk.Config()
 	applyThemeSource(cfg.Theme)
 	app.lang = "zh"
-	app.model.models, app.model.activeModel = cfg.Models, cfg.ActiveModel
+	app.model.models, app.model.defaultModel = cfg.Models, cfg.ActiveModel
+	app.model.activeModel = cfg.ActiveModel
 	if cfg.SessionModel != "" {
 		app.model.activeModel = cfg.SessionModel
 	}
@@ -605,7 +612,8 @@ func (a *chatApp) setNav(id string) {
 func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
 	a.lang = "zh" // 界面目前仅完整支持中文，统一中文显示避免英文侧栏配中文正文的割裂
-	a.model.models, a.model.activeModel = cfg.Models, cfg.ActiveModel
+	a.model.models, a.model.defaultModel = cfg.Models, cfg.ActiveModel
+	a.model.activeModel = cfg.ActiveModel
 	if cfg.SessionModel != "" {
 		a.model.activeModel = cfg.SessionModel
 	}

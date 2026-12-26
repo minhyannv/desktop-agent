@@ -761,6 +761,7 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	app.nav = nav
 	app.navForPoll.Store(nav)
 	app.model.models = fake.cfg.Models
+	app.model.defaultModel = fake.cfg.ActiveModel
 	app.model.activeModel = fake.cfg.ActiveModel
 	app.workspace.current = fake.cfg.WorkDir
 	app.workspace.recent = append([]string(nil), fake.recent...)

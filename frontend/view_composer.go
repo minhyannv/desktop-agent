@@ -225,6 +225,9 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 	label := "模型：" + a.model.activeModel
 	if a.model.activeModel == "" {
 		label = "选择模型"
+	} else if a.model.defaultModel != "" && a.model.activeModel != a.model.defaultModel {
+		// 当前会话单独切过模型：明确标出这是会话覆盖，不是全局默认模型。
+		label = "本会话：" + a.model.activeModel
 	}
 	health := make(map[string]backend.ModelHealthInfo, len(a.snapshots.modelHealth))
 	for _, h := range a.snapshots.modelHealth {
@@ -257,6 +260,9 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 				detail += " · "
 			}
 			detail += "视觉"
+		}
+		if m.Name == a.model.defaultModel {
+			label += " · 默认"
 		}
 		if h, ok := health[m.Name]; ok && h.Unavailable {
 			label += " · 暂不可用"
