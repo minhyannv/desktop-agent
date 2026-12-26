@@ -29,18 +29,18 @@ func NewMemoryWriteTool(mem MemoryWriter) *MemoryWriteTool {
 	return &MemoryWriteTool{mem: mem}
 }
 
-// memoryWriteToolDescription 与 Definition 共用，必须讲清「整份覆盖、先读后写」
+// memoryWriteToolDescription 与 Definition 共用，必须讲清「整份覆盖、原样保存」
 // 以及何时写、何时不写，否则模型会在每回合都写或覆盖掉已有内容。
 // 描述里不复述自身工具名，也不点名其他工具。
 const memoryWriteToolDescription = "Persist durable facts across sessions by writing the complete memory document. " +
+	"The memory is one plain Markdown document (at most 32 KB) injected into every future conversation; " +
+	"the full current content is already in your system prompt. " +
 	"Call it when the user says 'remember', 'forget', or corrects a previously stated preference; " +
 	"also use it for stable preferences, project constraints, and feedback the user confirms. " +
-	"The memory is one plain Markdown document injected into every future conversation. " +
-	"Always read the current content first and pass the FULL updated document so existing memories are preserved; " +
-	"pass an empty string to clear all memories. " +
-	"Do NOT store what can be derived from the code or git history, transient debugging state, " +
-	"one-off task details, or any credential, API key, token, or password. " +
-	"Do not call it on every turn."
+	"Always pass the FULL updated document built from the current content so existing memories are preserved; " +
+	"pass an empty string to clear all memories. Content is saved verbatim, so never include credentials, " +
+	"API keys, tokens, or passwords. Do NOT store anything derivable from the code or git history, " +
+	"transient debugging state, or one-off task details. Do not call it on every turn."
 
 // Name 返回工具名称。
 func (t *MemoryWriteTool) Name() string {
@@ -59,7 +59,7 @@ func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 		"properties": map[string]any{
 			"content": map[string]any{
 				"type":        "string",
-				"description": "The complete memory document in markdown, at most 32 KB. Include all existing memories you want to keep; pass an empty string to clear.",
+				"description": "The complete memory document in markdown, at most 32 KB (larger writes are rejected). Include all existing memories you want to keep; pass an empty string to clear.",
 			},
 		},
 		"required": []string{"content"},
@@ -82,8 +82,7 @@ func (t *MemoryWriteTool) Execute(args string) (string, ToolStatus) {
 		return "Error: 'content' is required", ToolStatusError
 	}
 	content := *params.Content
-	// 凭据遮蔽收口在 memory 包的 Save 单点：无论从哪条链路
-	// 写入，对话里出现过的 API Key、token 都不会被永久保存。
+	// 内容原样写入，不做脱敏或改写；凭据由描述约束模型不要写入。
 	if err := t.mem.Save(content); err != nil {
 		return toolError(err)
 	}

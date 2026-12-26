@@ -78,10 +78,11 @@ const memorySection = "Cross-session memory: durable facts and preferences from 
 // memoryWriteSection 只在 memory_write 工具注册时注入，避免向无法写入的 Agent 下达悬空指令。
 // cron Agent 与子代理不注册该工具，不会看到这段。
 const memoryWriteSection = "When the user says 'remember', 'forget', or corrects a previously stated preference, " +
-	"read the current memory and call memory_write with the FULL updated document immediately. " +
-	"The memory is one plain Markdown document injected into every future conversation, so keep it concise and " +
-	"always preserve existing content you are not changing; pass an empty document to clear all memories. " +
-	"Do not store anything derivable from the code or git history, transient debugging state, " +
+	"call memory_write with the FULL updated document immediately; the full current memory is already " +
+	"injected into your system prompt, so build the update on it and always preserve existing content you " +
+	"are not changing. The memory is one plain Markdown document injected into every future conversation, " +
+	"so keep it concise; pass an empty document to clear all memories. Content is saved verbatim: " +
+	"do not store anything derivable from the code or git history, transient debugging state, " +
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call memory_write every turn."
 

@@ -21,11 +21,11 @@ func NewMemoryReadTool(mem MemoryReader) *MemoryReadTool {
 	return &MemoryReadTool{mem: mem}
 }
 
-// memoryReadToolDescription 与 Definition 共用：说明何时该读——
-// 写入前先读以保留已有内容，或需要查看完整记忆时。
-const memoryReadToolDescription = "Read the complete cross-session memory document. " +
-	"Call it before writing to preserve existing content, or whenever you need the full stored memories. " +
-	"The memory is already injected into the conversation, so only call this when you need the unabridged text."
+// memoryReadToolDescription 与 Definition 共用：记忆默认已整份注入系统提示，
+// 本工具用于核对磁盘上当前保存的内容（如同一回合内写过之后）。
+const memoryReadToolDescription = "Read the current cross-session memory document (MEMORY.md) verbatim. " +
+	"The complete memory is normally already injected into your system prompt, so call this only when you need " +
+	"to re-check the saved content, for example after an earlier write in the same turn."
 
 // Name 返回工具名称。
 func (t *MemoryReadTool) Name() string {

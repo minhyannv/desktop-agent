@@ -11,10 +11,13 @@ func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
 	withTool := assembleSystemPrompt(map[string]any{
 		"enabled_tools": []string{"bash", "memory_write"},
 	})
-	for _, want := range []string{"FULL updated document", "read the current memory", "empty document to clear"} {
+	for _, want := range []string{"FULL updated document", "already", "injected into your system prompt", "empty document to clear"} {
 		if !strings.Contains(withTool, want) {
 			t.Errorf("工具可用时系统提示缺少 %q", want)
 		}
+	}
+	if strings.Contains(withTool, "read the current memory") {
+		t.Error("完整记忆已在系统提示中，不应再要求写前先读")
 	}
 
 	withoutTool := assembleSystemPrompt(map[string]any{

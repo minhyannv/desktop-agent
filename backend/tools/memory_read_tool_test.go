@@ -1,6 +1,9 @@
 package tools
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // fakeMemoryReader 是记忆读取端口的假实现，不触碰真实存储。
 type fakeMemoryReader struct {
@@ -8,6 +11,21 @@ type fakeMemoryReader struct {
 }
 
 func (f *fakeMemoryReader) Read() string { return f.content }
+
+// 描述应与实际注入行为一致：记忆通常已在系统提示中，不要求写前先读。
+func TestMemoryReadToolDescription(t *testing.T) {
+	desc := NewMemoryReadTool(nil).Description()
+	for _, want := range []string{"already injected into your system prompt", "re-check the saved content"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("描述缺少 %q", want)
+		}
+	}
+	for _, banned := range []string{"before writing", "unabridged"} {
+		if strings.Contains(desc, banned) {
+			t.Errorf("描述不应再声称 %q（完整记忆已注入系统提示）", banned)
+		}
+	}
+}
 
 // 读取契约：返回整份记忆文本；记忆系统不可用时报错。
 func TestMemoryReadTool(t *testing.T) {

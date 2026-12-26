@@ -24,10 +24,14 @@ func TestMemoryWriteToolNameAndDescription(t *testing.T) {
 	if tool.Name() != "memory_write" {
 		t.Fatalf("工具名不符: %q", tool.Name())
 	}
-	for _, want := range []string{"remember", "FULL updated document", "durable facts"} {
+	for _, want := range []string{"remember", "FULL updated document", "durable facts",
+		"already in your system prompt", "saved verbatim"} {
 		if !strings.Contains(tool.Description(), want) {
-			t.Errorf("描述缺少 %q，模型容易用错覆盖语义", want)
+			t.Errorf("描述缺少 %q，模型容易用错覆盖或保存语义", want)
 		}
+	}
+	if strings.Contains(tool.Description(), "Read the current") {
+		t.Error("完整记忆已在系统提示中，不应再要求写前先读")
 	}
 }
 
@@ -68,9 +72,8 @@ func TestMemoryWriteRejectsMissingContent(t *testing.T) {
 	}
 }
 
-// 工具层契约：content 原样透传给 MemoryWriter，不做任何脱敏。
-// 凭据遮蔽由 memory 包 Save 单点负责（见 memory 包 TestStoreRedactsSecretsAndEnforcesLimit）。
-func TestMemoryWritePassesSecretsThrough(t *testing.T) {
+// 工具层契约：content 原样透传给 MemoryWriter，不做脱敏或改写；凭据只靠描述约束模型不要写入。
+func TestMemoryWritePassesContentVerbatim(t *testing.T) {
 	mem := &fakeMemoryWriter{}
 	const wantContent = "- 配置 token=ghp_abcdefghijklmnop\n- 偏好：缩进用空格"
 	_, st := NewMemoryWriteTool(mem).Execute(jsonToolArgs(t, map[string]any{"content": wantContent}))
@@ -78,7 +81,7 @@ func TestMemoryWritePassesSecretsThrough(t *testing.T) {
 		t.Fatalf("写入应成功, status=%s", st)
 	}
 	if mem.saveContent != wantContent {
-		t.Errorf("saveContent = %q, 应原样透传（遮蔽职责在 memory 层）", mem.saveContent)
+		t.Errorf("saveContent = %q, 应原样透传（不做任何脱敏）", mem.saveContent)
 	}
 }
 
