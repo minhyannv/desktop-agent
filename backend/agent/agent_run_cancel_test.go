@@ -56,7 +56,7 @@ func buildRunTestAgentInParts(t *testing.T, llmURL, dataDir string, ws workspace
 	if err := cfg.SetModels([]config.ModelConfig{{Name: "test", BaseURL: llmURL, APIKey: "test"}}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	// Windows 上 memory.db 句柄不释放会卡住 TempDir 清理，测试结束必须 Close。
+	// 保持与生产装配一致的记忆库生命周期，测试结束统一 Close。
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	t.Cleanup(memSys.Close)
 	h := hooks.NewHookSystem()

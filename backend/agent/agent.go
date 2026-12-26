@@ -32,6 +32,7 @@ type Params struct {
 	Hooks     *hooks.HookSystem    // Hook 系统（权限、日志等）
 	Catalog   *skill.SkillCatalog  // 技能目录
 	Memory    *memory.MemorySystem // 记忆系统
+	Soul      SoulReader           // 人格设定（SOUL.md）只读面；可选
 	Workspace workspace.Provider   // 当前工作区（文件工具根、bash cwd、系统提示与 hooks 边界来源）
 	DataDir   string               // 用户级数据根（transcripts/sessions 等）
 	MCP       *mcp.MCPManager      // MCP 管理器
@@ -76,6 +77,7 @@ type Agent struct {
 	catalog          SkillCatalog               // 技能目录
 	subagents        SubagentCatalog            // 具名子代理与子代理访问策略（插件/用户配置）
 	memory           MemoryReader               // 记忆系统（只读面）
+	soul             SoulReader                 // 人格设定（SOUL.md）只读面
 	sessions         SessionStore               // 会话存储（快照/索引 IO + 跨 Agent 互斥）
 	mcp              MCPToolbox                 // MCP 管理器工具面
 	cfg              ConfigSource               // 配置中心（模型与工具开关来源）
@@ -193,6 +195,9 @@ func NewAgent(p Params) *Agent {
 	}
 	if p.Memory != nil {
 		a.memory = p.Memory
+	}
+	if p.Soul != nil {
+		a.soul = p.Soul
 	}
 	if p.Sessions != nil {
 		a.sessions = p.Sessions

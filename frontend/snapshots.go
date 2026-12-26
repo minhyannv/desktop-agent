@@ -112,6 +112,8 @@ type stateSnapshots struct {
 	memories         []backend.MemorySummary
 	memoryEnabled    bool
 	memoryEnabledSet bool
+	soul             string
+	soulSet          bool
 	ctxUsage         backend.ContextUsage
 	ctxUsageSet      bool
 	sessions         []backend.SessionMeta
@@ -193,6 +195,9 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		sn.subagents = nonNilSlice(a.backend.ListSubagents())
 	case "memory":
 		sn.memories = nonNilSlice(a.backend.ListMemories())
+	case "soul":
+		sn.soul = a.backend.GetSoul()
+		sn.soulSet = true
 	}
 	if nav == "cron" || len(cronRunning) > 0 {
 		cronRuns := make(map[string][]backend.CronRunRecord, len(jobs))
@@ -221,6 +226,7 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 	a.applyPluginSnapshots(sn)
 	a.applySubagentSnapshot(sn)
 	a.applyMemorySnapshot(sn)
+	a.applySoulSnapshot(sn)
 	a.applySettingsSnapshot(sn)
 }
 
@@ -348,6 +354,19 @@ func (a *chatApp) applyMemorySnapshot(sn stateSnapshots) {
 	if sn.memories != nil {
 		a.snapshots.memories = sn.memories
 	}
+}
+
+// applySoulSnapshot 应用人格设定快照：首次载入或本地草稿与已保存内容一致时同步，
+// 草稿有未保存修改时保留草稿，避免轮询冲掉用户输入。
+func (a *chatApp) applySoulSnapshot(sn stateSnapshots) {
+	if !sn.soulSet {
+		return
+	}
+	if !a.soul.loaded || (!a.soul.saving && a.soul.draft == a.soul.content) {
+		a.soul.content = sn.soul
+		a.soul.draft = sn.soul
+	}
+	a.soul.loaded = true
 }
 
 // applySettingsSnapshot 应用工具审批配置快照，变化时重建下拉绑定。

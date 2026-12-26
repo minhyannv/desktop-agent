@@ -62,11 +62,6 @@ func newWebFetchClient() *http.Client {
 	return client
 }
 
-// fetchWebPage 抓取单个 URL（不带取消 ctx 的兼容入口）。
-func fetchWebPage(client *http.Client, rawURL string) (string, error) {
-	return fetchWebPageWithContext(context.Background(), client, rawURL)
-}
-
 // fetchWebPageWithContext 抓取单个 URL 并随 ctx 取消立即中止请求；client 由调用方传入，
 // 便于测试用本地 httptest 服务器替换传输层，而不改动任何校验规则。
 func fetchWebPageWithContext(ctx context.Context, client *http.Client, rawURL string) (string, error) {

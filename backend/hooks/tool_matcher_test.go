@@ -69,7 +69,7 @@ func TestScriptMatcherAllowsAliasesListsAndRegex(t *testing.T) {
 		{"MCP 工具名列表精确匹配", "mcp__demo__fetch, Bash", pre("mcp__demo__fetch"), true},
 		{"MCP 复杂正则", "mcp__.*", pre("mcp__demo__fetch"), true},
 		{"MCP 复杂正则不命中", "mcp__.*", pre("bash"), false},
-		{"显式锚定正则兼容", "^read_file$", pre("read_file"), true},
+		{"显式锚定正则", "^read_file$", pre("read_file"), true},
 		{"显式锚定正则不命中", "^read_file$", pre("bash"), false},
 		{"正则分组语法按正则处理", "^(bash|edit_file)$", pre("edit_file"), true},
 		{"非法正则运行时按匹配处理", "[", pre("bash"), true},

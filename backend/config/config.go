@@ -45,8 +45,8 @@ type fileConfig struct {
 	Theme        string `json:"theme,omitempty"`
 	Language     string `json:"language,omitempty"`
 	UpdateSource string `json:"updateSource,omitempty"`
-	// MemoryEnabled 记忆功能总开关（缺省 = 开启；关闭后记忆读写与自动注入全部停用）。
-	MemoryEnabled *bool `json:"memoryEnabled,omitempty"`
+	// MemoryEnabled 记忆功能总开关（默认开启；关闭后记忆读写与自动注入全部停用）。
+	MemoryEnabled bool `json:"memoryEnabled"`
 	// 模型路由。
 	UtilityModel   string            `json:"utilityModel,omitempty"`   // 辅助/压缩模型（空=当前模型）
 	SubagentModel  string            `json:"subagentModel,omitempty"`  // 默认子代理模型（空=当前模型）
@@ -152,8 +152,7 @@ func ConfigPath(dataDir string) string {
 // 不预置任何 MCP 服务器：用户需要什么自己在面板里添加。
 // 工具审批配置取内置默认值（见 defaultPermissions）。
 func defaultFileConfig() fileConfig {
-	memoryEnabled := true
-	return fileConfig{Permissions: defaultPermissions(), WebSearch: defaultWebSearchConfig(), MemoryEnabled: &memoryEnabled}
+	return fileConfig{Permissions: defaultPermissions(), WebSearch: defaultWebSearchConfig(), MemoryEnabled: true}
 }
 
 // writeCorruptBackup 把配置原文备份到 config.json.corrupt（0600 原子写）。
@@ -265,7 +264,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		theme:          normalizeTheme(f.Theme),
 		language:       normalizeLanguage(f.Language),
 		updateSource:   strings.TrimSpace(f.UpdateSource),
-		memoryEnabled:  f.MemoryEnabled == nil || *f.MemoryEnabled,
+		memoryEnabled:  f.MemoryEnabled,
 		utilityModel:   strings.TrimSpace(f.UtilityModel),
 		subagentModel:  strings.TrimSpace(f.SubagentModel),
 		fallbackModels: append([]string(nil), f.FallbackModels...),
@@ -276,7 +275,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			cfg.sessionModels[sid] = strings.TrimSpace(mname)
 		}
 	}
-	// 清理手工改坏/旧版本遗留的失效路由引用，保证路由与当前模型列表一致。
+	// 清理失效的模型路由引用，保证路由与当前模型列表一致。
 	cfg.cleanupModelRoutingLocked()
 	for name, sc := range normalizeLoadedMCPServers(f.MCPServers, log) {
 		cfg.mcpServers[name] = sc
@@ -381,8 +380,7 @@ func (c *Config) save() error {
 	f.Theme = c.theme
 	f.Language = c.language
 	f.UpdateSource = c.updateSource
-	memoryEnabled := c.memoryEnabled
-	f.MemoryEnabled = &memoryEnabled
+	f.MemoryEnabled = c.memoryEnabled
 	f.UtilityModel = c.utilityModel
 	f.SubagentModel = c.subagentModel
 	f.FallbackModels = append([]string(nil), c.fallbackModels...)

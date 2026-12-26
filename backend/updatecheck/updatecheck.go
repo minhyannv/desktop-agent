@@ -540,29 +540,17 @@ func selectGithubAsset(assets []githubAsset, goos, goarch string) (githubAsset, 
 	return githubAsset{}, false
 }
 
-// extractGithubSHA256 从 GitHub assets 中尽力提取校验和：
-// 优先取当前平台/架构匹配资产的摘要，避免多平台发布时错误校验其它平台安装包；
-// 无平台匹配资产时退回首个含合法摘要的资产。
+// extractGithubSHA256 从 GitHub assets 中提取当前平台/架构匹配资产的摘要，
+// 避免多平台发布时错误校验其它平台安装包；无匹配资产时返回空串。
 func extractGithubSHA256(assets []githubAsset) string {
 	return extractGithubSHA256For(assets, runtime.GOOS, runtime.GOARCH)
 }
 
 func extractGithubSHA256For(assets []githubAsset, goos, goarch string) string {
-	matched := false
 	for _, asset := range assets {
 		if !assetMatchesPlatform(asset.Name, goos, goarch) {
 			continue
 		}
-		matched = true
-		if sum := assetSHA256(asset); sum != "" {
-			return sum
-		}
-	}
-	if matched {
-		// 已匹配到当前平台资产：只采用同平台资产的摘要，不能回退到其它平台资产。
-		return ""
-	}
-	for _, asset := range assets {
 		if sum := assetSHA256(asset); sum != "" {
 			return sum
 		}

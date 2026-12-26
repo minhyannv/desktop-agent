@@ -72,7 +72,6 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) *agent.Agent {
 	// （memory_write 仍仅主 Agent 可用）。
 	if e.params.Memory != nil {
 		ag.RegisterTool(tools.NewMemoryReadTool(e.params.Memory))
-		ag.RegisterTool(tools.NewMemorySearchTool(e.params.Memory))
 	}
 	ag.Start()
 	return ag

@@ -3,7 +3,6 @@ package changes
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,9 +14,9 @@ func TestRecordNewAndEditFiles(t *testing.T) {
 
 	// 新建文件：无 before 备份，Diff 非空且包含新增行。
 	newFile := filepath.Join(workspace, "sub", "new.txt")
-	tr.Record(newFile, "sub/new.txt", "write", nil, false, []byte("hello\nworld\n"))
+	tr.RecordForSession("s1", newFile, "sub/new.txt", "write", nil, false, []byte("hello\nworld\n"))
 
-	list := tr.List()
+	list := tr.ListForSession("s1")
 	if len(list) != 1 {
 		t.Fatalf("记录数量 = %d, want 1", len(list))
 	}
@@ -39,9 +38,9 @@ func TestRecordNewAndEditFiles(t *testing.T) {
 	editFile := filepath.Join(workspace, "edit.txt")
 	before := []byte("a\nb\nc\n")
 	after := []byte("a\nB\nc\n")
-	tr.Record(editFile, "edit.txt", "edit", before, true, after)
+	tr.RecordForSession("s1", editFile, "edit.txt", "edit", before, true, after)
 
-	list = tr.List()
+	list = tr.ListForSession("s1")
 	if len(list) != 2 {
 		t.Fatalf("记录数量 = %d, want 2", len(list))
 	}
@@ -76,17 +75,17 @@ func TestRollbackRestoreAndDelete(t *testing.T) {
 	if err := os.WriteFile(editFile, []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr.Record(editFile, "nested/edit.txt", "edit", []byte("original\n"), true, []byte("changed\n"))
-	editID := tr.List()[0].ID
-	if err := tr.Rollback(editID); err != nil {
+	tr.RecordForSession("s1", editFile, "nested/edit.txt", "edit", []byte("original\n"), true, []byte("changed\n"))
+	editID := tr.ListForSession("s1")[0].ID
+	if err := tr.RollbackForSession("s1", editID); err != nil {
 		t.Fatalf("回滚编辑失败: %v", err)
 	}
 	got, err := os.ReadFile(editFile)
 	if err != nil || string(got) != "original\n" {
 		t.Fatalf("回滚后内容 = %q, err=%v", got, err)
 	}
-	if len(tr.List()) != 0 {
-		t.Fatalf("回滚后记录应移除: %+v", tr.List())
+	if len(tr.ListForSession("s1")) != 0 {
+		t.Fatalf("回滚后记录应移除: %+v", tr.ListForSession("s1"))
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".change-backups", editID)); !os.IsNotExist(err) {
 		t.Fatalf("回滚后备份应删除, err=%v", err)
@@ -97,16 +96,16 @@ func TestRollbackRestoreAndDelete(t *testing.T) {
 	if err := os.WriteFile(newFile, []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr.Record(newFile, "created.txt", "write", nil, false, []byte("new\n"))
-	newID := tr.List()[0].ID
-	if err := tr.Rollback(newID); err != nil {
+	tr.RecordForSession("s1", newFile, "created.txt", "write", nil, false, []byte("new\n"))
+	newID := tr.ListForSession("s1")[0].ID
+	if err := tr.RollbackForSession("s1", newID); err != nil {
 		t.Fatalf("回滚新建失败: %v", err)
 	}
 	if _, err := os.Stat(newFile); !os.IsNotExist(err) {
 		t.Fatalf("新建文件应被删除, err=%v", err)
 	}
 	// 再次回滚同一 ID 应返回错误。
-	if err := tr.Rollback(newID); err == nil {
+	if err := tr.RollbackForSession("s1", newID); err == nil {
 		t.Fatal("不存在的记录回滚应报错")
 	}
 }
@@ -119,12 +118,12 @@ func TestRecordRetentionLimit(t *testing.T) {
 	ids := make([]string, 0, maxRecords+5)
 	for i := 0; i < maxRecords+5; i++ {
 		abs := filepath.Join(workspace, "f.txt")
-		tr.Record(abs, "f.txt", "edit", []byte("before"), true, []byte("after"))
-		list := tr.List()
+		tr.RecordForSession("s1", abs, "f.txt", "edit", []byte("before"), true, []byte("after"))
+		list := tr.ListForSession("s1")
 		ids = append(ids, list[0].ID)
 	}
 
-	list := tr.List()
+	list := tr.ListForSession("s1")
 	if len(list) != maxRecords {
 		t.Fatalf("记录数量 = %d, want %d", len(list), maxRecords)
 	}
@@ -151,14 +150,14 @@ func TestPersistenceReload(t *testing.T) {
 	tr := NewTracker(dir)
 
 	abs := filepath.Join(workspace, "persist.txt")
-	tr.Record(abs, "persist.txt", "edit", []byte("old\n"), true, []byte("new\n"))
-	want := tr.List()
+	tr.RecordForSession("s1", abs, "persist.txt", "edit", []byte("old\n"), true, []byte("new\n"))
+	want := tr.ListForSession("s1")
 	if len(want) != 1 {
 		t.Fatalf("记录数量 = %d, want 1", len(want))
 	}
 
 	reloaded := NewTracker(dir)
-	got := reloaded.List()
+	got := reloaded.ListForSession("s1")
 	if len(got) != 1 {
 		t.Fatalf("重载后记录数量 = %d, want 1", len(got))
 	}
@@ -169,7 +168,7 @@ func TestPersistenceReload(t *testing.T) {
 	if err := os.WriteFile(abs, []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.Rollback(got[0].ID); err != nil {
+	if err := reloaded.RollbackForSession("s1", got[0].ID); err != nil {
 		t.Fatalf("重载后回滚失败: %v", err)
 	}
 	data, err := os.ReadFile(abs)
@@ -182,12 +181,12 @@ func TestClearAndCorruptRecovery(t *testing.T) {
 	dir := t.TempDir()
 	workspace := t.TempDir()
 	tr := NewTracker(dir)
-	tr.Record(filepath.Join(workspace, "a.txt"), "a.txt", "edit", []byte("a"), true, []byte("b"))
-	if len(tr.List()) != 1 {
+	tr.RecordForSession("s1", filepath.Join(workspace, "a.txt"), "a.txt", "edit", []byte("a"), true, []byte("b"))
+	if len(tr.ListForSession("s1")) != 1 {
 		t.Fatal("应有一条记录")
 	}
 	tr.Clear()
-	if len(tr.List()) != 0 {
+	if len(tr.ListForSession("s1")) != 0 {
 		t.Fatal("Clear 后应为空")
 	}
 	if entries, err := os.ReadDir(filepath.Join(dir, ".change-backups")); err != nil || len(entries) != 0 {
@@ -199,7 +198,7 @@ func TestClearAndCorruptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	re := NewTracker(dir)
-	if len(re.List()) != 0 {
+	if len(re.ListForSession("s1")) != 0 {
 		t.Fatal("损坏元数据应降级为空记录")
 	}
 	corrupt := filepath.Join(dir, ".changes.json.corrupt")
@@ -217,19 +216,19 @@ func TestRollbackRejectsFileModifiedAfterRecord(t *testing.T) {
 	if err := os.WriteFile(file, []byte("after\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr.Record(file, "edit.txt", "edit", []byte("before\n"), true, []byte("after\n"))
-	id := tr.List()[0].ID
+	tr.RecordForSession("s1", file, "edit.txt", "edit", []byte("before\n"), true, []byte("after\n"))
+	id := tr.ListForSession("s1")[0].ID
 	// 记录后用户再次修改文件：回滚必须拒绝并保留新内容。
 	if err := os.WriteFile(file, []byte("newer\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := tr.Rollback(id); err == nil || !strings.Contains(err.Error(), "已被修改") {
+	if err := tr.RollbackForSession("s1", id); err == nil || !strings.Contains(err.Error(), "已被修改") {
 		t.Fatalf("回滚被修改文件应报错, got %v", err)
 	}
 	if data, _ := os.ReadFile(file); string(data) != "newer\n" {
 		t.Fatalf("拒绝回滚不应改写文件: %q", data)
 	}
-	if len(tr.List()) != 1 {
+	if len(tr.ListForSession("s1")) != 1 {
 		t.Fatal("拒绝回滚不应删除记录")
 	}
 
@@ -238,12 +237,12 @@ func TestRollbackRejectsFileModifiedAfterRecord(t *testing.T) {
 	if err := os.WriteFile(created, []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr.Record(created, "created.txt", "write", nil, false, []byte("one\n"))
-	newID := tr.List()[0].ID
+	tr.RecordForSession("s1", created, "created.txt", "write", nil, false, []byte("one\n"))
+	newID := tr.ListForSession("s1")[0].ID
 	if err := os.WriteFile(created, []byte("two\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := tr.Rollback(newID); err == nil {
+	if err := tr.RollbackForSession("s1", newID); err == nil {
 		t.Fatal("新建文件被再次修改后回滚应拒绝")
 	}
 	if _, err := os.Stat(created); err != nil {
@@ -251,32 +250,7 @@ func TestRollbackRejectsFileModifiedAfterRecord(t *testing.T) {
 	}
 }
 
-// 旧元数据里的内联 diff 不读取；缺少 after_hash 的记录不做大小回退、拒绝回滚。
-func TestLegacyInlineFieldsIgnored(t *testing.T) {
-	dir := t.TempDir()
-	workspace := t.TempDir()
-	abs := filepath.Join(workspace, "f.txt")
-	if err := os.WriteFile(abs, []byte("abcd"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	meta := `{"version":1,"changes":[{"id":"old-1","path":"f.txt","abs_path":` + strconv.Quote(abs) + `,"op":"edit","time":1,"before_exists":false,"before_size":0,"after_size":4,"diff":"+old\n"}]}`
-	if err := os.WriteFile(filepath.Join(dir, ".changes.json"), []byte(meta), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tr := NewTracker(dir)
-	rec, ok := tr.Get("old-1")
-	if !ok || rec.Diff != "" {
-		t.Fatalf("内联 diff 不应被读取: ok=%v diff=%q", ok, rec.Diff)
-	}
-	if err := tr.Rollback("old-1"); err == nil || !strings.Contains(err.Error(), "已被修改") {
-		t.Fatalf("缺少 after_hash 的记录应拒绝回滚: err=%v", err)
-	}
-	if data, _ := os.ReadFile(abs); string(data) != "abcd" {
-		t.Fatalf("拒绝回滚不应修改文件: %q", data)
-	}
-}
-
-// 变更按会话隔离：列表、回滚与删除只作用于指定会话，旧版本未归属记录不混入。
+// 变更按会话隔离：列表、回滚与删除只作用于指定会话。
 func TestSessionIsolationRollbackAndDelete(t *testing.T) {
 	dir := t.TempDir()
 	workspace := t.TempDir()
@@ -293,8 +267,6 @@ func TestSessionIsolationRollbackAndDelete(t *testing.T) {
 	tr.RecordForSession("s1", fileA, "a.txt", "edit", []byte("before-a"), true, []byte("after"))
 	tr.RecordForSession("s2", fileB, "b.txt", "edit", []byte("before-b"), true, []byte("after"))
 	tr.RecordForSession("s3", fileC, "c.txt", "edit", []byte("before-c"), true, []byte("after"))
-	// 未经会话归属的记录（旧版本/兼容调用）不得出现在任何会话视图中。
-	tr.Record(fileA, "legacy.txt", "write", nil, false, []byte("after"))
 
 	s1 := tr.ListForSession("s1")
 	s2 := tr.ListForSession("s2")
@@ -307,8 +279,14 @@ func TestSessionIsolationRollbackAndDelete(t *testing.T) {
 	if got := tr.ListForSession("missing"); len(got) != 0 {
 		t.Fatalf("未知会话应返回空列表: %+v", got)
 	}
-	if all := tr.List(); len(all) != 4 {
-		t.Fatalf("全量记录数 = %d, want 4", len(all))
+	if got := tr.ListForSession(""); len(got) != 0 {
+		t.Fatalf("空会话不应列出记录: %+v", got)
+	}
+
+	// 空会话 ID 不得记录任何变更。
+	tr.RecordForSession("", fileA, "empty.txt", "write", nil, false, []byte("after"))
+	if got := tr.ListForSession(""); len(got) != 0 {
+		t.Fatalf("空会话不应记录变更: %+v", got)
 	}
 
 	// 跨会话回滚被拒绝，且不改文件、不删记录。
@@ -333,7 +311,7 @@ func TestSessionIsolationRollbackAndDelete(t *testing.T) {
 		t.Fatalf("回滚后 s1 应为空: %+v", got)
 	}
 
-	// 删除会话只清该会话记录与备份，其他会话与未归属记录保持。
+	// 删除会话只清该会话记录与备份，其他会话保持。
 	tr.DeleteSession("s2")
 	if got := tr.ListForSession("s2"); len(got) != 0 {
 		t.Fatalf("删除 s2 后列表应为空: %+v", got)
@@ -344,16 +322,9 @@ func TestSessionIsolationRollbackAndDelete(t *testing.T) {
 	if got := tr.ListForSession("s3"); len(got) != 1 {
 		t.Fatalf("删除 s2 不应影响 s3: %+v", got)
 	}
-	if all := tr.List(); len(all) != 2 { // s3 + legacy
-		t.Fatalf("删除 s2 后全量记录数 = %d, want 2", len(all))
-	}
-	// 空会话 ID 不得列出旧未归属记录，也不得删除任何记录。
-	if got := tr.ListForSession(""); len(got) != 0 {
-		t.Fatalf("空会话不应列出记录: %+v", got)
-	}
 	tr.DeleteSession("")
-	if all := tr.List(); len(all) != 2 {
-		t.Fatalf("空会话删除不应影响记录: %+v", all)
+	if got := tr.ListForSession("s3"); len(got) != 1 {
+		t.Fatalf("空会话删除不应影响记录: %+v", got)
 	}
 }
 

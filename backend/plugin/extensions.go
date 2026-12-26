@@ -200,12 +200,9 @@ const (
 	agentMaxTurnsLimit = 100
 )
 
-// parseAgentMaxTurns 解析 frontmatter 的 max_turns（兼容 maxTurns 别名）；缺省/空返回 0（使用默认值）。
+// parseAgentMaxTurns 解析 frontmatter 的 max_turns；缺省/空返回 0（使用默认值）。
 func parseAgentMaxTurns(frontmatter map[string]string) (int, error) {
 	raw := strings.TrimSpace(frontmatter["max_turns"])
-	if raw == "" {
-		raw = strings.TrimSpace(frontmatter["maxTurns"])
-	}
 	if raw == "" {
 		return 0, nil
 	}

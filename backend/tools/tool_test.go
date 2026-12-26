@@ -90,10 +90,11 @@ func TestWriteFileSkipsBackupForOversizedExistingFile(t *testing.T) {
 	tr := changes.NewTracker(filepath.Join(t.TempDir(), "changes"))
 	wt := NewWriteFileTool(root)
 	wt.SetTracker(tr)
+	wt.SetSessionProvider(func() string { return "s1" })
 	if out, st := wt.Execute(`{"path":"big.txt","content":"small"}`); st != ToolStatusSuccess {
 		t.Fatalf("写入大文件失败: (%s, %q)", st, out)
 	}
-	if records := tr.List(); len(records) != 0 {
+	if records := tr.ListForSession("s1"); len(records) != 0 {
 		t.Fatalf("超大旧文件不应记录变更备份: %+v", records)
 	}
 
@@ -103,7 +104,7 @@ func TestWriteFileSkipsBackupForOversizedExistingFile(t *testing.T) {
 	if out, st := wt.Execute(`{"path":"small.txt","content":"two"}`); st != ToolStatusSuccess {
 		t.Fatalf("覆盖小文件失败: (%s, %q)", st, out)
 	}
-	records := tr.List()
+	records := tr.ListForSession("s1")
 	if len(records) != 2 || !records[0].BeforeExists || records[0].Path != "small.txt" {
 		t.Fatalf("小文件覆盖应记录备份: %+v", records)
 	}
@@ -141,8 +142,5 @@ func TestFileToolsRecordChangesUnderCurrentSession(t *testing.T) {
 	s2 := tr.ListForSession("s2")
 	if len(s2) != 2 || s2[0].Path != "b.txt" || s2[0].Op != "edit" || s2[1].Op != "write" {
 		t.Fatalf("s2 记录不对: %+v", s2)
-	}
-	if all := tr.List(); len(all) != 3 {
-		t.Fatalf("全量记录数 = %d, want 3", len(all))
 	}
 }

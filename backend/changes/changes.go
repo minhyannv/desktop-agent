@@ -37,11 +37,11 @@ const (
 // Change 描述一次工作区文件变更。
 type Change struct {
 	ID           string `json:"id"`
-	SessionID    string `json:"session_id,omitempty"` // 归属会话（空 = 旧版本未归属记录）
-	Path         string `json:"path"`                 // 工作区相对路径（统一使用 / 分隔）
-	AbsPath      string `json:"abs_path"`             // 变更文件的绝对路径
-	Op           string `json:"op"`                   // "write" 或 "edit"
-	Time         int64  `json:"time"`                 // 记录时间（Unix 毫秒）
+	SessionID    string `json:"session_id"` // 归属会话
+	Path         string `json:"path"`       // 工作区相对路径（统一使用 / 分隔）
+	AbsPath      string `json:"abs_path"`   // 变更文件的绝对路径
+	Op           string `json:"op"`         // "write" 或 "edit"
+	Time         int64  `json:"time"`       // 记录时间（Unix 毫秒）
 	BeforeExists bool   `json:"before_exists"`
 	BeforeSize   int    `json:"before_size"`
 	AfterSize    int    `json:"after_size"`
@@ -121,6 +121,10 @@ func (t *Tracker) load() {
 			t.warn("changes: 跳过 ID 非法的变更记录", "id", rec.ID)
 			continue
 		}
+		if rec.SessionID == "" || rec.AfterHash == "" {
+			t.warn("changes: 跳过无效的变更记录", "id", rec.ID)
+			continue
+		}
 		if data, err := os.ReadFile(t.diffPath(rec.ID)); err == nil {
 			rec.Diff = string(data)
 		} else {
@@ -190,16 +194,14 @@ func contentHash(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Record 记录一次未归属会话的文件变更（兼容旧调用方）。
-// 新代码应使用 RecordForSession 把变更归属到当前会话。
-func (t *Tracker) Record(absPath, relPath, op string, before []byte, beforeExists bool, after []byte) {
-	t.RecordForSession("", absPath, relPath, op, before, beforeExists, after)
-}
-
 // RecordForSession 记录一次属于指定会话的文件变更。beforeExists=false 表示新建文件（无需备份）。
+// sessionID 为空时不记录，变更必须归属到具体会话。
 // 同一会话最多保留 maxRecords 条记录，超出后只淘汰该会话最旧的记录；
 // 不同会话的额度互不占用。失败只记录 warn，不 panic。
 func (t *Tracker) RecordForSession(sessionID, absPath, relPath, op string, before []byte, beforeExists bool, after []byte) {
+	if sessionID == "" {
+		return
+	}
 	if op != "edit" {
 		op = "write"
 	}
@@ -283,17 +285,8 @@ func (t *Tracker) removeArtifactsLocked(id string) {
 	delete(t.diffPersisted, id)
 }
 
-// List 返回全部会话最新在前的变更记录副本（内部/兼容用）。
-func (t *Tracker) List() []Change {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make([]Change, len(t.records))
-	copy(out, t.records)
-	return out
-}
-
 // ListForSession 返回指定会话最新在前的变更记录副本。
-// 会话 ID 为空时返回空列表，避免未归属的旧记录混入任何会话视图。
+// 会话 ID 为空时返回空列表。
 func (t *Tracker) ListForSession(sessionID string) []Change {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -321,19 +314,8 @@ func (t *Tracker) Get(id string) (Change, bool) {
 	return Change{}, false
 }
 
-// Rollback 将指定记录的文件恢复到变更前状态（不检查会话归属，供兼容/内部调用）。
-// 只允许回滚记录中的路径，不接受外部传入的路径。
-func (t *Tracker) Rollback(id string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	idx, rec, ok := t.findLocked(id)
-	if !ok {
-		return fmt.Errorf("变更记录不存在: %s", id)
-	}
-	return t.rollbackLocked(idx, rec)
-}
-
 // RollbackForSession 只允许回滚属于指定会话的变更记录，防止跨会话覆盖文件。
+// 只允许回滚记录中的路径，不接受外部传入的路径。
 func (t *Tracker) RollbackForSession(sessionID, id string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

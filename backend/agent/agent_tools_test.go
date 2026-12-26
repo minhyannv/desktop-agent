@@ -19,7 +19,7 @@ import (
 func TestMemorySwitchDisablesMemoryTools(t *testing.T) {
 	cfg := config.LoadConfigFrom(filepath.Join(t.TempDir(), "config.json"))
 	a := &Agent{cfg: cfg}
-	for _, name := range []string{"memory_write", "memory_read", "memory_search"} {
+	for _, name := range []string{"memory_write", "memory_read"} {
 		if !a.toolEnabled(name) {
 			t.Fatalf("默认开启时 %q 应可用", name)
 		}
@@ -27,7 +27,7 @@ func TestMemorySwitchDisablesMemoryTools(t *testing.T) {
 	if err := cfg.SetMemoryEnabled(false); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"memory_write", "memory_read", "memory_search"} {
+	for _, name := range []string{"memory_write", "memory_read"} {
 		if a.toolEnabled(name) {
 			t.Errorf("记忆功能关闭后 %q 应停用", name)
 		}

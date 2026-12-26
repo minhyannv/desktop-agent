@@ -9,24 +9,6 @@ import (
 	"desktop-agent/backend"
 )
 
-// 记忆页搜索走后端全文搜索（标题+正文），命中结果正常渲染并记录查询词。
-func TestMemoryViewFullTextSearch(t *testing.T) {
-	app, fake := newTestApp("memory")
-	fake.memories = []backend.MemorySummary{{Title: "项目约定", Preview: "接口命名规范"}}
-	fake.memorySearchHits = []backend.MemorySummary{{
-		Title: "项目约定", Preview: "接口命名统一使用驼峰风格", UpdatedAt: 1700000000,
-	}}
-	app.snapshots.memories = fake.memories
-	app.lists.memSearch = "驼峰"
-	app.ensureMemorySearch("驼峰")
-
-	tt := ui.NewTester(app.view, 1000, 700)
-	if fake.memorySearchQuery != "驼峰" {
-		t.Fatalf("SearchMemories 查询词 = %q, want 驼峰", fake.memorySearchQuery)
-	}
-	expectLabel(t, tt, "接口命名统一使用驼峰风格", true)
-}
-
 // 记忆总开关关闭时记忆页展示停用提示。
 func TestMemoryViewShowsDisabledBanner(t *testing.T) {
 	app, fake := newTestApp("memory")

@@ -137,18 +137,25 @@ func (s *System) ExportBackup(path string) error {
 	}
 	// 记忆
 	type backupMemoryEntry struct {
-		Title     string `json:"title"`
-		Body      string `json:"body"`
-		UpdatedAt int64  `json:"updatedAt,omitempty"`
+		Title string `json:"title"`
+		Body  string `json:"body"`
 	}
 	entries := s.memory.ListEntries()
 	memEntries := make([]backupMemoryEntry, 0, len(entries))
 	for _, e := range entries {
-		memEntries = append(memEntries, backupMemoryEntry{Title: e.Title, Body: e.Body, UpdatedAt: e.UpdatedAt})
+		memEntries = append(memEntries, backupMemoryEntry{Title: e.Title, Body: e.Body})
 	}
 	memBytes, _ := json.MarshalIndent(memEntries, "", "  ")
 	if err := add("memory.json", memBytes); err != nil {
 		return err
+	}
+	// 人格设定（SOUL.md）
+	if s.soul != nil {
+		if soulText := s.soul.Read(); soulText != "" {
+			if err := add("soul.md", []byte(soulText)); err != nil {
+				return err
+			}
+		}
 	}
 	// 技能与命令目录
 	addDir := func(root, prefix string) error {
@@ -315,9 +322,8 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 		}
 	}
 	type backupMemoryEntry struct {
-		Title     string `json:"title"`
-		Body      string `json:"body"`
-		UpdatedAt int64  `json:"updatedAt"`
+		Title string `json:"title"`
+		Body  string `json:"body"`
 	}
 	var memEntries []backupMemoryEntry
 	if memRaw, ok := files["memory.json"]; ok {
@@ -368,17 +374,24 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 		}
 	}
 
-	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆；保留备份中的更新时间）
+	// 2. 记忆（合并语义：逐条覆盖同标题，不删除库中已有但备份里没有的记忆）
 	for _, e := range memEntries {
 		if strings.TrimSpace(e.Title) == "" {
 			continue
 		}
-		if err := s.memory.SaveMemoryAt(e.Title, e.Body, e.UpdatedAt); err != nil {
+		if err := s.memory.SaveMemory(e.Title, e.Body); err != nil {
 			s.logger().Warn("backup: import memory failed", "title", e.Title, "error", err)
 			summary.Warnings = append(summary.Warnings, "记忆「"+e.Title+"」导入失败："+err.Error())
 		}
 	}
-	// 3. 自定义指令
+	// 3. 人格设定（SOUL.md）：备份中存在时覆盖，导入失败记警告不中断。
+	if soulRaw, ok := files["soul.md"]; ok && s.soul != nil {
+		if err := s.soul.Save(string(soulRaw)); err != nil {
+			s.logger().Warn("backup: import soul failed", "error", err)
+			summary.Warnings = append(summary.Warnings, "人格设定导入失败："+err.Error())
+		}
+	}
+	// 4. 自定义指令
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -403,7 +416,7 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 			}
 		}
 	}
-	// 4. 技能：按目录聚合，先写 SKILL.md（经技能校验），再写资源文件。
+	// 5. 技能：按目录聚合，先写 SKILL.md（经技能校验），再写资源文件。
 	skillFiles := make(map[string]map[string][]byte)
 	for _, name := range names {
 		if !strings.HasPrefix(name, "skills/") {
@@ -467,7 +480,7 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 			}
 		}
 	}
-	// 5. 定时任务（ImportJobsData 自带预校验与原子替换；前面已预校验一次，不会写坏磁盘）
+	// 6. 定时任务（ImportJobsData 自带预校验与原子替换；前面已预校验一次，不会写坏磁盘）
 	if cronRaw, ok := files["scheduled_tasks.json"]; ok {
 		if err := s.cron.ImportJobsData(cronRaw); err != nil {
 			return summary, fmt.Errorf("导入定时任务失败：%w", err)

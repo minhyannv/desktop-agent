@@ -133,8 +133,8 @@ func TestParseAgentMaxTurns(t *testing.T) {
 	}{
 		{map[string]string{}, 0},
 		{map[string]string{"max_turns": " 12 "}, 12},
-		{map[string]string{"maxTurns": "1"}, 1},
 		{map[string]string{"max_turns": "100"}, 100},
+		{map[string]string{"maxTurns": "1"}, 0},
 	}
 	for _, tc := range valid {
 		got, err := parseAgentMaxTurns(tc.frontmatter)

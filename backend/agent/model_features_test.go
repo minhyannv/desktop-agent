@@ -148,7 +148,7 @@ func TestAnthropicThinkingSignatureReplay(t *testing.T) {
 				"role": "assistant", "content": "answer",
 				"reasoning_content": "think",
 				anthropicThinkingField: []any{map[string]any{
-					"thinking": "think", "signature": "sig-1",
+					"type": "thinking", "thinking": "think", "signature": "sig-1",
 				}},
 			},
 		}},

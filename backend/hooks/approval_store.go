@@ -11,7 +11,7 @@ import (
 // 不再反向引用事件总线 HookSystem。
 type ApprovalStore struct {
 	mu        sync.Mutex
-	askSem    chan struct{}   // 容量 1 的 FIFO 权限询问名额（阻塞发送按 FIFO 唤醒；惰性初始化兼容零值结构体）
+	askSem    chan struct{}   // 容量 1 的 FIFO 权限询问名额（阻塞发送按 FIFO 唤醒；惰性初始化支持零值结构体）
 	asker     PermissionAsker // 权限询问通道（nil = 未接入 UI，一律安全拒绝）
 	sessionID string          // 当前会话 ID（空 = 匿名桶）
 	allowed   map[string]map[string]bool

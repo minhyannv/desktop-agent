@@ -61,15 +61,16 @@ func TestCheckWithClientGitHubRelease(t *testing.T) {
 			t.Errorf("Accept = %q, 应包含 json", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		assetName := fmt.Sprintf("desktop-agent-0.2.0-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 		fmt.Fprintf(w, `{
 			"tag_name": "v0.2.0",
 			"html_url": "https://example.com/releases/v0.2.0",
 			"body": "修复若干问题",
 			"assets": [
 				{"name": "checksums.txt"},
-				{"name": "app.zip", "digest": "sha256:%s"}
+				{"name": "%s", "digest": "sha256:%s"}
 			]
-		}`, digest)
+		}`, assetName, digest)
 	}))
 	defer srv.Close()
 
@@ -343,14 +344,14 @@ func TestExtractGithubSHA256SelectsPlatformAsset(t *testing.T) {
 			t.Errorf("extractGithubSHA256For(%s/%s) = %s, want %s", tc.goos, tc.goarch, got, tc.want)
 		}
 	}
-	// 未知平台无匹配资产时退回首个含摘要资产，保持兼容。
-	if got := extractGithubSHA256For(assets, "plan9", "mips"); got != digest('a') {
-		t.Errorf("fallback digest = %s, want %s", got, digest('a'))
+	// 未知平台没有匹配资产时不得使用其它平台的摘要。
+	if got := extractGithubSHA256For(assets, "plan9", "mips"); got != "" {
+		t.Errorf("未知平台 digest = %q, want empty", got)
 	}
-	// 通用无平台命名的资产仍可匹配。
+	// 无平台命名的通用资产不匹配当前平台。
 	generic := []githubAsset{{Name: "app.zip", Digest: "sha256:" + digest('d')}}
-	if got := extractGithubSHA256For(generic, "linux", "amd64"); got != digest('d') {
-		t.Errorf("generic digest = %s", got)
+	if got := extractGithubSHA256For(generic, "linux", "amd64"); got != "" {
+		t.Errorf("无平台命名资产的 digest = %q, want empty", got)
 	}
 	// x86_64 命名应被视为 amd64，而不是被下划线分词漏判。
 	x86 := []githubAsset{{Name: "desktop-agent-0.2.0-linux-x86_64.tar.gz", Digest: "sha256:" + digest('e')}}
@@ -383,12 +384,13 @@ func TestExtractGithubSHA256SelectsPlatformAsset(t *testing.T) {
 
 func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
 	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	assetName := fmt.Sprintf("desktop-agent-1.0.0-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{
 			"tag_name": "v1.0.0-beta.1",
 			"html_url": "https://example.com/releases/v1.0.0-beta.1",
 			"prerelease": true,
-			"assets": [{"name": "app.zip", "digest": "sha256:`+digest+`"}]
+			"assets": [{"name": "`+assetName+`", "digest": "sha256:`+digest+`"}]
 		}`)
 	}))
 	defer srv.Close()
@@ -403,7 +405,6 @@ func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
 		t.Errorf("info = %+v", info)
 	}
 
-	assetName := fmt.Sprintf("desktop-agent-1.0.0-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{
 			"tag_name": "v1.0.0",

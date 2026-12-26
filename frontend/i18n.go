@@ -8,7 +8,7 @@ var i18nDict = map[string]string{
 	"协作": "Workspace", "能力": "Capabilities", "设置": "Settings",
 	"对话": "Chat", "定时任务": "Scheduled", "文件变更": "File Changes",
 	"本会话变更": "Session changes", "收起变更": "Collapse changes", "最近": "Latest",
-	"工具": "Tools", "技能": "Skills", "子代理": "Subagents", "插件": "Plugins", "记忆": "Memory", "指令": "Commands",
+	"工具": "Tools", "技能": "Skills", "子代理": "Subagents", "插件": "Plugins", "人格": "Persona", "记忆": "Memory", "指令": "Commands",
 	"新建对话": "New Chat", "历史对话": "History", "搜索会话": "Search sessions",
 	"搜索会话标题或消息内容": "Search session titles or messages",
 	"输入消息":        "Message", "发送": "Send", "插入": "Insert", "停止": "Stop",
@@ -31,6 +31,7 @@ var i18nDict = map[string]string{
 	"新建会话": "New session", "新建技能": "New skill", "新建记忆": "New memory", "新建子代理": "New subagent",
 	"当前": "Current", "关闭": "Close", "重命名": "Rename", "导出会话": "Export", "删除会话": "Delete",
 	"思考过程": "Thinking", "收起": "Collapse", "展开": "Expand", "运行中补充": "Steering",
+	"保存人格": "Save persona",
 }
 
 // tr 按当前界面语言翻译静态文案（中文缺失或英文未收录时回退原文）。

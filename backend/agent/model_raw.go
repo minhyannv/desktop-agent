@@ -414,7 +414,9 @@ func anthropicThinkingReplayBlocks(a *openai.ChatCompletionAssistantMessageParam
 			blocks = append(blocks, anthropicRedactedThinkingBlock{Type: "redacted_thinking", Data: b.Data})
 			continue
 		}
-		// 未标 type 的旧格式 thinking 记录同样按 thinking 回放（含 thinking/signature）。
+		if b.Type != "thinking" {
+			continue
+		}
 		if b.Thinking == "" && b.Signature == "" {
 			continue
 		}

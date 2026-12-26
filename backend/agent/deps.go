@@ -39,8 +39,13 @@ type HookRunner interface {
 
 // MemoryReader 是 Agent 对记忆系统的只读面。
 type MemoryReader interface {
-	LoadMemories(messages []openai.ChatCompletionMessageParamUnion) string
+	LoadMemories() string
 	ReadIndex() string
+}
+
+// SoulReader 是 Agent 对人格设定（SOUL.md）的只读面。
+type SoulReader interface {
+	Read() string
 }
 
 // SessionStore 是 Agent 的会话持久化与索引面。

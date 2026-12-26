@@ -188,7 +188,7 @@ func expandEnvSplit(tokens []string) ([]string, bool) {
 	return nil, false
 }
 
-// deniedCommand 判断已规整的命令名是否在 deny list（兼容 mkfs.ext4 变体）。
+// deniedCommand 判断已规整的命令名是否在 deny list（识别 mkfs.ext4 变体）。
 func deniedCommand(name string) string {
 	if hardDeniedCommands[name] {
 		return name

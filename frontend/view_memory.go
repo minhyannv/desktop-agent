@@ -3,7 +3,6 @@ package frontend
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -14,22 +13,14 @@ import (
 )
 
 // memoryView 渲染记忆面板：全部跨会话记忆的列表，
-// 并支持查看 / 编辑 / 删除（经 memDialog）；顶部搜索框按标题或正文全文搜索。
+// 并支持查看 / 编辑 / 删除（经 memDialog）。
 func (a *chatApp) memoryView(c *ui.Context) {
 	t := c.Theme()
-	q := strings.TrimSpace(a.lists.memSearch)
 	memories := a.snapshots.memories
-	searchReady := a.memSearch.ready(q)
-	if searchReady {
-		memories = a.memSearch.hits
-	}
-	// Key 绑定当前列表（过滤/搜索结果），标题即标识，直接作列表 Key。
+	// Key 绑定当前列表，标题即标识，直接作列表 Key。
 	a.lists.memList.Key = func(i int) any { return memories[i].Title }
 
-	countLabel := fmt.Sprintf("%d 条记忆", len(a.snapshots.memories))
-	if searchReady {
-		countLabel = fmt.Sprintf("%d 条匹配", len(memories))
-	}
+	countLabel := fmt.Sprintf("%d 条记忆", len(memories))
 	widePageLayout(c, func() {
 		pageHeader(c, "记忆", countLabel, func() {
 			if btn := components.Button(c, "新建记忆", components.ButtonPrimary); btn.Clicked() {
@@ -46,25 +37,9 @@ func (a *chatApp) memoryView(c *ui.Context) {
 			})
 		}
 
-		listSearchOnChange(c, &a.lists.memSearch, "搜索标题或正文", func() {
-			a.ensureMemorySearch(strings.TrimSpace(a.lists.memSearch))
-		})
-
-		if q != "" && !searchReady {
-			components.Text(c, "搜索中…").FontSize(fontCaption).TextColor(t.TextMuted)
-			return
-		}
 		if len(memories) == 0 {
-			if q != "" {
-				emptyState(c, lucide.Brain(), "没有匹配的记忆", "换个关键词试试，或清空搜索。",
-					"清空搜索", func() {
-						a.lists.memSearch = ""
-						a.ensureMemorySearch("")
-					})
-			} else {
-				emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
-					"新建记忆", func() { a.openMemEdit(true, "") })
-			}
+			emptyState(c, lucide.Brain(), "暂无记忆", "保存长期偏好或约定，随时可编辑。",
+				"新建记忆", func() { a.openMemEdit(true, "") })
 			return
 		}
 
@@ -74,7 +49,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	})
 }
 
-// memoryCard 渲染一条记忆卡片：标题 + 更新时间 + 3 行摘要，菜单含编辑/删除。
+// memoryCard 渲染一条记忆卡片：标题 + 3 行摘要，菜单含编辑/删除。
 func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
 	t := c.Theme()
 	summary := strings.TrimSpace(m.Preview)
@@ -84,10 +59,6 @@ func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
 	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, m.Title).FontSize(fontSmall).Bold().Grow(1).MinWidth(0)
-			if m.UpdatedAt > 0 {
-				components.Text(c, fmtRelative(time.Unix(m.UpdatedAt, 0))).
-					FontSize(fontCaption).TextColor(t.TextMuted)
-			}
 			cardMenuButton(c, func(mn *ui.Menu) {
 				if mn.Item("编辑").Chosen() {
 					a.openMemEdit(false, m.Title)
@@ -98,7 +69,6 @@ func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
 							a.showNotice("删除失败："+err.Error(), false)
 							return
 						}
-						a.refreshMemorySearchAfterMutation()
 						a.pollSnapshotsAsync()
 					})
 				}
@@ -107,35 +77,6 @@ func (a *chatApp) memoryCard(c *ui.Context, m backend.MemorySummary) {
 		components.Text(c, summary).FontSize(fontCaption).TextColor(t.TextMuted).
 			Selectable().MaxLines(3).Ellipsis("…")
 	})
-}
-
-// ensureMemorySearch 在搜索词变化时异步执行全文搜索（窗口未就绪时同步）。
-// 结果带关键词与序号校验，过期回包直接丢弃。
-func (a *chatApp) ensureMemorySearch(q string) {
-	token, search := a.memSearch.begin(q)
-	if !search {
-		return
-	}
-	var hits []backend.MemorySummary
-	runAsync(a, "ui.memorySearch", func() {
-		hits = a.backend.SearchMemories(q)
-	}, func() {
-		a.memSearch.complete(token, q, hits)
-	})
-}
-
-// resetMemorySearch 作废进行中的搜索结果，让下一次搜索按当前搜索词重新查询。
-func (a *chatApp) resetMemorySearch() {
-	a.memSearch.reset()
-}
-
-// refreshMemorySearchAfterMutation 在记忆增删改后作废旧结果，并在搜索框仍有
-// 关键词时立即重跑一次搜索（搜索由输入回调/动作触发，不在视图渲染里启动）。
-func (a *chatApp) refreshMemorySearchAfterMutation() {
-	a.resetMemorySearch()
-	if q := strings.TrimSpace(a.lists.memSearch); q != "" {
-		a.ensureMemorySearch(q)
-	}
 }
 
 // openMemEdit 打开记忆编辑器：新建时字段清空；编辑时从后端拉取既有内容。
@@ -228,7 +169,6 @@ func (a *chatApp) saveMemory() {
 			// 任务完成：清空草稿，重开（含新建）时走正常加载而不是恢复旧内容。
 			a.memEdit.title, a.memEdit.body = "", ""
 		}
-		a.refreshMemorySearchAfterMutation()
 		a.pollSnapshotsAsync()
 	})
 }

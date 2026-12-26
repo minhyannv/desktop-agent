@@ -15,6 +15,7 @@ import (
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/session"
+	"desktop-agent/backend/soul"
 	"desktop-agent/backend/usage"
 	"desktop-agent/backend/workspace"
 )
@@ -31,6 +32,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	})
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
+	soulStore := soul.NewStore(dataDir)
 	todoStore := plan.NewStore()
 	changeTracker := changes.NewTracker(dataDir)
 	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, changeTracker)
@@ -50,6 +52,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		Hooks:     hookSys,
 		Catalog:   catalog,
 		Memory:    memSys,
+		Soul:      soulStore,
 		Workspace: ws,
 		DataDir:   dataDir,
 		MCP:       mcpManager,
@@ -69,7 +72,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	hookSys.SetSession(mainAgent.SessionID())
 	cronRunner := cron.NewRunner(
 		newAgentCronExecutor(agent.Params{
-			Cfg: cfg, Tools: toolReg, Catalog: catalog, Memory: memSys,
+			Cfg: cfg, Tools: toolReg, Catalog: catalog, Memory: memSys, Soul: soulStore,
 			Workspace: ws, DataDir: dataDir, MCP: mcpManager, Sessions: cronSessions,
 			Changes: changeTracker,
 		}, swSvc),
@@ -85,7 +88,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	sys := &System{
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
-		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys,
+		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys, soul: soulStore,
 		changes: changeTracker, cronR: cronRunner, sw: swSvc, usage: usageStore,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})

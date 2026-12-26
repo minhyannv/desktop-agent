@@ -121,21 +121,6 @@ func TestUserCommandsGlobalAndChangesChatScoped(t *testing.T) {
 	}
 }
 
-// 搜索不在视图渲染里启动：渲染只读状态，切换页面/动作回调才触发搜索。
-func TestMemorySearchNotStartedDuringRender(t *testing.T) {
-	app, fake := newTestApp("memory")
-	fake.memorySearchHits = []backend.MemorySummary{{Title: "命中"}}
-	app.lists.memSearch = "关键词"
-	_ = renderChatView(app, 900, 700)
-	if fake.memorySearchQuery != "" {
-		t.Errorf("渲染不应启动搜索: query=%q", fake.memorySearchQuery)
-	}
-	app.setNav("memory")
-	if fake.memorySearchQuery != "关键词" {
-		t.Errorf("进入记忆页应按当前关键词启动搜索: query=%q", fake.memorySearchQuery)
-	}
-}
-
 // 切换会话时按会话保存/恢复未发送草稿与附件，避免文字留下而附件静默丢失。
 func TestSessionDraftsPreservedPerSession(t *testing.T) {
 	app, fake := newTestApp("chat")

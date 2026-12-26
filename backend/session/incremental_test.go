@@ -173,31 +173,3 @@ func TestSaveRecoversTruncatedTail(t *testing.T) {
 		t.Fatalf("修复后应有 2 条完整消息，实际 %d 行", len(lines))
 	}
 }
-
-// 残留的旧版 session.json 不参与读取、不触发迁移也不阻止新日志写入。
-func TestLegacySessionFileIgnored(t *testing.T) {
-	s := NewStore(t.TempDir())
-	id := "s-legacy"
-	dir := filepath.Join(s.dir, id)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacy := `{"messages":[{"role":"user","content":"旧问题"}],"turns":[{"prompt":"旧问题","final":"旧回答","todos":[]}]}`
-	legacyPath := filepath.Join(dir, "session.json")
-	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if msgs, turns := s.Load(id); len(msgs) != 0 || len(turns) != 0 {
-		t.Fatalf("不应加载旧版 session.json: msgs=%d turns=%d", len(msgs), len(turns))
-	}
-	if err := s.Save(id, []openai.ChatCompletionMessageParamUnion{openai.UserMessage("新问题")}, []TurnSummary{{Prompt: "新问题", Todos: []plan.Todo{}}}); err != nil {
-		t.Fatalf("存在残留旧文件时保存新日志应成功: %v", err)
-	}
-	if data, err := os.ReadFile(legacyPath); err != nil || string(data) != legacy {
-		t.Fatalf("旧文件不应被删除或改写: data=%q err=%v", data, err)
-	}
-	msgs, turns := NewStore(s.dir).Load(id)
-	if len(msgs) != 1 || len(turns) != 1 || turns[0].Prompt != "新问题" {
-		t.Fatalf("重启后只应读到 session.jsonl: msgs=%d turns=%+v", len(msgs), turns)
-	}
-}

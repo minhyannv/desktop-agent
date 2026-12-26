@@ -33,30 +33,14 @@ func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
 // TestMemoryPromptDisabledBySwitch 断言记忆总开关关闭时系统提示不再描述记忆能力与索引。
 func TestMemoryPromptDisabledBySwitch(t *testing.T) {
 	prompt := assembleSystemPrompt(map[string]any{
-		"enabled_tools":   []string{"bash", "memory_write", "memory_search"},
+		"enabled_tools":   []string{"bash", "memory_write"},
 		"memories":        "- 偏好",
 		"memory_disabled": true,
 	})
-	for _, banned := range []string{"Cross-session memory", "Memories available:", "call memory_write", "search stored memories"} {
+	for _, banned := range []string{"Cross-session memory", "Memories available:", "call memory_write"} {
 		if strings.Contains(prompt, banned) {
 			t.Errorf("记忆关闭后系统提示仍包含 %q", banned)
 		}
-	}
-}
-
-// TestMemorySearchSectionOnlyWhenToolAvailable 断言搜索规范只在 memory_search 可用时注入。
-func TestMemorySearchSectionOnlyWhenToolAvailable(t *testing.T) {
-	with := assembleSystemPrompt(map[string]any{
-		"enabled_tools": []string{"bash", "memory_search"},
-	})
-	if !strings.Contains(with, "search stored memories by keyword") {
-		t.Error("memory_search 可用时应注入搜索规范")
-	}
-	without := assembleSystemPrompt(map[string]any{
-		"enabled_tools": []string{"bash", "memory_write"},
-	})
-	if strings.Contains(without, "search stored memories by keyword") {
-		t.Error("memory_search 不可用时不应注入搜索规范")
 	}
 }
 

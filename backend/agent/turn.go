@@ -81,7 +81,7 @@ func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts [
 	a.setSysCtx()
 	memories := ""
 	if a.memory != nil && a.memoryFeatureEnabled() {
-		memories = a.memory.LoadMemories(a.msgsSnapshot())
+		memories = a.memory.LoadMemories()
 	}
 	in := turnInputs{system: a.systemPrompt(), memories: memories}
 	in.toolDefs, in.mcpHandlers = a.assembleToolPool()

@@ -32,6 +32,8 @@ func (a *chatApp) view(c *ui.Context) {
 			a.subagentsView(c)
 		case "plugins":
 			a.pluginsView(c)
+		case "soul":
+			a.soulView(c)
 		case "memory":
 			a.memoryView(c)
 		case "commands":
@@ -156,6 +158,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 						item("skills", "技能", "", lucide.BookOpen(), 0)
 						item("subagents", "子代理", "", lucide.Bot(), 0)
 						item("plugins", "插件", "", lucide.Plug(), 0)
+						item("soul", "人格", "人格设定（SOUL.md）", lucide.Sparkles(), 0)
 						item("memory", "记忆", "", lucide.Brain(), 0)
 						item("commands", "指令", "自定义 / 斜杠指令", lucide.Command(), 0)
 					})

@@ -137,6 +137,9 @@ func (a *Agent) subagentSystemPromptFor(def *SubagentDef) string {
 	if def != nil && strings.TrimSpace(def.Prompt) != "" {
 		base = strings.TrimSpace(def.Prompt) + "\n\n" + base
 	}
+	if soul := a.soulText(); soul != "" {
+		base += "\n\n" + renderSoulSection(soul)
+	}
 	// 时间与技能说明仅在对应工具对本次子代理可用时注入（具名子代理 tools 白名单
 	// 可能排除 get_current_time / load_skill，不能向模型下达无法执行的工具指令）。
 	allowTools := []string(nil)

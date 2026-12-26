@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"log/slog"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -285,6 +284,14 @@ type memEditState struct {
 	gen        requestSeq // 对话框会话代际：过期异步回调不得改写新打开的编辑状态
 }
 
+// soulState：人格设定（SOUL.md）页面状态。
+type soulState struct {
+	loaded  bool   // 是否已从后端载入当前保存内容
+	content string // 最近一次同步到的已保存内容
+	draft   string // 页面编辑草稿
+	saving  bool   // 后台保存进行中（防重复提交）
+}
+
 // pluginConfigState：插件 userConfig 编辑对话框状态。
 type pluginConfigState struct {
 	open       bool
@@ -424,7 +431,6 @@ type listStates struct {
 	pluginList     components.ListState // 插件列表状态
 	commandList    components.ListState // 指令列表状态
 	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
-	memSearch      string               // 记忆页搜索词（全文搜索标题与正文）
 	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
 	mcpSearch      string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
 	pluginSearch   string               // 插件页搜索词（按名称/描述/组件过滤）
@@ -444,8 +450,9 @@ type chatApp struct {
 	editingTurn    int             // 正在编辑重发的历史回合下标（-1 = 未编辑）
 	changeExpanded map[string]bool // 文件变更 diff 展开态
 	commandEdit    skillEditState  // 用户斜杠命令编辑器状态
+	soul           soulState       // 人格设定（SOUL.md）页面状态
 
-	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "plugins" | "memory" | "settings"
+	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "subagents" | "plugins" | "soul" | "memory" | "commands" | "settings"
 	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
 	// 已应用快照的最大服务端版本号：服务端版本更小的旧快照直接丢弃（采信与并发关系由服务端版本表达）。
 	appliedVersion   uint64
@@ -483,7 +490,6 @@ type chatApp struct {
 	settings     settingsState
 	skillEdit    skillEditState
 	memEdit      memEditState
-	memSearch    searchState[backend.MemorySummary]
 	subagentEdit subagentEditState
 	pluginConfig pluginConfigState
 	marketAdd    marketAddState
@@ -603,13 +609,6 @@ func Run(bk Backend) error {
 func (a *chatApp) setNav(id string) {
 	a.nav = id
 	a.navForPoll.Store(id)
-	if id == "memory" {
-		// 输入框文本可能已在别处被清空/改写：进入记忆页时按当前关键词补跑一次搜索。
-		q := strings.TrimSpace(a.lists.memSearch)
-		if q != "" && (a.memSearch.query != q || !a.memSearch.done) {
-			a.ensureMemorySearch(q)
-		}
-	}
 	a.pollSnapshotsAsync()
 }
 

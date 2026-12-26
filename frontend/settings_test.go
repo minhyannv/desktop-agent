@@ -590,7 +590,7 @@ func TestSaveConfigAllowsKeychainHostedModelWithoutPlaintextKey(t *testing.T) {
 	}
 }
 
-// 未写 apiKind 的旧模型配置在草稿中落到默认 chat，且等价比较不误判为已修改。
+// 未写 apiKind 的模型配置在草稿中落到默认 chat，且等价比较不误判为已修改。
 func TestInitModelDraftDefaultsEmptyAPIKind(t *testing.T) {
 	app, _ := newTestApp("settings")
 	app.initModelDraft(backend.ConfigInfo{Models: []backend.ModelEntry{{Name: "m", BaseURL: "https://example.com/v1"}}})

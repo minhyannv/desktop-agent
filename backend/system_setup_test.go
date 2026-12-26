@@ -38,7 +38,7 @@ func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 			t.Errorf("共享工具表缺少 %q", name)
 		}
 	}
-	for _, name := range []string{"spawn_subagent", "memory_write", "memory_read", "memory_search"} {
+	for _, name := range []string{"spawn_subagent", "memory_write", "memory_read"} {
 		if reg.Get(name) != nil {
 			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
 		}
@@ -89,15 +89,30 @@ func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
 
-	mem := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
-	t.Cleanup(mem.Close) // Windows 上必须释放 memory.db 句柄，TempDir 才能清理。
+	memDir := filepath.Join(dir, ".memory")
+	mem := memory.NewMemorySystem(memDir)
+	t.Cleanup(mem.Close)
 	catalog := setupSkills(dir, cfg)
 
-	if _, err := os.Stat(filepath.Join(dir, ".memory", "memory.db")); err != nil {
-		t.Errorf("记忆库未落在 dataDir/.memory: %v", err)
+	if info, err := os.Stat(memDir); err != nil || !info.IsDir() {
+		t.Errorf("记忆目录未落在 dataDir/.memory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(memDir, "memory.db")); err == nil {
+		t.Error("纯文件记忆不应再创建 memory.db")
 	}
 	if got := mem.ReadIndex(); got != "" {
 		t.Errorf("空记忆库索引应为空, got %q", got)
+	}
+	// 写入一条记忆后应在 dataDir/.memory 下生成单个 MEMORY.md。
+	if err := mem.SaveMemory("路径探针", "正文"); err != nil {
+		t.Fatalf("写入记忆失败: %v", err)
+	}
+	entries, err := os.ReadDir(memDir)
+	if err != nil {
+		t.Fatalf("读取记忆目录失败: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "MEMORY.md" {
+		t.Errorf("dataDir/.memory 下应只生成 MEMORY.md, got %v", entries)
 	}
 	if got := catalog.Entries(); len(got) != 0 {
 		t.Errorf("空技能目录不应有条目, got %d", len(got))

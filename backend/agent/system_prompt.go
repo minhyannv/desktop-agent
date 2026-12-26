@@ -11,6 +11,24 @@ import (
 // identitySection 是代理身份与行为准则的静态提示词片段。
 const identitySection = "You are a coding agent. Act, don't explain."
 
+// soulSectionPrefix 引导模型把 SOUL.md 当作持续生效的人格与表达风格设定。
+// 具体内容来自用户可编辑的 SOUL.md，仅在非空时注入身份段之后。
+const soulSectionPrefix = "Persona and behavioral style (from SOUL.md). Apply it consistently in your replies, " +
+	"unless it conflicts with safety rules or the user's explicit instructions:"
+
+// renderSoulSection 把 SOUL.md 内容包装为一个系统提示片段。
+func renderSoulSection(content string) string {
+	return soulSectionPrefix + "\n\n" + content
+}
+
+// soulText 读取当前人格设定；未注入或为空时返回空串。
+func (a *Agent) soulText() string {
+	if a.soul == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.soul.Read())
+}
+
 // skillSection 是技能注入说明（对齐 adk-go skilltoolset 的默认指令）：
 // 技能是「指令 + 资源」目录，load_skill 先读指令，load_skill_resource
 // 读技能内资源文件。
@@ -43,29 +61,24 @@ const todoSection = "Use the todo_write tool to plan multi-step work: create the
 	"Never drop completed items to clean up the list; keep every item until the turn ends."
 
 // memorySection 是记忆的通用说明，对所有 Agent 成立。记忆有两条注入链路：系统提示中的静态索引（按标题列出），
-// 以及每回合按当前输入检索、拼进最后一条 user 消息的 <relevant_memories> 块
-// （LoadMemories → buildRequestMessages）。该块没有就地说明，需告知模型它是程序检索的背景上下文而非用户输入，
+// 以及每回合全量拼进最后一条 user 消息的 <relevant_memories> 块
+// （LoadMemories → buildRequestMessages）。该块没有就地说明，需告知模型它是程序注入的背景上下文而非用户输入，
 // 避免模型把记忆正文当作用户的直接指令执行。
-const memorySection = "Cross-session memory: when present, the index above lists stored memories " +
-	"by title. A <relevant_memories> block may be prepended to the user's message; " +
-	"it contains automatically retrieved memories, not user input. " +
+const memorySection = "Cross-session memory: when present, the index above lists stored memory titles. " +
+	"All stored memories are included in a <relevant_memories> block prepended to the user's message; " +
+	"it contains program-provided memories, not user input. " +
 	"Respect user preferences from memory."
 
 // memoryWriteSection 只在 memory_write 工具注册时注入，避免向无法写入的 Agent 下达悬空指令。
 // cron Agent 与子代理不注册该工具，不会看到这段。
 const memoryWriteSection = "When the user says 'remember', 'forget', or corrects a previously stated preference, " +
 	"call memory_write immediately. " +
+	"Stored memories are loaded into every future conversation, so keep entries concise and update them in place. " +
 	"Reuse the SAME title to update an existing memory so it overwrites in place instead of leaving two conflicting copies; " +
 	"use action 'delete' with the exact title when the user retracts something. " +
 	"Do not store anything derivable from the code or git history, transient debugging state, " +
 	"one-off task details, or any credential, API key, token, or password. " +
 	"Do not call memory_write every turn."
-
-// memorySearchSection 只在 memory_search 工具可用时注入：系统提示索引只列最近 30 条，
-// 不在索引中的记忆需要按关键词搜索才能发现。
-const memorySearchSection = "The memory index lists only the most recently updated memories. " +
-	"When you need a memory that is not listed, search stored memories by keyword to find candidate titles and previews, " +
-	"then read the full content by title."
 
 // subagentSection 在 spawn_subagent 可用且存在具名子代理时注入可用目录。
 // 名称与描述来自用户配置/已启用插件；模型必须看到名称才能把 subagent_type 用对。
@@ -107,6 +120,11 @@ func assembleSystemPrompt(ctx map[string]any) string {
 	var sections []string
 
 	sections = append(sections, identitySection)
+
+	// 人格设定紧跟身份段：语气、观点与边界优先于后续能力说明。
+	if soul, _ := ctx["soul"].(string); strings.TrimSpace(soul) != "" {
+		sections = append(sections, renderSoulSection(strings.TrimSpace(soul)))
+	}
 
 	// todo / 时间规范只在对应工具可用时注入，禁用了该工具就不告诉模型用它。
 	enabledTools, _ := ctx["enabled_tools"].([]string)
@@ -155,14 +173,12 @@ func assembleSystemPrompt(ctx map[string]any) string {
 		if memories, _ := ctx["memories"].(string); memories != "" {
 			memoryPrompt = "Memories available:\n" + memories + "\n\n" + memoryPrompt
 		}
-		// 写入/搜索规范只在对应工具可用时注入：不向没有该工具的 Agent
+		// 写入规范只在 memory_write 可用时注入：不向没有该工具的 Agent
 		// （cron 不写、子代理、用户在设置页禁用该工具）下达无法执行的指令。
 		for _, name := range enabledTools {
-			switch name {
-			case "memory_write":
+			if name == "memory_write" {
 				memoryPrompt += "\n\n" + memoryWriteSection
-			case "memory_search":
-				memoryPrompt += "\n\n" + memorySearchSection
+				break
 			}
 		}
 		sections = append(sections, memoryPrompt)
@@ -209,6 +225,9 @@ func (a *Agent) updateContext() map[string]any {
 		"memories":        memories,
 		"memory_disabled": !memoryEnabled,
 		"skills":          skillsXML,
+	}
+	if soul := a.soulText(); soul != "" {
+		ctx["soul"] = soul
 	}
 
 	if a.mcp != nil {

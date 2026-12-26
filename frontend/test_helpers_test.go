@@ -100,10 +100,12 @@ type fakeBackend struct {
 	memories          []backend.MemorySummary            // ListMemories 返回值
 	memoryEntries     map[string]backend.MemoryEntry     // GetMemory 背景数据
 	memoryWrites      []backend.MemoryEntry              // WriteMemory 调用记录
-	memorySearchHits  []backend.MemorySummary            // SearchMemories 返回值
-	memorySearchQuery string                             // SearchMemories 最近一次查询
 	memDisabled       bool                               // 记忆功能总开关（true = 已关闭）
 	memSetErr         error                              // SetMemoryEnabled 固定错误（写盘失败测试用）
+	soulCalls         int                                // GetSoul 调用计数
+	soulContent       string                             // GetSoul 当前内容
+	soulWrites        []string                           // WriteSoul 调用记录
+	soulErr           error                              // WriteSoul 固定错误（写盘失败测试用）
 	branchErr         error                              // BranchSession 固定错误
 	sessionCalls      int                                // ListSessions() 调用计数
 	sessions          []backend.SessionMeta              // ListSessions 返回值（重命名/搜索测试用）
@@ -253,11 +255,6 @@ func (f *fakeBackend) ListMemories() []backend.MemorySummary {
 	return f.memories
 }
 
-func (f *fakeBackend) SearchMemories(query string) []backend.MemorySummary {
-	f.memorySearchQuery = query
-	return f.memorySearchHits
-}
-
 func (f *fakeBackend) MemoryEnabled() bool { return !f.memDisabled }
 
 func (f *fakeBackend) SetMemoryEnabled(enabled bool) error {
@@ -276,6 +273,20 @@ func (f *fakeBackend) GetMemory(title string) (backend.MemoryEntry, bool) {
 
 func (f *fakeBackend) WriteMemory(title, body string) error {
 	f.memoryWrites = append(f.memoryWrites, backend.MemoryEntry{Title: title, Body: body})
+	return nil
+}
+
+func (f *fakeBackend) GetSoul() string {
+	f.soulCalls++
+	return f.soulContent
+}
+
+func (f *fakeBackend) WriteSoul(content string) error {
+	f.soulWrites = append(f.soulWrites, content)
+	if f.soulErr != nil {
+		return f.soulErr
+	}
+	f.soulContent = content
 	return nil
 }
 

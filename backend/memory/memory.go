@@ -5,19 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
-	"time"
-	"unicode"
 	"unicode/utf8"
 
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/textutil"
-
-	"github.com/openai/openai-go/v3"
 )
 
 // ErrStoreUnavailable 记忆库不可用（打开失败降级）时所有写操作的统一错误。
@@ -32,28 +26,36 @@ var ErrDisabled = errors.New("memory is disabled in Settings")
 // ErrLimitReached 新建记忆时记忆总条数已达上限；覆盖已有标题不受此限制。
 var ErrLimitReached = errors.New("memory limit reached")
 
-// 注入侧常量：当前输入的字节预算、每回合注入上限与系统提示索引上限。
+// ErrCapacityReached 全部记忆的总容量已达上限；所有记忆每轮都会全量注入，写入时必须守住容量。
+var ErrCapacityReached = errors.New("memory capacity reached")
+
+// 注入侧常量：系统提示索引上限与每条记忆的固定渲染开销估算。
 const (
-	queryBudget = 2000
-	maxInjected = 5  // 每回合最多注入 5 条，防长记忆挤爆上下文
-	maxIndex    = 30 // 系统提示索引最多列 30 条，防提示随记忆数线性膨胀
+	maxIndex = 30 // 系统提示索引最多列 30 条，防提示随记忆数线性膨胀
+	// entryOverheadBytes 估算单条记忆渲染开销：标题行、分隔符与转义余量。
+	entryOverheadBytes = 64
 )
 
 // maxEntries 是记忆总条数上限，防无限增长拖垮检索与备份。
 // 用变量而非常量仅为测试可收紧上限验证拒绝逻辑。
 var maxEntries = 500
 
+// maxMemoryBytes 是全部记忆渲染后的总容量上限（正文与标题字节 + 每条固定开销）。
+// 所有记忆每轮都会全量注入，写入时守住容量可确保新记忆不会把旧记忆挤出上下文。
+// 用变量而非常量仅为测试可收紧上限验证拒绝逻辑。
+var maxMemoryBytes = 40 * 1024
+
 // 写入侧上限：超限一律拒绝而不是截断，截断会让调用方以为原样保存成功。
 // 标题进系统提示索引并作主键，按字符数计，正文按字节计。
 const (
 	maxTitleRunes = 100
 	maxBodyBytes  = 32 * 1024
-	// injectedBodyBudget 是注入对话时单条正文的上限（字节）。自动注入每回合
-	// 最多 maxInjected 条，不截断的话最坏会把 5 × 32KB 塞进每一轮请求。
-	injectedBodyBudget = 2048
+	// injectedBodyBudget 是注入对话时单条正文的上限（字节）：写入上限为 maxBodyBytes，
+	// 边界标签转义膨胀后可能超出该值，注入时按此预算截断。
+	injectedBodyBudget = maxBodyBytes
 	// injectedTotalBudget 是整个 <relevant_memories> 块的字节上限（含标题、
-	// 更新时间元信息、截断标记与包裹标签），防止多条记忆累计膨胀提示词。
-	injectedTotalBudget = 8 * 1024
+	// 截断标记与包裹标签），防止标签转义膨胀突破注入预算。
+	injectedTotalBudget = 56 * 1024
 	// injectedTruncatedSuffix 标出被截断的正文，提示模型按标题读取完整内容。
 	injectedTruncatedSuffix = "\n\n[truncated; call memory_read with this title for full content]"
 )
@@ -71,17 +73,15 @@ func escapeMemoryBoundaryTags(text string) string {
 
 // MemoryEntry 是单条记忆（UI 展示与注入共用）。
 type MemoryEntry struct {
-	Title     string // 标题，兼作记忆标识
-	Body      string // 正文（markdown）
-	UpdatedAt int64  // 最近更新时间（Unix 秒），注入时展示给模型判断新鲜度
+	Title string // 标题，兼作记忆标识
+	Body  string // 正文（markdown）
 }
 
 // MemorySummary 是记忆列表的轻量条目：只含标题与正文开头摘要，
 // 不把完整正文带进每 2 秒轮询快照；编辑时按标题经 GetMemory 读取正文。
 type MemorySummary struct {
-	Title     string // 标题，兼作记忆标识
-	Preview   string // 正文开头摘要（约 200 字符）
-	UpdatedAt int64  // 最近更新时间（Unix 秒），列表展示与排序依据
+	Title   string // 标题，兼作记忆标识
+	Preview string // 正文开头摘要（约 200 字符）
 }
 
 // MemorySystem 管理记忆库读写与每回合的自动注入。
@@ -112,11 +112,10 @@ func (ms *MemorySystem) Enabled() bool {
 // logger 返回注入的日志器；未注入（或降级实例）回退默认日志器。
 func (ms *MemorySystem) logger() *slog.Logger { return logkit.Or(ms.log) }
 
-// NewMemorySystem 打开记忆库（dataDir/memory.db）。
+// NewMemorySystem 打开纯文件记忆库（dataDir/.memory/MEMORY.md，单文件按标题分节）。
 func NewMemorySystem(memoryDir string, loggers ...*slog.Logger) *MemorySystem {
 	log := logkit.Or(loggers...)
-	dbPath := filepath.Join(memoryDir, "memory.db")
-	st, err := openStore(dbPath, log)
+	st, err := openStore(memoryDir, log)
 	if err != nil {
 		log.Error("memory: open store failed, memory disabled", "dir", memoryDir, "error", err)
 		return &MemorySystem{}
@@ -125,7 +124,7 @@ func NewMemorySystem(memoryDir string, loggers ...*slog.Logger) *MemorySystem {
 	return &MemorySystem{st: st, log: log}
 }
 
-// Close 关闭记忆库连接并释放数据库句柄（进程退出时由 Shutdown 调用，测试用它释放 Windows 文件句柄）。
+// Close 关闭记忆存储（进程退出时由 Shutdown 调用，测试用它统一释放生命周期）。
 // 等待在途读写结束后才关闭，关闭后写返回 ErrStoreUnavailable、读取返回空值，与打开失败的降级行为一致。
 // 幂等，重复调用无副作用。
 func (ms *MemorySystem) Close() {
@@ -140,17 +139,11 @@ func (ms *MemorySystem) Close() {
 	ms.st = nil
 }
 
-// SaveMemory 新建或覆盖一条记忆：标题即标识，同标题原地覆盖。
+// SaveMemory 新建或覆盖一条记忆：标题即标识，同标题原地覆盖正文，文件顺序保持不变。
 // 要换标题只能删旧建新，由调用方显式分两步完成。
-// title/body 先遮蔽凭据再落库，凭据形态不得进入存储与倒排索引。
+// title/body 先遮蔽凭据再落盘，凭据形态不得进入记忆文件。
 // 标题超过 maxTitleRunes 个字符、正文超过 maxBodyBytes 字节时返回错误，不写入。
 func (ms *MemorySystem) SaveMemory(title, body string) error {
-	return ms.SaveMemoryAt(title, body, 0)
-}
-
-// SaveMemoryAt 与 SaveMemory 相同，但允许指定更新时间（Unix 秒；<=0 使用当前时间）。
-// 供备份恢复保留原始更新时间。
-func (ms *MemorySystem) SaveMemoryAt(title, body string, updatedAt int64) error {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
 	if ms.disabled {
@@ -174,9 +167,12 @@ func (ms *MemorySystem) SaveMemoryAt(title, body string, updatedAt int64) error 
 	if n := len(body); n > maxBodyBytes {
 		return fmt.Errorf("记忆正文超过 %d KB（当前 %d KB）", maxBodyBytes/1024, (n+1023)/1024)
 	}
-	if err := ms.st.save(title, body, updatedAt, maxEntries); err != nil {
+	if err := ms.st.save(title, body, maxEntries, maxMemoryBytes); err != nil {
 		if errors.Is(err, ErrLimitReached) {
 			return fmt.Errorf("%w：记忆数量已达上限（%d 条），请先删除不需要的记忆", ErrLimitReached, maxEntries)
+		}
+		if errors.Is(err, ErrCapacityReached) {
+			return fmt.Errorf("%w：记忆总容量已达上限（%d KB），请合并或删除不需要的记忆", ErrCapacityReached, maxMemoryBytes/1024)
 		}
 		return err
 	}
@@ -208,7 +204,7 @@ func (ms *MemorySystem) DeleteMemory(title string) error {
 	return nil
 }
 
-// ListEntries 列出全部记忆（最近更新在前，含完整正文；内部/测试用）。
+// ListEntries 列出全部记忆（文件顺序，含完整正文；内部/测试用）。
 func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
@@ -223,7 +219,7 @@ func (ms *MemorySystem) ListEntries() []MemoryEntry {
 	return entries
 }
 
-// ListSummaries 列出全部记忆的轻量摘要（最近更新在前，UI 轮询用）。
+// ListSummaries 列出全部记忆的轻量摘要（文件顺序，UI 轮询用）。
 // 只读取标题与正文开头，避免列表轮询把全部完整正文读入内存。
 func (ms *MemorySystem) ListSummaries() []MemorySummary {
 	ms.mu.RLock()
@@ -237,36 +233,6 @@ func (ms *MemorySystem) ListSummaries() []MemorySummary {
 		return nil
 	}
 	return entries
-}
-
-// SearchMemories 按关键词全文搜索记忆（标题与正文，宽松 BM25，不做自动注入的
-// 相关性下限过滤），返回按相关性降序的标题、正文摘要与更新时间。
-// query 为空返回 nil；limit<=0 默认 10 条。供 memory_search 工具与 UI 搜索使用。
-func (ms *MemorySystem) SearchMemories(query string, limit int) []MemorySummary {
-	ms.mu.RLock()
-	defer ms.mu.RUnlock()
-	if ms.disabled || ms.st == nil {
-		return nil
-	}
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 10
-	}
-	tokens := Tokenize(query)
-	terms := make([]string, 0, len(tokens))
-	for term := range tokens {
-		terms = append(terms, term)
-	}
-	sort.Strings(terms)
-	hits, err := ms.st.SearchSummaries(terms, limit)
-	if err != nil {
-		ms.logger().Warn("memory: search failed", "error", err)
-		return nil
-	}
-	return hits
 }
 
 // LookupMemory 按标题返回记忆正文，供模型按需读取（memory_read 工具），标题不存在返回 false。
@@ -286,7 +252,7 @@ func (ms *MemorySystem) GetMemory(title string) (MemoryEntry, bool) {
 }
 
 // ReadIndex 生成记忆索引文本（系统提示的记忆段）：
-// 最近更新的前 maxIndex 条，每行「- title」，防提示随记忆数线性膨胀。
+// 文件顺序的前 maxIndex 条，每行「- title」，防提示随记忆数线性膨胀。
 func (ms *MemorySystem) ReadIndex() string {
 	titles := ms.listTitles(maxIndex)
 	lines := make([]string, 0, len(titles))
@@ -296,7 +262,7 @@ func (ms *MemorySystem) ReadIndex() string {
 	return strings.Join(lines, "\n")
 }
 
-// listTitles 返回最近更新的前 limit 条记忆标题（limit<=0 = 全部）。
+// listTitles 返回文件顺序的前 limit 条记忆标题（limit<=0 = 全部）。
 func (ms *MemorySystem) listTitles(limit int) []string {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
@@ -313,29 +279,32 @@ func (ms *MemorySystem) listTitles(limit int) []string {
 
 // normTitle 把标题归一成存储主键的写法：去首尾空白并遮蔽凭据。
 // 保存、读取、删除都先过这一步，所以按原始标题也能定位到标题被遮蔽过的记忆。
-// 大小写不敏感由存储主键的 NOCASE 排序规则保证，这里不处理。
+// 标题查找忽略大小写与首尾空白，由 store.titleKey 统一处理。
 func normTitle(title string) string {
 	return textutil.RedactSecretPatterns(strings.TrimSpace(title))
 }
 
-// LoadMemories 每回合自动检索并组装 <relevant_memories> 注入块。
-// 检索词只取最新一条用户消息（BM25 排序），无命中返回空串，不注入噪音。
-// 块内带更新时间；标题与正文中的边界标签会被转义，总长度不超过 injectedTotalBudget。
-func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessageParamUnion) string {
+// LoadMemories 组装每回合注入的 <relevant_memories> 块。
+// 所有记忆与当前用户输入无关，按文件顺序全部注入，不再按关键词检索过滤。
+// 标题与正文中的边界标签会被转义，总长度不超过 injectedTotalBudget
+// （标签转义膨胀超出预算时按条目截断）。
+func (ms *MemorySystem) LoadMemories() string {
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
 	if ms.disabled || ms.st == nil {
 		return ""
 	}
-	terms := searchTermsFromMessages(messages)
-	if len(terms) == 0 {
+	entries, err := ms.st.List()
+	if err != nil {
+		ms.logger().Warn("memory: list failed", "error", err)
 		return ""
 	}
-	entries, err := ms.st.Search(terms, maxInjected)
-	if err != nil || len(entries) == 0 {
-		if err != nil {
-			ms.logger().Warn("memory: search failed", "error", err)
-		}
+	return renderMemoriesBlock(entries)
+}
+
+// renderMemoriesBlock 把记忆按文件顺序渲染为注入块；空列表返回空串。
+func renderMemoriesBlock(entries []MemoryEntry) string {
+	if len(entries) == 0 {
 		return ""
 	}
 	const openTag, closeTag = "<relevant_memories>", "</relevant_memories>"
@@ -353,9 +322,6 @@ func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessagePara
 		}
 		title := escapeMemoryBoundaryTags(e.Title)
 		header := "## " + title + "\n"
-		if e.UpdatedAt > 0 {
-			header += "updated: " + time.Unix(e.UpdatedAt, 0).UTC().Format(time.RFC3339) + "\n"
-		}
 		if remaining <= len(header) {
 			break
 		}
@@ -394,103 +360,4 @@ func (ms *MemorySystem) LoadMemories(messages []openai.ChatCompletionMessagePara
 		return ""
 	}
 	return openTag + "\n" + strings.Join(parts, "\n\n") + "\n" + closeTag
-}
-
-// searchTermsFromMessages 只取最新一条用户消息，切成 BM25 检索词。
-// 检索命中与否完全取决于当前输入，查不到就不注入，不回看更早的输入。
-// Tokenize 返回词频 map，检索只需去重后的 key，排序保证结果可测。
-func searchTermsFromMessages(messages []openai.ChatCompletionMessageParamUnion) []string {
-	var text string
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].OfUser == nil {
-			continue
-		}
-		text = messageText(messages[i])
-		break
-	}
-	if text == "" {
-		return nil
-	}
-	tokens := Tokenize(string(textutil.TruncateBytesUTF8([]byte(text), queryBudget)))
-	terms := make([]string, 0, len(tokens))
-	for term := range tokens {
-		terms = append(terms, term)
-	}
-	sort.Strings(terms)
-	return terms
-}
-
-// messageText 只从用户消息提取文本（assistant/tool 内容不进检索词）；
-// 从纯文本或图片 content parts 中提取文本部分。
-func messageText(m openai.ChatCompletionMessageParamUnion) string {
-	if m.OfUser == nil {
-		return ""
-	}
-	if s := m.OfUser.Content.OfString; s.Valid() {
-		return s.Value
-	}
-	var parts []string
-	for _, p := range m.OfUser.Content.OfArrayOfContentParts {
-		if p.OfText != nil && p.OfText.Text != "" {
-			parts = append(parts, p.OfText.Text)
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
-// Tokenize 把文本切成词频 map，索引与检索共用同一分词口径：ASCII 字母数字
-// 连续段取整词（统一小写），CJK 连续段切相邻二元组（bigram），孤立单字保留，
-// 其余字符只作分隔符。二元组能命中邻近语序，又不像逐字匹配那样噪音大。
-func Tokenize(text string) map[string]int {
-	freq := make(map[string]int)
-	var word []rune // ASCII 字母数字段缓冲
-	var cjk []rune  // CJK 段缓冲
-	flushWord := func() {
-		if len(word) > 0 {
-			freq[strings.ToLower(string(word))]++
-			word = word[:0]
-		}
-	}
-	flushCJK := func() {
-		switch len(cjk) {
-		case 0:
-		case 1:
-			freq[string(cjk)]++ // 孤立单字保留单字。
-			cjk = cjk[:0]
-		default:
-			for i := 0; i+1 < len(cjk); i++ {
-				freq[string(cjk[i:i+2])]++
-			}
-			cjk = cjk[:0]
-		}
-	}
-	for _, r := range text {
-		switch {
-		case isWordRune(r):
-			flushCJK()
-			word = append(word, r)
-		case isCJK(r):
-			flushWord()
-			cjk = append(cjk, r)
-		default:
-			flushWord()
-			flushCJK()
-		}
-	}
-	flushWord()
-	flushCJK()
-	return freq
-}
-
-// isWordRune 判断 ASCII 字母或数字。
-func isWordRune(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
-}
-
-// isCJK 判断中文等表意文字（含日文假名与韩文）。
-func isCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		unicode.Is(unicode.Hiragana, r) ||
-		unicode.Is(unicode.Katakana, r) ||
-		unicode.Is(unicode.Hangul, r)
 }

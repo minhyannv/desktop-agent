@@ -49,19 +49,19 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 	if toolReg.Get("ask_user") != nil {
 		t.Error("ask_user 泄漏进共享工具表，无人值守任务也会尝试弹窗")
 	}
-	// 主 Agent 能按关键词搜索记忆；记忆工具全部在克隆表里。
+	// 主 Agent 能读写记忆；记忆工具全部在克隆表里。
 	infos := make(map[string]bool)
 	for _, info := range ag.ToolInfos() {
 		infos[info.Name] = true
 	}
-	for _, name := range []string{"memory_write", "memory_read", "memory_search", "ask_user"} {
+	for _, name := range []string{"memory_write", "memory_read", "ask_user"} {
 		if !infos[name] {
 			t.Errorf("主 Agent 工具表缺少 %q", name)
 		}
 	}
 }
 
-// cron 执行器构造的定时任务 Agent 可只读记忆（memory_read / memory_search），
+// cron 执行器构造的定时任务 Agent 可只读记忆（memory_read），
 // 但不注册 memory_write：定时任务不能改写长期记忆。
 func TestCronAgentGetsOnlyMemoryReadTools(t *testing.T) {
 	dir := t.TempDir()
@@ -84,7 +84,7 @@ func TestCronAgentGetsOnlyMemoryReadTools(t *testing.T) {
 	for _, info := range ag.ToolInfos() {
 		infos[info.Name] = true
 	}
-	for _, name := range []string{"memory_read", "memory_search"} {
+	for _, name := range []string{"memory_read"} {
 		if !infos[name] {
 			t.Errorf("cron Agent 缺少只读记忆工具 %q", name)
 		}

@@ -40,6 +40,7 @@ func NewMemoryWriteTool(mem MemoryWriter) *MemoryWriteTool {
 const memoryWriteToolDescription = "Persist a durable fact across sessions. " +
 	"Call it immediately when the user says 'remember', 'forget', or corrects a previously stated preference; " +
 	"also use it for stable preferences, project constraints, and feedback the user confirms. " +
+	"Stored memories are injected into every future conversation, so keep entries concise and update them in place. " +
 	"Reuse the SAME title to update an existing memory. " +
 	"Use action 'delete' with the exact title when the user retracts something. " +
 	"Do NOT store what can be derived from the code or git history, transient debugging state, " +

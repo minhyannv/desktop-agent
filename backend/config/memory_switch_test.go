@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// 记忆功能总开关默认开启，关闭/开启均持久化且重载后保持一致；
-// 旧配置文件缺少该字段时仍按开启处理。
+// 记忆功能总开关默认开启，关闭/开启均持久化且重载后保持一致。
 func TestMemoryEnabledDefaultAndPersistence(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -28,12 +27,12 @@ func TestMemoryEnabledDefaultAndPersistence(t *testing.T) {
 		t.Error("重新开启后重载应保持开启")
 	}
 
-	// 手工写入的最小配置（无 memoryEnabled 字段）按默认开启处理。
-	legacy := filepath.Join(dir, "legacy.json")
-	if err := os.WriteFile(legacy, []byte(`{"model":{"active":"","models":[]}}`), 0o600); err != nil {
+	// 最小配置（未写 memoryEnabled 字段）使用默认开启值。
+	minimal := filepath.Join(dir, "minimal.json")
+	if err := os.WriteFile(minimal, []byte(`{"model":{"active":"","models":[]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !LoadConfigFrom(legacy).MemoryEnabled() {
-		t.Error("缺省字段的旧配置应按开启处理")
+	if !LoadConfigFrom(minimal).MemoryEnabled() {
+		t.Error("未写 memoryEnabled 的配置应使用默认开启值")
 	}
 }

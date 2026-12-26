@@ -88,17 +88,12 @@ func (s *System) DeleteSubagent(name string) error {
 	return nil
 }
 
-// ListMemories 返回全部记忆的轻量摘要（最近更新在前；正文经 GetMemory 按需读取）。
+// ListMemories 返回全部记忆的轻量摘要（文件顺序；正文经 GetMemory 按需读取）。
 func (s *System) ListMemories() []MemorySummary { return s.memory.ListSummaries() }
 
 // GetMemory 按标题返回单条记忆的完整内容（编辑用）。
 func (s *System) GetMemory(title string) (MemoryEntry, bool) {
 	return s.memory.GetMemory(title)
-}
-
-// SearchMemories 按关键词全文搜索记忆（标题与正文，BM25 宽松模式，最多 50 条）。
-func (s *System) SearchMemories(query string) []MemorySummary {
-	return s.memory.SearchMemories(query, 50)
 }
 
 // MemoryEnabled 返回记忆功能总开关当前状态。
@@ -148,6 +143,31 @@ func (s *System) DeleteMemory(title string) error {
 	// 成功后才记日志：删除失败时不得谎报成功。
 	s.logger().Info("memory deleted", "title", title)
 	s.agent.RefreshContext()
+	return nil
+}
+
+// GetSoul 返回当前人格设定（SOUL.md）内容；未设置时为空串。
+func (s *System) GetSoul() string {
+	if s.soul == nil {
+		return ""
+	}
+	return s.soul.Read()
+}
+
+// WriteSoul 保存人格设定（UI 编辑入口）；空内容清除人格文件。
+// 成功后刷新系统提示上下文，下一回合立即生效。
+func (s *System) WriteSoul(content string) error {
+	if s.soul == nil {
+		return fmt.Errorf("人格设定未初始化")
+	}
+	if err := s.soul.Save(content); err != nil {
+		return err
+	}
+	defer s.bumpStateVersion()
+	if s.agent != nil {
+		s.agent.RefreshContext()
+	}
+	s.logger().Info("soul updated", "bytes", len(content))
 	return nil
 }
 

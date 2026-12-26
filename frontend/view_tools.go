@@ -78,7 +78,7 @@ func builtinToolGroup(name string) string {
 		return "网络"
 	case "create_schedule_task", "list_schedule_tasks", "delete_schedule_task":
 		return "定时任务"
-	case "list_skills", "load_skill", "load_skill_resource", "memory_read", "memory_write", "memory_search":
+	case "list_skills", "load_skill", "load_skill_resource", "memory_read", "memory_write":
 		return "技能与记忆"
 	case "ask_user", "todo_write", "spawn_subagent", "compact", "get_current_time":
 		return "协作与上下文"

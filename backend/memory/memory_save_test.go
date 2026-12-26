@@ -4,17 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode/utf8"
-
-	"github.com/openai/openai-go/v3"
 )
 
-// newTestMemory 打开真实 SQLite 测试库。打开失败会降级为 st == nil 的
+// newTestMemory 打开真实文件记忆库。打开失败会降级为 st == nil 的
 // 空系统，后续所有写断言只会因 ErrStoreUnavailable 假阴性，故直接终止。
 func newTestMemory(t *testing.T) *MemorySystem {
 	t.Helper()
@@ -22,9 +20,102 @@ func newTestMemory(t *testing.T) *MemorySystem {
 	if ms.st == nil {
 		t.Fatal("测试记忆库打开失败（降级模式），后续断言会是假阴性")
 	}
-	// Windows 上不关闭句柄会导致 TempDir 清理失败。
 	t.Cleanup(ms.Close)
 	return ms
+}
+
+// 单文件存储：全部记忆按 `## 标题` 分节保存在 MEMORY.md，不保存任何元数据；
+// 正文里以 `## ` 开头的行会转义为 `\## `，避免重新解析时被误认为新分节。
+// 不创建数据库；外部直接编辑或删除 MEMORY.md 后读取立即生效。
+func TestStoreUsesSingleMemoryMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	ms := NewMemorySystem(dir)
+	t.Cleanup(ms.Close)
+	if ms.st == nil {
+		t.Fatal("测试记忆库打开失败")
+	}
+
+	body := "代码缩进用空格\n## 看起来像标题\n\\## 原本就带反斜杠\n结尾"
+	if err := ms.SaveMemory("项目偏好", body); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != memoryFileName {
+		t.Fatalf("目录内应只有单个 %s, got %v", memoryFileName, entries)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "memory.db")); err == nil {
+		t.Error("纯文件记忆不应创建 memory.db")
+	}
+	path := filepath.Join(dir, memoryFileName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"## 项目偏好\n\n代码缩进用空格\n\\## 看起来像标题\n\\\\## 原本就带反斜杠\n结尾\n\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("MEMORY.md 缺少 %q:\n%s", want, text)
+		}
+	}
+	got, ok := ms.GetMemory("项目偏好")
+	if !ok || got.Body != body {
+		t.Fatalf("分节内容读回不一致: %+v ok=%v", got, ok)
+	}
+	if strings.Contains(text, "updated_at") {
+		t.Errorf("MEMORY.md 不应写入更新时间元数据:\n%s", text)
+	}
+
+	// 直接用编辑器改 MEMORY.md 后，下一次读取与注入都看到新内容；
+	// 重复标题只保留第一个。
+	edited := "# 可选的说明文字\n\n" +
+		"## 项目偏好\n\n外部编辑后的正文\n\n" +
+		"## 第二记忆\n\n手动新增内容\n\n" +
+		"## 项目偏好\n\n重复分节内容\n\n"
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = ms.GetMemory("项目偏好")
+	if !ok || got.Body != "外部编辑后的正文" {
+		t.Fatalf("外部编辑未生效: %+v ok=%v", got, ok)
+	}
+	second, ok := ms.GetMemory("第二记忆")
+	if !ok || second.Body != "手动新增内容" {
+		t.Fatalf("外部编辑分节未生效: %+v ok=%v", second, ok)
+	}
+	if got := ms.ListEntries(); len(got) != 2 {
+		t.Errorf("重复标题分节应去重, got %+v", got)
+	}
+	block := ms.LoadMemories()
+	if !strings.Contains(block, "外部编辑后的正文") || !strings.Contains(block, "手动新增内容") || strings.Contains(block, "重复分节内容") {
+		t.Errorf("注入块未正确反映 MEMORY.md: %q", block)
+	}
+	if err := ms.SaveMemory("新条目", "保存后保留已有记忆"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ms.ListEntries()) != 3 {
+		t.Errorf("重写 MEMORY.md 后条目数 = %d, want 3", len(ms.ListEntries()))
+	}
+
+	// 目录内其他 .md 不再被读取。
+	if err := os.WriteFile(filepath.Join(dir, "other.md"), []byte("## 其他文件\n\n不应读取\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ms.GetMemory("其他文件"); ok {
+		t.Error("不应读取 MEMORY.md 以外的文件")
+	}
+
+	// 外部删掉 MEMORY.md 即视为空库。
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := ms.ListEntries(); len(got) != 0 {
+		t.Errorf("删除 MEMORY.md 后仍读到记忆: %+v", got)
+	}
 }
 
 // 新建记忆后可按标题读回，列表能看到。
@@ -138,10 +229,10 @@ func TestSaveMemoryRejectsOverlong(t *testing.T) {
 	}
 }
 
-// injectedTitles 用一句话做检索，返回被自动注入的记忆标题。
-func injectedTitles(t *testing.T, ms *MemorySystem, query string) []string {
+// injectedTitles 返回自动注入块中的记忆标题（按注入顺序）。
+func injectedTitles(t *testing.T, ms *MemorySystem) []string {
 	t.Helper()
-	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage(query)})
+	block := ms.LoadMemories()
 	var titles []string
 	for _, line := range strings.Split(block, "\n") {
 		if strings.HasPrefix(line, "## ") {
@@ -149,46 +240,6 @@ func injectedTitles(t *testing.T, ms *MemorySystem, query string) []string {
 		}
 	}
 	return titles
-}
-
-// 相关性下限：长查询只命中一个虚词片段（「一下」，且不在标题里）的记忆不注入，
-// 只命中一个词但该词是标题里的主题词（「重启」）时照常注入。
-func TestSearchRelevanceFloor(t *testing.T) {
-	ms := newTestMemory(t)
-	for title, body := range map[string]string{
-		"重启说明": "重启一下服务就好了",
-		"缩进偏好": "代码缩进用空格",
-	} {
-		if err := ms.SaveMemory(title, body); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if got := injectedTitles(t, ms, "帮我优化一下这个函数"); len(got) != 0 {
-		t.Errorf("只命中虚词片段「一下」不应注入, got %v", got)
-	}
-	if got := injectedTitles(t, ms, "一下"); len(got) != 0 {
-		t.Errorf("只命中正文里的虚词片段不应注入, got %v", got)
-	}
-	if got := injectedTitles(t, ms, "重启之前要检查什么"); !reflect.DeepEqual(got, []string{"重启说明"}) {
-		t.Errorf("命中的词出现在标题里应注入, got %v", got)
-	}
-}
-
-// 相关性下限的相对得分：得分不到最高分一半的记忆不注入。
-func TestSearchDropsFarBelowTop(t *testing.T) {
-	ms := newTestMemory(t)
-	for title, body := range map[string]string{
-		"数据库连接池": "连接池的默认大小是 10",
-		"连接超时":   "HTTP 连接超时 30 秒，响应体大小上限 1MB",
-	} {
-		if err := ms.SaveMemory(title, body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := injectedTitles(t, ms, "数据库连接池大小怎么设置"); !reflect.DeepEqual(got, []string{"数据库连接池"}) {
-		t.Errorf("应只注入最相关的一条, got %v", got)
-	}
 }
 
 // ListSummaries 只带标题与正文开头摘要（不返回完整长正文）；GetMemory 仍能读全文。
@@ -240,14 +291,15 @@ func TestListSummariesTruncatesPreview(t *testing.T) {
 	}
 }
 
-// 注入预算：单条正文超出 injectedBodyBudget 时截断并标注，完整内容由模型按需读取。
+// 注入预算：正文经边界标签转义后超出 injectedBodyBudget 时截断并标注，完整内容由模型按需读取。
 func TestLoadMemoriesTruncatesLongBody(t *testing.T) {
 	ms := newTestMemory(t)
-	body := strings.Repeat("长", 5000)
+	// 合法写入的 32KB 正文在标签转义后超过单条注入预算。
+	body := strings.Repeat("<relevant_memories>", 1500)
 	if err := ms.SaveMemory("长记忆", body); err != nil {
 		t.Fatal(err)
 	}
-	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("长记忆")})
+	block := ms.LoadMemories()
 	if !strings.Contains(block, injectedTruncatedSuffix) {
 		t.Error("超长正文应标注截断")
 	}
@@ -276,7 +328,7 @@ func TestLoadMemoriesEscapesBoundaryTags(t *testing.T) {
 	if err := ms.SaveMemory(title, body); err != nil {
 		t.Fatal(err)
 	}
-	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("zanzibar")})
+	block := ms.LoadMemories()
 	if block == "" {
 		t.Fatal("应命中并注入记忆")
 	}
@@ -305,19 +357,19 @@ func TestLoadMemoriesEscapesBoundaryTags(t *testing.T) {
 	}
 }
 
-// 注入预算：多条相关记忆合计超过 injectedTotalBudget 时按相关度填充，
+// 注入预算：多条记忆合计超过 injectedTotalBudget 时按文件顺序填充，
 // 当前条目按剩余预算截断并标注，后续条目不再塞入，最终输出不超过总预算。
 func TestLoadMemoriesCapsTotalBudget(t *testing.T) {
 	ms := newTestMemory(t)
-	for i := 1; i <= maxInjected; i++ {
+	for i := 1; i <= 4; i++ {
 		title := fmt.Sprintf("预算 %d", i)
-		if err := ms.SaveMemory(title, "zanzibar "+strings.Repeat("长", 3000)); err != nil {
+		if err := ms.st.save(title, strings.Repeat("长", 7000), 0, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("zanzibar")})
+	block := ms.LoadMemories()
 	if block == "" {
-		t.Fatal("应命中并注入记忆")
+		t.Fatal("应注入记忆")
 	}
 	if len(block) > injectedTotalBudget {
 		t.Errorf("注入块长度 = %d, 超过总预算 %d", len(block), injectedTotalBudget)
@@ -328,34 +380,31 @@ func TestLoadMemoriesCapsTotalBudget(t *testing.T) {
 	if !utf8.ValidString(block) {
 		t.Error("截断后注入块应保持合法 UTF-8")
 	}
-	if n := strings.Count(block, "## "); n == 0 || n >= maxInjected {
+	if n := strings.Count(block, "## "); n == 0 || n >= 4 {
 		t.Errorf("应只注入能放进总预算的部分条目, 条数 = %d", n)
 	}
 }
 
-// 注入元信息：每条记忆带更新时间（RFC3339 UTC），方便模型判断新鲜度；
-// 未截断的短正文不带截断标记。
-func TestLoadMemoriesIncludesUpdatedAt(t *testing.T) {
+// 注入内容不含更新时间等元数据；未截断的短正文不带截断标记。
+func TestLoadMemoriesOmitsTimestampMetadata(t *testing.T) {
 	ms := newTestMemory(t)
-	if err := ms.SaveMemory("时间记忆", "zanzibar"); err != nil {
+	if err := ms.SaveMemory("普通记忆", "zanzibar"); err != nil {
 		t.Fatal(err)
 	}
-	e, ok := ms.GetMemory("时间记忆")
-	if !ok || e.UpdatedAt == 0 {
-		t.Fatalf("GetMemory 未返回更新时间: %+v ok=%v", e, ok)
+	block := ms.LoadMemories()
+	if strings.Contains(block, "updated:") || strings.Contains(block, "updated_at") {
+		t.Errorf("注入块不应包含更新时间元数据: %q", block)
 	}
-	block := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("zanzibar")})
-	want := "updated: " + time.Unix(e.UpdatedAt, 0).UTC().Format(time.RFC3339)
-	if !strings.Contains(block, want) {
-		t.Errorf("注入块缺少更新时间 %q: %q", want, block)
+	if !strings.Contains(block, "## 普通记忆\nzanzibar") {
+		t.Errorf("注入块格式不符: %q", block)
 	}
 	if strings.Contains(block, "[truncated") {
 		t.Errorf("短正文不应标注截断: %q", block)
 	}
 }
 
-// 凭据遮蔽收口在 SaveMemory：title/body 的密钥形态不落库，
-// 标题作主键和倒排项的键，因此凭据形态也不得进入存储与倒排索引。
+// 凭据遮蔽收口在 SaveMemory：title/body 的密钥形态不落盘，
+// 标题作主键写入 MEMORY.md，因此凭据形态也不得进入记忆文件。
 func TestSaveMemoryRedactsSecrets(t *testing.T) {
 	ms := newTestMemory(t)
 
@@ -436,9 +485,7 @@ func TestCloseDegradesGracefully(t *testing.T) {
 	if _, ok := ms.GetMemory("关闭前写入"); ok {
 		t.Error("关闭后不应读到记忆")
 	}
-	if got := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("关闭前写入"),
-	}); got != "" {
+	if got := ms.LoadMemories(); got != "" {
 		t.Errorf("关闭后不应注入记忆: %q", got)
 	}
 
@@ -465,7 +512,7 @@ func TestCloseConcurrentWithAccessors(t *testing.T) {
 				}
 				ms.ListEntries()
 				ms.GetMemory("并发关闭")
-				ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{openai.UserMessage("并发关闭")})
+				ms.LoadMemories()
 			}
 		}(i)
 	}
@@ -481,7 +528,7 @@ func TestCloseConcurrentWithAccessors(t *testing.T) {
 	}
 }
 
-// 并发 SaveMemory：SQLite 事务串行化，8 条全部落库无一丢失。
+// 并发 SaveMemory：写锁串行化，8 条全部落盘无一丢失。
 func TestSaveMemoryConcurrent(t *testing.T) {
 	ms := newTestMemory(t)
 	var wg sync.WaitGroup
@@ -520,87 +567,29 @@ func TestReadIndexCapsAtMaxIndex(t *testing.T) {
 	}
 }
 
-// 检索链路端到端：含独特词的记忆按 BM25 命中注入，无关查询不注入噪音。
-func TestLoadMemoriesInjectsMatches(t *testing.T) {
+// 所有记忆每回合全量注入，与当前用户输入无关，按文件顺序排列。
+func TestLoadMemoriesInjectsAllEntries(t *testing.T) {
 	ms := newTestMemory(t)
-	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
+	if got := ms.LoadMemories(); got != "" {
+		t.Fatalf("空记忆库不应注入: %q", got)
+	}
+	if err := ms.SaveMemory("旧记忆", "旧内容"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ms.SaveMemory("烹饪偏好", "我爱吃辣"); err != nil {
+	if err := ms.SaveMemory("新记忆", "新内容"); err != nil {
 		t.Fatal(err)
 	}
-
-	hit := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("告诉我 zanzibar 的攻略"),
-	})
-	if !strings.Contains(hit, "<relevant_memories>") || !strings.Contains(hit, "桑给巴尔笔记") {
-		t.Errorf("相关查询未注入命中记忆: %q", hit)
+	block := ms.LoadMemories()
+	if !strings.HasPrefix(block, "<relevant_memories>\n") ||
+		!strings.HasSuffix(block, "\n</relevant_memories>") {
+		t.Fatalf("注入块边界不符: %q", block)
 	}
-
-	miss := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("今天天气怎么样"),
-	})
-	if miss != "" {
-		t.Errorf("无关查询不应注入: %q", miss)
+	for _, want := range []string{"## 旧记忆", "旧内容", "## 新记忆", "新内容"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("全量注入块缺少 %q: %q", want, block)
+		}
 	}
-}
-
-// 带图片的多模态 user 消息也应从文本部分提取检索词并命中记忆。
-func TestLoadMemoriesQueriesMultimodalLatestInput(t *testing.T) {
-	ms := newTestMemory(t)
-	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
-		t.Fatal(err)
-	}
-	multimodal := openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
-		openai.TextContentPart("告诉我 zanzibar 的攻略"),
-		openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
-			URL: "data:image/png;base64,AAAA",
-		}),
-	})
-	hit := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("更早的消息"),
-		multimodal,
-	})
-	if !strings.Contains(hit, "<relevant_memories>") || !strings.Contains(hit, "桑给巴尔笔记") {
-		t.Errorf("多模态输入未命中记忆: %q", hit)
-	}
-}
-
-// 检索只看最新一条用户消息：更早输入能命中的记忆，
-// 当前输入查不到就不注入，不回看对话历史。
-func TestLoadMemoriesOnlyQueriesLatestInput(t *testing.T) {
-	ms := newTestMemory(t)
-	if err := ms.SaveMemory("桑给巴尔笔记", "关于 zanzibar 岛的旅行记录"); err != nil {
-		t.Fatal(err)
-	}
-
-	stale := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("告诉我 zanzibar 的攻略"),
-		openai.UserMessage("再检查一下"),
-	})
-	if stale != "" {
-		t.Errorf("检索应只看最新输入，不应回看更早输入命中: %q", stale)
-	}
-
-	hit := ms.LoadMemories([]openai.ChatCompletionMessageParamUnion{
-		openai.UserMessage("再检查一下"),
-		openai.UserMessage("zanzibar 还有什么好玩的"),
-	})
-	if !strings.Contains(hit, "桑给巴尔笔记") {
-		t.Errorf("最新输入命中时应注入: %q", hit)
-	}
-}
-
-// 分词口径：ASCII 整词（统一小写）、CJK 相邻二元组、孤立单字保留。
-func TestTokenize(t *testing.T) {
-	got := Tokenize("Hello 数据库 hello 中")
-	want := map[string]int{
-		"hello": 2,
-		"数据":    1,
-		"据库":    1,
-		"中":     1,
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Tokenize = %v, want %v", got, want)
+	if got := injectedTitles(t, ms); !reflect.DeepEqual(got, []string{"旧记忆", "新记忆"}) {
+		t.Errorf("注入顺序 = %v, want [旧记忆 新记忆]", got)
 	}
 }

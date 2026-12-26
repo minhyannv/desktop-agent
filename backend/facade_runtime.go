@@ -21,7 +21,7 @@ func (s *System) UsageStats() usage.Snapshot {
 }
 
 // ListFileChanges 返回当前会话的文件变更记录（最新在前）。
-// 其他会话、定时任务与旧版本未归属会话的记录不会混入当前会话。
+// 其他会话与定时任务的记录不会混入当前会话。
 func (s *System) ListFileChanges() []changes.Change {
 	if s.changes == nil || s.agent == nil {
 		return []changes.Change{}

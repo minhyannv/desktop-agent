@@ -185,30 +185,6 @@ func TestMCPDeleteAsyncErrorAndSuccess(t *testing.T) {
 	}
 }
 
-// 搜索命中返回但列表快照尚未到达时，应展示命中而不是误显「暂无记忆」。
-func TestMemorySearchEmptySnapshotShowsHits(t *testing.T) {
-	app, fake := newTestApp("memory")
-	fake.memorySearchHits = []backend.MemorySummary{{Title: "命中", Preview: "正文"}}
-	app.lists.memSearch = "关键词"
-	app.ensureMemorySearch("关键词")
-
-	tt := ui.NewTester(app.view, 1000, 700)
-	expectLabel(t, tt, "命中", true)
-	expectLabel(t, tt, "暂无记忆", false)
-	expectLabel(t, tt, "1 条匹配", true)
-}
-
-// 搜索无匹配时展示「没有匹配的记忆」而不是「暂无记忆」。
-func TestMemorySearchNoMatchShowsNoMatchState(t *testing.T) {
-	app, _ := newTestApp("memory")
-	app.lists.memSearch = "不存在"
-	app.ensureMemorySearch("不存在")
-
-	tt := ui.NewTester(app.view, 1000, 700)
-	expectLabel(t, tt, "没有匹配的记忆", true)
-	expectLabel(t, tt, "暂无记忆", false)
-}
-
 // 模型草稿的视觉能力开关保存到 ModelEntry，并参与变更比较。
 func TestModelRowVisionCapabilityRoundTrip(t *testing.T) {
 	row := modelDraftRow{
