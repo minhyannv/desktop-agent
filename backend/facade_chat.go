@@ -10,13 +10,13 @@ import (
 
 func (s *System) Submit(input string) bool {
 	defer s.bumpStateVersion()
-	return s.engine.Submit(input)
+	return s.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
 }
 
 // Steer 向当前运行中的回合插入引导消息（steering，见 TurnEngine.Steer）。
 func (s *System) Steer(input string) error {
 	defer s.bumpStateVersion()
-	return s.engine.Steer(input)
+	return s.engine.SteerDisplay(s.expandSlashInput(input), input)
 }
 
 // SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。

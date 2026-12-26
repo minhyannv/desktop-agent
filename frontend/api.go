@@ -22,19 +22,17 @@ type ChatAPI interface {
 }
 
 type SessionAPI interface {
-	ListSessions() []backend.SessionMeta                             // 会话列表（按更新时间倒序）
-	SessionID() string                                               // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                                              // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool                                    // 切换会话（重置并加载目标会话历史）
-	RenameSession(id, title string) bool                             // 重命名会话标题（空标题/不存在返回 false）
-	ExportSession(id, path string) error                             // 把指定会话导出为 Markdown 到用户选定路径
-	DeleteSession(id string) bool                                    // 删除会话
-	SearchSessions(query string) []backend.SessionSearchHit          // 会话全文搜索
-	SessionModel() string                                            // 当前会话生效模型
-	SetSessionModel(name string) error                               // 设置当前会话模型覆盖
-	EditAndResend(turnIndex int, input string, files []string) error // 编辑历史消息并携带图片附件重新提交
-	BranchSession(turnIndex int) (string, error)                     // 从指定回合创建分支会话
-	ListTodos() []backend.Todo                                       // agent 计划快照（todo_write 写入，按会话隔离）
+	ListSessions() []backend.SessionMeta                    // 会话列表（按更新时间倒序）
+	SessionID() string                                      // 后端当前会话 ID（会话同步的权威来源）
+	NewSession() string                                     // 新建会话并切换（返回新会话 ID）
+	SwitchSession(id string) bool                           // 切换会话（重置并加载目标会话历史）
+	RenameSession(id, title string) bool                    // 重命名会话标题（空标题/不存在返回 false）
+	ExportSession(id, path string) error                    // 把指定会话导出为 Markdown 到用户选定路径
+	DeleteSession(id string) bool                           // 删除会话
+	SearchSessions(query string) []backend.SessionSearchHit // 会话全文搜索
+	SessionModel() string                                   // 当前会话生效模型
+	SetSessionModel(name string) error                      // 设置当前会话模型覆盖
+	ListTodos() []backend.Todo                              // agent 计划快照（todo_write 写入，按会话隔离）
 }
 
 type CronAPI interface {
@@ -120,9 +118,8 @@ type PluginAPI interface {
 	ImportPluginZip(zipPath string) (string, error)   // 导入插件 zip（不自动启用）
 	SetPluginEnabled(name string, enabled bool) error // 启用/停用插件（技能/MCP/hooks 随之挂载或卸载）
 	RemovePlugin(name string) error                   // 移除插件（启用中的先停用）
-	// 斜杠命令：已启用插件提供的命令列表与输入展开。
+	// 斜杠命令：已启用插件/用户自定义命令列表（输入展开由后端提交链路完成）。
 	ListSlashCommands() []backend.SlashCommandInfo
-	ExpandSlashCommand(input string) (string, bool)
 	// 插件 userConfig 配置表单读写。
 	GetPluginConfig(name string) (backend.PluginConfigInfo, error)
 	SetPluginConfig(name string, values map[string]any) error

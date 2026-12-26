@@ -82,10 +82,13 @@ func NewPermissionHook(approvals *ApprovalStore, policy PermissionPolicy, logger
 			for _, g := range pending {
 				reason = append(reason, g.reason)
 			}
-			dec := approvals.AskPermission(PermissionRequest{
+			dec := approvals.AskPermissionIf(PermissionRequest{
 				Tool: tc.Name, Reason: strings.Join(reason, "；"), Scope: tc.Name,
 				Input: tc.Input, Ctx: tc.Ctx,
-			}, sessionScopes(pending))
+			}, sessionScopes(pending), func() bool {
+				// 排队等弹窗期间，同批并行调用可能已被用户授予「本会话允许」，无需重复询问。
+				return len(pendingGates(approvals, gates)) == 0
+			})
 			if !dec.Allowed() {
 				log.Warn("permission denied", "tool", tc.Name, "reason", strings.Join(reason, "；"))
 				return deniedMessage(approvals)

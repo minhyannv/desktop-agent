@@ -36,8 +36,7 @@ type TurnStep struct {
 // 不用 omitempty，空切片必须落盘，切到空计划会话时才能清掉上次的待办条。
 type TurnSummary struct {
 	Prompt      string   `json:"prompt"`                // 本回合用户原始输入文本（不含附件展示标记；注入来源回合为来源标记）
-	Attachments []string `json:"attachments,omitempty"` // 本回合图片附件原始文件路径（供重试/编辑恢复与文件名展示）
-	MsgIndex    int      `json:"msgIndex"`              // 本回合用户消息在消息数组中的下标（-1 = 已被压缩移出或不可用）
+	Attachments []string `json:"attachments,omitempty"` // 本回合图片附件原始文件路径（供重试恢复与文件名展示）
 
 	Final    string      `json:"final"`              // 最后一条助手文本
 	Result   string      `json:"result,omitempty"`   // 回合结束状态：done / error / cancelled / max_tokens
@@ -51,9 +50,10 @@ type TurnSummary struct {
 
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
 type SessionMeta struct {
-	ID        string `json:"id"`        // 会话唯一标识
-	Title     string `json:"title"`     // 会话标题（首回合 prompt 截断）
-	UpdatedAt int64  `json:"updatedAt"` // 最后更新时间（Unix 秒）
+	ID          string `json:"id"`                    // 会话唯一标识
+	Title       string `json:"title"`                 // 会话标题（首个回合 prompt 截断，或用户手动重命名）
+	TitleManual bool   `json:"titleManual,omitempty"` // 用户手动重命名过：自动标题更新不再覆盖
+	UpdatedAt   int64  `json:"updatedAt"`             // 最后更新时间（Unix 秒）
 }
 
 const (
@@ -443,7 +443,7 @@ func (s *Store) updateMetaMuLocked(id string, fn func(*SessionMeta)) bool {
 }
 
 // UpdateIndex 更新一个会话的标题、更新时间并落盘，索引缺失时补一条。
-// 标题只在为空时写入（保持首回合标题不变）。
+// 自动标题随首回合内容刷新，用户手动重命名过的标题保持不变。
 func (s *Store) UpdateIndex(id, title string) {
 	if !validSessionID(id) {
 		return
@@ -452,7 +452,7 @@ func (s *Store) UpdateIndex(id, title string) {
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
 	if !s.updateMetaMuLocked(id, func(m *SessionMeta) {
-		if title != "" && m.Title == "" {
+		if title != "" && !m.TitleManual {
 			m.Title = title
 		}
 		m.UpdatedAt = now
@@ -483,7 +483,10 @@ func (s *Store) SetTitle(id, title string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateMetaMuLocked(id, func(m *SessionMeta) { m.Title = title })
+	return s.updateMetaMuLocked(id, func(m *SessionMeta) {
+		m.Title = title
+		m.TitleManual = true
+	})
 }
 
 // DeleteIndex 从索引移除一个会话条目并落盘，返回是否找到该 id。
@@ -580,7 +583,7 @@ func (s *Store) putCacheLocked(id string, c *sessionCache) {
 
 // Save 增量持久化会话历史。
 // 以之前落盘的逐条 JSON 为基线：若本次只是在末尾追加消息/回合，则只把新增记录追加到 session.jsonl；
-// 截断（编辑消息）、压缩改写前缀或分支新建时整文件原子重写，避免日志无限膨胀或残留旧内容。
+// 压缩改写前缀时整文件原子重写，避免日志无限膨胀或残留旧内容。
 func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []TurnSummary) error {
 	if !validSessionID(id) {
 		return fmt.Errorf("会话 ID 非法：%q", id)

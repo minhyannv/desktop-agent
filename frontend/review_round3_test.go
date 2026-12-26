@@ -7,8 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/oneo-me/onevra/source/components/chat"
-
 	"desktop-agent/backend"
 )
 
@@ -64,31 +62,10 @@ func TestRetryDoesNotClobberPendingAttachments(t *testing.T) {
 	}
 }
 
-// 有未发送附件时点击编辑同样不得清空附件或直接进入编辑态。
-func TestEditTurnDoesNotClobberPendingAttachments(t *testing.T) {
-	app, _ := newTestApp("chat")
-	tr := app.appendTurn("历史问题", chat.Completed)
-	tr.turnIndex = 0
-	app.currentTurn = nil
-	app.pendingFiles = []string{"/tmp/unsent.png"}
-
-	tt := renderChatView(app, 1000, 700)
-	if err := tt.Click("编辑"); err != nil {
-		t.Fatalf("点击编辑: %v", err)
-	}
-	if app.editingTurn != -1 {
-		t.Errorf("有未发送附件时不应进入编辑态: editingTurn=%d", app.editingTurn)
-	}
-	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/unsent.png" {
-		t.Errorf("未发送附件不应被清空: %v", app.pendingFiles)
-	}
-}
-
 // 快速提问只提交自身文本，不得消费主窗口输入区尚未发送的附件。
 func TestQuickAskPreservesPendingAttachments(t *testing.T) {
 	app, fake := newTestApp("tools")
 	app.pendingFiles = []string{"/tmp/main-window.png"}
-	app.editingTurn = 0
 	app.quick.draft = "快速问题"
 
 	app.submitQuick()
@@ -97,9 +74,6 @@ func TestQuickAskPreservesPendingAttachments(t *testing.T) {
 	}
 	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/main-window.png" {
 		t.Errorf("主窗口待发送附件不应被快速提问消费: %v", app.pendingFiles)
-	}
-	if app.editingTurn != -1 {
-		t.Errorf("新回合提交后应退出编辑重发态: editingTurn=%d", app.editingTurn)
 	}
 	if app.entries[0].turn.prompt != "快速问题" {
 		t.Errorf("回合气泡 = %q, want 快速问题", app.entries[0].turn.prompt)

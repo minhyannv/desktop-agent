@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Submit 返回后到回合 goroutine 真正进入 Run 之间存在窗口；期间会话切换/删除/分支
+// Submit 返回后到回合 goroutine 真正进入 Run 之间存在窗口；期间会话切换/删除
 // 必须凭引擎回合锁拒绝，不能因 turnActive 尚未置位而放行串改会话。
 func TestFacadeSessionOpsRejectedWhileTurnDispatched(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
@@ -32,9 +32,6 @@ func TestFacadeSessionOpsRejectedWhileTurnDispatched(t *testing.T) {
 	}
 	if sys.DeleteSession(id) {
 		t.Error("回合派发后立即删除会话应被拒绝")
-	}
-	if _, err := sys.BranchSession(0); err == nil {
-		t.Error("回合派发后立即创建分支应被拒绝")
 	}
 	<-entered
 	close(release)

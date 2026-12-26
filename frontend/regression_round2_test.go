@@ -12,22 +12,6 @@ import (
 	"desktop-agent/backend"
 )
 
-// 分支失败只在主线程提示错误，不得再报「已创建分支会话」。
-func TestBranchFromTurnFailureOnlyReportsError(t *testing.T) {
-	app, fake := newTestApp("chat")
-	fake.history = []backend.TurnSummary{{Prompt: "问题", Final: "答复", Result: "done"}}
-	app.restoreHistory()
-	fake.branchErr = errors.New("会话锁定")
-
-	app.branchFromTurn(0)
-	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "创建分支失败：会话锁定") {
-		t.Fatalf("失败提示 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
-	}
-	if strings.Contains(app.notice.notice, "已创建分支会话") {
-		t.Errorf("失败不应出现成功提示: %q", app.notice.notice)
-	}
-}
-
 // 本进程内带附件的失败回合重试时恢复附件，不把展示用标记当正文发给模型。
 func TestRetryRestoresPendingFiles(t *testing.T) {
 	app, fake := newTestApp("chat")
@@ -77,7 +61,7 @@ func TestRetryRestoredTurnWithAttachmentsResendsFiles(t *testing.T) {
 	}
 }
 
-// 用户正文里恰好写了「[附件: ...]」字样但没有附件时，重试与编辑绝不截断用户文本。
+// 用户正文里恰好写了「[附件: ...]」字样但没有附件时，重试绝不截断用户文本。
 func TestUserTextWithAttachmentLikeTextNeverTruncated(t *testing.T) {
 	literal := "请解释这个格式：\n[附件: 这里是用户自己写的文字]\n不要删"
 	app, fake := newTestApp("chat")

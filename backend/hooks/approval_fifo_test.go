@@ -83,3 +83,55 @@ func TestApprovalQueueDropsCancelledWhileWaiting(t *testing.T) {
 		t.Fatalf("取消的 second 不应触发 asker 或挤乱顺序: %v", gotOrder)
 	}
 }
+
+// 并行调用排队等弹窗：前一个选择「本会话允许」后，后一个拿到名额时复查已放行，
+// 不再重复弹窗（asker 只调用一次）。
+func TestAskPermissionRechecksQueueAfterSessionAllow(t *testing.T) {
+	s := NewApprovalStore()
+	s.SetSession("s1")
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+	s.SetAsker(func(_ context.Context, req PermissionRequest) PermissionDecision {
+		calls.Add(1)
+		if req.Scope == "bash" {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		return PermissionAllowSession
+	})
+
+	done1 := make(chan PermissionDecision, 1)
+	go func() {
+		done1 <- s.AskPermission(PermissionRequest{Ctx: context.Background(), Scope: "bash"}, []string{"bash"})
+	}()
+	<-firstEntered
+
+	done2 := make(chan PermissionDecision, 1)
+	go func() {
+		done2 <- s.AskPermissionIf(PermissionRequest{Ctx: context.Background(), Scope: "bash"}, []string{"bash"},
+			func() bool { return s.IsAllowed("bash") })
+	}()
+	time.Sleep(20 * time.Millisecond) // 让第二个请求进入排队
+	close(releaseFirst)
+
+	select {
+	case got := <-done1:
+		if got != PermissionAllowSession {
+			t.Errorf("first 应返回本会话允许: %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first 未及时完成")
+	}
+	select {
+	case got := <-done2:
+		if !got.Allowed() {
+			t.Errorf("已获本会话允许的排队请求应直接放行: %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second 未及时完成")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("asker 调用次数 = %d, want 1（不应重复弹窗）", got)
+	}
+}

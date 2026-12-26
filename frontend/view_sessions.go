@@ -48,8 +48,14 @@ func (a *chatApp) newSessionAction(switchToChat bool) {
 // 删除后后端自动切到最近会话（无剩余时新建空会话）。
 func (a *chatApp) sessionBar(c *ui.Context) {
 	subtitle := "与 Desktop Agent 协作"
-	if n := len(a.entries); n > 0 {
-		subtitle = fmt.Sprintf("%d 个回合", n)
+	turnCount := 0
+	for _, e := range a.entries {
+		if e.turn != nil {
+			turnCount++
+		}
+	}
+	if turnCount > 0 {
+		subtitle = fmt.Sprintf("%d 个回合", turnCount)
 	}
 	pageHeader(c, "对话", subtitle, func() {
 		// 新建对话是对话页主操作：用 Primary 与历史对话（Ghost）拉开层级；
@@ -491,7 +497,6 @@ func (a *chatApp) rebuildChat() {
 	a.entries = nil
 	a.nextTurn = 0
 	a.currentTurn = nil
-	a.editingTurn = -1
 	a.pendingFiles = nil
 	a.conv = chat.ConversationState{}
 	a.restoreHistory()
@@ -532,6 +537,10 @@ func (a *chatApp) restoreHistory() {
 		case "cancelled":
 			tr.status = chat.Cancelled
 			tr.stopNote = "回合已被用户中断"
+		}
+		if tr.status == chat.Completed && tr.final == "" {
+			// 与实时收尾占位一致：模型未产生任何回复的完成回合重启后不显示空答复。
+			tr.final = emptyTurnFinalText
 		}
 	}
 	if len(turns) > 0 {

@@ -15,8 +15,8 @@ import (
 // cronExprPreview 渲染表达式/时刻输入框旁的实时预览（新建与编辑共用）：
 // 周期性任务翻译 cron 表达式（可识别 → 中文调度描述），
 // 懂 cron 的用户直接输入合法表达式时同样显示翻译结果；
-// 一次性任务解析时刻（将来 → 「将于 XX 执行一次」；已过 → 警告
-// cron 不含年份、明年才会触发），非时刻输入提示格式。
+// 一次性任务解析时刻（将来 → 「将于 XX 执行一次」；已过 → 警告需重新选择，
+// 与后端「执行时刻必须晚于当前时间」校验一致），非时刻输入提示格式。
 func cronExprPreview(c *ui.Context, expr string, once bool) {
 	t := c.Theme()
 	e := strings.TrimSpace(expr)
@@ -29,7 +29,7 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 				components.Text(c, "→ 将于 "+fmtTime(tt)+" 执行一次").
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			} else {
-				components.Text(c, "→ 已过期，将在明年触发").
+				components.Text(c, "→ 已过期，请选择晚于当前时间的时刻").
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			return

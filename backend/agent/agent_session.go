@@ -25,7 +25,7 @@ func (a *Agent) endTurn() {
 	a.sessionOpMu.Unlock()
 }
 
-// tryBeginSessionSwitch 占位一次会话切换/新建/删除/历史截断/分支操作：
+// tryBeginSessionSwitch 占位一次会话切换/新建/删除操作：
 // 置位 sessionSwitching 后新的 tryBeginTurn 会被拒绝，而本标志本身只在微秒级临界区读写，
 // 文件 IO 与 SessionStart/SessionEnd 脚本均在「不占互斥锁」下执行（标志占位而非持锁）。
 // 成功后必须配对 defer endSessionSwitch()。
@@ -148,10 +148,13 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 	if st.finalized {
 		final = a.LastAssistantText()
 	}
+	prompt := st.displayPrompt
+	if prompt == "" {
+		prompt = userInput
+	}
 	t := session.TurnSummary{
-		Prompt:      userInput,
+		Prompt:      prompt,
 		Attachments: append([]string(nil), st.attachments...),
-		MsgIndex:    findUserMsgIndex(msgs, st.userMsg.OfUser),
 		Final:       final,
 		Result:      st.status,
 		Error:       st.errText,

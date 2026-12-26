@@ -9,6 +9,8 @@ import (
 	"desktop-agent/backend"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/oneo-me/onevra/source/components/chat"
 )
 
 // 历史抽屉：每张会话卡片显示标题、相对时间、当前徽标与图标操作；
@@ -212,5 +214,23 @@ func TestCopyTextEmptyShowsFailureWithoutClipboard(t *testing.T) {
 	app.copyText("   ", "已复制回复")
 	if app.notice.noticeOK || app.notice.notice == "" {
 		t.Errorf("空内容复制应失败并提示: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+}
+
+// 页头回合数只统计真实回合，不把系统提示行（压缩说明等）算作回合。
+func TestSessionHeaderCountsOnlyTurns(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{system: "系统提示"})
+	app.appendTurn("第一回合", chat.Completed)
+	app.entries = append(app.entries, convEntry{system: "压缩提示"})
+	app.appendTurn("第二回合", chat.Completed)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(contentTheme(c))
+		app.view(c)
+	}, 1000, 700)
+	expectLabel(t, tt, "2 个回合", true)
+	if tt.HasText("4 个回合") {
+		t.Error("系统提示行不应计入回合数")
 	}
 }

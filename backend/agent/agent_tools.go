@@ -26,8 +26,18 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, st *turnState,
 	if len(msg.ToolCalls) > 1 {
 		parallel := true
 		for _, tc := range msg.ToolCalls {
-			if tc.Type == "function" && tc.Function.Name == "compact" {
+			if tc.Type != "function" {
+				continue
+			}
+			switch tc.Function.Name {
+			case "compact":
 				parallel = false // compact 会改写历史前缀，必须单独顺序执行
+			case "ask_user":
+				// ask_user 共用单例提问弹窗：并行时后一个会因 pending 占用被静默取消，
+				// 降级为串行逐个询问。
+				parallel = false
+			}
+			if !parallel {
 				break
 			}
 		}

@@ -12,7 +12,7 @@ var i18nDict = map[string]string{
 	"搜索会话标题或消息内容": "Search session titles or messages",
 	"输入消息":        "Message", "发送": "Send", "插入": "Insert", "停止": "Stop",
 	"输入补充指令，插入当前回合下一步生效": "Add steering message for the current turn",
-	"添加图片": "Add image", "移除图片": "Remove image", "取消编辑": "Cancel edit", "编辑": "Edit", "分支": "Branch",
+	"添加图片": "Add image", "移除图片": "Remove image",
 	"复制输入": "Copy prompt", "复制回复": "Copy reply", "重试": "Retry",
 	"有什么可以帮你？": "How can I help?", "尚未配置模型": "No model configured", "去设置": "Open settings",
 	"总结项目进展": "Summarize progress", "梳理项目结构": "Outline the project",

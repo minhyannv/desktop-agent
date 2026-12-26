@@ -156,6 +156,17 @@ func (s *System) ExpandSlashCommand(input string) (string, bool) {
 	return s.plugins.ExpandSlashCommand(input)
 }
 
+// expandSlashInput 把命中已启用斜杠指令的输入展开为发给模型的提示词；
+// 未命中或展开为空时原样返回。气泡展示与会话落盘保留用户原始输入。
+func (s *System) expandSlashInput(input string) string {
+	if strings.HasPrefix(input, "/") {
+		if expanded, ok := s.ExpandSlashCommand(input); ok && strings.TrimSpace(expanded) != "" {
+			return expanded
+		}
+	}
+	return input
+}
+
 // GetPluginConfig 返回插件 userConfig 的表单快照（敏感值不回显）。
 func (s *System) GetPluginConfig(name string) (PluginConfigInfo, error) {
 	if s.plugins == nil {

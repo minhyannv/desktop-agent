@@ -9,8 +9,10 @@ import (
 )
 
 // steerMessage 是一条已接受的引导消息及其 UserPromptSubmit hook 附加上下文。
+// text 发给模型（可为展开后的提示词），display 为用户原始输入（落档引导记录）。
 type steerMessage struct {
 	text     string
+	display  string
 	contexts []string
 }
 
@@ -23,15 +25,33 @@ func steerTexts(items []steerMessage) []string {
 	return texts
 }
 
+// steerDisplays 提取一批引导消息的展示文本（按队列顺序）。
+func steerDisplays(items []steerMessage) []string {
+	texts := make([]string, len(items))
+	for i, it := range items {
+		texts[i] = it.display
+	}
+	return texts
+}
+
 // Steer 向正在执行的回合插入一条用户引导消息（steering）。
 // 成功后消息先入队，回合在下一个安全检查点（当前工具结果落史之后、
 // 下一次 LLM 请求之前，或模型准备收尾时）把它作为新的 user message
 // 注入当前回合，不结束当前回合。无进行中回合、回合正在收尾、输入为空
 // 或被输入 hook 拦截时返回原因。
 func (a *Agent) Steer(input string) error {
+	return a.SteerDisplay(input, input)
+}
+
+// SteerDisplay 插入引导消息：input 发给模型，display 作为用户原始输入落档引导记录。
+func (a *Agent) SteerDisplay(input, display string) error {
 	text := strings.TrimSpace(input)
 	if text == "" {
 		return errors.New("消息不能为空")
+	}
+	shown := strings.TrimSpace(display)
+	if shown == "" {
+		shown = text
 	}
 	a.steerMu.Lock()
 	open := a.steerOpen
@@ -58,7 +78,7 @@ func (a *Agent) Steer(input string) error {
 	if !a.steerOpen {
 		return errors.New("当前回合正在收尾，请稍后再发送")
 	}
-	a.steerQueue = append(a.steerQueue, steerMessage{text: text, contexts: contexts})
+	a.steerQueue = append(a.steerQueue, steerMessage{text: text, display: shown, contexts: contexts})
 	return nil
 }
 
@@ -91,7 +111,7 @@ func (a *Agent) closeSteering() []steerMessage {
 // 未注入的引导消息记入回合摘要，保证 UI 展示与重启恢复一致。
 func (a *Agent) closeSteeringAndRecord(st *turnState) {
 	if pending := a.closeSteering(); len(pending) > 0 {
-		st.steers = append(st.steers, steerTexts(pending)...)
+		st.steers = append(st.steers, steerDisplays(pending)...)
 	}
 }
 
@@ -137,5 +157,5 @@ func (a *Agent) applySteering(st *turnState, items []steerMessage) {
 	}
 	texts := steerTexts(items)
 	a.msgsAppend(openai.UserMessage(strings.Join(texts, "\n\n")))
-	st.steers = append(st.steers, texts...)
+	st.steers = append(st.steers, steerDisplays(items)...)
 }

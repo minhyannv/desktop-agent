@@ -94,7 +94,7 @@ type Agent struct {
 	onEventMu        sync.Mutex                 // onEvent 读写锁（跨 goroutine Emit）
 	turnActive       atomic.Bool                // 回合进行中标记（所有写入在 sessionOpMu 内完成，读者可用原子读）
 	sessionOpMu      sync.Mutex                 // 极短临界区锁：只保护 turnActive 与 sessionSwitching 标志读写（不跨 IO/hook 持有）
-	sessionSwitching bool                       // 会话切换/截断/分支进行中（与 tryBeginTurn 互斥，见 tryBeginSessionSwitch）
+	sessionSwitching bool                       // 会话切换进行中（与 tryBeginTurn 互斥，见 tryBeginSessionSwitch）
 	compacting       atomic.Bool                // 上下文压缩进行中标志（ContextUsage 快照读取）
 	turnCtxMu        sync.RWMutex               // turnCtx 读写锁：读者须与写侧（Run）不同 goroutine 时仍安全
 	turnCtx          context.Context            // 当前回合 ctx：子代理/压缩等辅助 LLM 调用经它响应 Stop

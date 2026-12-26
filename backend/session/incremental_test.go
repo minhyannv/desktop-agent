@@ -92,7 +92,7 @@ func TestSaveAppendsOnlyDelta(t *testing.T) {
 	}
 }
 
-// 截断（编辑历史）或压缩改写前缀时必须整文件重写，不能继续追加残留旧内容。
+// 压缩改写前缀时必须整文件重写，不能继续追加残留旧内容。
 func TestSaveRewritesAfterHistoryChange(t *testing.T) {
 	s := NewStore(t.TempDir())
 	id := NewSessionID()

@@ -58,7 +58,7 @@ func (a *chatApp) contextBar(c *ui.Context) {
 
 // composerAccessory 渲染输入框底部左侧的图片按钮与模型选择器。
 func (a *chatApp) composerAccessory(c *ui.Context) {
-	disabled := a.runningNow() || a.editingTurn >= 0
+	disabled := a.runningNow()
 	ui.Row(c).AlignItems(ui.Center).Gap(space2).MinWidth(0).Children(func() {
 		if btn := components.IconButton(c, lucide.ImagePlus(), a.tr("添加图片"), components.IconButtonCompact).
 			Disabled(disabled); btn.Clicked() {
@@ -68,14 +68,8 @@ func (a *chatApp) composerAccessory(c *ui.Context) {
 	})
 }
 
-// composerAttachments 渲染 Composer 上方的编辑提示与待发送附件列表。
+// composerAttachments 渲染 Composer 上方的待发送附件列表。
 func (a *chatApp) composerAttachments(c *ui.Context) {
-	if a.editingTurn >= 0 {
-		components.Badge(c, fmt.Sprintf("正在编辑第 %d 回合消息", a.editingTurn+1), components.BadgeOptions{Tone: components.BadgeWarning})
-		if btn := components.Button(c, "取消编辑", components.ButtonGhost); btn.Clicked() {
-			a.editingTurn = -1
-		}
-	}
 	for i, p := range a.pendingFiles {
 		i, p := i, p
 		name := filepath.Base(p)
@@ -184,41 +178,6 @@ func (a *chatApp) warnAttachmentSupport() bool {
 	return true
 }
 
-// startEditTurn 进入编辑历史回合状态：把该回合原始输入与图片附件路径填回输入框草稿，发送时截断重发。
-func (a *chatApp) startEditTurn(tr *turnRecord) {
-	if a.runningNow() || tr.turnIndex < 0 {
-		return
-	}
-	if strings.TrimSpace(a.draft) != "" || len(a.pendingFiles) > 0 {
-		a.showNotice("输入框还有未发送内容或附件，请先发送或清空后再编辑", false)
-		return
-	}
-	a.editingTurn = tr.turnIndex
-	a.pendingFiles = append([]string(nil), tr.files...)
-	a.draft = tr.prompt
-}
-
-// branchFromTurn 从指定回合创建分支会话并切换过去。
-func (a *chatApp) branchFromTurn(idx int) {
-	if a.runningNow() || idx < 0 || a.branchBusy {
-		return
-	}
-	a.branchBusy = true
-	var branchErr error
-	runAsync(a, "ui.branchSession", func() {
-		_, branchErr = a.backend.BranchSession(idx)
-	}, func() {
-		a.branchBusy = false
-		if branchErr != nil {
-			a.showNotice("创建分支失败："+branchErr.Error(), false)
-			return
-		}
-		a.refreshSessions()
-		a.showNotice("已创建分支会话", true)
-		a.pollSnapshotsAsync()
-	})
-}
-
 // modelPickerView 渲染输入框卡片左下角的模型选择器（Composer.Accessory）。
 // 选中即写盘并热切换；回合进行中也能切，但当前回合仍使用回合开头绑定的模型。
 func (a *chatApp) modelPickerView(c *ui.Context) {
@@ -314,7 +273,7 @@ func (a *chatApp) composer(c *ui.Context) {
 		Running:     a.runningNow(),
 		Accessory:   a.composerAccessory,
 	}
-	if a.editingTurn >= 0 || len(a.pendingFiles) > 0 {
+	if len(a.pendingFiles) > 0 {
 		opts.Attachments = a.composerAttachments
 	}
 	// Composer 只按文本是否为空控制发送按钮；仅带附件时临时注入零宽占位符，
@@ -322,7 +281,7 @@ func (a *chatApp) composer(c *ui.Context) {
 	draft := a.draft
 	const attachmentOnlySpacer = "\u200b"
 	injected := false
-	if strings.TrimSpace(draft) == "" && len(a.pendingFiles) > 0 && !a.runningNow() && a.editingTurn < 0 {
+	if strings.TrimSpace(draft) == "" && len(a.pendingFiles) > 0 && !a.runningNow() {
 		draft = attachmentOnlySpacer
 		injected = true
 	}
@@ -340,9 +299,10 @@ func (a *chatApp) composer(c *ui.Context) {
 }
 
 // steerTurn 把用户补充消息作为引导插入当前回合（steering）并更新本地展示；
+// 斜杠指令展开由后端完成，展示与落盘保留用户原始输入。
 // 失败返回原因，由调用方保留草稿并提示。
 func (a *chatApp) steerTurn(text string) error {
-	if err := a.backend.Steer(a.expandSlashInput(text)); err != nil {
+	if err := a.backend.Steer(text); err != nil {
 		return err
 	}
 	if tr := a.liveTurn(); tr != nil {
@@ -351,30 +311,17 @@ func (a *chatApp) steerTurn(text string) error {
 	return nil
 }
 
-// expandSlashInput 把以 "/" 开头且命中已启用插件命令的输入展开为提示词提交；
-// 对话气泡/引导记录仍展示用户原始输入。用于提交新回合与运行中引导两条路径。
-func (a *chatApp) expandSlashInput(text string) string {
-	if strings.HasPrefix(text, "/") {
-		if expanded, ok := a.backend.ExpandSlashCommand(text); ok && strings.TrimSpace(expanded) != "" {
-			return expanded
-		}
-	}
-	return text
-}
-
 // submitTurn 提交一轮新的用户输入并追加本地 Waiting 回合卡。
+// 斜杠指令展开由后端完成，对话气泡仍展示用户原始输入。
 // 返回 false 表示引擎忙或已关闭，调用方负责提示并保留草稿。
 func (a *chatApp) submitTurn(text string) bool {
-	// 斜杠命令薄层：输入以 "/" 开头且命中已启用插件命令时，展开为提示词提交；
-	// 对话气泡仍展示用户原始输入。
-	submit := a.expandSlashInput(text)
 	files := append([]string(nil), a.pendingFiles...)
 	if len(files) > 0 {
-		if !a.backend.SubmitWithFiles(submit, files) {
+		if !a.backend.SubmitWithFiles(text, files) {
 			return false
 		}
 		a.pendingFiles = nil
-	} else if !a.backend.Submit(submit) {
+	} else if !a.backend.Submit(text) {
 		return false
 	}
 	a.session.historyExpanded = false
@@ -440,26 +387,6 @@ func (a *chatApp) send() {
 		a.showNotice("已插入当前回合，下一步生效", true)
 		return
 	}
-	if a.editingTurn >= 0 {
-		files := append([]string(nil), a.pendingFiles...)
-		if text == "" && len(files) == 0 {
-			return
-		}
-		idx := a.editingTurn
-		if err := a.backend.EditAndResend(idx, a.expandSlashInput(text), files); err != nil {
-			a.showNotice("编辑重发失败："+err.Error(), false)
-			a.rebuildChat()
-			return
-		}
-		a.truncateLocalFromTurn(idx)
-		a.editingTurn = -1
-		a.pendingFiles = nil
-		a.draft = ""
-		tr := a.appendTurn(text, chat.Waiting)
-		tr.files = files
-		a.session.historyExpanded = false
-		return
-	}
 	// 通过统一引擎提交回合；引擎忙或附件读取失败时返回 false，必须给用户反馈。
 	if !a.submitTurn(text) {
 		if hasFiles {
@@ -470,17 +397,4 @@ func (a *chatApp) send() {
 		return
 	}
 	a.draft = ""
-}
-
-// truncateLocalFromTurn 删除本地对话流中指定回合下标及之后的条目（编辑重发前）。
-func (a *chatApp) truncateLocalFromTurn(idx int) {
-	cut := len(a.entries)
-	for i, e := range a.entries {
-		if e.turn != nil && e.turn.turnIndex >= idx {
-			cut = i
-			break
-		}
-	}
-	a.entries = a.entries[:cut]
-	a.currentTurn = nil
 }

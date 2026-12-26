@@ -67,6 +67,12 @@ func TestInterruptedParallelBatchKeepsPairingAndSteps(t *testing.T) {
 	defer srv.Close()
 
 	ag := buildRunTestAgent(t, srv.URL)
+	var cancelEvents atomic.Int32
+	ag.SetOnEvent(func(ev AgentEvent) {
+		if ev.Kind == EventTurnCancel {
+			cancelEvents.Add(1)
+		}
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -110,6 +116,9 @@ func TestInterruptedParallelBatchKeepsPairingAndSteps(t *testing.T) {
 	}
 	if reqCount.Load() != 1 {
 		t.Fatalf("取消后不应再向 LLM 发下一轮请求，reqCount=%d", reqCount.Load())
+	}
+	if n := cancelEvents.Load(); n != 1 {
+		t.Errorf("并行批次取消应补发一次 EventTurnCancel，got %d", n)
 	}
 }
 

@@ -28,12 +28,10 @@ func (noopBackend) DeleteSession(string) bool                  { return false }
 func (noopBackend) SearchSessions(string) []backend.SessionSearchHit {
 	return nil
 }
-func (noopBackend) SessionModel() string                      { return "" }
-func (noopBackend) SetSessionModel(string) error              { return nil }
-func (noopBackend) EditAndResend(int, string, []string) error { return nil }
-func (noopBackend) BranchSession(int) (string, error)         { return "", nil }
-func (noopBackend) ListTodos() []backend.Todo                 { return nil }
-func (noopBackend) ListCronJobs() []backend.CronJob           { return nil }
+func (noopBackend) SessionModel() string            { return "" }
+func (noopBackend) SetSessionModel(string) error    { return nil }
+func (noopBackend) ListTodos() []backend.Todo       { return nil }
+func (noopBackend) ListCronJobs() []backend.CronJob { return nil }
 func (noopBackend) CreateCronJob(backend.JobSpec) (backend.CronJob, error) {
 	return backend.CronJob{}, nil
 }
@@ -121,7 +119,6 @@ func (noopBackend) ImportPluginZip(string) (string, error)        { return "", n
 func (noopBackend) SetPluginEnabled(string, bool) error           { return nil }
 func (noopBackend) RemovePlugin(string) error                     { return nil }
 func (noopBackend) ListSlashCommands() []backend.SlashCommandInfo { return nil }
-func (noopBackend) ExpandSlashCommand(string) (string, bool)      { return "", false }
 func (noopBackend) GetPluginConfig(string) (backend.PluginConfigInfo, error) {
 	return backend.PluginConfigInfo{}, nil
 }

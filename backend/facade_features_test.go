@@ -2,11 +2,13 @@ package backend
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/keychain"
@@ -105,6 +107,49 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	}
 	if expanded, ok := sys.ExpandSlashCommand("/hello world"); !ok || !strings.Contains(expanded, "Hello world") {
 		t.Errorf("user command expand = (%q, %v)", expanded, ok)
+	}
+}
+
+// 斜杠指令展开下沉到后端 facade：发给模型的是展开提示词，原始输入作为展示文本交给回合执行。
+func TestFacadeSlashExpansionKeepsRawDisplayPrompt(t *testing.T) {
+	sys := newFacadeTestSystem(t, nil)
+	sys.commands = usercommand.NewCatalog(filepath.Join(sys.dataDir, "commands"))
+	if err := sys.SaveUserCommand("", "---\nname: hello\ndescription: hi\n---\n\nDeploy $ARGUMENTS"); err != nil {
+		t.Fatalf("SaveUserCommand: %v", err)
+	}
+	spy := &displaySpyAgent{done: make(chan struct{})}
+	sys.engine = NewTurnEngine(TurnDeps{Ctx: context.Background(), Agent: spy})
+
+	if !sys.Submit("/hello prod") {
+		t.Fatal("Submit 应成功派发")
+	}
+	select {
+	case <-spy.done:
+	case <-time.After(time.Second):
+		t.Fatal("回合未在预期时间内派发")
+	}
+	if spy.gotInput != "Deploy prod" || spy.gotDisplay != "/hello prod" {
+		t.Errorf("提交展开/展示输入 = (%q, %q), want (Deploy prod, /hello prod)", spy.gotInput, spy.gotDisplay)
+	}
+	if err := sys.Steer("/hello staging"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if spy.steerInput != "Deploy staging" || spy.steerDisp != "/hello staging" {
+		t.Errorf("引导展开/展示输入 = (%q, %q), want (Deploy staging, /hello staging)", spy.steerInput, spy.steerDisp)
+	}
+	// 未命中指令原样传递。
+	spy2 := &displaySpyAgent{done: make(chan struct{})}
+	sys.engine = NewTurnEngine(TurnDeps{Ctx: context.Background(), Agent: spy2})
+	if !sys.Submit("/unknown args") {
+		t.Fatal("未命中指令也应正常派发")
+	}
+	select {
+	case <-spy2.done:
+	case <-time.After(time.Second):
+		t.Fatal("回合未在预期时间内派发")
+	}
+	if spy2.gotInput != "/unknown args" || spy2.gotDisplay != "/unknown args" {
+		t.Errorf("未命中输入 = (%q, %q)", spy2.gotInput, spy2.gotDisplay)
 	}
 }
 

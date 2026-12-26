@@ -385,6 +385,34 @@ func TestModelSelectorRetriesStreamingAfterEndpointChange(t *testing.T) {
 	}
 }
 
+// 非激活模型（回退/子代理/会话覆盖）端点配置变化后同样重置流式降级，未变更模型保留判定。
+func TestModelSelectorResetsStreamFlagForNonActiveModel(t *testing.T) {
+	ag, cfg, _ := buildRunTestAgentWith(t, "http://127.0.0.1:1")
+	info := cfg.LLMInfo()
+	primary := info.Active
+	backup := primary
+	backup.Name = "backup"
+	backup.BaseURL = "http://127.0.0.1:2"
+	if err := cfg.SetModels([]config.ModelConfig{primary, backup}, primary.Name); err != nil {
+		t.Fatal(err)
+	}
+	ag.ApplyConfig()
+	ag.llm.disableStreamingFor(primary.Name)
+	ag.llm.disableStreamingFor("backup")
+
+	backup.BaseURL = "http://127.0.0.1:3"
+	if err := cfg.SetModels([]config.ModelConfig{primary, backup}, primary.Name); err != nil {
+		t.Fatal(err)
+	}
+	ag.ApplyConfig()
+	if ag.llm.streamDisabledFor("backup") {
+		t.Error("非激活模型端点配置变化应重置流式降级判定")
+	}
+	if !ag.llm.streamDisabledFor(primary.Name) {
+		t.Error("未变更的激活模型应保留流式降级判定")
+	}
+}
+
 func TestCompactTargetRawProtocolUsesNativeAdapter(t *testing.T) {
 	var path, system string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

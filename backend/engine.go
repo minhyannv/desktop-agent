@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -22,6 +21,16 @@ type TurnAgent interface {
 	RunWithAttachments(ctx context.Context, input string, atts []agent.Attachment)
 	Steer(input string) error
 	OpenSteering()
+}
+
+// displayTurnAgent / displaySteerAgent 是可选的原始展示输入端口：
+// 发给模型的输入与用户原始输入（落盘展示用）不同时由引擎转交。
+type displayTurnAgent interface {
+	RunWithDisplay(ctx context.Context, input, display string, atts []agent.Attachment)
+}
+
+type displaySteerAgent interface {
+	SteerDisplay(input, display string) error
 }
 
 // TodoResetter 是回合开始前需要清空的计划存储端口。
@@ -60,9 +69,9 @@ type TurnEngine struct {
 	gate         sync.Mutex
 	shuttingDown bool
 
-	// runTurn 执行一个回合（含可选图片附件），默认调 Agent.RunWithAttachments；
-	// 测试可经 TurnDeps.RunTurn 注入桩。唯一执行函数，不做能力探测降级。
-	runTurn func(ctx context.Context, input string, atts []agent.Attachment)
+	// runTurn 执行一个回合（含可选图片附件与原始展示输入），默认调 Agent.RunWithDisplay；
+	// 测试可经 TurnDeps.RunTurn 注入桩。
+	runTurn func(ctx context.Context, input, display string, atts []agent.Attachment)
 }
 
 // NewTurnEngine 按显式依赖创建回合引擎。
@@ -72,9 +81,22 @@ func NewTurnEngine(deps TurnDeps) *TurnEngine {
 		ctx = context.Background()
 	}
 	log := logkit.Or(deps.Log)
-	runTurn := deps.RunTurn
-	if runTurn == nil && deps.Agent != nil {
-		runTurn = deps.Agent.RunWithAttachments
+	var runTurn func(ctx context.Context, input, display string, atts []agent.Attachment)
+	switch {
+	case deps.RunTurn != nil:
+		stub := deps.RunTurn
+		runTurn = func(ctx context.Context, input, _ string, atts []agent.Attachment) {
+			stub(ctx, input, atts)
+		}
+	case deps.Agent != nil:
+		if display, ok := deps.Agent.(displayTurnAgent); ok {
+			runTurn = display.RunWithDisplay
+		} else {
+			ag := deps.Agent
+			runTurn = func(ctx context.Context, input, _ string, atts []agent.Attachment) {
+				ag.RunWithAttachments(ctx, input, atts)
+			}
+		}
 	}
 	return &TurnEngine{
 		ctx:     ctx,
@@ -111,10 +133,15 @@ func (e *TurnEngine) Submit(input string) bool {
 
 // SubmitWithAttachments 提交带图片附件的回合（atts 为 nil 时即纯文本回合）。
 func (e *TurnEngine) SubmitWithAttachments(input string, atts []agent.Attachment) bool {
+	return e.SubmitTurn(input, input, atts)
+}
+
+// SubmitTurn 提交一次回合：input 发给模型，display 是用户原始输入（随回合摘要落盘展示）。
+func (e *TurnEngine) SubmitTurn(input, display string, atts []agent.Attachment) bool {
 	if !e.tryLockOpen() {
 		return false
 	}
-	if !e.dispatchLocked(input, atts) {
+	if !e.dispatchLocked(input, display, atts) {
 		e.mu.Unlock()
 		return false
 	}
@@ -124,6 +151,11 @@ func (e *TurnEngine) SubmitWithAttachments(input string, atts []agent.Attachment
 // Steer 向当前运行中的回合插入一条引导消息（steering）。
 // 无进行中回合、已进入关闭流程或输入被 hook 拦截时返回原因。
 func (e *TurnEngine) Steer(input string) error {
+	return e.SteerDisplay(input, input)
+}
+
+// SteerDisplay 插入引导消息：input 发给模型，display 是用户原始输入（落盘引导记录）。
+func (e *TurnEngine) SteerDisplay(input, display string) error {
 	if e == nil || e.agent == nil {
 		return errors.New("当前没有进行中的回合")
 	}
@@ -132,6 +164,9 @@ func (e *TurnEngine) Steer(input string) error {
 	e.gate.Unlock()
 	if shuttingDown {
 		return errors.New("应用正在关闭，无法插入消息")
+	}
+	if da, ok := e.agent.(displaySteerAgent); ok {
+		return da.SteerDisplay(input, display)
 	}
 	return e.agent.Steer(input)
 }
@@ -164,36 +199,11 @@ func (e *TurnEngine) BeginShutdown() {
 
 // dispatchLocked 派发一次异步回合（调用方已持有 mu）。
 // 返回 false 表示 Shutdown 已关门，未派发；此时 mu 仍由调用方持有并负责释放。
-func (e *TurnEngine) dispatchLocked(input string, atts []agent.Attachment) bool {
-	return e.dispatchWithHookLocked(input, atts, nil) == nil
-}
-
-// SubmitWithEdit 在独占回合锁内原子完成「前置变更（如截断会话到指定回合）+ 派发新回合」：
-// 前置失败不派发、解锁返回错误；派发关门失败也不单独执行截断，杜绝「历史已删但消息没发出」的窗口。
-func (e *TurnEngine) SubmitWithEdit(input string, atts []agent.Attachment, hook func() error) error {
-	if !e.tryLockOpen() {
-		return fmt.Errorf("应用正在关闭或上一回合尚未结束")
-	}
-	if err := e.dispatchWithHookLocked(input, atts, hook); err != nil {
-		e.mu.Unlock()
-		return err
-	}
-	return nil
-}
-
-// dispatchWithHookLocked 调用方已持有 e.mu；hook 与 inflight.Add 同在 gate 临界区内执行，
-// 使 BeginShutdown 要么在 hook 之前关门（零副作用），要么在 Add 之后看到在飞计数并等待回合收尾。
-func (e *TurnEngine) dispatchWithHookLocked(input string, atts []agent.Attachment, hook func() error) error {
+func (e *TurnEngine) dispatchLocked(input, display string, atts []agent.Attachment) bool {
 	e.gate.Lock()
 	if e.shuttingDown || e.ctx.Err() != nil {
 		e.gate.Unlock()
-		return fmt.Errorf("应用正在关闭，无法提交")
-	}
-	if hook != nil {
-		if err := hook(); err != nil {
-			e.gate.Unlock()
-			return err
-		}
+		return false
 	}
 	// 计数在派发前置位：否则 Shutdown 的 Wait 可能赶在 goroutine 首行
 	// Add 之前返回，回合在清理后「复活」。
@@ -223,10 +233,10 @@ func (e *TurnEngine) dispatchWithHookLocked(input string, atts []agent.Attachmen
 		defer cancel()
 		defer e.logger.Info("turn finished")
 		if e.runTurn != nil {
-			e.runTurn(ctx, input, atts)
+			e.runTurn(ctx, input, display, atts)
 		}
 	})
-	return nil
+	return true
 }
 
 // TryLockIdle 尝试在无回合进行时独占回合锁，返回释放函数；忙或已进入关闭返回 false。

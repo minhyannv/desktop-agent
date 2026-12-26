@@ -81,12 +81,22 @@ func (s *ApprovalStore) CanAsk() bool {
 // AskPermission 发起一次权限确认。未注册通道时安全拒绝（无人值守执行：
 // 需要确认即视为拒绝）。决策为「本会话允许」时，把 sessionScopes 全部记入当前会话。
 func (s *ApprovalStore) AskPermission(req PermissionRequest, sessionScopes []string) PermissionDecision {
+	return s.AskPermissionIf(req, sessionScopes, nil)
+}
+
+// AskPermissionIf 同 AskPermission，并在排队拿到询问名额后调用 recheck 复查：
+// 并行工具调用等待弹窗期间，前一个弹窗可能已选择「本会话允许」，
+// recheck 返回 true 时直接放行，不重复打扰用户。
+func (s *ApprovalStore) AskPermissionIf(req PermissionRequest, sessionScopes []string, recheck func() bool) PermissionDecision {
 	ctx := req.Ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
 		return PermissionDeny // Stop/Shutdown 已生效：不再弹窗，直接安全拒绝
+	}
+	if recheck != nil && recheck() {
+		return PermissionAllowOnce
 	}
 	s.mu.Lock()
 	fn := s.asker
@@ -112,6 +122,10 @@ func (s *ApprovalStore) AskPermission(req PermissionRequest, sessionScopes []str
 	// 拿到名额后再复查一次取消，杜绝取消已生效仍把弹窗画到屏幕上。
 	if ctx.Err() != nil {
 		return PermissionDeny
+	}
+	// 排队期间可能已有同批调用获批本会话权限：复查放行，避免重复弹窗。
+	if recheck != nil && recheck() {
+		return PermissionAllowOnce
 	}
 	dec := fn(ctx, req)
 	// 用户可能已点 Stop 而弹窗仍返回了允许：以取消为准，绝不执行。

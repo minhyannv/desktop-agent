@@ -63,8 +63,7 @@ type turnRecord struct {
 	stopNote          string         // 用户中断提示（中性文案，区别于错误）
 	steers            []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
 	state             chat.TurnState // 回合折叠状态，每回合独立保留
-	turnIndex         int            // 对应持久化回合下标（编辑/分支用；-1 表示未知）
-	files             []string       // 图片附件原始路径（实时与历史恢复均填充，供展示与重试/编辑恢复）
+	files             []string       // 图片附件原始路径（实时与历史恢复均填充，供展示与重试恢复）
 }
 
 // workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
@@ -443,7 +442,6 @@ type chatApp struct {
 
 	lang         string         // 界面文案语言（当前完整支持 zh）
 	pendingFiles []string       // 待随下一条消息提交的本地附件路径
-	editingTurn  int            // 正在编辑重发的历史回合下标（-1 = 未编辑）
 	commandEdit  skillEditState // 用户斜杠命令编辑器状态
 	soul         soulState      // 人格设定（SOUL.md）页面状态
 
@@ -468,7 +466,6 @@ type chatApp struct {
 	nextTool    int         // 工具调用 ID 分配器
 
 	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
-	branchBusy    bool // 分支会话后台创建进行中（防连点重复建分支）
 
 	session      sessionState       // 会话列表、当前会话与历史抽屉
 	workspace    workspaceState     // 当前工作目录、最近目录与切换弹窗状态
@@ -499,9 +496,8 @@ type chatApp struct {
 // 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
 func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
-		backend:     bk,
-		nav:         "chat",
-		editingTurn: -1,
+		backend: bk,
+		nav:     "chat",
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{

@@ -221,14 +221,6 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 				})
 			})
 			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(space4).Margin(space2, 0, t.Space(2), 0).Children(func() {
-				if tr.turnIndex >= 0 && !a.runningNow() {
-					if btn := components.Button(c, a.tr("编辑"), components.ButtonGhost); btn.Clicked() {
-						a.startEditTurn(tr)
-					}
-					if btn := components.Button(c, a.tr("分支"), components.ButtonGhost); btn.Clicked() {
-						a.branchFromTurn(tr.turnIndex)
-					}
-				}
 				if prompt != "" {
 					if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
 						a.copyText(prompt, "已复制输入")
@@ -271,7 +263,7 @@ func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 }
 
 // renderTurnPrompt 渲染用户气泡内容：附件文件名行、用户原始输入与运行中插入的引导消息。
-// 附件标签由结构化 files 路径派生（不拼进 prompt 文本），复制/编辑/重试均只操作纯输入。
+// 附件标签由结构化 files 路径派生（不拼进 prompt 文本），复制/重试均只操作纯输入。
 func renderTurnPrompt(c *ui.Context, prompt string, steers []string, files []string) {
 	t := c.Theme()
 	ui.Column(c).MinWidth(0).Gap(space6).Children(func() {

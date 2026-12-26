@@ -10,7 +10,7 @@ import (
 type Attachment struct {
 	Name         string
 	ImageDataURL string
-	Path         string // 可选：原始文件绝对路径，落档到 TurnSummary 供重试/编辑恢复
+	Path         string // 可选：原始文件绝对路径，落档到 TurnSummary 供重试恢复
 }
 
 // attachmentPaths 提取附件原始路径列表（忽略无来源路径的合成附件）。

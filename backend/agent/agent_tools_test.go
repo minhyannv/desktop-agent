@@ -3,14 +3,20 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/tools"
 	"desktop-agent/backend/workspace"
 )
@@ -131,5 +137,71 @@ func TestToolPanicReturnsErrorResultWithCallID(t *testing.T) {
 	content := toolMsg.Content.OfString.Value
 	if content == "" || !strings.Contains(content, "panicked") {
 		t.Errorf("回填内容应为非空错误原因: %q", content)
+	}
+}
+
+// concurrencyProbeTool 记录并发执行时的最大同时在飞数（验证串行调度）。
+type concurrencyProbeTool struct {
+	name      string
+	active    atomic.Int32
+	maxActive atomic.Int32
+}
+
+func (p *concurrencyProbeTool) Name() string        { return p.name }
+func (p *concurrencyProbeTool) Description() string { return "并发探针" }
+func (p *concurrencyProbeTool) Definition() openai.ChatCompletionToolUnionParam {
+	return openai.ChatCompletionToolUnionParam{
+		OfFunction: &openai.ChatCompletionFunctionToolParam{
+			Function: openai.FunctionDefinitionParam{Name: p.name, Parameters: map[string]any{"type": "object"}},
+		},
+	}
+}
+func (p *concurrencyProbeTool) Execute(string) (string, tools.ToolStatus) {
+	cur := p.active.Add(1)
+	for {
+		old := p.maxActive.Load()
+		if cur <= old || p.maxActive.CompareAndSwap(old, cur) {
+			break
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	p.active.Add(-1)
+	return "ok", tools.ToolStatusSuccess
+}
+
+// 同批出现多个 ask_user 时降级为串行执行：避免共用单例提问弹窗导致后者被静默取消。
+func TestAskUserBatchRunsSerially(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m",`+
+				`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[`+
+				`{"id":"a1","type":"function","function":{"name":"ask_user","arguments":"{}"}},`+
+				`{"id":"a2","type":"function","function":{"name":"ask_user","arguments":"{}"}}`+
+				`]}}],"usage":{}}`)
+			return
+		}
+		fmt.Fprint(w, chatCompletionJSON("完成"))
+	}))
+	defer srv.Close()
+
+	ag := buildRunTestAgent(t, srv.URL)
+	probe := &concurrencyProbeTool{name: "ask_user"}
+	ag.tools.Register(probe)
+	ag.bindSession(session.NewSessionID(), nil, nil)
+
+	ag.Run(context.Background(), "问两个问题")
+	if got := probe.maxActive.Load(); got != 1 {
+		t.Errorf("ask_user 同批应串行执行，最大并发 = %d, want 1", got)
+	}
+	var toolMsgs int
+	for _, m := range ag.msgsSnapshot() {
+		if m.OfTool != nil {
+			toolMsgs++
+		}
+	}
+	if toolMsgs != 2 {
+		t.Errorf("两个 ask_user 都应有配对 tool 结果，got %d", toolMsgs)
 	}
 }

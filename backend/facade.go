@@ -1,11 +1,8 @@
 package backend
 
 import (
-	"fmt"
 	"runtime"
-	"strings"
 
-	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/session"
 )
@@ -108,56 +105,6 @@ func (s *System) SearchSessions(query string) []session.SearchHit {
 	return s.agent.SearchSessions(query)
 }
 
-// EditAndResend 截断当前会话到指定回合之前并重新提交编辑后的用户消息与图片附件。
-// 先读取并校验附件文件再截断历史：附件缺失/超限时不破坏原会话内容。
-func (s *System) EditAndResend(turnIndex int, input string, files []string) error {
-	defer s.bumpStateVersion()
-
-	if s.agent == nil || s.engine == nil {
-		return fmt.Errorf("代理未初始化")
-	}
-	var atts []agent.Attachment
-	if len(files) > 0 {
-		var err error
-		atts, err = loadAttachments(files)
-		if err != nil {
-			return fmt.Errorf("附件读取失败：%w", err)
-		}
-	}
-	if strings.TrimSpace(input) == "" && len(atts) == 0 {
-		return fmt.Errorf("消息不能为空")
-	}
-	// 截断会话与回合派发在同一把引擎回合锁和 Shutdown 门禁内原子完成：
-	// 任何失败都不会出现「历史已截断落盘、新消息却没提交」的中间态。
-	return s.engine.SubmitWithEdit(input, atts, func() error {
-		return s.agent.TruncateForEdit(turnIndex)
-	})
-}
-
-// BranchSession 从指定回合创建分支会话并切换过去。
-func (s *System) BranchSession(turnIndex int) (string, error) {
-	defer s.bumpStateVersion()
-
-	if s.agent == nil {
-		return "", fmt.Errorf("代理未初始化")
-	}
-	if s.engine != nil {
-		release, ok := s.engine.TryLockIdle()
-		if !ok {
-			return "", fmt.Errorf("回合进行中，无法创建分支")
-		}
-		defer release()
-	}
-	id, err := s.agent.BranchSession(turnIndex)
-	if err != nil {
-		return "", err
-	}
-	if s.hooks != nil {
-		s.hooks.SetSession(id)
-	}
-	return id, nil
-}
-
 // SubmitWithFiles 读取用户选择的图片附件并提交回合（图片转 data URL），仅支持图片。
 func (s *System) SubmitWithFiles(input string, paths []string) bool {
 	defer s.bumpStateVersion()
@@ -168,9 +115,9 @@ func (s *System) SubmitWithFiles(input string, paths []string) bool {
 		return false
 	}
 	if len(atts) == 0 {
-		return s.engine.Submit(input)
+		return s.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
 	}
-	return s.engine.SubmitWithAttachments(input, atts)
+	return s.engine.SubmitTurn(s.expandSlashInput(input), input, atts)
 }
 
 // UsageStats 返回 token 用量统计快照（按当前会话、今日、累计与今日按模型）。

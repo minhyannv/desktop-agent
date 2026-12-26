@@ -58,12 +58,40 @@ func (m *ModelSelector) Switch(info config.LLMInfo, deriveContext func() map[str
 	if m.streamCfgKeys == nil {
 		m.streamCfgKeys = make(map[string]string)
 	}
-	key := modelStreamKey(info.Active)
-	if old, ok := m.streamCfgKeys[info.Active.Name]; !ok || old != key {
-		// 该模型的端点连接配置已变化：清掉旧的「不支持流式」判定，下次重试流式。
-		delete(m.streamDisabled, info.Active.Name)
+	// 逐个核对配置中的全部模型（含非激活的回退/子代理/会话覆盖模型），
+	// 任一模型端点连接配置变化都重置它的「不支持流式」判定。
+	models := info.Models
+	if info.Active.Name != "" {
+		found := false
+		for _, mc := range models {
+			if mc.Name == info.Active.Name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			models = append(append([]config.ModelConfig(nil), models...), info.Active)
+		}
 	}
-	m.streamCfgKeys[info.Active.Name] = key
+	seen := make(map[string]bool, len(models))
+	for _, mc := range models {
+		if mc.Name == "" {
+			continue
+		}
+		seen[mc.Name] = true
+		key := modelStreamKey(mc)
+		if old, ok := m.streamCfgKeys[mc.Name]; !ok || old != key {
+			delete(m.streamDisabled, mc.Name)
+		}
+		m.streamCfgKeys[mc.Name] = key
+	}
+	// 已从配置移除的模型同步清理流式状态，避免同名重建时继承旧判定。
+	for name := range m.streamCfgKeys {
+		if !seen[name] {
+			delete(m.streamCfgKeys, name)
+			delete(m.streamDisabled, name)
+		}
+	}
 }
 
 // RefreshContext 重新派生系统提示上下文（工具/技能/MCP 开关变化后调用）。

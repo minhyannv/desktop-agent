@@ -191,6 +191,36 @@ func TestSetTitleRenamesPersistedSession(t *testing.T) {
 	}
 }
 
+// 自动标题随 UpdateIndex 刷新；手动重命名过的标题不被覆盖，旧索引缺字段按自动标题处理。
+func TestUpdateIndexRefreshesAutoTitleButKeepsManualTitle(t *testing.T) {
+	s := NewStore(t.TempDir())
+	id := NewSessionID()
+	s.UpdateIndex(id, "原首回合标题")
+	s.UpdateIndex(id, "新首回合标题")
+	if got := s.LoadIndex()[0].Title; got != "新首回合标题" {
+		t.Fatalf("自动标题应随更新变化，got %q", got)
+	}
+	if !s.SetTitle(id, "手动标题") {
+		t.Fatal("重命名应成功")
+	}
+	s.UpdateIndex(id, "再次更新的标题")
+	if got := s.LoadIndex()[0].Title; got != "手动标题" {
+		t.Errorf("手动标题不应被自动标题覆盖，got %q", got)
+	}
+
+	// 旧索引缺 titleManual 字段：按非手动处理，后续自动标题可覆盖。
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyDir, "index.json"),
+		[]byte(`[{"id":"old-1","title":"旧自动标题","updatedAt":1}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := NewStore(legacyDir)
+	legacy.UpdateIndex("old-1", "新自动标题")
+	if got := legacy.LoadIndex()[0].Title; got != "新自动标题" {
+		t.Errorf("缺 titleManual 的旧索引应按自动标题覆盖，got %q", got)
+	}
+}
+
 // 会话 ID 必须是单一路径段：损坏索引里的 .. 等 ID 不能读写/删除数据目录之外的文件。
 func TestSessionIDPathTraversalRejected(t *testing.T) {
 	root := t.TempDir()

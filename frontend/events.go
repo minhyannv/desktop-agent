@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/oneo-me/onevra/source/components/chat"
 
@@ -39,17 +38,10 @@ func (a *chatApp) runningNow() bool { return a.currentTurn != nil }
 // restoreHistory 恢复历史，避免各自维护 ID 分配与引用。
 func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 	a.nextTurn++
-	turnIdx := 0
-	for _, e := range a.entries {
-		if e.turn != nil && e.turn.turnIndex >= 0 {
-			turnIdx++
-		}
-	}
 	tr := &turnRecord{
-		id:        fmt.Sprintf("turn-%d", a.nextTurn),
-		prompt:    prompt,
-		status:    status,
-		turnIndex: turnIdx,
+		id:     fmt.Sprintf("turn-%d", a.nextTurn),
+		prompt: prompt,
+		status: status,
 	}
 	a.entries = append(a.entries, convEntry{turn: tr})
 	a.currentTurn = tr
@@ -179,13 +171,8 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 			tr.streamID = ""
 		}
 	case backend.EventError:
-		// LLM 客户端可能把用户停止包装成 "context canceled" 错误上报。
-		// 后端已让取消优先走 EventTurnCancel；这里兜底把这类文本
-		// 归一化为中性取消渲染，而不是红色失败。
-		if isCancelError(ev.Text) {
-			a.cancelLiveTurn("回合已被用户中断")
-			return
-		}
+		// 取消只认后端显式 EventTurnCancel：错误文本不再按关键字猜测，
+		// 避免真实失败（如工具/网关报 context canceled）被误渲染成用户取消。
 		if tr := a.liveTurn(); tr != nil {
 			tr.status = chat.Failed
 			tr.errText = ev.Text
@@ -302,11 +289,6 @@ func subEndStatus(s string) chat.Status {
 	}
 }
 
-// isCancelError 判断错误文本是否为上下文取消（用户停止的另一种到达路径）。
-func isCancelError(text string) bool {
-	return strings.Contains(text, "context canceled")
-}
-
 // cancelLiveTurn 把当前回合渲染为用户中断：中性状态、清空未定稿流式文本。
 func (a *chatApp) cancelLiveTurn(note string) {
 	tr := a.liveTurn()
@@ -322,6 +304,9 @@ func (a *chatApp) cancelLiveTurn(note string) {
 	tr.reasoningStream = ""
 	tr.streamID = ""
 }
+
+// emptyTurnFinalText 是完成回合没有产生任何回复时的占位文案（实时收尾与历史恢复共用）。
+const emptyTurnFinalText = "（本回合没有产生回复）"
 
 // finishTurn 收尾当前回合：兜底收敛漏发 ToolEnd 的工具卡、补齐空回复、
 // 清空活跃引用。压缩标志一并复位（回合结束不可能仍在压缩）。
@@ -345,7 +330,7 @@ func (a *chatApp) finishTurn() {
 			// 绝不借用 LastAssistantText：模型返回空内容或回合刚起就被停止时，
 			// 那是上一回合的回复，显示成当前回复会误导用户。空回复用明确占位。
 			if tr.final == "" {
-				tr.final = "（本回合没有产生回复）"
+				tr.final = emptyTurnFinalText
 			}
 		}
 		tr.stream = ""

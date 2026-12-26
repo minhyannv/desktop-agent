@@ -82,7 +82,6 @@ func (a *chatApp) submitQuick() {
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""
-		a.editingTurn = -1 // 新回合提交后退出主窗口的编辑重发态，避免后续误截断
 		a.setNav("chat")
 	}
 	a.hideQuickPanel()

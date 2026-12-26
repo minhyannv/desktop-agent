@@ -46,6 +46,37 @@ func TestApplyBackupPreservesSecretsAndAppliesSettings(t *testing.T) {
 	}
 }
 
+// 备份导入恢复记忆功能总开关；旧备份缺 memoryEnabled 字段时不覆盖当前值。
+func TestApplyBackupRestoresMemoryEnabledOnlyWhenPresent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := LoadConfigFrom(path)
+	if !c.MemoryEnabled() {
+		t.Fatal("默认应开启记忆")
+	}
+	if err := c.ApplyBackup([]byte(`{"memoryEnabled": false}`)); err != nil {
+		t.Fatalf("ApplyBackup(false): %v", err)
+	}
+	if c.MemoryEnabled() {
+		t.Fatal("备份 memoryEnabled=false 应关闭记忆")
+	}
+	if LoadConfigFrom(path).MemoryEnabled() {
+		t.Error("关闭记忆开关应落盘")
+	}
+	// 旧备份不含该键：保持当前关闭状态，不误开也不误关。
+	if err := c.ApplyBackup([]byte(`{"theme": "dark"}`)); err != nil {
+		t.Fatalf("ApplyBackup(legacy): %v", err)
+	}
+	if c.MemoryEnabled() {
+		t.Error("缺少 memoryEnabled 的旧备份不应改动当前开关")
+	}
+	if err := c.ApplyBackup([]byte(`{"memoryEnabled": true}`)); err != nil {
+		t.Fatalf("ApplyBackup(true): %v", err)
+	}
+	if !c.MemoryEnabled() {
+		t.Error("备份 memoryEnabled=true 应开启记忆")
+	}
+}
+
 func TestApplyBackupRestoresModelsFallbackAndPreservesMCPCredentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	c := LoadConfigFrom(path)

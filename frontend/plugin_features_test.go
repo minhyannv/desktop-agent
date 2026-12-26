@@ -12,26 +12,17 @@ import (
 	"desktop-agent/backend"
 )
 
-// 斜杠命令提交：展开后提交给后端，气泡仍显示用户原始输入；未命中命令时原样提交。
-func TestSlashCommandSubmitExpandsPrompt(t *testing.T) {
+// 斜杠命令提交：前端原样提交用户输入（展开由后端统一完成），气泡显示原始输入。
+func TestSlashCommandSubmitKeepsRawInput(t *testing.T) {
 	app, fake := newTestApp("chat")
 	app.applyStateSnapshots(stateSnapshots{version: 1, slashCommands: []backend.SlashCommandInfo{
 		{Name: "demo:review", Plugin: "demo", Command: "review", Description: "代码审查"},
 	}})
-	fake.expandFunc = func(input string) (string, bool) {
-		if input == "/demo:review src/a.go" {
-			return "请审查 src/a.go", true
-		}
-		return "", false
-	}
 
 	app.draft = "/demo:review src/a.go"
 	app.send()
-	if len(fake.submitted) != 1 || fake.submitted[0] != "请审查 src/a.go" {
-		t.Fatalf("提交内容应为展开后的提示词: %+v", fake.submitted)
-	}
-	if len(fake.expandedInputs) != 1 || fake.expandedInputs[0] != "/demo:review src/a.go" {
-		t.Errorf("ExpandSlashCommand 调用 = %+v", fake.expandedInputs)
+	if len(fake.submitted) != 1 || fake.submitted[0] != "/demo:review src/a.go" {
+		t.Fatalf("前端应原样提交用户输入: %+v", fake.submitted)
 	}
 	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.prompt != "/demo:review src/a.go" {
 		t.Errorf("气泡应显示原始输入: %+v", app.entries)
@@ -52,14 +43,11 @@ func TestSlashCommandSubmitExpandsPrompt(t *testing.T) {
 		t.Errorf("气泡应显示原文: %q", app.entries[0].turn.prompt)
 	}
 
-	// 非斜杠输入不调用展开。
+	// 普通输入原样提交。
 	app = nil
 	app, fake = newTestApp("chat")
 	app.draft = "普通问题"
 	app.send()
-	if len(fake.expandedInputs) != 0 {
-		t.Errorf("非斜杠输入不应调用 ExpandSlashCommand: %+v", fake.expandedInputs)
-	}
 	if len(fake.submitted) != 1 || fake.submitted[0] != "普通问题" {
 		t.Errorf("普通输入提交不符: %+v", fake.submitted)
 	}
@@ -543,20 +531,14 @@ func TestPluginFeatureSnapshotsScoped(t *testing.T) {
 // strPtr 返回字符串指针（测试构造输入值用）。
 func strPtr(s string) *string { return &s }
 
-// 回合运行中的引导消息同样展开斜杠命令；引导记录仍保存用户原始输入。
-func TestSlashCommandSteersExpandedPrompt(t *testing.T) {
+// 回合运行中的引导消息原样交给后端（斜杠展开由后端完成），引导记录保留用户原始输入。
+func TestSlashCommandSteerKeepsRawInput(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.expandFunc = func(input string) (string, bool) {
-		if input == "/demo:review" {
-			return "展开后的引导指令", true
-		}
-		return "", false
-	}
 	tr := app.appendTurn("原始问题", chat.Running)
 	app.draft = "/demo:review"
 	app.send()
-	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "展开后的引导指令" {
-		t.Fatalf("Steer 应收到展开后的提示词: %+v", fake.steerCalls)
+	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "/demo:review" {
+		t.Fatalf("Steer 应收到用户原始输入: %+v", fake.steerCalls)
 	}
 	if len(tr.steers) != 1 || tr.steers[0] != "/demo:review" {
 		t.Errorf("引导记录应保留原始输入: %+v", tr.steers)

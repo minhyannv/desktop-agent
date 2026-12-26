@@ -172,22 +172,22 @@ func TestCancelIsNotFailure(t *testing.T) {
 	}
 }
 
-// LLM 客户端把用户停止包装成 "context canceled" 错误上报时，
-// 前端应渲染为中性取消（带中断提示），而不是红色失败。
-func TestCancelErrorRendersAsCancelled(t *testing.T) {
+// 取消只认后端显式 EventTurnCancel：错误文本含 "context canceled" 也不能按取消渲染，
+// 避免真实失败被误判为用户停止。
+func TestCancelErrorTextIsNotTreatedAsCancel(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.appendTurn("问题", chat.Waiting)
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventError, Text: "abort: context canceled"})
 	tr := app.entries[0].turn
-	if tr.status != chat.Cancelled {
-		t.Fatalf("context canceled 应渲染为取消，status = %v", tr.status)
+	if tr.status != chat.Failed {
+		t.Fatalf("错误文本不应被猜测为取消，status = %v", tr.status)
 	}
-	if tr.errText != "" || tr.stopNote == "" {
-		t.Errorf("取消不应带错误文本：err=%q note=%q", tr.errText, tr.stopNote)
+	if tr.errText == "" {
+		t.Error("失败回合应保留错误文本")
 	}
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
-	if tr.final != "" || app.runningNow() {
-		t.Errorf("收尾异常：final=%q running=%v", tr.final, app.runningNow())
+	if app.runningNow() {
+		t.Error("回合结束后不应仍在运行")
 	}
 }
 
@@ -216,10 +216,11 @@ func TestRestoreHistoryPreservesResult(t *testing.T) {
 		{Prompt: "成功", Final: "ok", Result: "done"},
 		{Prompt: "失败", Result: "error", Error: "超时"},
 		{Prompt: "停止", Result: "cancelled"},
+		{Prompt: "空回复", Final: "", Result: "done"},
 	}
 	app.restoreHistory()
-	if len(app.entries) != 3 {
-		t.Fatalf("恢复条目 = %d, want 3", len(app.entries))
+	if len(app.entries) != 4 {
+		t.Fatalf("恢复条目 = %d, want 4", len(app.entries))
 	}
 	if app.entries[0].turn.status != chat.Completed {
 		t.Errorf("done 回合状态 = %v", app.entries[0].turn.status)
@@ -230,6 +231,9 @@ func TestRestoreHistoryPreservesResult(t *testing.T) {
 	}
 	if app.entries[2].turn.status != chat.Cancelled || app.entries[2].turn.stopNote == "" {
 		t.Errorf("cancelled 回合 = %+v", app.entries[2].turn)
+	}
+	if got := app.entries[3].turn.final; got != emptyTurnFinalText {
+		t.Errorf("空回复完成回合恢复应补占位，got %q", got)
 	}
 	if app.currentTurn != nil {
 		t.Error("恢复历史不应留下活跃回合引用")

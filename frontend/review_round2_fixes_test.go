@@ -48,19 +48,6 @@ func TestEventTextCommitKeepsFinalConsistentWithPersisted(t *testing.T) {
 	}
 }
 
-// 分支创建进行中禁止重复发起第二次 BranchSession。
-func TestBranchFromTurnDedupesWhileBusy(t *testing.T) {
-	app, fake := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{id: "t1", turnIndex: 0}})
-	app.branchBusy = true
-	app.branchFromTurn(0)
-	if len(fake.submitted) != 0 && app.branchBusy == false {
-		t.Fatal("branchBusy 期间不应重置或重复派发")
-	}
-	app.branchBusy = false
-	// fake Backend 未实现会话分支内容时 BranchSession 走 fake 默认或返回空——只验证 busy 标记能复位不卡死。
-}
-
 // 备份待确认插件：确认后逐个异步启用（串行链全部执行完），取消则一个都不启用。
 type importSummaryBackend struct {
 	Backend

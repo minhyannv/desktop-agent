@@ -88,6 +88,15 @@ func (c *Config) ApplyBackup(data []byte) error {
 	}
 	c.permissions = normalizePermissions(b.Permissions)
 
+	// 记忆功能总开关：仅当备份 JSON 明确包含 memoryEnabled 键时覆盖，
+	// 旧备份缺该字段时保持当前值，避免把已开启的记忆误关。
+	var memFlag struct {
+		MemoryEnabled *bool `json:"memoryEnabled"`
+	}
+	if err := json.Unmarshal(data, &memFlag); err == nil && memFlag.MemoryEnabled != nil {
+		c.memoryEnabled = *memFlag.MemoryEnabled
+	}
+
 	// SMTP：保留当前密码（备份中已清空）。
 	smtp := b.SMTP
 	if strings.TrimSpace(smtp.Password) == "" {

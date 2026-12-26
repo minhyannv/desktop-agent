@@ -285,6 +285,40 @@ func TestCronSearchFiltersAndClear(t *testing.T) {
 	}
 }
 
+// 一次性时刻解析：短格式今年已过时顺延到明年；完整格式的过去时刻保持过期；
+// 过期预览提示与后端校验口径一致。
+func TestCronOnceExpiredPreviewAndShortFormatRollover(t *testing.T) {
+	yesterday := time.Now().AddDate(0, 0, -1)
+	short := yesterday.Format("01-02 15:04")
+	got, ok := parseOnceTime(short)
+	if !ok {
+		t.Fatalf("短格式 %q 应可解析", short)
+	}
+	if !got.After(time.Now()) {
+		t.Errorf("短格式过去时刻应顺延到明年，got %v", got)
+	}
+	if got.Month() != yesterday.Month() || got.Day() != yesterday.Day() ||
+		got.Hour() != yesterday.Hour() || got.Minute() != yesterday.Minute() {
+		t.Errorf("短格式顺延应保持月日时分，got %v want %v", got, yesterday)
+	}
+
+	full := yesterday.Format("2006-01-02 15:04")
+	if got, ok := parseOnceTime(full); !ok || got.After(time.Now()) {
+		t.Errorf("完整格式过去时刻不应改写，got=%v ok=%v", got, ok)
+	}
+
+	app, _ := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{{ID: "j1", State: backend.CronStateActive}}
+	app.cron.editDraft["j1"] = &cronEditDraft{
+		expr:   full,
+		prompt: "提醒",
+		opts:   cronKindDraft{kind: backend.CronKindOnce},
+	}
+	if tt := ui.NewTester(app.view, 1000, 700); !tt.HasText("→ 已过期，请选择晚于当前时间的时刻") {
+		t.Errorf("过期预览文案不符; texts=%v", tt.Texts())
+	}
+}
+
 // cron 类型草稿转换为后端 JobSpec：周期性保留表达式，一次性解析绝对时刻。
 func TestCronKindDraftConversion(t *testing.T) {
 	d := cronKindDraft{kind: backend.CronKindOnce}

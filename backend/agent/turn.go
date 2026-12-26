@@ -40,6 +40,15 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 // （data URL，可选带原始路径 Path）。发给模型的文本带 [附件: 文件名] 标记；
 // 落档 TurnSummary.Prompt 只存用户原始输入，附件路径存 TurnSummary.Attachments。
 func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts []Attachment) {
+	a.RunWithDisplay(ctx, userInput, userInput, atts)
+}
+
+// RunWithDisplay 执行一个回合：input 是发给模型的文本（可含已展开的提示词），
+// displayPrompt 是用户原始输入，用于事件展示与 TurnSummary.Prompt 落盘。
+func (a *Agent) RunWithDisplay(ctx context.Context, userInput, displayPrompt string, atts []Attachment) {
+	if displayPrompt == "" {
+		displayPrompt = userInput
+	}
 	// 在任何资源持有/入史之前原子抢占回合权：若已有回合运行或会话切换进行中则直接拒绝，
 	// 保证「检查占用 + 置位」与会话切换的「检查空闲 + 占位」互斥（无 TOCTOU 窗口）。
 	if !a.tryBeginTurn() {
@@ -56,10 +65,10 @@ func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts [
 
 	// 回合级状态（工具步骤、系统提示行、思考与引导）随 turnState 新建，
 	// 回合结束即整体丢弃；需要跨重启还原的部分在 saveSession 时落入回合摘要。
-	st := &turnState{status: turnDone, attachments: attachmentPaths(atts)}
+	st := &turnState{status: turnDone, attachments: attachmentPaths(atts), displayPrompt: displayPrompt}
 	a.roundsSinceTodo.Store(0)
 
-	a.Emit(AgentEvent{Kind: EventTurnStart, Text: userInput})
+	a.Emit(AgentEvent{Kind: EventTurnStart, Text: displayPrompt})
 	defer a.Emit(AgentEvent{Kind: EventTurnEnd})
 	defer a.finishTurn(ctx, st, userInput)
 	// 引导接收窗口在回合起点打开；defer 注册在 finishTurn 之后，
@@ -108,15 +117,13 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, displ
 	llm := a.currentLLMInfo()
 	// 空地址会让客户端静默打到 api.openai.com 默认端点，白等连接超时才报英文网络错误。
 	if llm.Model == "" {
-		st.userMsg = openai.UserMessage(userInput)
-		a.msgsAppend(st.userMsg)
+		a.msgsAppend(openai.UserMessage(userInput))
 		a.persistTurnInput()
 		a.logger().Warn("turn: no model configured")
 		a.failTurn(st, "尚未配置模型，请在设置页添加")
 		return false
 	}
 	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision)
-	st.userMsg = userMsg
 	a.msgsAppend(userMsg)
 	// 入史后立即落盘，此后崩溃也能恢复用户输入。
 	a.persistTurnInput()
@@ -137,6 +144,11 @@ func (a *Agent) finishTurn(ctx context.Context, st *turnState, userInput string)
 	a.endTool(st, toolEndCancelled, "回合中断，工具未执行完")
 	if st.cancellationReclassifies(ctx.Err()) {
 		st.status = turnCancelled // 仅默认的 done 态改判；error / max_tokens / blocked 等终态保留
+	}
+	if st.status == turnCancelled && !st.cancelReported {
+		// 取消可能发生在并行工具批次等没有检查点的路径：收尾前统一补发显式取消事件，
+		// 前端只认同一种取消信号，不依赖错误文本猜测。
+		a.cancelled(st, ctx)
 	}
 	a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
 	if st.shouldPersist() {

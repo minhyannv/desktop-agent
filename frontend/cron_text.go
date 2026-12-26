@@ -178,14 +178,20 @@ func fmtNextRun(t time.Time) string {
 }
 
 // parseOnceTime 解析一次性任务的时刻输入：
-// 完整格式「2026-11-25 22:00」直接解析；短格式「11-25 22:00」补当前年份。
+// 完整格式「2026-11-25 22:00」直接解析；短格式「11-25 22:00」补当前年份，
+// 若今年该时刻已过则顺延到明年（否则预览与提交会被后端判为过期）。
 func parseOnceTime(s string) (time.Time, bool) {
+	now := time.Now()
 	e := strings.TrimSpace(s)
 	if t, err := time.ParseInLocation("2006-01-02 15:04", e, time.Local); err == nil {
 		return t, true
 	}
 	if t, err := time.ParseInLocation("01-02 15:04", e, time.Local); err == nil {
-		return t.AddDate(time.Now().Year(), 0, 0), true
+		t = t.AddDate(now.Year(), 0, 0)
+		if !t.After(now) {
+			t = t.AddDate(1, 0, 0)
+		}
+		return t, true
 	}
 	return time.Time{}, false
 }

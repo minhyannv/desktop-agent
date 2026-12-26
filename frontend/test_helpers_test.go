@@ -56,8 +56,6 @@ type fakeBackend struct {
 	pluginRemoved    []string                            // RemovePlugin 调用记录
 	pluginErr        error                               // 插件安装/启停/移除固定错误
 	slashCommands    []backend.SlashCommandInfo          // ListSlashCommands 快照
-	expandedInputs   []string                            // ExpandSlashCommand 调用记录
-	expandFunc       func(string) (string, bool)         // 自定义斜杠展开行为
 	pluginConfigs    map[string]backend.PluginConfigInfo // GetPluginConfig 背景数据
 	pluginConfigSet  []fakePluginConfigSet               // SetPluginConfig 调用记录
 	pluginConfigErr  error                               // GetPluginConfig/SetPluginConfig 固定错误
@@ -102,7 +100,6 @@ type fakeBackend struct {
 	soulContent       string                             // GetSoul 当前内容
 	soulWrites        []string                           // WriteSoul 调用记录
 	soulErr           error                              // WriteSoul 固定错误（写盘失败测试用）
-	branchErr         error                              // BranchSession 固定错误
 	sessionCalls      int                                // ListSessions() 调用计数
 	sessions          []backend.SessionMeta              // ListSessions 返回值（重命名/搜索测试用）
 	exportSessionErr  error                              // ExportSession 固定错误
@@ -572,14 +569,6 @@ func (f *fakeBackend) ListSlashCommands() []backend.SlashCommandInfo {
 	return append([]backend.SlashCommandInfo(nil), f.slashCommands...)
 }
 
-func (f *fakeBackend) ExpandSlashCommand(input string) (string, bool) {
-	f.expandedInputs = append(f.expandedInputs, input)
-	if f.expandFunc != nil {
-		return f.expandFunc(input)
-	}
-	return "", false
-}
-
 func (f *fakeBackend) GetPluginConfig(name string) (backend.PluginConfigInfo, error) {
 	if f.pluginConfigErr != nil {
 		return backend.PluginConfigInfo{}, f.pluginConfigErr
@@ -768,7 +757,7 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	return app, fake
 }
 
-// ---- 新增能力桩：用户命令 / 附件 / 搜索 / 编辑 / 主题 / 备份 ----
+// ---- 新增能力桩：用户命令 / 附件 / 搜索 / 主题 / 备份 ----
 
 func (f *fakeBackend) SubmitWithFiles(input string, paths []string) bool {
 	if f.submitBusy {
@@ -815,22 +804,6 @@ func (f *fakeBackend) SearchSessions(query string) []backend.SessionSearchHit {
 		}
 	}
 	return out
-}
-
-func (f *fakeBackend) EditAndResend(turnIndex int, input string, files []string) error {
-	if len(files) > 0 {
-		f.submitted = append(f.submitted, input+" [files:"+strings.Join(files, ",")+"]")
-	} else {
-		f.submitted = append(f.submitted, input)
-	}
-	return nil
-}
-
-func (f *fakeBackend) BranchSession(turnIndex int) (string, error) {
-	if f.branchErr != nil {
-		return "", f.branchErr
-	}
-	return "branch-id", nil
 }
 
 func (f *fakeBackend) ListUserCommands() []backend.UserCommandInfo {

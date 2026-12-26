@@ -33,7 +33,7 @@ func TestTurnEngineDispatchRejectsAfterShutdown(t *testing.T) {
 	e.BeginShutdown()
 
 	e.mu.Lock()
-	dispatched := e.dispatchLocked("hello", nil)
+	dispatched := e.dispatchLocked("hello", "hello", nil)
 	e.mu.Unlock()
 
 	if dispatched {
@@ -61,3 +61,24 @@ func TestSubmitWithAttachmentsNeverDropsAttachments(t *testing.T) {
 		t.Fatalf("附件未被透传给执行函数: input=%q len(atts)=%d", gotIn, gotAtts)
 	}
 }
+
+// displaySpyAgent 记录引擎转交的「模型输入/原始展示输入」与引导输入（测试斜杠展开链路用）。
+type displaySpyAgent struct {
+	done                  chan struct{}
+	gotInput, gotDisplay  string
+	steerInput, steerDisp string
+}
+
+func (s *displaySpyAgent) RunWithAttachments(context.Context, string, []agent.Attachment) {}
+func (s *displaySpyAgent) RunWithDisplay(_ context.Context, input, display string, _ []agent.Attachment) {
+	s.gotInput, s.gotDisplay = input, display
+	if s.done != nil {
+		close(s.done)
+	}
+}
+func (s *displaySpyAgent) Steer(string) error { return nil }
+func (s *displaySpyAgent) SteerDisplay(input, display string) error {
+	s.steerInput, s.steerDisp = input, display
+	return nil
+}
+func (s *displaySpyAgent) OpenSteering() {}

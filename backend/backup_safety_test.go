@@ -2,16 +2,11 @@ package backend
 
 import (
 	"archive/zip"
-	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	"desktop-agent/backend/agent"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/plugin"
 )
@@ -118,38 +113,5 @@ func TestImportBackupReturnsPendingPluginsWithoutAutoEnabling(t *testing.T) {
 	}
 	if !sys.cfg.PluginEnabled("demo-plug") || len(pm.EnabledBundles()) != 1 {
 		t.Fatal("用户确认后插件应正常启用并进入 EnabledBundles")
-	}
-}
-
-// SubmitWithEdit 原子性：hook 失败不派发回合且立即释放锁；hook 成功时只执行一次。
-func TestSubmitWithEditAtomicHookAndDispatch(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var runs atomic.Int32
-	e := NewTurnEngine(TurnDeps{
-		Ctx: ctx,
-		RunTurn: func(context.Context, string, []agent.Attachment) {
-			runs.Add(1)
-		},
-	})
-	if err := e.SubmitWithEdit("x", nil, func() error { return errors.New("truncate failed") }); err == nil {
-		t.Fatal("hook 失败应返回错误")
-	}
-	release, ok := e.TryLockIdle()
-	if !ok {
-		t.Fatal("hook 失败后回合锁必须已释放")
-	}
-	release()
-	if runs.Load() != 0 {
-		t.Fatal("hook 失败时不得派发回合")
-	}
-
-	var hooksRun atomic.Int32
-	if err := e.SubmitWithEdit("x", nil, func() error { hooksRun.Add(1); return nil }); err != nil {
-		t.Fatalf("hook 成功应派发: %v", err)
-	}
-	e.Wait(3 * time.Second)
-	if hooksRun.Load() != 1 || runs.Load() != 1 {
-		t.Fatalf("hook 与回合应各执行一次: hooks=%d runs=%d", hooksRun.Load(), runs.Load())
 	}
 }

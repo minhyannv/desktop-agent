@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/oneo-me/onevra/source/components/chat"
-
 	"desktop-agent/backend"
 )
 
@@ -156,26 +154,6 @@ func TestAttachmentValidationAndModelSwitchWarning(t *testing.T) {
 	app.selectModel("m2")
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "未启用视觉输入") {
 		t.Errorf("切到不支持视觉的模型应重新给出降级提示: %q ok=%v", app.notice.notice, app.notice.noticeOK)
-	}
-}
-
-// 编辑带图片附件的回合时恢复原始输入与附件路径草稿，重发时一并携带。
-func TestEditTurnWithAttachmentRestoresFiles(t *testing.T) {
-	app, fake := newTestApp("chat")
-	tr := app.appendTurn("分析", chat.Completed)
-	tr.files = []string{"/tmp/a.png"}
-	tr.turnIndex = 0
-	app.currentTurn = nil
-	app.startEditTurn(tr)
-	if app.editingTurn != 0 || app.draft != "分析" {
-		t.Fatalf("应进入编辑态并填回原始输入: editing=%d draft=%q", app.editingTurn, app.draft)
-	}
-	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/a.png" {
-		t.Fatalf("编辑草稿应恢复图片附件路径: %v", app.pendingFiles)
-	}
-	app.send()
-	if len(fake.submitted) != 1 || fake.submitted[0] != "分析 [files:/tmp/a.png]" {
-		t.Errorf("编辑重发应携带附件提交: %v", fake.submitted)
 	}
 }
 

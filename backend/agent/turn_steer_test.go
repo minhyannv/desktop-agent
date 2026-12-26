@@ -56,10 +56,11 @@ func lastUserContent(req steerRequestBody) string {
 
 // steerTriggerTool 在工具执行期间调用 Steer，模拟用户在工具运行中补充指令。
 type steerTriggerTool struct {
-	ag   *Agent
-	text string
-	mu   sync.Mutex
-	err  error
+	ag      *Agent
+	text    string
+	display string // 非空时走 SteerDisplay，记录用户原始输入
+	mu      sync.Mutex
+	err     error
 }
 
 func (s *steerTriggerTool) Name() string { return "steer_trigger" }
@@ -74,7 +75,7 @@ func (s *steerTriggerTool) Definition() openai.ChatCompletionToolUnionParam {
 	})
 }
 func (s *steerTriggerTool) Execute(string) (string, tools.ToolStatus) {
-	err := s.ag.Steer(s.text)
+	err := s.ag.SteerDisplay(s.text, s.display)
 	s.mu.Lock()
 	s.err = err
 	s.mu.Unlock()
@@ -344,5 +345,70 @@ func TestSteerEmptyRejected(t *testing.T) {
 	mu.Unlock()
 	if err == nil || !strings.Contains(err.Error(), "消息不能为空") {
 		t.Errorf("空引导消息错误 = %v", err)
+	}
+}
+
+// TestDisplayPromptRecordedSeparatelyFromModelInput 断言斜杠指令展开后的模型输入
+// 与用户原始输入分离：模型收到展开文本，回合/引导摘要保留原始输入，事件展示原文。
+func TestDisplayPromptRecordedSeparatelyFromModelInput(t *testing.T) {
+	var mu sync.Mutex
+	var bodies [][]byte
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, toolCallCompletionJSON("call_1", "steer_trigger", "{}"))
+			return
+		}
+		fmt.Fprint(w, chatCompletionJSON("完成"))
+	}))
+	defer srv.Close()
+
+	ag := buildRunTestAgent(t, srv.URL)
+	var turnStartText string
+	ag.SetOnEvent(func(ev AgentEvent) {
+		if ev.Kind == EventTurnStart {
+			mu.Lock()
+			turnStartText = ev.Text
+			mu.Unlock()
+		}
+	})
+	tool := &steerTriggerTool{ag: ag, text: "展开后的引导", display: "/demo:review 追加"}
+	ag.tools.Register(tool)
+	ag.bindSession(session.NewSessionID(), nil, nil)
+
+	ag.RunWithDisplay(context.Background(), "展开后的提示词", "/demo:review 原始", nil)
+	if err := tool.steerErr(); err != nil {
+		t.Fatalf("SteerDisplay 失败: %v", err)
+	}
+
+	mu.Lock()
+	if len(bodies) != 2 {
+		mu.Unlock()
+		t.Fatalf("LLM 请求数 = %d, want 2", len(bodies))
+	}
+	firstReq := decodeSteerRequest(t, bodies[0])
+	secondReq := decodeSteerRequest(t, bodies[1])
+	evText := turnStartText
+	mu.Unlock()
+	if got := lastUserContent(firstReq); got != "展开后的提示词" {
+		t.Errorf("模型收到的首轮输入 = %q, want 展开文本", got)
+	}
+	if got := lastUserContent(secondReq); got != "展开后的引导" {
+		t.Errorf("模型收到的引导输入 = %q, want 展开文本", got)
+	}
+	if evText != "/demo:review 原始" {
+		t.Errorf("EventTurnStart 应展示原始输入，got %q", evText)
+	}
+	turns := ag.HistoryTurns()
+	if len(turns) != 1 || turns[0].Prompt != "/demo:review 原始" {
+		t.Fatalf("回合摘要应保留原始输入: %+v", turns)
+	}
+	if len(turns[0].Steers) != 1 || turns[0].Steers[0] != "/demo:review 追加" {
+		t.Errorf("引导记录应保留原始输入: %+v", turns[0].Steers)
 	}
 }
