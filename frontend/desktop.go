@@ -5,17 +5,19 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components/chat"
+	xdraw "golang.org/x/image/draw"
 
 	"desktop-agent/backend"
 	"desktop-agent/backend/safego"
+	"desktop-agent/resources"
 )
 
 // desktopState 是桌面集成状态（仅主线程读写）：托盘、全局快捷键、
@@ -80,7 +82,7 @@ func (a *chatApp) setupDesktopIntegration() {
 
 	if tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "desktop-agent",
-		Icon:           trayIconPNG(),
+		Icon:           trayIconForDisplay(),
 		IconIsTemplate: runtime.GOOS == "darwin",
 		ToolTip:        "Desktop Agent",
 	}); err != nil {
@@ -322,85 +324,95 @@ func (a *chatApp) notifyUserQuestion(q backend.UserQuestion) {
 	a.desktopNotify("需要你的回答", body, "desktop-agent-question", a.showMainWindow)
 }
 
-// trayIconPNG 生成 32x32 托盘图标，与 resources/icon.png 同一品牌语言：
-// 暖陶土渐变圆角方块 + 白色提示符「>」与光标短条（终端/对话意象）。
-// macOS 用模板图标（纯黑 + alpha，仅绘制符号本身），由菜单栏按明暗渲染。
-func trayIconPNG() []byte {
-	const size = 32
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	template := runtime.GOOS == "darwin"
-	// 品牌暖陶土：自上而下由浅橙过渡到深陶土。
-	top := color.NRGBA{R: 237, G: 152, B: 110, A: 255}
-	bottom := color.NRGBA{R: 189, G: 72, B: 27, A: 255}
-	ink := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	if template {
-		ink = color.NRGBA{A: 255}
+// 托盘图标候选像素尺寸：常规 DPI 16，常见高分屏 32，超高 DPI 48。
+var trayIconSizes = []int{16, 32, 48}
+
+// decodeAppIcon 只解码一次内嵌的 resources/icon.png，作为托盘图标唯一来源。
+var decodeAppIcon = sync.OnceValues(func() (image.Image, error) {
+	return png.Decode(bytes.NewReader(resources.IconPNG))
+})
+
+// templateIconSource 从资源图标提取白色字形的 alpha 掩码，统一为纯黑模板源。
+// resources/icon.png 由暖陶土底色 + 近白字形构成，按最小通道亮度分离字形并保留抗锯齿边缘。
+var templateIconSource = sync.OnceValues(func() (image.Image, error) {
+	src, err := decodeAppIcon()
+	if err != nil {
+		return nil, err
 	}
-	glyph := func(cx, cy float64) bool {
-		// 「>」两段折线 + 右下光标短条（圆头由线段距离自然形成）。
-		return distToSegment(cx, cy, 10, 9, 21, 16) <= 1.7 ||
-			distToSegment(cx, cy, 10, 23, 21, 16) <= 1.7 ||
-			distToSegment(cx, cy, 19, 22.5, 25, 22.5) <= 1.7
-	}
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			cx, cy := float64(x)+0.5, float64(y)+0.5
-			if template {
-				if glyph(cx, cy) {
-					img.SetNRGBA(x, y, ink)
-				}
+	b := src.Bounds()
+	mask := image.NewNRGBA(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := src.At(x, y).RGBA()
+			if a == 0 {
 				continue
 			}
-			if !inRoundedRect(cx, cy, 2, 2, 30, 30, 7) {
+			// 16 位通道转 8 位后取最小通道：暖陶土底色约 30~80，近白字形约 240+。
+			minCh := min(uint8(r>>8), uint8(g>>8), uint8(bl>>8))
+			if minCh <= 90 {
 				continue
 			}
-			if glyph(cx, cy) {
-				img.SetNRGBA(x, y, ink)
-				continue
+			v := float64(minCh-90) / float64(230-90)
+			if v > 1 {
+				v = 1
 			}
-			t := float64(y) / float64(size-1)
-			img.SetNRGBA(x, y, color.NRGBA{
-				R: uint8(float64(top.R)*(1-t) + float64(bottom.R)*t),
-				G: uint8(float64(top.G)*(1-t) + float64(bottom.G)*t),
-				B: uint8(float64(top.B)*(1-t) + float64(bottom.B)*t),
-				A: 255,
-			})
+			mask.SetNRGBA(x, y, color.NRGBA{A: uint8(v * 255)})
 		}
 	}
+	return mask, nil
+})
+
+// trayIconForDisplay 返回当前平台与显示缩放下的托盘图标：
+// macOS 固定用 32px 黑白模板（菜单栏按 18pt 渲染并随明暗着色）；
+// Windows/Linux 按 DPI 在 16/32/48 中选择，直接从 resources/icon.png 缩放保证与应用图标一致。
+func trayIconForDisplay() []byte {
+	if runtime.GOOS == "darwin" {
+		return renderTrayIcon(32, true)
+	}
+	return renderTrayIcon(trayIconSizeForScale(trayDisplayScale()), false)
+}
+
+// trayDisplayScale 返回指针所在显示器的缩放因子，取不到时回退 1。
+func trayDisplayScale() float64 {
+	if d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()); d.ScaleFactor > 0 {
+		return d.ScaleFactor
+	}
+	return 1
+}
+
+// trayIconSizeForScale 按显示缩放因子选择托盘图标像素尺寸。
+func trayIconSizeForScale(scale float64) int {
+	switch {
+	case scale >= 2.5:
+		return 48
+	case scale >= 1.25:
+		return 32
+	default:
+		return 16
+	}
+}
+
+// renderTrayIcon 从内嵌 resources/icon.png 缩放生成指定像素尺寸的托盘 PNG。
+// template=true 时使用从同一图标字形提取的黑白模板（macOS 菜单栏）。
+func renderTrayIcon(size int, template bool) []byte {
+	if size <= 0 {
+		size = 32
+	}
+	src, err := decodeAppIcon()
+	if err != nil {
+		return nil
+	}
+	if template {
+		src, err = templateIconSource()
+		if err != nil {
+			return nil
+		}
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
+	if err := png.Encode(&buf, dst); err != nil {
+		return nil
+	}
 	return buf.Bytes()
-}
-
-// distToSegment 返回点 (px,py) 到线段 (ax,ay)-(bx,by) 的最短距离。
-func distToSegment(px, py, ax, ay, bx, by float64) float64 {
-	dx, dy := bx-ax, by-ay
-	lenSq := dx*dx + dy*dy
-	if lenSq == 0 {
-		return math.Hypot(px-ax, py-ay)
-	}
-	t := ((px-ax)*dx + (py-ay)*dy) / lenSq
-	t = math.Max(0, math.Min(1, t))
-	return math.Hypot(px-(ax+t*dx), py-(ay+t*dy))
-}
-
-// inRoundedRect 判断点是否落在圆角矩形内（用于程序化绘制托盘 PNG）。
-func inRoundedRect(x, y, x0, y0, x1, y1, r float64) bool {
-	if x < x0 || x > x1 || y < y0 || y > y1 {
-		return false
-	}
-	dx, dy := 0.0, 0.0
-	switch {
-	case x < x0+r:
-		dx = x0 + r - x
-	case x > x1-r:
-		dx = x - (x1 - r)
-	}
-	switch {
-	case y < y0+r:
-		dy = y0 + r - y
-	case y > y1-r:
-		dy = y - (y1 - r)
-	}
-	return dx*dx+dy*dy <= r*r+math.SmallestNonzeroFloat64
 }

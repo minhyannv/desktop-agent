@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"image/png"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -28,44 +27,99 @@ func captureDesktopNotes(app *chatApp) *[]capturedNote {
 	return &notes
 }
 
-func TestTrayIconPNGIsValid(t *testing.T) {
-	data := trayIconPNG()
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("托盘图标不是合法 PNG: %v", err)
+const (
+	trayIconTemplatePixels = 32
+)
+
+// 托盘图标必须来自内嵌 resources/icon.png：彩色版按 16/32/48 正确缩放，
+// macOS 模板由同一图标的字形生成纯黑 alpha，而不是第二套手工绘制。
+func TestTrayIconDerivedFromAppIcon(t *testing.T) {
+	if src, err := decodeAppIcon(); err != nil {
+		t.Fatalf("内嵌应用图标无法解码: %v", err)
+	} else if b := src.Bounds(); b.Dx() <= 0 || b.Dx() != b.Dy() {
+		t.Fatalf("应用图标应为正方形，got %v", b)
 	}
-	b := img.Bounds()
-	if b.Dx() != 32 || b.Dy() != 32 {
-		t.Fatalf("托盘图标尺寸 = %dx%d, want 32x32", b.Dx(), b.Dy())
-	}
-	// 图标应有不透明像素与透明背景/圆点（不能是空白图）。
-	opaque, clear := 0, 0
-	for y := 0; y < 32; y++ {
-		for x := 0; x < 32; x++ {
-			_, _, _, a := img.At(x, y).RGBA()
-			if a > 0 {
-				opaque++
-			} else {
-				clear++
-			}
+
+	for _, size := range trayIconSizes {
+		data := renderTrayIcon(size, false)
+		if len(data) == 0 {
+			t.Fatalf("尺寸 %d 未生成托盘图标", size)
 		}
-	}
-	if opaque == 0 || clear == 0 {
-		t.Errorf("图标像素异常：opaque=%d clear=%d", opaque, clear)
-	}
-	// 非 macOS 模板图标应使用品牌暖陶土底色（红色分量高于蓝色），而不是蓝色。
-	if runtime.GOOS != "darwin" {
-		warm := 0
-		for y := 0; y < 32; y++ {
-			for x := 0; x < 32; x++ {
-				r, g, b, a := img.At(x, y).RGBA()
-				if a > 0 && r > g && g > b && r > 0x6000 {
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("尺寸 %d 托盘图标不是合法 PNG: %v", size, err)
+		}
+		b := img.Bounds()
+		if b.Dx() != size || b.Dy() != size {
+			t.Fatalf("托盘图标尺寸 = %dx%d, want %d", b.Dx(), b.Dy(), size)
+		}
+		opaque, clear, warm := 0, 0, 0
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				r, g, bl, a := img.At(x, y).RGBA()
+				if a == 0 {
+					clear++
+					continue
+				}
+				opaque++
+				// 保留 resources/icon.png 的暖陶土配色（红 > 绿 > 蓝）。
+				if r > g && g > bl {
 					warm++
 				}
 			}
 		}
-		if warm < 300 {
-			t.Errorf("托盘图标应为暖陶土底色，warm 像素仅 %d", warm)
+		if opaque == 0 || clear == 0 {
+			t.Errorf("尺寸 %d 图标像素异常：opaque=%d clear=%d", size, opaque, clear)
+		}
+		if warm == 0 {
+			t.Errorf("尺寸 %d 托盘图标应保留暖陶土配色", size)
+		}
+	}
+
+	// macOS 模板：彩色底去掉、只留黑色字形 alpha（由同一 icon.png 的近白字形提取）。
+	tmplPNG := renderTrayIcon(trayIconTemplatePixels, true)
+	if len(tmplPNG) == 0 {
+		t.Fatal("模板托盘图标未生成")
+	}
+	tmpl, err := png.Decode(bytes.NewReader(tmplPNG))
+	if err != nil {
+		t.Fatalf("模板托盘图标不是合法 PNG: %v", err)
+	}
+	if b := tmpl.Bounds(); b.Dx() != trayIconTemplatePixels || b.Dy() != trayIconTemplatePixels {
+		t.Fatalf("模板图标尺寸 = %dx%d", b.Dx(), b.Dy())
+	}
+	clear, glyph := 0, 0
+	for y := 0; y < trayIconTemplatePixels; y++ {
+		for x := 0; x < trayIconTemplatePixels; x++ {
+			r, g, bl, a := tmpl.At(x, y).RGBA()
+			if a == 0 {
+				clear++
+				continue
+			}
+			glyph++
+			if r != 0 || g != 0 || bl != 0 {
+				t.Fatalf("模板图标应为纯黑字形，pixel(%d,%d) rgba=(%d,%d,%d,%d)", x, y, r, g, bl, a)
+			}
+		}
+	}
+	if clear == 0 || glyph == 0 {
+		t.Errorf("模板图标应同时包含字形与透明背景：clear=%d glyph=%d", clear, glyph)
+	}
+}
+
+func TestTrayIconSizeForScale(t *testing.T) {
+	for _, tc := range []struct {
+		scale float64
+		want  int
+	}{
+		{1, 16},
+		{1.25, 32},
+		{1.75, 32},
+		{2.5, 48},
+		{3, 48},
+	} {
+		if got := trayIconSizeForScale(tc.scale); got != tc.want {
+			t.Errorf("scale %.2f => %d, want %d", tc.scale, got, tc.want)
 		}
 	}
 }
