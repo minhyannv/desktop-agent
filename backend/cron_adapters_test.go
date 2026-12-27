@@ -38,7 +38,7 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 		openai.AssistantMessage("第一次的最终回复"),
 	}
 	turns := []session.TurnSummary{{
-		Prompt: "第一次触发", Final: "第一次的最终回复", Result: "done",
+		Items: []session.TurnItem{{Kind: session.TurnItemKindUser, Text: "第一次触发"}}, Final: "第一次的最终回复", Result: "done",
 	}}
 	if err := sessions.Save(sessionID, msgs, turns); err != nil {
 		t.Fatal(err)

@@ -107,11 +107,45 @@ func (a *Agent) closeSteering() []steerMessage {
 	return a.takeSteeringLocked()
 }
 
+// TakePendingSteers 从待注入队列中摘出指定展示文本的插话，返回对应的模型输入
+// 与实际摘出的展示文本。已注入或不在队列中的文本会被忽略，供“立即发送排队消息”使用。
+func (a *Agent) TakePendingSteers(displays []string) (inputs, taken []string) {
+	a.steerMu.Lock()
+	defer a.steerMu.Unlock()
+	for _, want := range displays {
+		if want == "" {
+			continue
+		}
+		for i, m := range a.steerQueue {
+			if m.display != want {
+				continue
+			}
+			inputs = append(inputs, m.text)
+			taken = append(taken, m.display)
+			a.steerQueue = append(a.steerQueue[:i], a.steerQueue[i+1:]...)
+			break
+		}
+	}
+	return inputs, taken
+}
+
+// recordSteerInputs 按生效顺序把补充的用户输入写入回合时间线，并通知前端
+// 在当前位置追加独立用户气泡（前端据此替换排队中的灰态条目）。
+func (a *Agent) recordSteerInputs(st *turnState, displays []string) {
+	for _, d := range displays {
+		if d == "" {
+			continue
+		}
+		st.appendUser(d)
+		a.Emit(AgentEvent{Kind: EventTurnInput, Text: d})
+	}
+}
+
 // closeSteeringAndRecord 结束本回合引导接收；错误/取消收尾时把已接受但
-// 未注入的引导消息记入回合摘要，保证 UI 展示与重启恢复一致。
+// 未注入的引导消息写入时间线末尾，保证 UI 展示与重启恢复一致。
 func (a *Agent) closeSteeringAndRecord(st *turnState) {
 	if pending := a.closeSteering(); len(pending) > 0 {
-		st.steers = append(st.steers, steerDisplays(pending)...)
+		a.recordSteerInputs(st, steerDisplays(pending))
 	}
 }
 
@@ -145,9 +179,17 @@ func (a *Agent) takeSteeringOrFinalize() (pending []steerMessage, done bool) {
 	return nil, true
 }
 
-// applySteering 把一批引导消息并入对话历史并记录到回合摘要：
+// wrapSteerPrompt 给发给模型的插话加引导说明：这是运行中补充而不是新问题，
+// 要求模型保留并基于已输出/执行的内容继续当前任务。落盘与展示仍保存用户原文。
+func wrapSteerPrompt(text string) string {
+	return "用户在任务执行过程中插话。这是对当前任务的补充、修正或追问，不是新的独立问题。\n" +
+		"请保留并基于你已经输出和执行的内容，把下面的插话融入当前任务后继续完成，不要从头重复已完成的部分。\n\n" +
+		"<用户插话>\n" + text + "\n</用户插话>"
+}
+
+// applySteering 把一批引导消息并入对话历史并记录到回合时间线：
 // 同批多条合并为一条 user message（避免向部分兼容端点发送连续两条 user 消息），
-// 各自的 hook 附加上下文并入本回合的附加上下文槽。
+// 各自的 hook 附加上下文并入本回合的附加上下文槽；展示文本按条写入时间线。
 func (a *Agent) applySteering(st *turnState, items []steerMessage) {
 	if len(items) == 0 {
 		return
@@ -156,6 +198,6 @@ func (a *Agent) applySteering(st *turnState, items []steerMessage) {
 		st.additionalContext = append(st.additionalContext, it.contexts...)
 	}
 	texts := steerTexts(items)
-	a.msgsAppend(openai.UserMessage(strings.Join(texts, "\n\n")))
-	st.steers = append(st.steers, steerDisplays(items)...)
+	a.msgsAppend(openai.UserMessage(wrapSteerPrompt(strings.Join(texts, "\n\n"))))
+	a.recordSteerInputs(st, steerDisplays(items))
 }

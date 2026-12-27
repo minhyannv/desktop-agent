@@ -13,9 +13,11 @@ func TestSearchFindsTitleTurnAndToolContent(t *testing.T) {
 	st := NewStore(filepath.Join(dir, ".sessions"))
 	id := "s-search"
 	turns := []TurnSummary{{
-		Prompt: "Please fix the needle bug",
-		Final:  "Fixed the Needle in parser",
-		Steps:  []TurnStep{{Action: "edit_file", Detail: "parser.go", Output: "needle replaced", Status: "completed"}},
+		Items: []TurnItem{
+			{Kind: TurnItemKindUser, Text: "Please fix the needle bug"},
+			{Kind: TurnItemKindTool, Step: &TurnStep{Action: "edit_file", Detail: "parser.go", Output: "needle replaced", Status: "completed"}},
+		},
+		Final: "Fixed the Needle in parser",
 	}}
 	if err := st.Save(id, []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Please fix the needle bug")}, turns); err != nil {
 		t.Fatal(err)
@@ -49,7 +51,7 @@ func TestSearchSnippetUnicodeCaseFold(t *testing.T) {
 	st := NewStore(filepath.Join(dir, ".sessions"))
 	id := "s-unicode"
 	text := "前缀 İstanbul 和 Σίσυφος 后缀"
-	if err := st.Save(id, []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")}, []TurnSummary{{Prompt: text, Result: "done"}}); err != nil {
+	if err := st.Save(id, []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")}, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: text}}, Result: "done"}}); err != nil {
 		t.Fatal(err)
 	}
 	st.UpdateIndex(id, "title")

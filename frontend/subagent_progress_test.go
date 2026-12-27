@@ -12,7 +12,7 @@ import (
 func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "并行处理", status: chat.Running,
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "并行处理"}}, status: chat.Running,
 	}})
 	app.currentTurn = app.entries[0].turn
 
@@ -46,7 +46,7 @@ func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "两件事", status: chat.Running,
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "两件事"}}, status: chat.Running,
 	}})
 	app.currentTurn = app.entries[0].turn
 
@@ -77,7 +77,7 @@ func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "长任务", status: chat.Running,
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "长任务"}}, status: chat.Running,
 	}})
 	app.currentTurn = app.entries[0].turn
 
@@ -98,7 +98,7 @@ func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
 func TestSubagentProgressRenders(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "任务", status: chat.Completed, final: "完成",
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "任务"}}, status: chat.Completed, final: "完成",
 	}})
 	tr := app.entries[0].turn
 	tr.tools = []toolCall{{
@@ -109,6 +109,7 @@ func TestSubagentProgressRenders(t *testing.T) {
 			{id: "sub-1-tool-0", action: "工具", detail: "read_file a.go", status: chat.Completed, output: "ok"},
 		},
 	}}
+	tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindTool, toolIndex: 0})
 	tt := ui.NewTester(app.view, 800, 600)
 	tt.Frame() // 冒烟：含子步骤的回合渲染不 panic
 }
@@ -117,7 +118,7 @@ func TestSubagentProgressRenders(t *testing.T) {
 func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "任务", status: chat.Completed, final: "完成",
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "任务"}}, status: chat.Completed, final: "完成",
 	}})
 	tr := app.entries[0].turn
 	tr.tools = []toolCall{{
@@ -128,9 +129,9 @@ func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 			{id: "sub-1-tool-0", action: "工具", detail: "read_file a.go", status: chat.Completed, output: "ok"},
 		},
 	}}
-	// 完成态工具组默认折叠：先固定为展开，聚焦验证 task 行的展开行为。
-	tr.group.SetExpanded(true)
+	tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindTool, toolIndex: 0})
 
+	// 完成态工具组默认折叠，点击摘要展开工具组。
 	tt := ui.NewTester(app.view, 800, 600)
 	tt.Frame()
 	// 完成态步骤区整体折叠，先点顶部摘要展开。

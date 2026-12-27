@@ -9,6 +9,8 @@ import "desktop-agent/backend"
 type ChatAPI interface {
 	StateVersion() uint64     // 后端单调状态版本（纯内存读，用于快照一致性核对）
 	Submit(input string) bool // 提交用户输入开始回合；忙时返回 false
+	// SendQueuedNow 把当前回合排队中的插话立即作为下一回合发送。
+	SendQueuedNow(displays []string) ([]string, error)
 	// 带本地图片附件提交回合（阻塞读图/编码，调用方应放在后台线程）。
 	// nil=已受理；error=可直接展示的失败原因（附件校验失败或 backend.ErrTurnBusy）。
 	SubmitWithFiles(input string, paths []string) error

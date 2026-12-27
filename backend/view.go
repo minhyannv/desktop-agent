@@ -32,6 +32,16 @@ type Todo = plan.Todo
 // TurnStep 是回合内一次工具调用的持久化摘要（重启后恢复工具卡）。
 type TurnStep = session.TurnStep
 
+// TurnItem 是回合时间线中的一项（用户输入/助手中间答复/工具步骤/系统提示）。
+type TurnItem = session.TurnItem
+
+const (
+	TurnItemKindUser      = session.TurnItemKindUser
+	TurnItemKindAssistant = session.TurnItemKindAssistant
+	TurnItemKindTool      = session.TurnItemKindTool
+	TurnItemKindNotice    = session.TurnItemKindNotice
+)
+
 // TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
 type TurnSummary = session.TurnSummary
 
@@ -163,6 +173,7 @@ type AgentEvent struct {
 
 const (
 	EventTurnStart       = string(agent.EventTurnStart)
+	EventTurnInput       = string(agent.EventTurnInput)
 	EventToolStart       = string(agent.EventToolStart)
 	EventToolEnd         = string(agent.EventToolEnd)
 	EventError           = string(agent.EventError)

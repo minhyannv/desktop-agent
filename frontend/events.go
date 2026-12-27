@@ -40,12 +40,45 @@ func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 	a.nextTurn++
 	tr := &turnRecord{
 		id:     fmt.Sprintf("turn-%d", a.nextTurn),
-		prompt: prompt,
+		items:  []turnItem{{kind: backend.TurnItemKindUser, text: prompt}},
 		status: status,
 	}
 	a.entries = append(a.entries, convEntry{turn: tr})
 	a.currentTurn = tr
 	return tr
+}
+
+// appendHandoffTurn 展示点击「立即发送」的新回合，但不抢占 currentTurn：
+// 旧回合的取消/结束事件仍须归属旧卡片，等旧回合 TurnEnd 后再接管事件流。
+func (a *chatApp) appendHandoffTurn(prompt string) *turnRecord {
+	a.nextTurn++
+	tr := &turnRecord{
+		id:     fmt.Sprintf("turn-%d", a.nextTurn),
+		items:  []turnItem{{kind: backend.TurnItemKindUser, text: prompt}},
+		status: chat.Waiting,
+	}
+	a.entries = append(a.entries, convEntry{turn: tr})
+	a.handoffTurn = tr
+	return tr
+}
+
+// promoteHandoffTurn 在旧回合结束后把立即发送的新回合设为当前活跃回合。
+func (a *chatApp) promoteHandoffTurn() {
+	if a.handoffTurn == nil {
+		return
+	}
+	a.currentTurn = a.handoffTurn
+	a.handoffTurn = nil
+}
+
+// promoteFinalToAssistant 把已定稿、但后续还有工具调用/用户插话的助手文本
+// 固定为时间线中的中间助手答复，避免下一段最终回复覆盖它。
+func promoteFinalToAssistant(tr *turnRecord) {
+	if tr == nil || tr.final == "" {
+		return
+	}
+	tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindAssistant, text: tr.final})
+	tr.final = ""
 }
 
 // handleEvent 处理一个后端事件（主线程）：按事件类型路由到
@@ -54,7 +87,7 @@ func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
 // 落到 default 的未知类型记 warn，绝不静默丢弃整个事件流。
 func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
-	case backend.EventTurnStart, backend.EventToolStart, backend.EventToolEnd,
+	case backend.EventTurnStart, backend.EventTurnInput, backend.EventToolStart, backend.EventToolEnd,
 		backend.EventTextDelta, backend.EventTextCommit,
 		backend.EventReasoningDelta, backend.EventReasoningCommit,
 		backend.EventError, backend.EventTurnCancel, backend.EventTurnEnd:
@@ -83,8 +116,17 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 			// appendTurn 内部无条件重设 currentTurn，无需先清旧引用。
 			a.appendTurn(ev.Text, chat.Running)
 		}
+	case backend.EventTurnInput:
+		if tr := a.liveTurn(); tr != nil {
+			// 后端在模型实际消费补充输入的安全点发出：先把上一段已定稿回复固定为
+			// 中间助手答复，再从排队列表移除对应条目，把用户输入落到时间线当前位置。
+			promoteFinalToAssistant(tr)
+			tr.dequeueInput(ev.Text)
+			tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindUser, text: ev.Text})
+		}
 	case backend.EventToolStart:
 		if tr := a.liveTurn(); tr != nil {
+			promoteFinalToAssistant(tr)
 			a.nextTool++
 			tr.tools = append(tr.tools, toolCall{
 				id:     fmt.Sprintf("tool-%d", a.nextTool),
@@ -93,6 +135,7 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 				detail: ev.Detail, // 后端 ToolStart 把参数预览放 Detail（协议注释语义）
 				status: chat.Running,
 			})
+			tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindTool, toolIndex: len(tr.tools) - 1})
 		}
 	case backend.EventToolEnd:
 		if tr := a.liveTurn(); tr != nil {
@@ -174,16 +217,22 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 		// 取消只认后端显式 EventTurnCancel：错误文本不再按关键字猜测，
 		// 避免真实失败（如工具/网关报 context canceled）被误渲染成用户取消。
 		if tr := a.liveTurn(); tr != nil {
+			promoteFinalToAssistant(tr)
 			tr.status = chat.Failed
 			tr.errText = ev.Text
 		}
 	case backend.EventTurnCancel:
 		// 用户主动停止：中性「已停止」，不是红色失败；引用仍在，TurnEnd 可正常收尾。
+		// 已定稿的助手文本转为时间线中间答复，与后端非正常收尾落盘保持一致。
+		if tr := a.liveTurn(); tr != nil {
+			promoteFinalToAssistant(tr)
+		}
 		a.cancelLiveTurn(ev.Text)
 	case backend.EventTurnEnd:
 		tr := a.liveTurn()
 		a.finishTurn()
 		a.notifyTurnFinished(tr)
+		a.promoteHandoffTurn()
 	}
 }
 
@@ -325,6 +374,11 @@ func (a *chatApp) finishTurn() {
 				}
 			}
 		}
+		// 兜底：回合结束前仍留在排队区的输入按顺序落到时间线末尾（后端收尾时也会补发事件）。
+		for _, q := range tr.queued {
+			tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindUser, text: q})
+		}
+		tr.queued = nil
 		if tr.status == chat.Running || tr.status == chat.Waiting {
 			tr.status = chat.Completed
 			// 绝不借用 LastAssistantText：模型返回空内容或回合刚起就被停止时，

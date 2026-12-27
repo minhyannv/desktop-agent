@@ -56,6 +56,8 @@ func (a *Agent) dispatchToolCallsParallel(ctx context.Context, st *turnState,
 	mcpHandlers map[string]func(ctx context.Context, args map[string]any) string,
 ) ([]openai.ChatCompletionMessageParamUnion, bool) {
 	outcomes := make([]toolOutcome, len(msg.ToolCalls))
+	// 并行工具调用前已定稿的模型讲解属于中间答复，先落入时间线。
+	st.flushAssistant()
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	for i, tc := range msg.ToolCalls {
@@ -98,6 +100,10 @@ func (a *Agent) dispatchToolCallsParallel(ctx context.Context, st *turnState,
 	for _, oc := range outcomes {
 		if oc.started {
 			st.steps = append(st.steps, sessionTurnStep(oc.name, oc.detail, oc.endText, oc.endStatus))
+			st.timeline = append(st.timeline, session.TurnItem{
+				Kind: session.TurnItemKindTool,
+				Step: &st.steps[len(st.steps)-1],
+			})
 		}
 		text := oc.result
 		if text == "" {

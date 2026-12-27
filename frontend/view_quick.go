@@ -41,7 +41,7 @@ func (a *chatApp) quickView(c *ui.Context) {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(controlGap).Children(func() {
 				hint := "Enter 发送"
 				if a.runningNow() {
-					hint = "回合进行中：Enter 将插入当前回合"
+					hint = "回合进行中：Enter 发送到当前回合"
 				}
 				components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted).
 					Grow(1).MinWidth(0)
@@ -70,7 +70,7 @@ func (a *chatApp) submitQuick() {
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""
-		a.showNotice("已插入当前回合，下一步生效", true)
+		a.showNotice("已发送到当前回合，下一步生效", true)
 	} else {
 		// 快速提问只提交输入框文本，不触碰主窗口待发送的附件（submitTextOnly 不带附件）。
 		if err := a.submitTextOnly(text); err != nil {

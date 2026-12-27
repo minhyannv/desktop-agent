@@ -19,10 +19,13 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	id := NewSessionID()
 	msgs := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("问题")}
 	turns := []TurnSummary{{
-		Prompt: "问题", Final: "答案", Result: "done", Thinking: "先分析再回答",
-		Steps:  []TurnStep{{Action: "read_file", Status: "completed"}},
-		Steers: []string{"补充"},
-		Todos:  []plan.Todo{{Content: "待办", Status: "completed"}},
+		Items: []TurnItem{
+			{Kind: TurnItemKindUser, Text: "问题"},
+			{Kind: TurnItemKindTool, Step: &TurnStep{Action: "read_file", Status: "completed"}},
+			{Kind: TurnItemKindUser, Text: "补充"},
+		},
+		Final: "答案", Result: "done", Thinking: "先分析再回答",
+		Todos: []plan.Todo{{Content: "待办", Status: "completed"}},
 	}}
 	if err := s.Save(id, msgs, turns); err != nil {
 		t.Fatalf("持久化失败: %v", err)
@@ -39,7 +42,7 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	if len(gotMsgs) != 1 || len(gotTurns) != 1 {
 		t.Fatalf("应从 session.jsonl 恢复一致快照，msgs=%d turns=%d", len(gotMsgs), len(gotTurns))
 	}
-	if gotTurns[0].Final != "答案" || len(gotTurns[0].Steps) != 1 || len(gotTurns[0].Todos) != 1 {
+	if gotTurns[0].Final != "答案" || len(gotTurns[0].ToolSteps()) != 1 || len(gotTurns[0].Todos) != 1 {
 		t.Errorf("回合摘要不一致: %+v", gotTurns[0])
 	}
 }
@@ -77,13 +80,15 @@ func TestLoadCorruptSessionBackupFailureStillDegrades(t *testing.T) {
 // 否则重启后只剩 Prompt/Final，失败原因与待办条全丢。
 func TestTurnSummaryRoundTrip(t *testing.T) {
 	in := TurnSummary{
-		Prompt:   "问题",
+		Items: []TurnItem{
+			{Kind: TurnItemKindUser, Text: "问题"},
+			{Kind: TurnItemKindNotice, Text: "上下文已压缩"},
+			{Kind: TurnItemKindTool, Step: &TurnStep{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
+			{Kind: TurnItemKindUser, Text: "运行中补充"},
+		},
 		Final:    "答案",
 		Result:   "done",
 		Thinking: "先分析再回答",
-		Steps:    []TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
-		Notices:  []string{"上下文已压缩"},
-		Steers:   []string{"运行中补充"},
 		Todos:    []plan.Todo{{Content: "整理代码", Status: "completed"}},
 	}
 	data, err := json.Marshal(in)
@@ -94,14 +99,18 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Steps) != 1 || out.Steps[0].Action != "read_file" || out.Steps[0].Status != "completed" {
-		t.Errorf("工具步骤 = %+v", out.Steps)
+	steps := out.ToolSteps()
+	if len(steps) != 1 || steps[0].Action != "read_file" || steps[0].Status != "completed" {
+		t.Errorf("工具步骤 = %+v", steps)
 	}
-	if len(out.Notices) != 1 || out.Notices[0] != "上下文已压缩" {
-		t.Errorf("系统行 = %+v", out.Notices)
+	if notices := out.NoticeTexts(); len(notices) != 1 || notices[0] != "上下文已压缩" {
+		t.Errorf("系统行 = %+v", notices)
 	}
-	if len(out.Steers) != 1 || out.Steers[0] != "运行中补充" {
-		t.Errorf("引导消息 = %+v", out.Steers)
+	if got := out.UserTexts(); len(got) != 2 || got[0] != "问题" || got[1] != "运行中补充" {
+		t.Errorf("提示词 = %q", got)
+	}
+	if len(out.Items) != 4 || out.Items[1].Kind != TurnItemKindNotice || out.Items[2].Step == nil {
+		t.Errorf("时间线顺序未完整往返: %+v", out.Items)
 	}
 	if out.Thinking != "先分析再回答" {
 		t.Errorf("思考内容 = %q", out.Thinking)

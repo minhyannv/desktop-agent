@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,11 @@ type displaySteerAgent interface {
 	SteerDisplay(input, display string) error
 }
 
+// pendingSteerTaker 支持把尚未注入的排队插话摘出，供“立即发送排队消息”改为下一回合。
+type pendingSteerTaker interface {
+	TakePendingSteers(displays []string) (inputs, taken []string)
+}
+
 // TodoResetter 是回合开始前需要清空的计划存储端口。
 type TodoResetter interface {
 	Set(todos []plan.Todo)
@@ -55,6 +61,12 @@ type TurnEngine struct {
 	todos  TodoResetter
 	logger *slog.Logger
 	mu     sync.Mutex // 回合串行锁
+
+	// nextMu 保护 pendingNext 与「回合收尾交接下一回合」的原子性：
+	// SendQueuedNow 在当前回合运行时登记下一回合并取消当前回合，
+	// 当前回合 goroutine 结束时在释放 mu 前直接派发，避免新提交撞忙。
+	nextMu      sync.Mutex
+	pendingNext *queuedTurn
 
 	cancel atomic.Pointer[context.CancelFunc] // 当前回合的取消函数（无回合进行时为 nil）
 
@@ -117,13 +129,19 @@ func (e *TurnEngine) setCancel(c context.CancelFunc) {
 }
 
 // Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
-// 取消在当前 LLM 调用或退避等待处生效；工具执行本身不可中断，
-// 会等当前工具返回后在下一检查点结束回合。
+// 取消会传播到当前 LLM 调用、退避等待与支持 ContextTool 的长耗时工具，
+// 回合在下一检查点收尾结束。
 func (e *TurnEngine) Cancel() {
 	if c := e.cancel.Load(); c != nil {
 		e.logger.Info("cancel requested")
 		(*c)()
 	}
+}
+
+// queuedTurn 是「中断当前回合后立即发送」等待派发的一次回合。
+type queuedTurn struct {
+	input, display string
+	atts           []agent.Attachment
 }
 
 // ErrTurnBusy 表示本次提交未获受理：上一回合仍在进行，或应用已进入关闭流程。
@@ -150,6 +168,49 @@ func (e *TurnEngine) SubmitTurn(input, display string, atts []agent.Attachment) 
 		return false
 	}
 	return true
+}
+
+// SendQueuedNow 把当前回合排队中的插话立即作为下一回合发送：先从引导队列摘出
+// 尚未注入的消息（已注入的忽略），再中断当前回合并自动交接下一回合。
+// 返回实际摘出并用于新回合的展示文本；全部已生效时返回错误且不中断当前回合。
+func (e *TurnEngine) SendQueuedNow(displays []string) ([]string, error) {
+	if e == nil || len(displays) == 0 {
+		return nil, errors.New("没有排队中的消息")
+	}
+	e.gate.Lock()
+	closed := e.shuttingDown || e.ctx.Err() != nil
+	e.gate.Unlock()
+	if closed {
+		return nil, ErrTurnBusy
+	}
+	taker, ok := e.agent.(pendingSteerTaker)
+	if !ok {
+		return nil, errors.New("当前代理不支持立即发送排队消息")
+	}
+	e.nextMu.Lock()
+	defer e.nextMu.Unlock()
+	if e.pendingNext != nil {
+		return nil, errors.New("已有等待发送的消息")
+	}
+	inputs, taken := taker.TakePendingSteers(displays)
+	if len(inputs) == 0 {
+		return nil, errors.New("排队消息已生效，无需立即发送")
+	}
+	next := &queuedTurn{
+		input:   strings.Join(inputs, "\n\n"),
+		display: strings.Join(taken, "\n\n"),
+	}
+	if e.mu.TryLock() {
+		if !e.dispatchLocked(next.input, next.display, next.atts) {
+			e.mu.Unlock()
+			return nil, ErrTurnBusy
+		}
+		return taken, nil
+	}
+	e.pendingNext = next
+	// 持 nextMu 取消的一定是仍在运行的旧回合，不会误取消刚派发的新回合。
+	e.Cancel()
+	return taken, nil
 }
 
 // Steer 向当前运行中的回合插入一条引导消息（steering）。
@@ -231,14 +292,30 @@ func (e *TurnEngine) dispatchLocked(input, display string, atts []agent.Attachme
 	e.setCancel(cancel)
 	safego.Go("engine.turn", func() {
 		defer e.inflight.Done()
-		defer e.mu.Unlock()
-		defer e.setCancel(nil)
 		// cancel 幂等：Cancel() 主动取消不受影响；正常结束也释放 WithCancel 节点。
 		defer cancel()
-		defer e.logger.Info("turn finished")
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				e.mu.Unlock()
+			}
+		}()
 		if e.runTurn != nil {
 			e.runTurn(ctx, input, display, atts)
 		}
+		e.setCancel(nil)
+		e.logger.Info("turn finished")
+		// 中断后立即发送的下一回合在释放 mu 前原子交接：否则前端拿到
+		// TurnEnd 后立刻 Submit 可能撞上当前 goroutine 尚未解锁的窗口。
+		e.nextMu.Lock()
+		next := e.pendingNext
+		if next != nil {
+			e.pendingNext = nil
+			if e.dispatchLocked(next.input, next.display, next.atts) {
+				handedOff = true
+			}
+		}
+		e.nextMu.Unlock()
 	})
 	return true
 }

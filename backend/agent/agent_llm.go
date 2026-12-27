@@ -319,13 +319,13 @@ func (a *Agent) commitModelOutput(st *turnState, streamID string, resp *openai.C
 			st.thinking = append(st.thinking, text)
 		}
 	}
-	a.commitStreamText(streamID, resp)
+	a.commitStreamText(st, streamID, resp)
 }
 
 // commitStreamText 把一次成功的 LLM 输出全文定稿给 UI。
 // finishReason=length 的截断输出会被主循环丢弃/续写，不入 final，
 // 避免预览里的半截文本被当成正式回复保留。
-func (a *Agent) commitStreamText(streamID string, resp *openai.ChatCompletion) {
+func (a *Agent) commitStreamText(st *turnState, streamID string, resp *openai.ChatCompletion) {
 	if resp == nil || len(resp.Choices) == 0 {
 		return
 	}
@@ -336,6 +336,7 @@ func (a *Agent) commitStreamText(streamID string, resp *openai.ChatCompletion) {
 	if text == "" {
 		return
 	}
+	st.recordAssistantCommit(text)
 	a.Emit(AgentEvent{Kind: EventTextCommit, StreamID: streamID, Text: text})
 }
 

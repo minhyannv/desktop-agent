@@ -111,7 +111,7 @@ func (a *Agent) onPreCompactBlocked(st *turnState, trigger, reason string) {
 	sameBlock := st.preCompactBlock == reason
 	st.preCompactBlock = reason
 	if !sameBlock {
-		st.notices = append(st.notices, "PreCompact hook 阻止了上下文压缩")
+		st.appendNotice("PreCompact hook 阻止了上下文压缩")
 	}
 	if trigger != "manual" {
 		st.additionalContext = appendUniqueStrings(st.additionalContext,

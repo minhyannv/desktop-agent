@@ -5,6 +5,7 @@ import (
 
 	"github.com/openai/openai-go/v3"
 
+	"desktop-agent/backend/session"
 	"desktop-agent/backend/textutil"
 )
 
@@ -38,13 +39,13 @@ func (a *Agent) Run(ctx context.Context, userInput string) {
 
 // RunWithAttachments 执行一个带图片附件的回合：atts 为已读取的图片附件
 // （data URL，可选带原始路径 Path）。发给模型的文本带 [附件: 文件名] 标记；
-// 落档 TurnSummary.Prompt 只存用户原始输入，附件路径存 TurnSummary.Attachments。
+// 落档 TurnSummary.Items 只存用户原始输入，附件路径存 TurnSummary.Attachments。
 func (a *Agent) RunWithAttachments(ctx context.Context, userInput string, atts []Attachment) {
 	a.RunWithDisplay(ctx, userInput, userInput, atts)
 }
 
 // RunWithDisplay 执行一个回合：input 是发给模型的文本（可含已展开的提示词），
-// displayPrompt 是用户原始输入，用于事件展示与 TurnSummary.Prompt 落盘。
+// displayPrompt 是用户原始输入，用于事件展示与 TurnSummary.Items 起始条目落盘。
 func (a *Agent) RunWithDisplay(ctx context.Context, userInput, displayPrompt string, atts []Attachment) {
 	if displayPrompt == "" {
 		displayPrompt = userInput
@@ -65,7 +66,8 @@ func (a *Agent) RunWithDisplay(ctx context.Context, userInput, displayPrompt str
 
 	// 回合级状态（工具步骤、系统提示行、思考与引导）随 turnState 新建，
 	// 回合结束即整体丢弃；需要跨重启还原的部分在 saveSession 时落入回合摘要。
-	st := &turnState{status: turnDone, attachments: attachmentPaths(atts), displayPrompt: displayPrompt}
+	st := &turnState{status: turnDone, attachments: attachmentPaths(atts),
+		timeline: []session.TurnItem{{Kind: session.TurnItemKindUser, Text: displayPrompt}}}
 	a.roundsSinceTodo.Store(0)
 
 	a.Emit(AgentEvent{Kind: EventTurnStart, Text: displayPrompt})
@@ -151,6 +153,10 @@ func (a *Agent) finishTurn(ctx context.Context, st *turnState, userInput string)
 		a.cancelled(st, ctx)
 	}
 	a.msgsReplace(trimDanglingToolUse(a.msgsSnapshot()))
+	// 非正常完成（失败/取消）时，已定稿但未成为 Final 的助手正文也不能丢。
+	if !st.finalized {
+		st.flushAssistant()
+	}
 	if st.shouldPersist() {
 		a.saveSession(st, userInput)
 	}
@@ -234,7 +240,7 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 	if reminder := unfinishedTodoReminder(a, st); reminder != "" {
 		st.todoFinishNags++
 		a.msgsAppend(openai.UserMessage(reminder))
-		st.notices = append(st.notices, "待办未完成，已提醒继续")
+		st.appendNotice("待办未完成，已提醒继续")
 		return roundRetry
 	}
 	// Stop hook（主流产品同名机制）：模型给出最终答案后仍可反馈要求继续；
@@ -247,7 +253,7 @@ func (a *Agent) finishWithoutToolCalls(ctx context.Context, st *turnState, lastA
 			} else {
 				st.stopHookNags++
 				a.msgsAppend(openai.UserMessage("Stop hook feedback: " + reason))
-				st.notices = append(st.notices, "Stop hook 要求继续本轮")
+				st.appendNotice("Stop hook 要求继续本轮")
 				return roundRetry
 			}
 		}

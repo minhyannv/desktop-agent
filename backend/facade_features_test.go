@@ -262,7 +262,7 @@ func TestBackupSanitizesModelKeychainMCPAndPluginConfig(t *testing.T) {
 func TestDeleteSessionDropsUsage(t *testing.T) {
 	const id = "s-usage"
 	sys := newFacadeTestSystem(t, func(store *session.Store) {
-		if err := store.Save(id, nil, []TurnSummary{{Prompt: "x", Result: "done"}}); err != nil {
+		if err := store.Save(id, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "x"}}, Result: "done"}}); err != nil {
 			t.Fatal(err)
 		}
 		store.UpdateIndex(id, "用量测试")

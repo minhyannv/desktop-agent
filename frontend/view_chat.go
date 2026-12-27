@@ -13,6 +13,8 @@ import (
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/components/chat"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"desktop-agent/backend"
 )
 
 // copyText 把文本写入系统剪贴板并给出提示；单测/窗口未就绪时不触碰原生剪贴板。
@@ -94,11 +96,200 @@ func (a *chatApp) welcome(c *ui.Context) {
 	})
 }
 
-// turnView 渲染一个回合：外层是用户输入气泡（正文 + 运行中补充），
-// 其下是独立的复制输入图标，再往下是 chat.Turn 承载的工具步骤与 markdown 回复。
-// 运行中把已定稿文本与流式增量拼在一起渲染，Commit 后增量清零、final 累积。
+// turnView 按时间线渲染一个回合：用户输入是普通气泡，连续工具条目聚合成
+// 独立可折叠工具组，系统提示按 Timeline 顺序插入，最终回复在末尾。
+// 等待后端消费的补充输入先以灰态“排队中”展示，生效后落到时间线实际位置。
 func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
-	prompt := tr.prompt
+	t := c.Theme()
+	ui.Column(c).Key(tr.id).FillWidth().MinWidth(0).Shrink(0).Children(func() {
+		items := tr.items
+		if len(items) == 0 {
+			items = []turnItem{{kind: backend.TurnItemKindUser}}
+		}
+		firstUser := true
+		seg := 0
+		var toolIdxs []int
+		flushTools := func() {
+			if len(toolIdxs) == 0 {
+				return
+			}
+			a.renderToolGroup(c, tr, seg, toolIdxs)
+			seg++
+			toolIdxs = nil
+		}
+		for _, it := range items {
+			switch it.kind {
+			case backend.TurnItemKindUser:
+				flushTools()
+				var files []string
+				if firstUser {
+					files = tr.files
+					firstUser = false
+				}
+				if it.text == "" && len(files) == 0 {
+					continue
+				}
+				a.renderUserBubble(c, it.text, files)
+			case backend.TurnItemKindAssistant:
+				flushTools()
+				if it.text != "" {
+					a.renderAssistantItem(c, it.text)
+				}
+			case backend.TurnItemKindNotice:
+				flushTools()
+				if it.text != "" {
+					components.Text(c, it.text).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+				}
+			case backend.TurnItemKindTool:
+				if it.toolIndex >= 0 && it.toolIndex < len(tr.tools) {
+					toolIdxs = append(toolIdxs, it.toolIndex)
+				}
+			}
+		}
+		flushTools()
+		for _, q := range tr.queued {
+			a.renderQueuedPrompt(c, q)
+		}
+		a.renderTurnFinal(c, tr)
+	})
+}
+
+// renderUserBubble 渲染一条普通用户输入气泡 + 独立复制按钮。
+func (a *chatApp) renderUserBubble(c *ui.Context, text string, files []string) {
+	t := c.Theme()
+	chat.Message(c, true, func(c *ui.Context) {
+		chat.Bubble(c, func(c *ui.Context) {
+			renderTurnPrompt(c, text, files)
+		})
+	})
+	ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(space4).Margin(space2, 0, t.Space(2), 0).Children(func() {
+		if text != "" {
+			if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
+				a.copyText(text, "已复制输入")
+			}
+		}
+	})
+}
+
+// renderQueuedPrompt 渲染已接受但模型尚未消费的补充输入（灰态排队中）。
+// renderQueuedPrompt 渲染排队中的用户输入（灰态）与「立即发送」操作：
+// 点击后中断当前回合，把这条消息作为新回合发送。
+func (a *chatApp) renderQueuedPrompt(c *ui.Context, text string) {
+	t := c.Theme()
+	chat.Message(c, true, func(c *ui.Context) {
+		ui.Column(c).MinWidth(0).MaxWidth(540).Padding(9, 14, 8, 14).Gap(5).Radius(12).
+			Border(1, t.Border).Background(t.Background.Mix(t.Text, .025)).Children(func() {
+			renderTurnPrompt(c, text, nil)
+			ui.Row(c).AlignItems(ui.Center).Gap(space6).Wrap().Children(func() {
+				components.Text(c, "排队中…").FontSize(fontCaption).TextColor(t.TextMuted)
+				b := ui.ButtonBase(c).Label("立即发送").Padding(1, 6).Radius(t.Radius).
+					Background(ui.Color{}).TextColor(t.TextMuted)
+				hover := b.Hovered() || b.Focused()
+				b.Children(func() {
+					color := t.TextMuted
+					if hover {
+						color = t.Text
+					}
+					components.Text(c, "立即发送").FontSize(fontCaption).TextColor(color).SingleLine()
+				})
+				if b.Clicked() {
+					a.sendQueuedTextNow(text)
+				}
+			})
+		})
+	})
+	ui.Row(c).Height(t.Space(2))
+}
+
+// toolActivity 把前端工具记录转换成 onevra 活动行配置。
+func toolActivity(tc *toolCall) chat.Activity {
+	act := chat.Activity{
+		ID:     tc.id,
+		Action: tc.action,
+		Detail: tc.detail,
+		Status: tc.status,
+		State:  &tc.state,
+		Mono:   true,
+	}
+	switch {
+	case len(tc.subs) > 0:
+		subs := tc.subs
+		output := tc.output
+		act.Mono = false
+		act.MaxHeight = 320
+		act.Content = func(c *ui.Context) { subagentDetail(c, subs, output) }
+	case tc.output != "" || tc.fullOutput != "":
+		output := tc.output
+		if tc.fullOutput != "" {
+			output = tc.fullOutput
+		}
+		act.Content = func(c *ui.Context) { ui.Text(c, output).FontSize(fontCaption).Selectable() }
+	}
+	return act
+}
+
+// renderToolGroup 渲染一段连续工具步骤：独立折叠，默认运行中展开、完成后收起。
+func (a *chatApp) renderToolGroup(c *ui.Context, tr *turnRecord, seg int, idxs []int) {
+	t := c.Theme()
+	for len(tr.segStates) <= seg {
+		tr.segStates = append(tr.segStates, turnSegmentState{})
+	}
+	st := &tr.segStates[seg]
+	live := tr.status == chat.Running || tr.status == chat.Waiting
+	open := live
+	if st.chosen {
+		open = st.open
+	}
+	label := fmt.Sprintf("执行了 %d 个工具", len(idxs))
+	ui.Column(c).Key(fmt.Sprintf("%s-tools-%d", tr.id, seg)).FillWidth().MinWidth(0).Gap(4).Children(func() {
+		b := ui.ButtonBase(c).Label(label).Expanded(open).FillWidth().MinWidth(0).Height(26).Justify(ui.Start).
+			AlignItems(ui.Center).Gap(6).Background(ui.Color{}).TextColor(t.TextMuted)
+		hover := b.Hovered() || b.Focused()
+		b.Children(func() {
+			color := t.TextMuted
+			if hover {
+				color = t.Text
+			}
+			components.Text(c, label).MinWidth(0).SingleLine().Ellipsis("…").FontSize(12.5).FontWeight(500).TextColor(color)
+			icon := lucide.ChevronRight
+			if open {
+				icon = lucide.ChevronDown
+			}
+			components.Icon(c, icon).Size(10, 10).Shrink(0).TextColor(t.TextMuted)
+		})
+		if b.Clicked() {
+			st.chosen = true
+			st.open = !open
+			open = !open
+		}
+		if !open {
+			return
+		}
+		ui.Column(c).FillWidth().MinWidth(0).Margin(0, 0, 0, 6).Padding(0, 0, 2, 12).
+			BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Gap(8).Children(func() {
+			for _, idx := range idxs {
+				if idx >= 0 && idx < len(tr.tools) {
+					chat.ActivityRow(c, toolActivity(&tr.tools[idx]))
+				}
+			}
+		})
+	})
+}
+
+// renderAssistantItem 渲染时间线中的助手中间答复（与最终回复同样左对齐 Markdown）。
+func (a *chatApp) renderAssistantItem(c *ui.Context, text string) {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(space4).Children(func() {
+		markdown.View(c, text, &a.md)
+		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+			if btn := components.IconButton(c, lucide.Copy(), "复制回复", components.IconButtonPlain); btn.Clicked() {
+				a.copyText(text, "已复制回复")
+			}
+		})
+	})
+}
+
+// renderTurnFinal 渲染最终回复区（思考过程、Markdown 回复、复制与失败重试）。
+func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
 	working := "正在处理…"
 	if tr.stream != "" {
 		working = "正在输出…"
@@ -106,52 +297,9 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 		working = "正在思考…"
 	}
 	opts := chat.TurnOptions{
-		ID:      tr.id,
+		ID:      tr.id + "-final",
 		Status:  tr.status,
-		Summary: fmt.Sprintf("执行了 %d 个工具", len(tr.tools)),
 		Working: working,
-		// 用户输入气泡由外层单独渲染：chat.Turn 会把 Prompt 内容整个塞进
-		// 气泡里，复制图标放进 Prompt 就会和输入文字挤在同一气泡中。
-	}
-	if len(tr.tools) > 0 {
-		acts := make([]chat.Activity, 0, len(tr.tools))
-		for i := range tr.tools {
-			tc := &tr.tools[i]
-			act := chat.Activity{
-				ID:     tc.id,
-				Action: tc.action,
-				Detail: tc.detail,
-				Status: tc.status,
-				State:  &tc.state,
-				Mono:   true,
-			}
-			switch {
-			case len(tc.subs) > 0:
-				// 子代理进度嵌在 task 工具行内部：展开即见轮次与工具，汇总输出附在步骤末尾。
-				subs := tc.subs
-				output := tc.output
-				act.Mono = false
-				act.MaxHeight = 320
-				act.Content = func(c *ui.Context) {
-					subagentDetail(c, subs, output)
-				}
-			case tc.output != "" || tc.fullOutput != "":
-				output := tc.output
-				if tc.fullOutput != "" {
-					output = tc.fullOutput // 展开看全文（本次运行内）
-				}
-				act.Content = func(c *ui.Context) {
-					ui.Text(c, output).FontSize(fontCaption).Selectable()
-				}
-			}
-			acts = append(acts, act)
-		}
-		opts.Steps = []chat.Step{{
-			ID:         tr.id + "-tools",
-			Title:      fmt.Sprintf("执行了 %d 个工具", len(tr.tools)),
-			Activities: acts,
-			Group:      &tr.group,
-		}}
 	}
 	body := tr.final
 	if tr.stream != "" {
@@ -190,7 +338,6 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 	}
 	switch {
 	case tr.status == chat.Cancelled:
-		// 主动停止是中性状态：不用红色错误样式。
 		note := tr.stopNote
 		opts.Footer = func(c *ui.Context) {
 			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
@@ -208,28 +355,7 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 			})
 		}
 	}
-	// 用户输入气泡与回复分离渲染：气泡内只放输入正文，复制图标作为气泡
-	// 下方独立一行（右对齐，与气泡同侧），不再和输入文字挤在同一个气泡里。
-	t := c.Theme()
-	// 不用外层 Gap：气泡自带 8px 下内边距，复制图标紧贴气泡即可让正文到图标
-	// 保持 ~10px，与回复侧 Gap(10) 一致；图标行再用下边距隔开与回复的距离。
-	ui.Column(c).FillWidth().MinWidth(0).Shrink(0).Children(func() {
-		if prompt != "" || len(tr.files) > 0 {
-			chat.Message(c, true, func(c *ui.Context) {
-				chat.Bubble(c, func(c *ui.Context) {
-					renderTurnPrompt(c, prompt, tr.steers, tr.files)
-				})
-			})
-			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(space4).Margin(space2, 0, t.Space(2), 0).Children(func() {
-				if prompt != "" {
-					if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
-						a.copyText(prompt, "已复制输入")
-					}
-				}
-			})
-		}
-		chat.Turn(c, &tr.state, opts)
-	})
+	chat.Turn(c, &tr.state, opts)
 }
 
 // renderTurnThinking 渲染模型思考过程（可折叠）：标题行带状态与收起/展开入口，
@@ -262,9 +388,23 @@ func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 	})
 }
 
-// renderTurnPrompt 渲染用户气泡内容：附件文件名行、用户原始输入与运行中插入的引导消息。
-// 附件标签由结构化 files 路径派生（不拼进 prompt 文本），复制/重试均只操作纯输入。
-func renderTurnPrompt(c *ui.Context, prompt string, steers []string, files []string) {
+// turnPromptText 把回合内各条用户输入按时间顺序拼接（空行分隔），供重试恢复草稿。
+func turnPromptText(tr *turnRecord) string {
+	parts := make([]string, 0, len(tr.items))
+	for _, it := range tr.items {
+		if it.kind == backend.TurnItemKindUser && it.text != "" {
+			parts = append(parts, it.text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// renderTurnPrompt 渲染用户气泡内容：附件文件名行与用户原始输入
+// （每条用户输入各自渲染，不单独标注）。
+// 空行分隔的段落逐段渲染并留出段间距，长输入更易读；复制/重试仍只操作纯输入。
+// 每条用户消息各自渲染，复制只复制本条输入。
+// 附件标签由结构化 files 路径派生（不拼进 prompt 文本）。
+func renderTurnPrompt(c *ui.Context, prompt string, files []string) {
 	t := c.Theme()
 	ui.Column(c).MinWidth(0).Gap(space6).Children(func() {
 		if len(files) > 0 {
@@ -278,18 +418,29 @@ func renderTurnPrompt(c *ui.Context, prompt string, steers []string, files []str
 				components.Text(c, "图片附件："+strings.Join(names, "、")).FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		}
-		if prompt != "" {
-			ui.Text(c, prompt).Selectable()
-		}
-		for _, steer := range steers {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(space2).
-				Padding(6, 0, 0, 8).BorderWidth(0, 0, 0, 2).BorderColor(t.Accent.Alpha(.55)).
-				Children(func() {
-					components.Text(c, "运行中补充").FontSize(fontCaption).TextColor(t.TextMuted)
-					ui.Text(c, steer).Selectable()
-				})
+		if paras := promptParagraphs(prompt); len(paras) > 0 {
+			ui.Column(c).MinWidth(0).Gap(space8).Children(func() {
+				for _, p := range paras {
+					ui.Text(c, p).Selectable()
+				}
+			})
 		}
 	})
+}
+
+// promptParagraphs 按空行把用户输入拆成展示段落，保留段内换行与原始空白。
+func promptParagraphs(prompt string) []string {
+	normalized := strings.ReplaceAll(strings.ReplaceAll(prompt, "\r\n", "\n"), "\r", "\n")
+	parts := strings.Split(normalized, "\n\n")
+	paras := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.Trim(p, "\n")
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		paras = append(paras, p)
+	}
+	return paras
 }
 
 // subagentDetail 渲染 task 工具行展开后的子代理步骤：左侧竖线表示从属层级，
@@ -359,7 +510,7 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 			return
 		}
 		// 重试始终用结构化原始输入与附件路径（实时与历史恢复一致），不解析 prompt 文本。
-		a.draft = tr.prompt
+		a.draft = turnPromptText(tr)
 		a.pendingFiles = append([]string(nil), tr.files...)
 		if len(a.pendingFiles) > 0 {
 			a.warnAttachmentSupport()

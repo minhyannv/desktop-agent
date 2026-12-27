@@ -19,6 +19,12 @@ func (s *System) Steer(input string) error {
 	return s.engine.SteerDisplay(s.expandSlashInput(input), input)
 }
 
+// SendQueuedNow 把当前回合排队中的插话立即作为下一回合发送。
+func (s *System) SendQueuedNow(displays []string) ([]string, error) {
+	defer s.bumpStateVersion()
+	return s.engine.SendQueuedNow(displays)
+}
+
 // SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。
 // fn 由回合 goroutine 阻塞调用，直至用户在 UI 完成决策；
 // 未注册时权限 hook 安全拒绝所有需确认的操作。

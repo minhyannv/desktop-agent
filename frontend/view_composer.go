@@ -264,12 +264,9 @@ func (a *chatApp) selectModel(name string) {
 
 // composer 渲染输入区：onevra Composer（Enter 发送 / Shift+Enter 换行）。
 // Accessory 插槽放模型选择器（卡片底部左侧）；回合运行中显示 Stop，
-// 此时有草稿仍显示发送按钮（文案改为「插入」，语义是 steering 当前回合）。
+// 此时有草稿仍显示发送按钮（Enter 进入排队，等待当前回合下一步生效）。
 func (a *chatApp) composer(c *ui.Context) {
 	placeholder, sendLabel := a.tr("输入消息"), a.tr("发送")
-	if a.runningNow() {
-		placeholder, sendLabel = a.tr("输入补充指令，插入当前回合下一步生效"), a.tr("插入")
-	}
 	opts := chat.ComposerOptions{
 		Label:       "消息",
 		Placeholder: placeholder,
@@ -303,17 +300,61 @@ func (a *chatApp) composer(c *ui.Context) {
 	}
 }
 
+// sendQueuedTextNow 立即发送某条排队消息：从后端引导队列摘出该条目并中断
+// 当前回合，作为新回合提交；已生效的条目由旧回合正常接收，不会重复发送。
+func (a *chatApp) sendQueuedTextNow(text string) {
+	if !a.runningNow() {
+		return
+	}
+	tr := a.liveTurn()
+	if tr == nil || len(tr.queued) == 0 {
+		return
+	}
+	if a.submitting {
+		a.showNotice("正在处理上一条带附件的消息，请稍候再发送", false)
+		return
+	}
+	if a.handoffTurn != nil {
+		a.showNotice("正在中断当前回合并等待发送，请稍候…", false)
+		return
+	}
+	taken, err := a.backend.SendQueuedNow([]string{text})
+	if err != nil {
+		a.showNotice("立即发送失败："+err.Error(), false)
+		return
+	}
+	if len(taken) == 0 {
+		return
+	}
+	for _, t := range taken {
+		tr.dequeueInput(t)
+	}
+	a.appendHandoffTurn(strings.Join(taken, "\n\n"))
+	a.showNotice("已中断当前回合，正在立即发送排队消息", true)
+}
+
 // steerTurn 把用户补充消息作为引导插入当前回合（steering）并更新本地展示；
 // 斜杠指令展开由后端完成，展示与落盘保留用户原始输入。
+// 提交成功先进入排队态，等后端 EventTurnInput 在生效位置落成普通用户气泡。
 // 失败返回原因，由调用方保留草稿并提示。
 func (a *chatApp) steerTurn(text string) error {
 	if err := a.backend.Steer(text); err != nil {
 		return err
 	}
 	if tr := a.liveTurn(); tr != nil {
-		tr.steers = append(tr.steers, text)
+		tr.queued = append(tr.queued, text)
 	}
 	return nil
+}
+
+// dequeueInput 移除一条已生效的排队输入；找不到时保留其它排队项。
+func (tr *turnRecord) dequeueInput(text string) {
+	for i, q := range tr.queued {
+		if q == text {
+			tr.queued = append(tr.queued[:i], tr.queued[i+1:]...)
+			return
+		}
+	}
 }
 
 // submitTextOnly 只提交文本（不携带待发送附件），用于快速提问等无附件入口。
@@ -417,7 +458,6 @@ func (a *chatApp) send() {
 			return
 		}
 		a.draft = ""
-		a.showNotice("已插入当前回合，下一步生效", true)
 		return
 	}
 	if a.submitting {

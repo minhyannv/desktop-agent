@@ -16,7 +16,8 @@ import (
 type turnState struct {
 	status            string             // 回合结束状态（turnDone / turnError / turnCancelled / turnMaxTokens / turnBlocked）
 	attachments       []string           // 本回合图片附件原始路径（写入 TurnSummary.Attachments）
-	displayPrompt     string             // 本回合用户原始输入（写入 TurnSummary.Prompt，非展开后的模型输入）
+	timeline          []session.TurnItem // 本回合有序展示时间线（用户输入/助手中间答复/工具步骤/系统提示）
+	pendingAssistant  string             // 最近一次已定稿的助手文本：后续还有活动则落入时间线，否则作为 Final
 	errText           string             // 错误文本（成功为空）
 	model             string             // 本回合绑定的模型名（回合起点快照）
 	modelConfig       config.ModelConfig // 本回合绑定的模型参数（采样/思考选项）
@@ -24,7 +25,6 @@ type turnState struct {
 	steps             []session.TurnStep // 本回合的工具步骤
 	notices           []string           // 本回合产生的系统提示行
 	thinking          []string           // 本回合各轮 LLM 的思考内容（落档回合摘要）
-	steers            []string           // 本回合插入的引导消息（落档回合摘要）
 	reactiveRetries   int                // prompt 超长应急压缩已重试次数（上限 maxReactiveRetries）
 	cancelReported    bool               // EventTurnCancel 是否已上报（取消检查点多个，事件只发一次）
 	pendingTool       string             // 已发 ToolStart 但尚未发 ToolEnd 的工具名
@@ -52,6 +52,8 @@ func (s *turnState) shouldPersist() bool { return s.status != turnBlocked }
 // startTool 登记一个工具步骤的开始：发出 ToolStart 事件、
 // 挂起 pending 状态（等 endTool 收敛）并记录参数日志。
 func (a *Agent) startTool(st *turnState, name, args string) {
+	// 模型在调用工具前已输出的讲解属于中间答复，先按时间线落位再开始工具步骤。
+	st.flushAssistant()
 	// 参数预览会进前端工具卡、回合摘要并落盘会话快照，
 	// 与日志一样需要脱敏（printToolArgs 只处理了日志那一路）。
 	detail := textutil.RedactSecrets(textutil.TruncateStr(args, 160))
@@ -82,6 +84,47 @@ func (a *Agent) endTool(st *turnState, status, text string, full ...string) {
 	st.steps = append(st.steps, session.TurnStep{
 		Action: name, Detail: detail, Output: text, Status: status,
 	})
+	st.timeline = append(st.timeline, session.TurnItem{
+		Kind: session.TurnItemKindTool,
+		Step: &st.steps[len(st.steps)-1],
+	})
+}
+
+// appendNotice 按发生顺序记录一条回合内系统提示，并同步到展示时间线。
+func (st *turnState) appendNotice(text string) {
+	st.flushAssistant()
+	st.notices = append(st.notices, text)
+	st.timeline = append(st.timeline, session.TurnItem{
+		Kind: session.TurnItemKindNotice,
+		Text: text,
+	})
+}
+
+// appendUser 按生效顺序把一条用户原始输入写入展示时间线。
+func (st *turnState) appendUser(text string) {
+	st.flushAssistant()
+	st.timeline = append(st.timeline, session.TurnItem{
+		Kind: session.TurnItemKindUser,
+		Text: text,
+	})
+}
+
+// recordAssistantCommit 记录最近一次已定稿的助手正文，等待判断它是最终答复
+// 还是后续还有工具调用/系统提示/用户插话的中间答复。
+func (st *turnState) recordAssistantCommit(text string) {
+	st.pendingAssistant = text
+}
+
+// flushAssistant 把尚未落位的助手正文写入时间线（后续有工具、提示或用户插话）。
+func (st *turnState) flushAssistant() {
+	if st.pendingAssistant == "" {
+		return
+	}
+	st.timeline = append(st.timeline, session.TurnItem{
+		Kind: session.TurnItemKindAssistant,
+		Text: st.pendingAssistant,
+	})
+	st.pendingAssistant = ""
 }
 
 // cancelled 检查用户主动中断并上报：中断是正常操作，UI 渲染为中性

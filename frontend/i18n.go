@@ -10,8 +10,7 @@ var i18nDict = map[string]string{
 	"工具": "Tools", "技能": "Skills", "子代理": "Subagents", "插件": "Plugins", "人格": "Persona", "记忆": "Memory", "指令": "Commands",
 	"新建对话": "New Chat", "历史对话": "History", "搜索会话": "Search sessions",
 	"搜索会话标题或消息内容": "Search session titles or messages",
-	"输入消息":        "Message", "发送": "Send", "插入": "Insert", "停止": "Stop",
-	"输入补充指令，插入当前回合下一步生效": "Add steering message for the current turn",
+	"输入消息":        "Message", "发送": "Send", "停止": "Stop", "立即发送": "Send now", "排队中…": "Queued…",
 	"添加图片": "Add image", "移除图片": "Remove image",
 	"复制输入": "Copy prompt", "复制回复": "Copy reply", "重试": "Retry",
 	"有什么可以帮你？": "How can I help?", "尚未配置模型": "No model configured", "去设置": "Open settings",
@@ -29,7 +28,7 @@ var i18nDict = map[string]string{
 	"暂无自定义指令": "No custom commands",
 	"新建会话":    "New session", "新建技能": "New skill", "新建记忆": "New memory", "新建子代理": "New subagent",
 	"当前": "Current", "关闭": "Close", "重命名": "Rename", "导出会话": "Export", "删除会话": "Delete",
-	"思考过程": "Thinking", "收起": "Collapse", "展开": "Expand", "运行中补充": "Steering",
+	"思考过程": "Thinking", "收起": "Collapse", "展开": "Expand",
 	"保存人格": "Save persona",
 }
 

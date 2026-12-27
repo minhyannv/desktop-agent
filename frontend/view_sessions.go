@@ -514,30 +514,47 @@ func (a *chatApp) rebuildChat() {
 }
 
 // restoreHistory 启动时把跨重启持久化的回合摘要恢复为对话记录。
-// Result/Error 还原失败与取消状态；Steps/Notices/Todos 还原工具步骤、
-// 系统提示行与计划快照，避免重启后只剩光秃秃的 Prompt/Final。
+// Result/Error 还原失败与取消状态；Items 按时间线重建用户输入、工具步骤与
+// 系统提示的顺序，Final/Thinking/Todos 还原回复、思考与计划快照。
 func (a *chatApp) restoreHistory() {
 	turns := a.backend.HistoryTurns()
 	for _, ts := range turns {
-		// 回合内系统提示行在回合卡之前（与实时事件顺序一致）。
-		for _, line := range ts.Notices {
-			a.entries = append(a.entries, convEntry{system: line})
+		tr := a.appendTurn("", chat.Completed)
+		tr.items = nil
+		hasUser := false
+		for _, it := range ts.Items {
+			switch it.Kind {
+			case backend.TurnItemKindUser:
+				hasUser = true
+				tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindUser, text: it.Text})
+			case backend.TurnItemKindAssistant:
+				if it.Text != "" {
+					tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindAssistant, text: it.Text})
+				}
+			case backend.TurnItemKindNotice:
+				tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindNotice, text: it.Text})
+			case backend.TurnItemKindTool:
+				if it.Step == nil {
+					continue
+				}
+				st := *it.Step
+				a.nextTool++
+				tr.tools = append(tr.tools, toolCall{
+					id:     fmt.Sprintf("tool-%d", a.nextTool),
+					action: st.Action,
+					detail: st.Detail,
+					output: st.Output,
+					status: toolEndStatus(st.Status),
+				})
+				tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindTool, toolIndex: len(tr.tools) - 1})
+			}
 		}
-		tr := a.appendTurn(ts.Prompt, chat.Completed)
+		if !hasUser {
+			tr.items = append([]turnItem{{kind: backend.TurnItemKindUser}}, tr.items...)
+		}
 		tr.files = append([]string(nil), ts.Attachments...)
 		tr.final = ts.Final
 		tr.thinking = ts.Thinking
-		tr.steers = append([]string(nil), ts.Steers...)
-		for _, st := range ts.Steps {
-			a.nextTool++
-			tr.tools = append(tr.tools, toolCall{
-				id:     fmt.Sprintf("tool-%d", a.nextTool),
-				action: st.Action,
-				detail: st.Detail,
-				output: st.Output,
-				status: toolEndStatus(st.Status),
-			})
-		}
 		switch ts.Result {
 		case "error", "max_tokens":
 			tr.status = chat.Failed

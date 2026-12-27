@@ -24,7 +24,7 @@ func TestSlashCommandSubmitKeepsRawInput(t *testing.T) {
 	if len(fake.submitted) != 1 || fake.submitted[0] != "/demo:review src/a.go" {
 		t.Fatalf("前端应原样提交用户输入: %+v", fake.submitted)
 	}
-	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.prompt != "/demo:review src/a.go" {
+	if len(app.entries) != 1 || app.entries[0].turn == nil || len(testUserTexts(app.entries[0].turn)) != 1 || testUserTexts(app.entries[0].turn)[0] != "/demo:review src/a.go" {
 		t.Errorf("气泡应显示原始输入: %+v", app.entries)
 	}
 	if app.draft != "" {
@@ -39,8 +39,8 @@ func TestSlashCommandSubmitKeepsRawInput(t *testing.T) {
 	if len(fake.submitted) != 1 || fake.submitted[0] != "/unknown cmd" {
 		t.Errorf("未命中命令应原样提交: %+v", fake.submitted)
 	}
-	if app.entries[0].turn.prompt != "/unknown cmd" {
-		t.Errorf("气泡应显示原文: %q", app.entries[0].turn.prompt)
+	if testUserTexts(app.entries[0].turn)[0] != "/unknown cmd" {
+		t.Errorf("气泡应显示原文: %q", testUserTexts(app.entries[0].turn))
 	}
 
 	// 普通输入原样提交。
@@ -540,8 +540,12 @@ func TestSlashCommandSteerKeepsRawInput(t *testing.T) {
 	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "/demo:review" {
 		t.Fatalf("Steer 应收到用户原始输入: %+v", fake.steerCalls)
 	}
-	if len(tr.steers) != 1 || tr.steers[0] != "/demo:review" {
-		t.Errorf("引导记录应保留原始输入: %+v", tr.steers)
+	if len(tr.queued) != 1 || tr.queued[0] != "/demo:review" || len(testUserTexts(tr)) != 1 {
+		t.Errorf("用户输入应以原始斜杠输入进入排队态: queued=%q items=%q", tr.queued, testUserTexts(tr))
+	}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnInput, Text: "/demo:review"})
+	if len(tr.queued) != 0 || len(testUserTexts(tr)) != 2 || testUserTexts(tr)[0] != "原始问题" || testUserTexts(tr)[1] != "/demo:review" {
+		t.Errorf("用户输入应追加为独立原始斜杠输入: %q", testUserTexts(tr))
 	}
 	if app.draft != "" {
 		t.Errorf("插入后草稿应清空: %q", app.draft)

@@ -146,7 +146,7 @@ func TestQuickAskSubmitsNewTurnAndSwitchesToChat(t *testing.T) {
 	if app.nav != "chat" {
 		t.Errorf("快速提问后应切到对话页，nav=%q", app.nav)
 	}
-	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.prompt != "帮我总结一下" {
+	if len(app.entries) != 1 || app.entries[0].turn == nil || len(testUserTexts(app.entries[0].turn)) != 1 || testUserTexts(app.entries[0].turn)[0] != "帮我总结一下" {
 		t.Errorf("应追加 Waiting 回合卡，entries=%+v", app.entries)
 	}
 }
@@ -163,8 +163,12 @@ func TestQuickAskSteersRunningTurn(t *testing.T) {
 	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "补充约束" {
 		t.Errorf("Steer 调用 = %v", fake.steerCalls)
 	}
-	if len(tr.steers) != 1 || tr.steers[0] != "补充约束" {
-		t.Errorf("回合引导消息 = %v", tr.steers)
+	if len(tr.queued) != 1 || tr.queued[0] != "补充约束" || len(testUserTexts(tr)) != 1 || testUserTexts(tr)[0] != "原始问题" {
+		t.Errorf("补充输入应先进入排队态: queued=%q items=%q", tr.queued, testUserTexts(tr))
+	}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnInput, Text: "补充约束"})
+	if len(tr.queued) != 0 || len(testUserTexts(tr)) != 2 || testUserTexts(tr)[1] != "补充约束" {
+		t.Errorf("生效后应落入时间线: queued=%q items=%q", tr.queued, testUserTexts(tr))
 	}
 	if !app.notice.noticeOK || app.quick.draft != "" {
 		t.Errorf("插入后应清空草稿并显示成功回执: notice=%q ok=%v draft=%q", app.notice.notice, app.notice.noticeOK, app.quick.draft)
@@ -187,8 +191,8 @@ func TestQuickAskFailureKeepsDraftAndShowsInlineError(t *testing.T) {
 	if app.quick.draft != "插不进去" || !strings.Contains(app.quick.err, "当前回合正在停止") {
 		t.Errorf("引导失败应保留草稿并展示原因: draft=%q err=%q", app.quick.draft, app.quick.err)
 	}
-	if len(tr.steers) != 0 {
-		t.Errorf("失败不应展示引导消息: %v", tr.steers)
+	if len(testUserTexts(tr)) != 1 || testUserTexts(tr)[0] != "原始问题" {
+		t.Errorf("失败不应改动用户输入: %q", testUserTexts(tr))
 	}
 }
 

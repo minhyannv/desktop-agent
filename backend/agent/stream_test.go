@@ -16,16 +16,17 @@ import (
 // nil、空 choices、finish_reason=length 的截断输出与空文本都不进入前端 final。
 func TestCommitStreamText(t *testing.T) {
 	ag := &Agent{}
+	st := &turnState{}
 	var events []AgentEvent
 	ag.SetOnEvent(func(ev AgentEvent) { events = append(events, ev) })
 
-	ag.commitStreamText("s1", nil)
-	ag.commitStreamText("s1", &openai.ChatCompletion{})
-	ag.commitStreamText("s1", &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
+	ag.commitStreamText(st, "s1", nil)
+	ag.commitStreamText(st, "s1", &openai.ChatCompletion{})
+	ag.commitStreamText(st, "s1", &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
 		FinishReason: "length",
 		Message:      openai.ChatCompletionMessage{Content: "被截断的半截文本"},
 	}}})
-	ag.commitStreamText("s1", &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
+	ag.commitStreamText(st, "s1", &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
 		FinishReason: "stop",
 		Message:      openai.ChatCompletionMessage{Content: ""},
 	}}})
@@ -33,7 +34,7 @@ func TestCommitStreamText(t *testing.T) {
 		t.Fatalf("不该为无效/截断/空输出定稿，收到 %d 个事件", len(events))
 	}
 
-	ag.commitStreamText("s1", &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
+	ag.commitStreamText(st, "s1", &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
 		FinishReason: "stop",
 		Message:      openai.ChatCompletionMessage{Content: "完整回复"},
 	}}})

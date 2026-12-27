@@ -106,7 +106,7 @@ func TestRunHappyPathLocksDownTurnContract(t *testing.T) {
 	if len(turns) != 1 {
 		t.Fatalf("回合摘要数=%d, want 1", len(turns))
 	}
-	if turns[0].Result != "done" || turns[0].Prompt != "你好" || turns[0].Final != "完成" {
+	if turns[0].Result != "done" || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "你好" || turns[0].Final != "完成" {
 		t.Errorf("回合摘要不符: %+v", turns[0])
 	}
 	if ag.turnActive.Load() {
@@ -151,14 +151,19 @@ func TestRunToolLoopKeepsMessagePairing(t *testing.T) {
 	if len(turns) != 1 || turns[0].Result != "done" {
 		t.Fatalf("回合摘要不符: %+v", turns)
 	}
-	if len(turns[0].Steps) != 2 {
-		t.Errorf("工具步骤数=%d, want 2", len(turns[0].Steps))
+	steps := turns[0].ToolSteps()
+	if len(steps) != 2 {
+		t.Errorf("工具步骤数=%d, want 2", len(steps))
 	}
 	// toolEventStatus 把 ToolStatusSuccess 映射为前端口径的 completed，而非 success。
-	for i, step := range turns[0].Steps {
+	for i, step := range steps {
 		if step.Status != "completed" {
 			t.Errorf("步骤 %d 状态=%q, want completed", i, step.Status)
 		}
+	}
+	// 时间线应保持 user → tool → tool 顺序。
+	if len(turns[0].Items) != 3 || turns[0].Items[0].Kind != session.TurnItemKindUser || turns[0].Items[1].Kind != session.TurnItemKindTool || turns[0].Items[2].Kind != session.TurnItemKindTool {
+		t.Errorf("时间线顺序不符: %+v", turns[0].Items)
 	}
 }
 

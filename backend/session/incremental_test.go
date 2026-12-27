@@ -32,7 +32,7 @@ func TestSaveAppendsOnlyDelta(t *testing.T) {
 		openai.UserMessage("第一回合"),
 		openai.AssistantMessage("第一回答"),
 	}
-	turns := []TurnSummary{{Prompt: "第一回合", Final: "第一回答", Todos: []plan.Todo{}}}
+	turns := []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "第一回合"}}, Final: "第一回答", Todos: []plan.Todo{}}}
 	if err := s.Save(id, msgs, turns); err != nil {
 		t.Fatalf("首次保存失败: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestSaveAppendsOnlyDelta(t *testing.T) {
 	}
 
 	msgs = append(msgs, openai.UserMessage("第二回合"), openai.AssistantMessage("第二回答"))
-	turns = append(turns, TurnSummary{Prompt: "第二回合", Final: "第二回答", Todos: []plan.Todo{}})
+	turns = append(turns, TurnSummary{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "第二回合"}}, Final: "第二回答", Todos: []plan.Todo{}})
 	if err := s.Save(id, msgs, turns); err != nil {
 		t.Fatalf("追加保存失败: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestSaveAppendsOnlyDelta(t *testing.T) {
 	}
 
 	gotMsgs, gotTurns := NewStore(s.dir).Load(id)
-	if len(gotMsgs) != 4 || len(gotTurns) != 2 || gotTurns[1].Prompt != "第二回合" {
+	if len(gotMsgs) != 4 || len(gotTurns) != 2 || gotTurns[1].UserTexts()[0] != "第二回合" {
 		t.Errorf("重启后读取不一致: msgs=%d turns=%+v", len(gotMsgs), gotTurns)
 	}
 }
@@ -102,8 +102,8 @@ func TestSaveRewritesAfterHistoryChange(t *testing.T) {
 		openai.AssistantMessage("old-answer"),
 	}
 	oldTurns := []TurnSummary{
-		{Prompt: "保留", Final: "a", Todos: []plan.Todo{}},
-		{Prompt: "old-tail", Final: "old-answer", Todos: []plan.Todo{}},
+		{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "保留"}}, Final: "a", Todos: []plan.Todo{}},
+		{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "old-tail"}}, Final: "old-answer", Todos: []plan.Todo{}},
 	}
 	if err := s.Save(id, oldMsgs, oldTurns); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestSaveRewritesAfterHistoryChange(t *testing.T) {
 		openai.UserMessage("保留"),
 		openai.UserMessage("compacted"),
 	}
-	newTurns := []TurnSummary{{Prompt: "保留", Final: "a", Todos: []plan.Todo{}}}
+	newTurns := []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "保留"}}, Final: "a", Todos: []plan.Todo{}}}
 	if err := s.Save(id, newMsgs, newTurns); err != nil {
 		t.Fatal(err)
 	}

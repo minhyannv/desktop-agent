@@ -45,7 +45,7 @@ func TestRetryRestoresPendingFiles(t *testing.T) {
 func TestRetryRestoredTurnWithAttachmentsResendsFiles(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt: "分析附件", Attachments: []string{"/tmp/notes.png"}, Final: "", Result: "error", Error: "网络错误",
+		Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "分析附件"}}, Attachments: []string{"/tmp/notes.png"}, Final: "", Result: "error", Error: "网络错误",
 	}}
 	app.restoreHistory()
 
@@ -66,7 +66,7 @@ func TestUserTextWithAttachmentLikeTextNeverTruncated(t *testing.T) {
 	literal := "请解释这个格式：\n[附件: 这里是用户自己写的文字]\n不要删"
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt: literal, Final: "回复", Result: "error", Error: "网络错误",
+		Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: literal}}, Final: "回复", Result: "error", Error: "网络错误",
 	}}
 	app.restoreHistory()
 	tt := ui.NewTester(app.view, 1000, 700)
@@ -81,7 +81,7 @@ func TestUserTextWithAttachmentLikeTextNeverTruncated(t *testing.T) {
 // 输入框已有未发送草稿时，重试不得静默覆盖。
 func TestRetryDoesNotClobberExistingDraft(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.history = []backend.TurnSummary{{Prompt: "原问题", Result: "error", Error: "失败"}}
+	fake.history = []backend.TurnSummary{{Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "原问题"}}, Result: "error", Error: "失败"}}
 	app.restoreHistory()
 	app.draft = "正在写的草稿"
 

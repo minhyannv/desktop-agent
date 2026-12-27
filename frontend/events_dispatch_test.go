@@ -13,6 +13,7 @@ import (
 // 一一对应。新增事件类型时同步加到这里，否则完整性测试守护不到它。
 var allKnownEventKinds = []string{
 	backend.EventTurnStart,
+	backend.EventTurnInput,
 	backend.EventToolStart,
 	backend.EventToolEnd,
 	backend.EventTextDelta,

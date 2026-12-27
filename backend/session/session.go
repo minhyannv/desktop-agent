@@ -30,22 +30,70 @@ type TurnStep struct {
 	Status string `json:"status"`
 }
 
+// TurnItem 是回合时间线中的一项，按实际发生/生效顺序排列。
+// Kind 决定使用 Text（用户原始输入/助手中间答复/系统提示）还是 Step（工具步骤）。
+type TurnItem struct {
+	Kind string    `json:"kind"`           // user / assistant / tool / notice
+	Text string    `json:"text,omitempty"` // 用户原始输入、助手中间答复或系统提示
+	Step *TurnStep `json:"step,omitempty"` // 工具调用步骤（含输出与状态）
+}
+
+const (
+	TurnItemKindUser      = "user"
+	TurnItemKindAssistant = "assistant"
+	TurnItemKindTool      = "tool"
+	TurnItemKindNotice    = "notice"
+)
+
 // TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
-// Prompt/Final 是 UI 展示主字段，Result/Error 记录回合结束状态，Steps/Notices 还原工具步骤与系统提示行。
+// Items 按时间顺序保存本回合的用户输入、助手中间答复、工具步骤与系统提示；
+// 运行中补充在模型实际消费它的安全点写入时间线，前端按同一顺序分段渲染。
+// 最终答复保存在 Final。
+// Final 是 UI 展示主字段，Result/Error 记录回合结束状态。
 // Todos 是回合结束时的计划快照，用于会话切换与重启后恢复待办条。
 // 不用 omitempty，空切片必须落盘，切到空计划会话时才能清掉上次的待办条。
 type TurnSummary struct {
-	Prompt      string   `json:"prompt"`                // 本回合用户原始输入文本（不含附件展示标记；注入来源回合为来源标记）
-	Attachments []string `json:"attachments,omitempty"` // 本回合图片附件原始文件路径（供重试恢复与文件名展示）
+	Items       []TurnItem `json:"items"`                 // 回合有序时间线（不含附件展示标记；注入来源回合为来源标记）
+	Attachments []string   `json:"attachments,omitempty"` // 本回合图片附件原始文件路径（供重试恢复与文件名展示）
 
 	Final    string      `json:"final"`              // 最后一条助手文本
 	Result   string      `json:"result,omitempty"`   // 回合结束状态：done / error / cancelled / max_tokens
 	Error    string      `json:"error,omitempty"`    // 错误信息（成功为空）
 	Thinking string      `json:"thinking,omitempty"` // 回合内模型输出的思考内容（各轮以空行连接）
-	Steps    []TurnStep  `json:"steps,omitempty"`    // 工具调用步骤（按发生顺序）
-	Notices  []string    `json:"notices,omitempty"`  // 回合内产生的系统提示行（如压缩说明）
-	Steers   []string    `json:"steers,omitempty"`   // 回合运行中插入的引导消息（按插入顺序）
 	Todos    []plan.Todo `json:"todos"`              // 回合结束时的计划快照（空数组表示计划已清空）
+}
+
+// UserTexts 按时间线顺序返回本回合的全部用户原始输入。
+func (t TurnSummary) UserTexts() []string {
+	out := make([]string, 0, len(t.Items))
+	for _, it := range t.Items {
+		if it.Kind == TurnItemKindUser {
+			out = append(out, it.Text)
+		}
+	}
+	return out
+}
+
+// ToolSteps 按时间线顺序返回本回合的工具步骤。
+func (t TurnSummary) ToolSteps() []TurnStep {
+	out := make([]TurnStep, 0, len(t.Items))
+	for _, it := range t.Items {
+		if it.Kind == TurnItemKindTool && it.Step != nil {
+			out = append(out, *it.Step)
+		}
+	}
+	return out
+}
+
+// NoticeTexts 按时间线顺序返回本回合的系统提示行。
+func (t TurnSummary) NoticeTexts() []string {
+	out := make([]string, 0, len(t.Items))
+	for _, it := range t.Items {
+		if it.Kind == TurnItemKindNotice {
+			out = append(out, it.Text)
+		}
+	}
+	return out
 }
 
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
@@ -759,7 +807,7 @@ type SearchHit struct {
 	Title     string `json:"title"`
 	UpdatedAt int64  `json:"updatedAt"`
 	TurnIndex int    `json:"turnIndex"` // -1 表示命中标题
-	Field     string `json:"field"`     // prompt / final / error / thinking / tool / notice / steer / title
+	Field     string `json:"field"`     // prompt / final / error / thinking / tool / notice / title
 	Snippet   string `json:"snippet"`
 }
 
@@ -860,19 +908,22 @@ func (s *Store) Search(query string, limit int) []SearchHit {
 		for ti := len(turns) - 1; ti >= 0 && len(out) < limit; ti-- {
 			t := turns[ti]
 			type field struct{ name, text string }
-			fields := []field{
-				{"prompt", t.Prompt}, {"final", t.Final}, {"error", t.Error},
-				{"thinking", t.Thinking},
+			fields := make([]field, 0, 4+len(t.Items))
+			for _, it := range t.Items {
+				switch it.Kind {
+				case TurnItemKindUser:
+					fields = append(fields, field{"prompt", it.Text})
+				case TurnItemKindAssistant:
+					fields = append(fields, field{"assistant", it.Text})
+				case TurnItemKindNotice:
+					fields = append(fields, field{"notice", it.Text})
+				case TurnItemKindTool:
+					if it.Step != nil {
+						fields = append(fields, field{"tool", it.Step.Action + " " + it.Step.Detail + "\n" + it.Step.Output})
+					}
+				}
 			}
-			for _, st := range t.Steers {
-				fields = append(fields, field{"steer", st})
-			}
-			for _, n := range t.Notices {
-				fields = append(fields, field{"notice", n})
-			}
-			for _, step := range t.Steps {
-				fields = append(fields, field{"tool", step.Action + " " + step.Detail + "\n" + step.Output})
-			}
+			fields = append(fields, field{"final", t.Final}, field{"error", t.Error}, field{"thinking", t.Thinking})
 			for _, f := range fields {
 				if snippet, ok := searchSnippet(f.text, lowerQuery, 80); ok {
 					out = append(out, SearchHit{SessionID: meta.ID, Title: meta.Title, UpdatedAt: meta.UpdatedAt, TurnIndex: ti, Field: f.name, Snippet: snippet})

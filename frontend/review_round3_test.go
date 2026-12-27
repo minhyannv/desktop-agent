@@ -43,7 +43,7 @@ func TestSessionSearchShowsPendingState(t *testing.T) {
 // 输入框里有未发送附件时，点击重试不得把附件并入旧回合或静默覆盖。
 func TestRetryDoesNotClobberPendingAttachments(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.history = []backend.TurnSummary{{Prompt: "原问题", Result: "error", Error: "失败"}}
+	fake.history = []backend.TurnSummary{{Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "原问题"}}, Result: "error", Error: "失败"}}
 	app.restoreHistory()
 	app.pendingFiles = []string{"/tmp/unsent.png"}
 
@@ -75,8 +75,8 @@ func TestQuickAskPreservesPendingAttachments(t *testing.T) {
 	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/main-window.png" {
 		t.Errorf("主窗口待发送附件不应被快速提问消费: %v", app.pendingFiles)
 	}
-	if app.entries[0].turn.prompt != "快速问题" {
-		t.Errorf("回合气泡 = %q, want 快速问题", app.entries[0].turn.prompt)
+	if len(testUserTexts(app.entries[0].turn)) != 1 || testUserTexts(app.entries[0].turn)[0] != "快速问题" {
+		t.Errorf("回合气泡 = %q, want 快速问题", testUserTexts(app.entries[0].turn))
 	}
 }
 

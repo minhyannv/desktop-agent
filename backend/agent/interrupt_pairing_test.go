@@ -87,11 +87,11 @@ func TestInterruptedParallelBatchKeepsPairingAndSteps(t *testing.T) {
 		t.Fatalf("回合应以 cancelled 落档，got %+v", turns)
 	}
 	actions := map[string]bool{}
-	for _, st := range turns[0].Steps {
+	for _, st := range turns[0].ToolSteps() {
 		actions[st.Action] = true
 	}
 	if firstRuns.Load() > 0 && !actions["first_tool"] {
-		t.Fatalf("已执行 first_tool 的步骤未保留: steps=%+v", turns[0].Steps)
+		t.Fatalf("已执行 first_tool 的步骤未保留: steps=%+v", turns[0].ToolSteps())
 	}
 
 	msgs := ag.msgsSnapshot()
@@ -143,7 +143,7 @@ func TestInterruptedSingleToolSequentialKeepsResult(t *testing.T) {
 
 	ag.Run(ctx, "开始")
 	turns := ag.HistoryTurns()
-	if len(turns) != 1 || turns[0].Result != "cancelled" || len(turns[0].Steps) != 1 || turns[0].Steps[0].Output == "" {
+	if len(turns) != 1 || turns[0].Result != "cancelled" || len(turns[0].ToolSteps()) != 1 || turns[0].ToolSteps()[0].Output == "" {
 		t.Fatalf("顺序工具取消后结果与步骤应完整落档: %+v", turns)
 	}
 	if reqCount.Load() != 1 || runs.Load() != 1 {

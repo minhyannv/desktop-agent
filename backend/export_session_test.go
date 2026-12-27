@@ -19,23 +19,25 @@ import (
 
 func TestFormatSessionMarkdownIncludesTurnDetails(t *testing.T) {
 	turns := []TurnSummary{{
-		Prompt:   "帮我看看日志",
+		Items: []TurnItem{
+			{Kind: TurnItemKindUser, Text: "帮我看看日志"},
+			{Kind: TurnItemKindNotice, Text: "上下文已压缩"},
+			{Kind: TurnItemKindTool, Step: &TurnStep{
+				Action: "read_file", Detail: "app.log", Output: "line1\nline2", Status: "completed",
+			}},
+			{Kind: TurnItemKindUser, Text: "重点看昨天"},
+		},
 		Final:    "日志里是超时错误。",
 		Thinking: "先检查最近日志",
 		Result:   "done",
-		Steers:   []string{"重点看昨天"},
-		Notices:  []string{"上下文已压缩"},
-		Steps: []TurnStep{{
-			Action: "read_file", Detail: "app.log", Output: "line1\nline2", Status: "completed",
-		}},
 	}, {
-		Prompt: "再跑一次",
+		Items:  []TurnItem{{Kind: TurnItemKindUser, Text: "再跑一次"}},
 		Result: "error",
 		Error:  "模型超时",
 	}}
 	md := FormatSessionMarkdown("  排查日志  ", turns)
 	for _, want := range []string{
-		"# 排查日志", "## 用户", "帮我看看日志", "> 运行中补充：重点看昨天",
+		"# 排查日志", "## 用户", "帮我看看日志", "重点看昨天",
 		"> 系统提示：上下文已压缩", "### 思考过程", "先检查最近日志",
 		"### 工具调用", "`read_file` app.log（completed）", "line1", "line2",
 		"### 助手", "日志里是超时错误。", "> 回合结束（error）：模型超时",
@@ -43,6 +45,14 @@ func TestFormatSessionMarkdownIncludesTurnDetails(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("导出 Markdown 缺少 %q:\n%s", want, md)
 		}
+	}
+	i1 := strings.Index(md, "帮我看看日志")
+	iNotice := strings.Index(md, "> 系统提示：上下文已压缩")
+	iTool := strings.Index(md, "### 工具调用")
+	i2 := strings.Index(md, "重点看昨天")
+	iFinal := strings.Index(md, "### 助手")
+	if !(i1 < iNotice && iNotice < iTool && iTool < i2 && i2 < iFinal) {
+		t.Errorf("导出未按时间线顺序排列: %d %d %d %d %d\n%s", i1, iNotice, iTool, i2, iFinal, md)
 	}
 	if got := FormatSessionMarkdown("", nil); !strings.Contains(got, "# 未命名会话") {
 		t.Errorf("空标题应回退未命名会话: %q", got)
@@ -74,7 +84,7 @@ func newSessionExportSystem(t *testing.T, dataDir string) (*System, string) {
 	t.Helper()
 	store := session.NewStore(filepath.Join(dataDir, "sessions"))
 	id := session.NewSessionID()
-	turns := []TurnSummary{{Prompt: "你好", Final: "你好！", Result: "done"}}
+	turns := []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "你好"}}, Final: "你好！", Result: "done"}}
 	if err := store.Save(id, nil, turns); err != nil {
 		t.Fatal(err)
 	}
@@ -111,12 +121,12 @@ func TestExportSessionHistoryAndErrors(t *testing.T) {
 	dataDir := t.TempDir()
 	store := session.NewStore(filepath.Join(dataDir, "sessions"))
 	oldID := session.NewSessionID()
-	if err := store.Save(oldID, nil, []TurnSummary{{Prompt: "旧对话", Final: "旧回复", Result: "done"}}); err != nil {
+	if err := store.Save(oldID, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "旧对话"}}, Final: "旧回复", Result: "done"}}); err != nil {
 		t.Fatal(err)
 	}
 	store.UpdateIndex(oldID, "旧会话")
 	newID := session.NewSessionID()
-	if err := store.Save(newID, nil, []TurnSummary{{Prompt: "新对话", Final: "新回复", Result: "done"}}); err != nil {
+	if err := store.Save(newID, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "新对话"}}, Final: "新回复", Result: "done"}}); err != nil {
 		t.Fatal(err)
 	}
 	store.UpdateIndex(newID, "新会话")

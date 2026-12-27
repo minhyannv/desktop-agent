@@ -17,8 +17,8 @@ func TestSessionStateReplaceMessagesReplacesHistory(t *testing.T) {
 	a2 := openai.AssistantMessage("第二答")
 	msgs := []openai.ChatCompletionMessageParamUnion{u0, a0, u2, a2}
 	s.Bind("s1", msgs, []session.TurnSummary{
-		{Prompt: "第一问", Todos: []plan.Todo{}},
-		{Prompt: "第二问", Todos: []plan.Todo{}},
+		{Items: []session.TurnItem{{Kind: session.TurnItemKindUser, Text: "第一问"}}, Todos: []plan.Todo{}},
+		{Items: []session.TurnItem{{Kind: session.TurnItemKindUser, Text: "第二问"}}, Todos: []plan.Todo{}},
 	})
 
 	// 模拟 L4 压缩：用一条摘要替换前缀，原样保留第二条回合的尾部消息。
@@ -28,7 +28,7 @@ func TestSessionStateReplaceMessagesReplacesHistory(t *testing.T) {
 	if len(got) != 3 || got[0].OfUser == nil || got[1].OfUser != u2.OfUser || got[2].OfAssistant == nil {
 		t.Fatalf("替换后的历史与预期不一致: %+v", got)
 	}
-	if turns := s.Turns(); len(turns) != 2 || turns[0].Prompt != "第一问" || turns[1].Prompt != "第二问" {
+	if turns := s.Turns(); len(turns) != 2 || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "第一问" || len(turns[1].UserTexts()) != 1 || turns[1].UserTexts()[0] != "第二问" {
 		t.Errorf("替换消息不应改动回合摘要: %+v", turns)
 	}
 }
@@ -47,8 +47,8 @@ func TestTurnSummaryPersistsStructuredAttachmentsAndCleanPrompt(t *testing.T) {
 	ag.saveSession(st, "看看这张图")
 
 	turns := ag.HistoryTurns()
-	if len(turns) != 1 || turns[0].Prompt != "看看这张图" {
-		t.Fatalf("TurnSummary.Prompt 应为纯用户输入: %+v", turns)
+	if len(turns) != 1 || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "看看这张图" {
+		t.Fatalf("TurnSummary.Items 应含纯用户输入: %+v", turns)
 	}
 	if len(turns[0].Attachments) != 1 || turns[0].Attachments[0] != "/tmp/pic.png" {
 		t.Fatalf("附件路径未写入摘要: %+v", turns[0])

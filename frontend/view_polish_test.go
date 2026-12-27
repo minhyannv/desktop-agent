@@ -538,21 +538,122 @@ func TestRunningComposerInsertsSteeringMessage(t *testing.T) {
 	tr := app.appendTurn("原始问题", chat.Running)
 	app.draft = "补充要求"
 	tt := ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "插入", true)
-	if err := tt.Click("插入"); err != nil {
-		t.Fatalf("点击插入按钮: %v", err)
+	expectLabel(t, tt, "发送", true)
+	if err := tt.Click("发送"); err != nil {
+		t.Fatalf("点击发送按钮: %v", err)
 	}
 	if len(fake.steerCalls) != 1 || fake.steerCalls[0] != "补充要求" {
 		t.Fatalf("Steer 调用 = %v, want [补充要求]", fake.steerCalls)
 	}
-	if app.draft != "" || len(tr.steers) != 1 || tr.steers[0] != "补充要求" {
-		t.Fatalf("插入后状态不符: draft=%q steers=%v", app.draft, tr.steers)
+	if app.draft != "" || len(tr.queued) != 1 || tr.queued[0] != "补充要求" || len(testUserTexts(tr)) != 1 {
+		t.Fatalf("插入后应先排队: draft=%q queued=%q items=%q", app.draft, tr.queued, testUserTexts(tr))
 	}
 
 	tt = ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "原始问题", true)
-	expectLabel(t, tt, "运行中补充", true)
 	expectLabel(t, tt, "补充要求", true)
+	expectLabel(t, tt, "排队中…", true)
+	expectLabel(t, tt, "原始问题\n\n补充要求", false)
+	expectLabel(t, tt, "运行中补充", false)
+
+	// 模型真正消费该输入时后端补发 EventTurnInput，排队态落成普通用户气泡。
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnInput, Text: "补充要求"})
+	if len(tr.queued) != 0 || len(testUserTexts(tr)) != 2 || testUserTexts(tr)[0] != "原始问题" || testUserTexts(tr)[1] != "补充要求" {
+		t.Fatalf("生效后应落入时间线: queued=%q items=%q", tr.queued, testUserTexts(tr))
+	}
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "原始问题", true)
+	expectLabel(t, tt, "补充要求", true)
+	expectLabel(t, tt, "排队中…", false)
+}
+
+func TestSteerKeepsIntermediateAssistantReply(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart, Text: "原始问题"})
+	tr := app.currentTurn
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, Text: "第一段答复"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnInput, Text: "插话补充"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, Text: "第二段最终回答"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
+
+	if tr == nil || len(tr.items) != 3 {
+		t.Fatalf("时间线应为 用户/助手/用户 三项: %+v", tr.items)
+	}
+	if tr.items[0].kind != backend.TurnItemKindUser || tr.items[1].kind != backend.TurnItemKindAssistant ||
+		tr.items[1].text != "第一段答复" || tr.items[2].kind != backend.TurnItemKindUser || tr.items[2].text != "插话补充" {
+		t.Fatalf("中间助手答复未保留到时间线: %+v", tr.items)
+	}
+	if tr.final != "第二段最终回答" {
+		t.Errorf("最终回复 = %q, want 第二段最终回答", tr.final)
+	}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "第一段答复", true)
+	expectLabel(t, tt, "第二段最终回答", true)
+}
+
+func TestQueuedMessageSendNowButton(t *testing.T) {
+	app, fake := newTestApp("chat")
+	old := app.appendTurn("旧问题", chat.Running)
+	if err := app.steerTurn("排队消息"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "排队中…", true)
+	expectLabel(t, tt, "立即发送", true)
+	expectLabel(t, tt, acceleratorLabel("CmdOrCtrl+Enter")+" 立即发送", false)
+	if err := tt.Click("立即发送"); err != nil {
+		t.Fatalf("点击立即发送: %v", err)
+	}
+	if len(fake.queuedTakeCalls) != 1 || len(fake.queuedTakeCalls[0]) != 1 || fake.queuedTakeCalls[0][0] != "排队消息" {
+		t.Fatalf("SendQueuedNow 调用 = %v", fake.queuedTakeCalls)
+	}
+	if len(old.queued) != 0 {
+		t.Fatalf("旧回合排队列表应移除已发送条目: %v", old.queued)
+	}
+	if app.currentTurn != old || app.handoffTurn == nil || app.handoffTurn.status != chat.Waiting {
+		t.Fatalf("新回合应等待旧回合结束再接管: current=%p handoff=%+v", app.currentTurn, app.handoffTurn)
+	}
+	newTr := app.handoffTurn
+	if got := testUserTexts(newTr); len(got) != 1 || got[0] != "排队消息" {
+		t.Fatalf("新回合用户输入 = %v", got)
+	}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnCancel})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
+	if old.status != chat.Cancelled {
+		t.Errorf("旧回合状态 = %v, want Cancelled", old.status)
+	}
+	if app.currentTurn != newTr || app.handoffTurn != nil {
+		t.Fatalf("旧回合结束后应由新回合接管: current=%p handoff=%p", app.currentTurn, app.handoffTurn)
+	}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart})
+	if newTr.status != chat.Running {
+		t.Errorf("新回合状态 = %v, want Running", newTr.status)
+	}
+}
+
+func TestPromptParagraphs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"单段输入", []string{"单段输入"}},
+		{"第一段\n\n第二段", []string{"第一段", "第二段"}},
+		{"第一段\r\n\r\n第二段\r\n续行", []string{"第一段", "第二段\n续行"}},
+		{"\n\n开头空行\n\n\n中间多余空行\n尾段\n\n", []string{"开头空行", "中间多余空行\n尾段"}},
+		{"   \n\n  ", nil},
+	}
+	for _, tc := range cases {
+		got := promptParagraphs(tc.in)
+		if len(got) != len(tc.want) {
+			t.Errorf("promptParagraphs(%q) = %q, want %q", tc.in, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("promptParagraphs(%q)[%d] = %q, want %q", tc.in, i, got[i], tc.want[i])
+			}
+		}
+	}
 }
 
 func TestSteerFailureKeepsDraftAndShowsReason(t *testing.T) {
@@ -567,33 +668,35 @@ func TestSteerFailureKeepsDraftAndShowsReason(t *testing.T) {
 	if app.draft != "补充要求" {
 		t.Errorf("插入失败应保留草稿，got %q", app.draft)
 	}
-	if len(tr.steers) != 0 {
-		t.Errorf("插入失败不应展示引导消息，steers=%v", tr.steers)
+	if len(testUserTexts(tr)) != 1 || testUserTexts(tr)[0] != "原始问题" {
+		t.Errorf("插入失败不应改动用户输入: %q", testUserTexts(tr))
 	}
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "当前回合正在收尾") {
 		t.Errorf("失败回执 = %q ok=%v", app.notice.notice, app.notice.noticeOK)
 	}
 }
 
-// 会话恢复：运行中插入的引导消息随回合摘要恢复并展示。
+// 会话恢复：回合内的多条用户输入分别恢复为独立普通用户消息。
 func TestRestoreHistoryRestoresSteers(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt: "问题",
+		Items:  []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "问题"}, {Kind: backend.TurnItemKindUser, Text: "运行中补充的约束"}},
 		Final:  "答复",
 		Result: "done",
-		Steers: []string{"运行中补充的约束"},
 	}}
 	app.restoreHistory()
 	if len(app.entries) != 1 || app.entries[0].turn == nil {
 		t.Fatalf("恢复条目 = %+v", app.entries)
 	}
-	if got := app.entries[0].turn.steers; len(got) != 1 || got[0] != "运行中补充的约束" {
-		t.Fatalf("恢复的引导消息 = %v", got)
+	got := testUserTexts(app.entries[0].turn)
+	if len(got) != 2 || got[0] != "问题" || got[1] != "运行中补充的约束" {
+		t.Fatalf("恢复的用户输入 = %q", got)
 	}
 	tt := ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "运行中补充", true)
+	expectLabel(t, tt, "问题", true)
 	expectLabel(t, tt, "运行中补充的约束", true)
+	expectLabel(t, tt, "问题\n\n运行中补充的约束", false)
+	expectLabel(t, tt, "运行中补充", false)
 }
 
 func TestEmptyStatesGuideNextStep(t *testing.T) {

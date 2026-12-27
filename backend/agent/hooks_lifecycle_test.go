@@ -204,7 +204,7 @@ func TestPreCompactBlocksManualCompact(t *testing.T) {
 		t.Errorf("阻止原因未反馈到 tool result: %q", toolMsg)
 	}
 	turns := ag.HistoryTurns()
-	if len(turns) != 1 || !strings.Contains(strings.Join(turns[0].Notices, "|"), "PreCompact") {
+	if len(turns) != 1 || !strings.Contains(strings.Join(turns[0].NoticeTexts(), "|"), "PreCompact") {
 		t.Errorf("回合摘要未记录 PreCompact 阻止: %+v", turns)
 	}
 	if strings.Contains(req.Messages[0].Content, "[Compacted]") {

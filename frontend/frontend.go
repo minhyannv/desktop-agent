@@ -46,13 +46,28 @@ type toolCall struct {
 	subs       []subStep          // 子代理进度步骤（在 task 卡下依次渲染）
 }
 
-// turnRecord 是一个用户请求对应的完整回合：提示词、工具步骤、最终回复。
+// turnItem 是前端回合时间线的一项：用户输入、工具调用或系统提示。
+// 工具项通过 toolIndex 指向 turnRecord.tools 中的稳定切片下标。
+type turnItem struct {
+	kind      string // user / tool / notice
+	text      string
+	toolIndex int
+}
+
+// turnSegmentState 保存一段工具组的折叠偏好；未手动操作时跟随回合运行态。
+type turnSegmentState struct {
+	chosen bool
+	open   bool
+}
+
+// turnRecord 是一个用户请求对应的完整回合：有序时间线、工具步骤与最终回复。
 type turnRecord struct {
 	id                string
-	prompt            string
+	items             []turnItem // 按实际发生/生效顺序排列的用户输入、工具与系统提示
+	queued            []string   // 已接受但尚未写入时间线的补充输入（灰态排队中）
 	status            chat.Status
 	tools             []toolCall
-	group             chat.GroupState // 工具步骤组的展开状态
+	segStates         []turnSegmentState // 每段工具组独立的折叠状态
 	errText           string
 	final             string         // 已定稿回复（markdown；多轮工具调用可累积多段）
 	thinking          string         // 已定稿思考内容（各轮以空行连接）
@@ -61,9 +76,8 @@ type turnRecord struct {
 	streamID          string         // stream 归属的 LLM 输出尝试 ID（正文与思考共用）
 	thinkingCollapsed bool           // 思考过程块是否收起（默认展开）
 	stopNote          string         // 用户中断提示（中性文案，区别于错误）
-	steers            []string       // 回合运行中插入的引导消息（按插入顺序展示与恢复）
-	state             chat.TurnState // 回合折叠状态，每回合独立保留
-	files             []string       // 图片附件原始路径（实时与历史恢复均填充，供展示与重试恢复）
+	state             chat.TurnState // 最终回复区折叠状态，每回合独立保留
+	files             []string       // 首次用户输入的图片附件原始路径（实时与历史恢复均填充，供展示与重试恢复）
 }
 
 // workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
@@ -463,6 +477,7 @@ type chatApp struct {
 	entries     []convEntry // 对话流：回合与系统提示
 	draft       string      // 输入框内容
 	currentTurn *turnRecord // 当前活跃回合引用：回合结束才清空，失败/取消后收尾事件仍能归属
+	handoffTurn *turnRecord // 排队消息「立即发送」的新回合：已展示，等待旧回合 TurnEnd 后接管事件
 	nextTurn    int         // 回合 ID 分配器
 	nextTool    int         // 工具调用 ID 分配器
 

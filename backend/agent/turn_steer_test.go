@@ -131,19 +131,41 @@ func TestSteerInjectedAfterToolResults(t *testing.T) {
 	if got := steerRoles(second); !reflect.DeepEqual(got, wantRoles) {
 		t.Errorf("第二次请求角色序列 = %v, want %v", got, wantRoles)
 	}
-	if got := lastUserContent(second); got != "请补充中文说明" {
-		t.Errorf("引导消息内容 = %q, want %q", got, "请补充中文说明")
+	if got := lastUserContent(second); !strings.Contains(got, "请补充中文说明") || !strings.Contains(got, "不是新的独立问题") {
+		t.Errorf("引导消息应包含原文与插话引导: %q", got)
 	}
 
 	turns := ag.HistoryTurns()
 	if len(turns) != 1 {
 		t.Fatalf("回合摘要数 = %d, want 1", len(turns))
 	}
-	if turns[0].Prompt != "原始需求" || turns[0].Final != "工具后完成" || turns[0].Result != "done" {
+	if len(turns[0].UserTexts()) != 2 || turns[0].UserTexts()[0] != "原始需求" || turns[0].UserTexts()[1] != "请补充中文说明" || turns[0].Final != "工具后完成" || turns[0].Result != "done" {
 		t.Errorf("回合摘要 = %+v", turns[0])
 	}
-	if got := turns[0].Steers; len(got) != 1 || got[0] != "请补充中文说明" {
-		t.Errorf("摘要引导消息 = %v, want [请补充中文说明]", got)
+	// 时间线必须反映实际生效位置：原始输入 → 工具步骤 → 运行中补充输入。
+	items := turns[0].Items
+	if len(items) != 3 || items[0].Kind != session.TurnItemKindUser || items[1].Kind != session.TurnItemKindTool || items[2].Kind != session.TurnItemKindUser || items[2].Text != "请补充中文说明" {
+		t.Errorf("时间线顺序不符: %+v", items)
+	}
+}
+
+// TakePendingSteers 只摘出仍在队列中的指定展示文本，已注入或未匹配的不影响。
+func TestTakePendingSteersRemovesOnlyRequested(t *testing.T) {
+	ag := &Agent{}
+	ag.OpenSteering()
+	if err := ag.SteerDisplay("展开A", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ag.SteerDisplay("展开B", "B"); err != nil {
+		t.Fatal(err)
+	}
+	inputs, taken := ag.TakePendingSteers([]string{"B", "不存在"})
+	if len(inputs) != 1 || inputs[0] != "展开B" || len(taken) != 1 || taken[0] != "B" {
+		t.Fatalf("摘出结果 inputs=%v taken=%v", inputs, taken)
+	}
+	left := ag.drainSteering()
+	if len(left) != 1 || left[0].display != "A" {
+		t.Fatalf("剩余队列 = %+v, want A", left)
 	}
 }
 
@@ -196,18 +218,21 @@ func TestSteerBeforeFinalAnswerContinuesSameTurn(t *testing.T) {
 	if got := steerRoles(second); !reflect.DeepEqual(got, wantRoles) {
 		t.Errorf("第二次请求角色序列 = %v, want %v", got, wantRoles)
 	}
-	if got := lastUserContent(second); got != "回答前补充" {
-		t.Errorf("引导消息内容 = %q, want 回答前补充", got)
+	if got := lastUserContent(second); !strings.Contains(got, "回答前补充") || !strings.Contains(got, "不是新的独立问题") {
+		t.Errorf("引导消息应包含原文与插话引导: %q", got)
 	}
 	turns := ag.HistoryTurns()
 	if len(turns) != 1 {
 		t.Fatalf("回合摘要数 = %d, want 1", len(turns))
 	}
-	if turns[0].Final != "第二段" || turns[0].Result != "done" {
+	if len(turns[0].UserTexts()) != 2 || turns[0].UserTexts()[0] != "原始问题" || turns[0].UserTexts()[1] != "回答前补充" || turns[0].Final != "第二段" || turns[0].Result != "done" {
 		t.Errorf("最终回合摘要 = %+v", turns[0])
 	}
-	if got := turns[0].Steers; len(got) != 1 || got[0] != "回答前补充" {
-		t.Errorf("摘要引导消息 = %v, want [回答前补充]", got)
+	// 被插话打断的第一段答复必须保留为时间线中的助手中间答复，重启恢复不丢失。
+	items := turns[0].Items
+	if len(items) != 3 || items[0].Kind != session.TurnItemKindUser || items[1].Kind != session.TurnItemKindAssistant ||
+		items[1].Text != "第一段" || items[2].Kind != session.TurnItemKindUser || items[2].Text != "回答前补充" {
+		t.Errorf("时间线应保留第一段助手答复: %+v", items)
 	}
 }
 
@@ -245,12 +270,12 @@ func TestSteerAcceptedBeforeRunStarts(t *testing.T) {
 	mu.Lock()
 	second := decodeSteerRequest(t, bodies[1])
 	mu.Unlock()
-	if got := lastUserContent(second); got != "提前补充" {
-		t.Errorf("提前引导内容 = %q, want 提前补充", got)
+	if got := lastUserContent(second); !strings.Contains(got, "提前补充") || !strings.Contains(got, "不是新的独立问题") {
+		t.Errorf("提前引导应包含原文与插话引导: %q", got)
 	}
 	turns := ag.HistoryTurns()
-	if len(turns) != 1 || len(turns[0].Steers) != 1 || turns[0].Steers[0] != "提前补充" {
-		t.Errorf("摘要应记录提前引导: %+v", turns)
+	if len(turns) != 1 || len(turns[0].UserTexts()) != 2 || turns[0].UserTexts()[0] != "原始问题" || turns[0].UserTexts()[1] != "提前补充" {
+		t.Errorf("摘要应把提前引导记录为独立用户输入: %+v", turns)
 	}
 }
 
@@ -308,7 +333,7 @@ func TestSteerRejectedWhenNoActiveTurnOrBlocked(t *testing.T) {
 		t.Errorf("hook 拦截 Steer 错误 = %v", err)
 	}
 	turns := ag2.HistoryTurns()
-	if len(turns) != 1 || len(turns[0].Steers) != 0 {
+	if len(turns) != 1 || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "正常问题" {
 		t.Errorf("被拦截引导不应进入摘要: %+v", turns)
 	}
 	for _, m := range ag2.msgsSnapshot() {
@@ -398,17 +423,14 @@ func TestDisplayPromptRecordedSeparatelyFromModelInput(t *testing.T) {
 	if got := lastUserContent(firstReq); got != "展开后的提示词" {
 		t.Errorf("模型收到的首轮输入 = %q, want 展开文本", got)
 	}
-	if got := lastUserContent(secondReq); got != "展开后的引导" {
-		t.Errorf("模型收到的引导输入 = %q, want 展开文本", got)
+	if got := lastUserContent(secondReq); !strings.Contains(got, "展开后的引导") || !strings.Contains(got, "不是新的独立问题") {
+		t.Errorf("模型收到的引导输入应包含展开文本与插话引导: %q", got)
 	}
 	if evText != "/demo:review 原始" {
 		t.Errorf("EventTurnStart 应展示原始输入，got %q", evText)
 	}
 	turns := ag.HistoryTurns()
-	if len(turns) != 1 || turns[0].Prompt != "/demo:review 原始" {
-		t.Fatalf("回合摘要应保留原始输入: %+v", turns)
-	}
-	if len(turns[0].Steers) != 1 || turns[0].Steers[0] != "/demo:review 追加" {
-		t.Errorf("引导记录应保留原始输入: %+v", turns[0].Steers)
+	if len(turns) != 1 || len(turns[0].UserTexts()) != 2 || turns[0].UserTexts()[0] != "/demo:review 原始" || turns[0].UserTexts()[1] != "/demo:review 追加" {
+		t.Fatalf("回合摘要应保留各自原始输入: %+v", turns)
 	}
 }

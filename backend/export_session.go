@@ -8,7 +8,7 @@ import (
 )
 
 // FormatSessionMarkdown 把会话回合摘要渲染为可读 Markdown。
-// 标题、提示词、运行中补充、思考过程、工具步骤与最终回复按时间顺序展开；
+// 标题、用户输入、工具调用、系统提示按回合时间线顺序展开，随后是思考过程与最终回复；
 // 失败/取消回合一并保留原因，便于复盘。
 func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 	title = strings.TrimSpace(title)
@@ -18,23 +18,30 @@ func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", title)
 	for _, t := range turns {
-		b.WriteString("## 用户\n\n")
-		b.WriteString(strings.TrimSpace(t.Prompt))
-		b.WriteString("\n\n")
-		for _, s := range t.Steers {
-			fmt.Fprintf(&b, "> 运行中补充：%s\n\n", strings.TrimSpace(s))
-		}
-		for _, n := range t.Notices {
-			fmt.Fprintf(&b, "> 系统提示：%s\n\n", strings.TrimSpace(n))
-		}
-		if th := strings.TrimSpace(t.Thinking); th != "" {
-			b.WriteString("### 思考过程\n\n")
-			b.WriteString(th)
-			b.WriteString("\n\n")
-		}
-		if len(t.Steps) > 0 {
-			b.WriteString("### 工具调用\n\n")
-			for _, st := range t.Steps {
+		for _, it := range t.Items {
+			switch it.Kind {
+			case TurnItemKindUser:
+				if s := strings.TrimSpace(it.Text); s != "" {
+					b.WriteString("## 用户\n\n")
+					b.WriteString(s)
+					b.WriteString("\n\n")
+				}
+			case TurnItemKindAssistant:
+				if s := strings.TrimSpace(it.Text); s != "" {
+					b.WriteString("### 助手\n\n")
+					b.WriteString(s)
+					b.WriteString("\n\n")
+				}
+			case TurnItemKindNotice:
+				if s := strings.TrimSpace(it.Text); s != "" {
+					fmt.Fprintf(&b, "> 系统提示：%s\n\n", s)
+				}
+			case TurnItemKindTool:
+				if it.Step == nil {
+					continue
+				}
+				st := it.Step
+				b.WriteString("### 工具调用\n\n")
 				line := fmt.Sprintf("- `%s`", st.Action)
 				if d := strings.TrimSpace(st.Detail); d != "" {
 					line += " " + d
@@ -46,8 +53,13 @@ func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 				if out := strings.TrimSpace(st.Output); out != "" {
 					fmt.Fprintf(&b, "\n  ```text\n  %s\n  ```\n", strings.ReplaceAll(out, "\n", "\n  "))
 				}
+				b.WriteString("\n")
 			}
-			b.WriteString("\n")
+		}
+		if th := strings.TrimSpace(t.Thinking); th != "" {
+			b.WriteString("### 思考过程\n\n")
+			b.WriteString(th)
+			b.WriteString("\n\n")
 		}
 		if f := strings.TrimSpace(t.Final); f != "" {
 			b.WriteString("### 助手\n\n")

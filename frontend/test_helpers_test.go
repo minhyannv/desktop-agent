@@ -12,32 +12,35 @@ import (
 type fakeBackend struct {
 	stateVersion uint64 // 模拟服务端单调状态版本（测试显式推进）
 	noopBackend
-	submitted      []string
-	steerCalls     []string
-	steerErr       error
-	pausedJobs     map[string]bool // PauseCronJob 调用记录（jobID → paused）
-	sessionID      string          // 后端当前会话 ID（会话同步测试用）
-	history        []backend.TurnSummary
-	cfg            backend.ConfigInfo
-	cfgReadOnly    bool // 模拟写盘失败
-	recent         []string
-	switchCalls    []string
-	switchErr      error
-	jobs           []backend.CronJob
-	cronRunsCalls  int
-	todos          []backend.Todo
-	createdSpec    backend.JobSpec
-	updatedSpec    backend.JobSpec
-	updatedJob     backend.CronJob              // UpdateCronJob 最近一次调用快照
-	submitBusy     bool                         // true = 模拟引擎忙（Submit 返回 false）
-	submitFilesErr error                        // SubmitWithFiles 固定错误（附件校验失败测试用）
-	smtpSet        []backend.SMTPConfig         // SetSMTP 调用记录
-	smtpTestErr    error                        // TestSMTP 返回值（模拟发送失败）
-	smtpTestCalls  int                          // TestSMTP 调用次数
-	webSearchSet   []backend.WebSearchConfig    // SetWebSearch 调用记录
-	timezoneSet    []string                     // SetTimezone 调用记录
-	hooks          []backend.ScriptHookConfig   // ScriptHooks 当前快照
-	hookSet        [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
+	submitted        []string
+	queuedTakeCalls  [][]string // SendQueuedNow 调用记录
+	queuedTakeErr    error
+	queuedTakeResult []string // 非空时模拟部分消息已生效、仅摘出指定展示文本
+	steerCalls       []string
+	steerErr         error
+	pausedJobs       map[string]bool // PauseCronJob 调用记录（jobID → paused）
+	sessionID        string          // 后端当前会话 ID（会话同步测试用）
+	history          []backend.TurnSummary
+	cfg              backend.ConfigInfo
+	cfgReadOnly      bool // 模拟写盘失败
+	recent           []string
+	switchCalls      []string
+	switchErr        error
+	jobs             []backend.CronJob
+	cronRunsCalls    int
+	todos            []backend.Todo
+	createdSpec      backend.JobSpec
+	updatedSpec      backend.JobSpec
+	updatedJob       backend.CronJob              // UpdateCronJob 最近一次调用快照
+	submitBusy       bool                         // true = 模拟引擎忙（Submit 返回 false）
+	submitFilesErr   error                        // SubmitWithFiles 固定错误（附件校验失败测试用）
+	smtpSet          []backend.SMTPConfig         // SetSMTP 调用记录
+	smtpTestErr      error                        // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls    int                          // TestSMTP 调用次数
+	webSearchSet     []backend.WebSearchConfig    // SetWebSearch 调用记录
+	timezoneSet      []string                     // SetTimezone 调用记录
+	hooks            []backend.ScriptHookConfig   // ScriptHooks 当前快照
+	hookSet          [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
 
 	tools          []backend.ToolInfo        // 内置工具快照（开关指针稳定性测试用）
 	mcps           []backend.MCPServerStatus // MCP 快照（子代理权限提示测试用）
@@ -760,6 +763,17 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 
 // ---- 新增能力桩：用户命令 / 附件 / 搜索 / 主题 / 备份 ----
 
+func (f *fakeBackend) SendQueuedNow(displays []string) ([]string, error) {
+	f.queuedTakeCalls = append(f.queuedTakeCalls, append([]string(nil), displays...))
+	if f.queuedTakeErr != nil {
+		return nil, f.queuedTakeErr
+	}
+	if f.queuedTakeResult != nil {
+		return append([]string(nil), f.queuedTakeResult...), nil
+	}
+	return append([]string(nil), displays...), nil
+}
+
 func (f *fakeBackend) SubmitWithFiles(input string, paths []string) error {
 	if f.submitFilesErr != nil {
 		return f.submitFilesErr
@@ -849,4 +863,18 @@ func (f *fakeBackend) ExportUsage(path string) error {
 func (f *fakeBackend) TestModel(entry backend.ModelEntry) error { return f.testModelErr }
 func (f *fakeBackend) FetchModelList(entry backend.ModelEntry) ([]string, error) {
 	return append([]string(nil), f.fetchedModels...), nil
+}
+
+// testUserTexts 提取时间线中按顺序出现的用户输入文本，供测试断言。
+func testUserTexts(tr *turnRecord) []string {
+	if tr == nil {
+		return nil
+	}
+	var out []string
+	for _, it := range tr.items {
+		if it.kind == backend.TurnItemKindUser {
+			out = append(out, it.text)
+		}
+	}
+	return out
 }

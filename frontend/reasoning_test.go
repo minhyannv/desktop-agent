@@ -50,7 +50,7 @@ func TestReasoningEventsRenderAndCollapse(t *testing.T) {
 func TestRestoreHistoryRestoresThinking(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt: "问题", Final: "答复", Result: "done", Thinking: "历史思考内容",
+		Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "问题"}}, Final: "答复", Result: "done", Thinking: "历史思考内容",
 	}}
 	app.restoreHistory()
 	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.thinking != "历史思考内容" {

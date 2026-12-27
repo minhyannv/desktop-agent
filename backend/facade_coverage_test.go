@@ -101,7 +101,7 @@ func TestFacadeSessionLifecycle(t *testing.T) {
 	const seedID = "s-seed"
 	sys := newFacadeTestSystem(t, func(store *session.Store) {
 		if err := store.Save(seedID, nil, []TurnSummary{{
-			Prompt: "你好", Final: "你好！", Result: "done",
+			Items: []TurnItem{{Kind: TurnItemKindUser, Text: "你好"}}, Final: "你好！", Result: "done",
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestFacadeSessionLifecycle(t *testing.T) {
 	if sys.SessionID() != seedID {
 		t.Fatalf("应恢复最近会话 %q, got %q", seedID, sys.SessionID())
 	}
-	if turns := sys.HistoryTurns(); len(turns) != 1 || turns[0].Prompt != "你好" {
+	if turns := sys.HistoryTurns(); len(turns) != 1 || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "你好" {
 		t.Errorf("历史回合 = %+v", turns)
 	}
 	exportPath := filepath.Join(t.TempDir(), "session.md")

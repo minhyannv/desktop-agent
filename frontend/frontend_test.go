@@ -30,8 +30,8 @@ func TestComposerSendButtonSubmits(t *testing.T) {
 		t.Fatalf("对话流 = %+v, want 1 个回合", app.entries)
 	}
 	tr := app.entries[0].turn
-	if tr.prompt != "你好" || tr.status != chat.Waiting || !app.runningNow() {
-		t.Errorf("回合状态 = prompt %q status %v running %v", tr.prompt, tr.status, app.runningNow())
+	if len(testUserTexts(tr)) != 1 || testUserTexts(tr)[0] != "你好" || tr.status != chat.Waiting || !app.runningNow() {
+		t.Errorf("回合状态 = prompts %q status %v running %v", testUserTexts(tr), tr.status, app.runningNow())
 	}
 }
 
@@ -67,7 +67,7 @@ func TestCronEventsNotInConversation(t *testing.T) {
 func TestLiveTurnSkipsSystemEntries(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "查一下", status: chat.Running,
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "查一下"}}, status: chat.Running,
 	}})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventCompactStart})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "read_file", Detail: "读取结果"})
@@ -83,7 +83,7 @@ func TestLiveTurnSkipsSystemEntries(t *testing.T) {
 func TestToolEventsUpdateLiveTurn(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", prompt: "查一下", status: chat.Running,
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "查一下"}}, status: chat.Running,
 	}})
 	// fake 事件字段与后端 emit 对齐：ToolStart 参数在 Detail，ToolEnd 输出在 Text。
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "list_files", Detail: "列出文件"})
@@ -116,8 +116,8 @@ func TestTurnStartCreatesCard(t *testing.T) {
 		t.Fatalf("对话流 = %d 项，want 回合卡片", len(app.entries))
 	}
 	tr := app.entries[0].turn
-	if tr.prompt != "继续上次的任务" || tr.status != chat.Running || !app.runningNow() {
-		t.Errorf("回合卡 = %q %v running=%v", tr.prompt, tr.status, app.runningNow())
+	if len(testUserTexts(tr)) != 1 || testUserTexts(tr)[0] != "继续上次的任务" || tr.status != chat.Running || !app.runningNow() {
+		t.Errorf("回合卡 = %q %v running=%v", testUserTexts(tr), tr.status, app.runningNow())
 	}
 
 	// 工具事件应归属补建的卡片。
@@ -213,10 +213,10 @@ func TestTurnEndAfterErrorFinalizes(t *testing.T) {
 func TestRestoreHistoryPreservesResult(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{
-		{Prompt: "成功", Final: "ok", Result: "done"},
-		{Prompt: "失败", Result: "error", Error: "超时"},
-		{Prompt: "停止", Result: "cancelled"},
-		{Prompt: "空回复", Final: "", Result: "done"},
+		{Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "成功"}}, Final: "ok", Result: "done"},
+		{Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "失败"}}, Result: "error", Error: "超时"},
+		{Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "停止"}}, Result: "cancelled"},
+		{Items: []backend.TurnItem{{Kind: backend.TurnItemKindUser, Text: "空回复"}}, Final: "", Result: "done"},
 	}
 	app.restoreHistory()
 	if len(app.entries) != 4 {
@@ -238,6 +238,34 @@ func TestRestoreHistoryPreservesResult(t *testing.T) {
 	if app.currentTurn != nil {
 		t.Error("恢复历史不应留下活跃回合引用")
 	}
+}
+
+// 历史恢复保留插话前的助手中间答复，与最终回复按时间线顺序展示。
+func TestRestoreHistoryKeepsIntermediateAssistant(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.history = []backend.TurnSummary{{
+		Items: []backend.TurnItem{
+			{Kind: backend.TurnItemKindUser, Text: "原始问题"},
+			{Kind: backend.TurnItemKindAssistant, Text: "第一段答复"},
+			{Kind: backend.TurnItemKindUser, Text: "插话补充"},
+		},
+		Final:  "第二段最终回答",
+		Result: "done",
+	}}
+	app.restoreHistory()
+	if len(app.entries) != 1 {
+		t.Fatalf("恢复条目 = %d, want 1", len(app.entries))
+	}
+	tr := app.entries[0].turn
+	if len(tr.items) != 3 || tr.items[1].kind != backend.TurnItemKindAssistant || tr.items[1].text != "第一段答复" {
+		t.Fatalf("恢复时间线缺少助手中间答复: %+v", tr.items)
+	}
+	if tr.final != "第二段最终回答" {
+		t.Errorf("恢复最终回复 = %q", tr.final)
+	}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "第一段答复", true)
+	expectLabel(t, tt, "第二段最终回答", true)
 }
 
 // 后端切换会话后前端跟随，并按新会话重建对话流。
@@ -351,18 +379,23 @@ func TestModelPickerClickSwitches(t *testing.T) {
 func TestRestoreHistoryRestoresContext(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.history = []backend.TurnSummary{{
-		Prompt:  "问题",
-		Final:   "答案",
-		Result:  "done",
-		Steps:   []backend.TurnStep{{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
-		Notices: []string{"上下文已压缩"},
-		Todos:   []backend.Todo{{Content: "整理代码", Status: "completed"}},
+		Items: []backend.TurnItem{
+			{Kind: backend.TurnItemKindUser, Text: "问题"},
+			{Kind: backend.TurnItemKindNotice, Text: "上下文已压缩"},
+			{Kind: backend.TurnItemKindTool, Step: &backend.TurnStep{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
+		},
+		Final:  "答案",
+		Result: "done",
+		Todos:  []backend.Todo{{Content: "整理代码", Status: "completed"}},
 	}}
 	app.restoreHistory()
-	if len(app.entries) != 2 || app.entries[0].system != "上下文已压缩" || app.entries[1].turn == nil {
+	if len(app.entries) != 1 || app.entries[0].turn == nil {
 		t.Fatalf("恢复的对话流 = %+v", app.entries)
 	}
-	tr := app.entries[1].turn
+	tr := app.entries[0].turn
+	if len(tr.items) != 3 || tr.items[0].kind != backend.TurnItemKindUser || tr.items[1].kind != backend.TurnItemKindNotice || tr.items[2].kind != backend.TurnItemKindTool {
+		t.Fatalf("恢复的时间线顺序不符 = %+v", tr.items)
+	}
 	if len(tr.tools) != 1 || tr.tools[0].action != "read_file" || tr.tools[0].status != chat.Completed {
 		t.Errorf("工具步骤未还原 = %+v", tr.tools)
 	}
@@ -501,11 +534,12 @@ func TestSendWhileRunningSteersCurrentTurn(t *testing.T) {
 	if app.draft != "" {
 		t.Errorf("插入成功后应清空草稿，got %q", app.draft)
 	}
-	if len(tr.steers) != 1 || tr.steers[0] != "新消息" {
-		t.Errorf("回合引导消息 = %v, want [新消息]", tr.steers)
+	if len(tr.queued) != 1 || tr.queued[0] != "新消息" || len(testUserTexts(tr)) != 1 {
+		t.Errorf("运行中发送应先进入排队态: queued=%q items=%q", tr.queued, testUserTexts(tr))
 	}
-	if !app.notice.noticeOK || app.notice.notice == "" {
-		t.Errorf("插入成功应给出正向回执，notice=%q ok=%v", app.notice.notice, app.notice.noticeOK)
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnInput, Text: "新消息"})
+	if len(tr.queued) != 0 || len(testUserTexts(tr)) != 2 || testUserTexts(tr)[0] != "问题" || testUserTexts(tr)[1] != "新消息" {
+		t.Errorf("回合用户输入 = %q, want 问题与新消息分开记录", testUserTexts(tr))
 	}
 }
 
@@ -532,7 +566,7 @@ func TestComposerAttachmentIconsAndAttachmentOnlySend(t *testing.T) {
 		t.Fatalf("after send pending=%v draft=%q", app.pendingFiles, app.draft)
 	}
 	if len(app.entries) != 1 || app.entries[0].turn == nil ||
-		app.entries[0].turn.prompt != "" ||
+		len(testUserTexts(app.entries[0].turn)) != 1 || testUserTexts(app.entries[0].turn)[0] != "" ||
 		len(app.entries[0].turn.files) != 1 ||
 		app.entries[0].turn.files[0] != "/tmp/example.png" {
 		t.Fatalf("纯图片回合 prompt 应为纯文本空串且 files 记录原始路径: %+v", app.entries)

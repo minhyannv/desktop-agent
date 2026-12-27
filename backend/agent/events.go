@@ -23,6 +23,7 @@ type AgentEventKind string
 
 const (
 	EventTurnStart       AgentEventKind = "turn_start"       // 回合开始（用户输入）
+	EventTurnInput       AgentEventKind = "turn_input"       // 回合内新增用户输入（运行中补充已写入时间线并交给模型）
 	EventToolStart       AgentEventKind = "tool_start"       // 工具调用开始
 	EventToolEnd         AgentEventKind = "tool_end"         // 工具调用结束
 	EventError           AgentEventKind = "error"            // LLM/回合错误

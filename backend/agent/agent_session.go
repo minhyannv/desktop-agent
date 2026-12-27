@@ -139,6 +139,19 @@ func (a *Agent) ensureSession(id, title string) bool {
 	return true
 }
 
+// cloneTimeline 深拷贝回合时间线，避免落档摘要与回合内可变步骤共享指针。
+func cloneTimeline(in []session.TurnItem) []session.TurnItem {
+	out := make([]session.TurnItem, len(in))
+	for i, it := range in {
+		out[i] = it
+		if it.Step != nil {
+			step := *it.Step
+			out[i].Step = &step
+		}
+	}
+	return out
+}
+
 // saveSession 在回合结束后调用：追加回合摘要并持久化。
 func (a *Agent) saveSession(st *turnState, userInput string) {
 	msgs := a.msgsSnapshot()
@@ -148,20 +161,17 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 	if st.finalized {
 		final = a.LastAssistantText()
 	}
-	prompt := st.displayPrompt
-	if prompt == "" {
-		prompt = userInput
+	items := cloneTimeline(st.timeline)
+	if len(items) == 0 {
+		items = []session.TurnItem{{Kind: session.TurnItemKindUser, Text: userInput}}
 	}
 	t := session.TurnSummary{
-		Prompt:      prompt,
+		Items:       items,
 		Attachments: append([]string(nil), st.attachments...),
 		Final:       final,
 		Result:      st.status,
 		Error:       st.errText,
 		Thinking:    strings.Join(st.thinking, "\n\n"),
-		Steps:       append([]session.TurnStep(nil), st.steps...),
-		Notices:     append([]string(nil), st.notices...),
-		Steers:      append([]string(nil), st.steers...),
 		Todos:       a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
 	}
 	turns = append(turns, t)
@@ -173,7 +183,10 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 	}
 
 	// 标题取首回合原始输入；纯图片无文字回合给固定标题。
-	title := session.Title(turns[0].Prompt)
+	title := ""
+	if texts := turns[0].UserTexts(); len(texts) > 0 {
+		title = session.Title(texts[0])
+	}
 	if title == "" && len(turns[0].Attachments) > 0 {
 		title = "图片会话"
 	}
