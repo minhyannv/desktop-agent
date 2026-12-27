@@ -69,7 +69,13 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 			components.Text(c, d.Name).FontSize(fontSmall).Bold().MinWidth(0)
 			components.Badge(c, "自定义", components.BadgeOptions{Tone: components.BadgeNeutral})
 			if d.Model != "" {
-				components.Badge(c, "模型："+d.Model, components.BadgeOptions{Tone: components.BadgeNeutral})
+				label := "模型：" + d.Model
+				tone := components.BadgeNeutral
+				if !modelConfigured(a.model.models, d.Model) {
+					label += "（未配置）"
+					tone = components.BadgeWarning
+				}
+				components.Badge(c, label, components.BadgeOptions{Tone: tone})
 			}
 			ui.Box(c).Grow(1)
 			cardMenuButton(c, func(m *ui.Menu) {
@@ -262,8 +268,14 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 					settingsRow(c, "名称", st.originalName)
 				}
 				settingsField(c, "描述", &st.description, "一句话说明该子代理的职责", false, "")
-				settingsField(c, "模型", &st.model, "留空沿用当前主模型", false,
-					"指定模型名覆盖当前主模型，等价于插件 agents frontmatter 的 model")
+				ui.Column(c).FillWidth().Gap(space4).Children(func() {
+					components.Text(c, "模型").FontSize(fontSmall).TextColor(c.Theme().TextMuted)
+					sel := components.NativeSelect(c, &st.model,
+						modelSelectOptions(a.model.models, st.model, "沿用默认子代理模型"))
+					sel.Trigger.Label("子代理模型")
+					components.Text(c, "留空沿用默认子代理模型（未配置时沿用当前主模型）；选项来自设置页已配置的模型。").
+						FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+				})
 				settingsField(c, "轮次上限", &st.maxTurns,
 					fmt.Sprintf("留空默认 %d，范围 1-%d", backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns), false,
 					"子代理最多执行的 LLM 轮次；等价于插件 agents frontmatter 的 max_turns")

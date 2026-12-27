@@ -109,7 +109,7 @@ func (s *System) SetSMTP(cfg SMTPConfig) error {
 	if err := s.cfg.SetSMTP(cfg); err != nil {
 		return err
 	}
-	s.logConfigUpdated("setSMTP", "host", cfg.Host, "port", cfg.Port, "enabled", cfg.Enabled)
+	s.logConfigUpdated("setSMTP", "host", cfg.Host, "port", cfg.Port)
 	return nil
 }
 
@@ -141,10 +141,7 @@ func (s *System) SetTimezone(name string) error {
 
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页验证 send_email 连通性。
 func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
-	// 测试发信强制启用，避免草稿里 Enabled 未勾就测不了；其余必填项仍由 Send 校验。
-	c := cfg
-	c.Enabled = true
-	return mailer.New(c).Send(to, "desktop-agent 邮件测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置可用于 send_email 工具。")
+	return mailer.New(cfg).Send(to, "desktop-agent 邮件测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置可用于 send_email 工具。")
 }
 
 // SetToolEnabled 设置内置工具开关（下一回合的工具池与系统提示生效）。

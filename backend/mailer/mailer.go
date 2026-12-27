@@ -32,8 +32,8 @@ const dialTimeout = 15 * time.Second
 // 正文按 UTF-8 8bit 传输；未配置或缺失必填项时返回明确错误。
 func (m *SMTPMailer) Send(to, subject, body string) error {
 	c := m.cfg
-	if !c.EnabledConfigured() {
-		return fmt.Errorf("SMTP 未配置完整（需启用并填写服务器/端口/账号/密码）")
+	if !c.Configured() {
+		return fmt.Errorf("SMTP 未配置完整（需填写服务器、端口、账号和密码）")
 	}
 	to = strings.TrimSpace(to)
 	if to == "" {

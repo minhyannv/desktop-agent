@@ -111,25 +111,28 @@ func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
 	expectLabel(t, after, "已保存测试配置", true)
 }
 
-func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
+func TestMCPAddDialogAndServersFilter(t *testing.T) {
 	app, _ := newTestApp("tools")
 	app.toolPanel.tab = "mcp"
 	tt := ui.NewTester(app.view, 1000, 740)
-	expectLabel(t, tt, "新增服务器", false)
+	expectLabel(t, tt, "新增 MCP 服务器", false)
 	expectLabel(t, tt, "添加", false)
 
-	if err := tt.Click("新增"); err != nil {
-		t.Fatalf("点击新增: %v", err)
+	// 空态由「添加服务器」打开新增弹窗；有服务器时入口与搜索框同行。
+	if err := tt.Click("添加服务器"); err != nil {
+		t.Fatalf("点击添加服务器: %v", err)
 	}
 	if !app.toolPanel.addOpen {
-		t.Fatal("点击新增应展开表单")
+		t.Fatal("点击添加服务器应打开新增弹窗")
 	}
-	expectLabel(t, tt, "新增服务器", true)
-	if err := tt.Click("收起"); err != nil {
-		t.Fatalf("点击收起: %v", err)
+	tt = ui.NewTester(app.view, 1000, 740)
+	expectLabel(t, tt, "新增 MCP 服务器", true)
+	expectLabel(t, tt, "添加", true)
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("点击取消: %v", err)
 	}
 	if app.toolPanel.addOpen {
-		t.Fatal("点击收起应收起新增表单")
+		t.Fatal("点击取消应关闭新增弹窗")
 	}
 
 	app.snapshots.mcps = []backend.MCPServerStatus{
@@ -140,6 +143,12 @@ func TestMCPFormCollapsesAndServersFilter(t *testing.T) {
 	expectLabel(t, tt, "filesystem", true)
 	expectLabel(t, tt, "npx server-fs", true)
 	expectLabel(t, tt, "remote", true)
+	expectLabel(t, tt, "新增", true)
+	// 传输协议（含 stdio）与端点含义标签都应展示。
+	expectLabel(t, tt, "stdio", true)
+	expectLabel(t, tt, "HTTP", true)
+	expectLabel(t, tt, "命令", true)
+	expectLabel(t, tt, "地址", true)
 
 	app.lists.mcpSearch = "remote"
 	tt = ui.NewTester(app.view, 1000, 740)
@@ -192,8 +201,8 @@ func TestMCPEditPrefillsAndSaves(t *testing.T) {
 	if err := tt.ChooseMenuItem("编辑"); err != nil {
 		t.Fatalf("点击编辑: %v", err)
 	}
-	if app.toolPanel.editing != "filesystem" {
-		t.Fatalf("编辑状态 = %q, want filesystem", app.toolPanel.editing)
+	if app.toolPanel.editing != "filesystem" || !app.toolPanel.editOpen {
+		t.Fatalf("编辑状态 = %q open=%v, want filesystem/true", app.toolPanel.editing, app.toolPanel.editOpen)
 	}
 	d := app.toolPanel.editDraft
 	if d.transport != "stdio" || d.cmd != "npx" || d.env != "TOKEN=a=b" {
@@ -204,7 +213,7 @@ func TestMCPEditPrefillsAndSaves(t *testing.T) {
 		t.Errorf("args 回填 = %q, want %q", d.args, wantArgs)
 	}
 	tt = ui.NewTester(app.view, 1000, 740)
-	expectLabel(t, tt, "编辑 · filesystem", true)
+	expectLabel(t, tt, "编辑 MCP 服务器 · filesystem", true)
 	expectLabel(t, tt, "保存", true)
 
 	// 校验失败：就地报错、保留编辑态、不落盘。
@@ -228,8 +237,8 @@ func TestMCPEditPrefillsAndSaves(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("点击保存: %v", err)
 	}
-	if app.toolPanel.editing != "" || app.toolPanel.editErr != "" {
-		t.Errorf("保存成功后应收起编辑态: editing=%q err=%q", app.toolPanel.editing, app.toolPanel.editErr)
+	if app.toolPanel.editing != "" || app.toolPanel.editErr != "" || app.toolPanel.editOpen {
+		t.Errorf("保存成功后应关闭编辑弹窗: editing=%q err=%q open=%v", app.toolPanel.editing, app.toolPanel.editErr, app.toolPanel.editOpen)
 	}
 	if len(fake.mcpSaves) != 1 {
 		t.Fatalf("保存调用次数 = %d, want 1", len(fake.mcpSaves))

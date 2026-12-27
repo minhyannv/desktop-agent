@@ -107,7 +107,7 @@ func serveFakeSMTP(c net.Conn, opts fakeSMTPOpts, msgs chan<- string) {
 
 func smtpCfg(host string, port int) config.SMTPConfig {
 	return config.SMTPConfig{
-		Enabled: true, Host: host, Port: port,
+		Host: host, Port: port,
 		User: "u@example.com", Password: "secret",
 	}
 }

@@ -234,3 +234,36 @@ func TestSubagentDuplicateNameAndPermissionWhitespace(t *testing.T) {
 		t.Errorf("MCP 权限名中的空格不应被拆分: %+v", def.MCPServers)
 	}
 }
+
+// 子代理模型改为下拉选择：空值项沿用默认子代理模型，已配置模型去重后列出，
+// 当前值不在配置列表时保底保留并标注「未配置」。
+func TestSubagentModelSelectOptions(t *testing.T) {
+	opts := modelSelectOptions([]backend.ModelEntry{
+		{Name: "alpha"}, {Name: " beta "}, {Name: "alpha"}, {Name: ""},
+	}, "legacy", "沿用默认子代理模型")
+	if len(opts) != 4 {
+		t.Fatalf("选项数 = %d, opts=%+v", len(opts), opts)
+	}
+	if opts[0].Value != "" || opts[0].Label != "沿用默认子代理模型" {
+		t.Errorf("空值项 = %+v", opts[0])
+	}
+	if opts[1].Value != "alpha" || opts[2].Value != "beta" {
+		t.Errorf("已配置模型 = %+v", opts[1:3])
+	}
+	if opts[3].Value != "legacy" || !strings.Contains(opts[3].Label, "未配置") {
+		t.Errorf("未配置当前值 = %+v", opts[3])
+	}
+}
+
+// 子代理引用的模型被删除后，卡片模型徽标应标注「未配置」。
+func TestSubagentCardMarksMissingModel(t *testing.T) {
+	app, _ := newTestApp("subagents")
+	app.model.models = []backend.ModelEntry{{Name: "m1"}}
+	app.snapshots.subagents = []backend.SubagentDef{
+		{Name: "reviewer", Model: "gone"},
+		{Name: "planner", Model: "m1"},
+	}
+	tt := ui.NewTester(app.view, 1000, 800)
+	expectLabel(t, tt, "模型：gone（未配置）", true)
+	expectLabel(t, tt, "模型：m1", true)
+}

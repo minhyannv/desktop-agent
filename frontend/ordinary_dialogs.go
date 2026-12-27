@@ -10,6 +10,8 @@ const (
 	dialogSkill        ordinaryDialogID = "skill"
 	dialogCommand      ordinaryDialogID = "command"
 	dialogSubagent     ordinaryDialogID = "subagent"
+	dialogMCPAdd       ordinaryDialogID = "mcpAdd"
+	dialogMCPEdit      ordinaryDialogID = "mcpEdit"
 	dialogMarketAdd    ordinaryDialogID = "marketAdd"
 	dialogPluginConfig ordinaryDialogID = "pluginConfig"
 	dialogWorkspace    ordinaryDialogID = "workspace"
@@ -31,6 +33,8 @@ func (a *chatApp) ordinaryDialogs() []ordinaryDialogEntry {
 		{dialogSkill, &a.skillEdit.open, (*chatApp).skillDialog},
 		{dialogCommand, &a.commandEdit.open, (*chatApp).commandDialog},
 		{dialogSubagent, &a.subagentEdit.open, (*chatApp).subagentDialog},
+		{dialogMCPAdd, &a.toolPanel.addOpen, (*chatApp).mcpAddDialog},
+		{dialogMCPEdit, &a.toolPanel.editOpen, (*chatApp).mcpEditDialog},
 		{dialogMarketAdd, &a.marketAdd.open, (*chatApp).marketAddDialog},
 		{dialogPluginConfig, &a.pluginConfig.open, (*chatApp).pluginConfigDialog},
 		{dialogWorkspace, &a.workspace.open, (*chatApp).workspaceDialog},

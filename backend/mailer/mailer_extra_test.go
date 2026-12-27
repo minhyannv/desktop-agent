@@ -9,7 +9,7 @@ import (
 
 // 地址含 CRLF 可在邮件头中注入任意字段（如 Bcc），必须在拨号前拒绝。
 func TestSendRejectsHeaderInjectionAddresses(t *testing.T) {
-	base := config.SMTPConfig{Enabled: true, Host: "smtp.invalid", Port: 465, User: "bot@example.com", Password: "pw"}
+	base := config.SMTPConfig{Host: "smtp.invalid", Port: 465, User: "bot@example.com", Password: "pw"}
 	cases := []struct {
 		name string
 		cfg  config.SMTPConfig
@@ -18,7 +18,7 @@ func TestSendRejectsHeaderInjectionAddresses(t *testing.T) {
 		{"收件人含换行", base, "me@example.com\r\nBcc: victim@example.com"},
 		{"收件人含 LF", base, "me@example.com\nBcc: victim@example.com"},
 		{"发件人含换行", config.SMTPConfig{
-			Enabled: true, Host: "smtp.invalid", Port: 465,
+			Host: "smtp.invalid", Port: 465,
 			User: "bot@example.com\r\nBcc: x@example.com", Password: "pw",
 		}, "me@example.com"},
 	}

@@ -12,45 +12,26 @@ import (
 	"desktop-agent/backend"
 )
 
-// mcpServersPanel 渲染 MCP 服务器列表容器：页头（搜索与折叠的新增入口）、
-// 空态提示、按需展开的新增表单与 List 装配；单个服务器卡在 mcpServerCard。
+// mcpServersPanel 渲染 MCP 服务器列表容器：搜索与新增同行、空态提示与 List 装配；
+// 单个服务器卡在 mcpServerCard。
+// 新增/编辑服务器统一走弹窗（mcpAddDialog / mcpEditDialog），不在页面内展开表单。
 func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	mcpSearch := a.lists.mcpSearch
 	mcps := filterByKey(a.snapshots.mcps, mcpSearch, func(s backend.MCPServerStatus) string {
 		return s.Name + " " + s.Transport + " " + s.Endpoint + " " + s.Plugin + " " + strings.Join(s.ToolNames, " ")
 	})
-	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
-		components.Text(c, "MCP 服务器").FontSize(fontBody).Bold().Grow(1)
-		label, variant := "新增", components.ButtonOutline
-		if a.toolPanel.addOpen {
-			label, variant = "收起", components.ButtonGhost
-		}
-		if btn := components.Button(c, label, variant); btn.Clicked() {
-			a.toolPanel.addOpen = !a.toolPanel.addOpen
-			if a.toolPanel.addOpen {
-				a.toolPanel.editing = "" // 新增与编辑互斥展开，避免两份表单同时出现
-				if a.toolPanel.draft.transport == "" {
-					a.toolPanel.draft.transport = "stdio"
-				}
-			}
-		}
-	})
 	if len(a.snapshots.mcps) > 0 {
-		listSearch(c, &a.lists.mcpSearch, "搜索名称 / 地址 / 工具")
-	}
-	if a.toolPanel.addOpen {
-		a.mcpAddForm(c)
+		ui.Row(c).FillWidth().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			listSearch(c, &a.lists.mcpSearch, "搜索名称 / 地址 / 工具")
+			ui.Box(c).Grow(1)
+			if btn := components.Button(c, "新增", components.ButtonOutline); btn.Clicked() {
+				a.openMCPAdd()
+			}
+		})
 	}
 	if len(a.snapshots.mcps) == 0 {
-		if !a.toolPanel.addOpen {
-			emptyState(c, lucide.Boxes(), "暂无 MCP 服务器", "添加服务器后即可把外部工具接入对话。",
-				"添加服务器", func() {
-					a.toolPanel.addOpen = true
-					if a.toolPanel.draft.transport == "" {
-						a.toolPanel.draft.transport = "stdio"
-					}
-				})
-		}
+		emptyState(c, lucide.Boxes(), "暂无 MCP 服务器", "添加服务器后即可把外部工具接入对话。",
+			"添加服务器", a.openMCPAdd)
 		return
 	}
 	if len(mcps) == 0 {
@@ -63,6 +44,18 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	components.List(c, &a.lists.mcpList, len(mcps), func(i int) {
 		a.mcpServerCard(c, mcps[i])
 	}).Grow(1).Gap(space8)
+}
+
+// mcpTransportLabel 把配置里的传输协议值归一为徽标文案。
+func mcpTransportLabel(transport string) string {
+	switch transport {
+	case "sse":
+		return "SSE"
+	case "http":
+		return "HTTP"
+	default:
+		return "stdio"
+	}
 }
 
 // mcpConnBadge 渲染服务器连接状态徽标（四分支）：
@@ -88,14 +81,21 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	connecting := a.toolPanel.mcpConnecting(s.Name)
 	togglePending := a.toolPanel.mcpTogglePending(s.Name)
 	pluginProvided := s.Plugin != ""
+	// 传输协议始终展示（stdio 也要显示，避免只看到名称不知道类型）。
+	transport := s.Transport
+	if transport == "" {
+		transport = "stdio"
+	}
 	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
 		// 第一行：名称、传输/来源徽标与状态徽标；尾部是启用开关和删除（插件服务器隐藏）。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Plug()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, s.Name).Bold()
-			if s.Transport != "" && s.Transport != "stdio" {
-				components.Badge(c, s.Transport, components.BadgeOptions{Tone: components.BadgeAccent})
+			tone := components.BadgeNeutral
+			if transport != "stdio" {
+				tone = components.BadgeAccent
 			}
+			components.Badge(c, mcpTransportLabel(transport), components.BadgeOptions{Tone: tone})
 			if pluginProvided {
 				components.Badge(c, "插件 · "+s.Plugin, components.BadgeOptions{Tone: components.BadgeNeutral})
 			}
@@ -116,10 +116,7 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 							a.showNotice("读取 MCP 配置失败：服务器不存在", false)
 							return
 						}
-						a.toolPanel.addOpen = false // 新增与编辑互斥展开
-						a.toolPanel.editing = s.Name
-						a.toolPanel.editDraft = newMCPDraftFromConfig(cfg)
-						a.toolPanel.editErr = ""
+						a.openMCPEdit(s.Name, cfg)
 					}
 					if it := m.Item("删除").Danger(); it.Chosen() {
 						a.askConfirm("删除 MCP 服务器",
@@ -134,6 +131,12 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 		if s.Endpoint != "" || canConnect {
 			ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				if s.Endpoint != "" {
+					// 标明端点含义：stdio 是命令，远程是地址；避免命令恰好与名称相同时看起来重复。
+					endpointLabel := "地址"
+					if transport == "stdio" {
+						endpointLabel = "命令"
+					}
+					components.Text(c, endpointLabel).FontSize(fontCaption).TextColor(t.TextMuted)
 					components.Text(c, s.Endpoint).FontSize(fontCaption).TextColor(t.TextMuted).
 						Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(s.Endpoint)
 				} else {
@@ -173,9 +176,6 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 		} else if !s.Connected && s.LastError != "" {
 			components.Text(c, "连接失败："+s.LastError).
 				FontSize(fontCaption).Selectable().TextColor(t.TextMuted)
-		}
-		if a.toolPanel.editing == s.Name {
-			a.mcpEditForm(c, s.Name)
 		}
 		if pluginProvided {
 			components.Text(c, "由插件提供：启用/停用与配置修改请在「插件」页操作。").
@@ -271,45 +271,84 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 	}
 }
 
-// mcpAddForm 渲染新增 MCP 服务器表单：布局见 mcpDraftFields。
-func (a *chatApp) mcpAddForm(c *ui.Context) {
+// openMCPAdd 打开新增 MCP 服务器弹窗；草稿保留，上次未填完的内容可直接续填。
+func (a *chatApp) openMCPAdd() {
+	if a.rejectOtherOrdinaryDialog(dialogMCPAdd) {
+		return
+	}
+	if a.toolPanel.draft.transport == "" {
+		a.toolPanel.draft.transport = "stdio"
+	}
+	a.toolPanel.draftErr = ""
+	a.toolPanel.addOpen = true
+}
+
+// openMCPEdit 用指定服务器的持久化配置回填并打开编辑弹窗；名称固定（改名等价新建）。
+func (a *chatApp) openMCPEdit(name string, cfg backend.MCPServerConfig) {
+	if a.rejectOtherOrdinaryDialog(dialogMCPEdit) {
+		return
+	}
+	a.toolPanel.editing = name
+	a.toolPanel.editDraft = newMCPDraftFromConfig(cfg)
+	a.toolPanel.editErr = ""
+	a.toolPanel.editOpen = true
+}
+
+// mcpAddDialog 渲染新增 MCP 服务器弹窗：字段见 mcpDraftFields，底部固定取消/添加。
+func (a *chatApp) mcpAddDialog(c *ui.Context) {
+	if !a.toolPanel.addOpen {
+		return
+	}
 	t := c.Theme()
-	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(controlGap).Children(func() {
-		components.Text(c, "新增服务器").FontSize(fontBody).Bold()
-		a.mcpDraftFields(c, &a.toolPanel.draft, true)
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).Children(func() {
-			if btn := components.Button(c, "添加", components.ButtonPrimary); btn.Clicked() {
-				a.submitMCPAdd()
-			}
+	closeDialog := func() { a.toolPanel.addOpen = false }
+	frameDialog(c, &a.toolPanel.addOpen, dialogLG, func() {
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, "新增 MCP 服务器", closeDialog)
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
+				a.mcpDraftFields(c, &a.toolPanel.draft, true)
+				if a.toolPanel.draftErr != "" {
+					components.Text(c, "添加失败："+a.toolPanel.draftErr).
+						FontSize(fontCaption).TextColor(t.Danger).Selectable()
+				}
+			})
+			dialogActions(c,
+				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: closeDialog},
+				dialogAction{label: "添加", variant: components.ButtonPrimary, onClick: a.submitMCPAdd},
+			)
 		})
-		if a.toolPanel.draftErr != "" {
-			components.Text(c, "添加失败："+a.toolPanel.draftErr).
-				FontSize(fontCaption).TextColor(t.Danger).Selectable()
-		}
 	})
 }
 
-// mcpEditForm 在服务器卡片内渲染行内编辑表单：名称固定（改名等价新建），
-// 其余传输与连接字段可改；保存后自动按新配置重连，失败可点卡片上的「重试」。
-func (a *chatApp) mcpEditForm(c *ui.Context, name string) {
+// mcpEditDialog 渲染编辑 MCP 服务器弹窗：名称固定，其余传输与连接字段可改；
+// 保存后自动按新配置重连，失败可点卡片上的「重试」。Esc/遮罩关闭同样丢弃草稿。
+func (a *chatApp) mcpEditDialog(c *ui.Context) {
+	name := a.toolPanel.editing
+	if !a.toolPanel.editOpen || name == "" {
+		return
+	}
 	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).
-		Background(t.Background.Mix(t.Text, .04)).Gap(controlGap).Children(func() {
-		components.Text(c, "编辑 · "+name).FontSize(fontBody).Bold()
-		a.mcpDraftFields(c, &a.toolPanel.editDraft, false)
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
-				a.submitMCPEdit()
-			}
-			if btn := components.Button(c, "取消", components.ButtonGhost); btn.Clicked() {
-				a.cancelMCPEdit()
-			}
+	dlg := frameDialog(c, &a.toolPanel.editOpen, dialogLG, func() {
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, "编辑 MCP 服务器 · "+name, a.cancelMCPEdit)
+			components.ScrollView(c, components.ScrollViewOptions{}).
+				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
+				a.mcpDraftFields(c, &a.toolPanel.editDraft, false)
+				if a.toolPanel.editErr != "" {
+					components.Text(c, "保存失败："+a.toolPanel.editErr).
+						FontSize(fontCaption).TextColor(t.Danger).Selectable()
+				}
+			})
+			dialogActions(c,
+				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: a.cancelMCPEdit},
+				dialogAction{label: "保存", variant: components.ButtonPrimary, onClick: a.submitMCPEdit},
+			)
 		})
-		if a.toolPanel.editErr != "" {
-			components.Text(c, "保存失败："+a.toolPanel.editErr).
-				FontSize(fontCaption).TextColor(t.Danger).Selectable()
-		}
 	})
+	// Esc / 点遮罩只把 editOpen 置 false；这里补清理 editing 与草稿，避免残留编辑态。
+	if dlg.Dismissed() {
+		a.cancelMCPEdit()
+	}
 }
 
 // newMCPDraftFromConfig 把持久化配置回填为编辑表单草稿。
@@ -359,12 +398,13 @@ func (a *chatApp) saveMCPServer(name string, draft mcpServerDraft) error {
 		splitArgs(draft.args), env, headers, authType)
 }
 
-// submitMCPAdd 提交新增表单：失败就地报错保留草稿，成功后清空并刷新快照。
+// submitMCPAdd 提交新增弹窗：失败就地报错保留草稿与弹窗，成功后关闭并清空草稿。
 func (a *chatApp) submitMCPAdd() {
 	if err := a.saveMCPServer(a.toolPanel.draft.name, a.toolPanel.draft); err != nil {
 		a.toolPanel.draftErr = err.Error()
 		return
 	}
+	a.toolPanel.addOpen = false
 	a.toolPanel.draft = mcpServerDraft{transport: "stdio", authType: backend.MCPAuthNone}
 	a.toolPanel.draftErr = ""
 	a.pollSnapshotsAsync()
@@ -470,7 +510,7 @@ func (a *chatApp) connectMCPServerAsync(name string, disconnectFirst bool, succe
 	})
 }
 
-// submitMCPEdit 提交编辑表单：失败就地报错；成功后收起表单，
+// submitMCPEdit 提交编辑弹窗：失败就地报错；成功后关闭弹窗，
 // 原已启用/连接（或正在连接）的服务器自动断开并重连以应用新配置，
 // 失败时保留卡片上的「重试」入口。
 func (a *chatApp) submitMCPEdit() {
@@ -490,6 +530,7 @@ func (a *chatApp) submitMCPEdit() {
 		}
 	}
 	a.toolPanel.editing = ""
+	a.toolPanel.editOpen = false
 	a.toolPanel.editDraft = mcpServerDraft{}
 	a.toolPanel.editErr = ""
 	if reconnect {
@@ -500,9 +541,10 @@ func (a *chatApp) submitMCPEdit() {
 	a.pollSnapshotsAsync()
 }
 
-// cancelMCPEdit 收起编辑表单并丢弃草稿与错误。
+// cancelMCPEdit 关闭编辑弹窗并丢弃草稿与错误。
 func (a *chatApp) cancelMCPEdit() {
 	a.toolPanel.editing = ""
+	a.toolPanel.editOpen = false
 	a.toolPanel.editDraft = mcpServerDraft{}
 	a.toolPanel.editErr = ""
 }

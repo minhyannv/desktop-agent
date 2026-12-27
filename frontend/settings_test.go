@@ -245,7 +245,7 @@ func TestSMTPSettings(t *testing.T) {
 	fake.cfg = backend.ConfigInfo{Models: []backend.ModelEntry{{Name: "m"}}, ActiveModel: "m"}
 	app.initCfgDraft(fake.cfg)
 
-	app.settings.smtpDraft = backend.SMTPConfig{Enabled: true, Host: "smtp.test", User: "u@test.com", Password: "pw"}
+	app.settings.smtpDraft = backend.SMTPConfig{Host: "smtp.test", User: "u@test.com", Password: "pw"}
 	app.settings.smtpPortDraft = "587"
 	app.saveSMTP()
 	if !app.settings.smtpStatusOK || app.settings.smtpStatus == "" {
@@ -298,14 +298,19 @@ func TestSMTPSettings(t *testing.T) {
 	}
 }
 
-// 启用邮件发送但缺必填项时保存被本地拦截，不落到后端。
+// 填写了部分 SMTP 字段时保存被本地拦截；全部留空保存表示清除配置。
 func TestSMTPSaveValidation(t *testing.T) {
 	app, fake := newTestApp("settings")
-	app.settings.smtpDraft = backend.SMTPConfig{Enabled: true, Host: "", User: "", Password: ""}
+	app.settings.smtpDraft = backend.SMTPConfig{Host: "smtp.test"}
 	app.settings.smtpPortDraft = "465"
 	app.saveSMTP()
 	if app.settings.smtpStatusOK || len(fake.smtpSet) != 0 {
 		t.Errorf("缺必填项应被拦截: status=%q set=%d", app.settings.smtpStatus, len(fake.smtpSet))
+	}
+	app.settings.smtpDraft = backend.SMTPConfig{}
+	app.saveSMTP()
+	if !app.settings.smtpStatusOK || len(fake.smtpSet) != 1 {
+		t.Errorf("全部留空应允许清除配置: status=%q set=%d", app.settings.smtpStatus, len(fake.smtpSet))
 	}
 }
 
@@ -363,7 +368,7 @@ func TestSaveSMTPKeepsOtherPanelDrafts(t *testing.T) {
 	}
 	app.initCfgDraft(fake.cfg)
 	app.settings.draft.models[0].name = "未保存的模型名"
-	app.settings.smtpDraft = backend.SMTPConfig{Host: "smtp.example.com"}
+	app.settings.smtpDraft = backend.SMTPConfig{Host: "smtp.example.com", User: "u@example.com", Password: "pw"}
 	app.settings.smtpPortDraft = "465"
 	app.saveSMTP()
 	if !app.settings.smtpStatusOK {

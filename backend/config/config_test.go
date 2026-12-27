@@ -188,7 +188,7 @@ func TestModelParamsPersistAndSnapshotIsolated(t *testing.T) {
 func TestSetSMTPPersists(t *testing.T) {
 	c := testConfig(t)
 	cfg := SMTPConfig{
-		Enabled: true, Host: " smtp.qq.com ", Port: 0,
+		Host: " smtp.qq.com ", Port: 0,
 		User: " me@example.com ", Password: " secret ", From: " bot@example.com ",
 	}
 	if err := c.SetSMTP(cfg); err != nil {
@@ -208,7 +208,7 @@ func TestSetSMTPPersists(t *testing.T) {
 	}
 	// 重新从磁盘加载应保留 SMTP 段
 	reloaded := LoadConfigFrom(c.path)
-	if r := reloaded.SMTPInfo(); r.Host != "smtp.qq.com" || r.Port != 465 || !r.Enabled {
+	if r := reloaded.SMTPInfo(); r.Host != "smtp.qq.com" || r.Port != 465 {
 		t.Errorf("重载后 SMTP 丢失: %+v", r)
 	}
 }
@@ -324,21 +324,20 @@ func TestLoadConfigCorruptBackupFailureReported(t *testing.T) {
 	}
 }
 
-func TestEnabledConfigured(t *testing.T) {
+func TestSMTPConfigured(t *testing.T) {
 	cases := []struct {
 		name string
 		cfg  SMTPConfig
 		want bool
 	}{
 		{"空配置", SMTPConfig{}, false},
-		{"未启用", SMTPConfig{Host: "h", Port: 465, User: "u", Password: "p"}, false},
-		{"缺密码", SMTPConfig{Enabled: true, Host: "h", Port: 465, User: "u"}, false},
-		{"缺端口", SMTPConfig{Enabled: true, Host: "h", User: "u", Password: "p"}, false},
-		{"完整", SMTPConfig{Enabled: true, Host: "h", Port: 465, User: "u", Password: "p"}, true},
+		{"缺密码", SMTPConfig{Host: "h", Port: 465, User: "u"}, false},
+		{"缺端口", SMTPConfig{Host: "h", User: "u", Password: "p"}, false},
+		{"完整", SMTPConfig{Host: "h", Port: 465, User: "u", Password: "p"}, true},
 	}
 	for _, c := range cases {
-		if got := c.cfg.EnabledConfigured(); got != c.want {
-			t.Errorf("%s: EnabledConfigured()=%v, want %v", c.name, got, c.want)
+		if got := c.cfg.Configured(); got != c.want {
+			t.Errorf("%s: Configured()=%v, want %v", c.name, got, c.want)
 		}
 	}
 }

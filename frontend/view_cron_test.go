@@ -249,39 +249,21 @@ func TestSaveCronEdit(t *testing.T) {
 	}
 }
 
-// 定时任务搜索/筛选：按内容、调度描述/表达式与状态过滤；无匹配显示空态并可清空搜索。
-func TestCronSearchFiltersAndClear(t *testing.T) {
+// 定时任务通常个位数、一屏看完：不提供搜索框，所有任务直接平铺展示（运行中的置顶）。
+func TestCronListShowsAllJobsWithoutSearch(t *testing.T) {
 	app, _ := newTestApp("cron")
 	app.cron.jobs = []backend.CronJob{
 		{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "总结昨天进展", State: backend.CronStateActive},
 		{ID: "j2", Kind: backend.CronKindOnce, Cron: "2026-11-25 22:00", Prompt: "提醒交报告", State: backend.CronStatePaused},
 		{ID: "j3", Kind: backend.CronKindRecurring, Cron: "*/5 * * * *", Prompt: "检查服务", State: backend.CronStateCompleted},
 	}
-	if got := cronJobFilterText(app.cron.jobs[0], false); !strings.Contains(got, "总结昨天进展") || !strings.Contains(got, "每天 09:00") || !strings.Contains(got, "正常调度") {
-		t.Errorf("过滤文本缺少内容/调度/状态: %q", got)
-	}
-
-	// 按命名、调度与状态均可命中：运行中优先于原状态。
 	app.cron.running = map[string]bool{"j2": true}
-	app.lists.cronSearch = "运行中"
 	tt := ui.NewTester(app.view, 1000, 700)
-	expectLabel(t, tt, "提醒交报告", true)
-	expectLabel(t, tt, "总结昨天进展", false)
-	expectLabel(t, tt, "检查服务", false)
-
-	app.lists.cronSearch = "每天 09:00"
-	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "总结昨天进展", true)
-	expectLabel(t, tt, "提醒交报告", false)
-
-	app.lists.cronSearch = "没有这种任务"
-	tt = ui.NewTester(app.view, 1000, 700)
-	expectLabel(t, tt, "没有匹配的定时任务", true)
-	if err := tt.Click("清空搜索"); err != nil {
-		t.Fatalf("点击清空搜索: %v", err)
-	}
-	if app.lists.cronSearch != "" {
-		t.Errorf("清空搜索后搜索词 = %q, want 空", app.lists.cronSearch)
+	expectLabel(t, tt, "提醒交报告", true)
+	expectLabel(t, tt, "检查服务", true)
+	if tt.HasText("搜索") {
+		t.Errorf("定时任务页不应再有搜索框; texts=%v", tt.Texts())
 	}
 }
 
@@ -343,4 +325,61 @@ func TestCronKindDraftConversion(t *testing.T) {
 	if _, err := d.toJobSpec("不是时刻", "提醒"); err == nil {
 		t.Error("非法时刻应报错")
 	}
+}
+
+// 模型下拉：空值=跟随默认模型，其后是已配置模型；草稿里的模型不在列表时保留并标注。
+func TestCronModelOptions(t *testing.T) {
+	models := []backend.ModelEntry{{Name: "gpt-5"}, {Name: "claude"}, {Name: "gpt-5"}, {Name: ""}}
+	opts := cronModelOptions(models, "")
+	if len(opts) != 3 || opts[0].Value != "" || opts[1].Value != "gpt-5" || opts[2].Value != "claude" {
+		t.Fatalf("模型选项 = %+v", opts)
+	}
+	opts = cronModelOptions(models, "legacy-model")
+	last := opts[len(opts)-1]
+	if last.Value != "legacy-model" || !strings.Contains(last.Label, "未配置") {
+		t.Fatalf("未在配置里的模型应保留并标注: %+v", last)
+	}
+}
+
+// 运行历史默认折叠：卡片上只显示「执行历史 · N」入口，不自动展示最近一次结果；
+// 点击后展开历史记录，再点「收起历史」收起。
+func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
+	app, _ := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{{
+		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
+		Prompt: "生成日报", State: backend.CronStateActive, RunCount: 3,
+	}}
+	app.cron.runs = map[string][]backend.CronRunRecord{
+		"j1": {{JobID: "j1", Status: "completed", StartedAt: time.Now(), Duration: 2 * time.Second, Output: "这是一次历史输出"}},
+	}
+	tt := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "执行历史", true)
+	expectLabel(t, tt, "这是一次历史输出", false)
+
+	if err := tt.Click("执行历史"); err != nil {
+		t.Fatalf("点击执行历史: %v", err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "收起历史", true)
+	expectLabel(t, tt, "这是一次历史输出", true)
+
+	if err := tt.Click("收起历史"); err != nil {
+		t.Fatalf("点击收起历史: %v", err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "执行历史", true)
+	expectLabel(t, tt, "这是一次历史输出", false)
+}
+
+// 定时任务引用的模型被删除后，卡片模型标签应标注「未配置」，避免静默显示失效模型名。
+func TestCronCardMarksMissingModel(t *testing.T) {
+	app, _ := newTestApp("cron")
+	app.model.models = []backend.ModelEntry{{Name: "m1"}}
+	app.cron.jobs = []backend.CronJob{
+		{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "任务一", State: backend.CronStateActive, Model: "gone"},
+		{ID: "j2", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "任务二", State: backend.CronStateActive, Model: "m1"},
+	}
+	tt := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "模型 gone（未配置）", true)
+	expectLabel(t, tt, "模型 m1", true)
 }

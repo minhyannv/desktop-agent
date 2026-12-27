@@ -169,7 +169,7 @@ func TestFacadeConfigAndPermissions(t *testing.T) {
 	if err := sys.SetActiveModel("missing"); err == nil {
 		t.Error("切换到不存在的模型应报错")
 	}
-	if err := sys.SetSMTP(SMTPConfig{Enabled: false, Host: "smtp.example.test", Port: 587}); err != nil {
+	if err := sys.SetSMTP(SMTPConfig{Host: "smtp.example.test", Port: 587}); err != nil {
 		t.Errorf("SetSMTP: %v", err)
 	}
 	if err := sys.SetWebSearch(WebSearchConfig{Provider: config.WebSearchProviderTavily, TavilyAPIKey: "tv", MaxResults: 7}); err != nil {

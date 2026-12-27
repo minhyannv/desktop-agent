@@ -123,12 +123,13 @@ type mcpRuntime struct {
 type toolsPanelState struct {
 	tab       string                 // 子标签："builtin"（内置工具）| "mcp"（MCP 服务器）
 	mcp       map[string]*mcpRuntime // 每个 MCP 服务器的运行时状态（按需创建）
-	addOpen   bool                   // 新增 MCP 服务器表单是否展开（默认折叠，避免空页面长期占用）
-	draft     mcpServerDraft         // 新增表单草稿
-	draftErr  string                 // 新增表单校验失败原因（成功后清空）
-	editing   string                 // 正在编辑的 MCP 服务器名；空 = 未展开编辑表单
-	editDraft mcpServerDraft         // 编辑表单草稿
-	editErr   string                 // 编辑表单校验/保存失败原因（成功后清空）
+	addOpen   bool                   // 新增 MCP 服务器弹窗是否打开
+	draft     mcpServerDraft         // 新增弹窗草稿（关闭弹窗后保留，便于续填）
+	draftErr  string                 // 新增弹窗校验失败原因（成功后清空）
+	editing   string                 // 正在编辑的 MCP 服务器名；空 = 无编辑目标
+	editOpen  bool                   // 编辑 MCP 服务器弹窗是否打开（与 editing 同步置位/清理）
+	editDraft mcpServerDraft         // 编辑弹窗草稿
+	editErr   string                 // 编辑弹窗校验/保存失败原因（成功后清空）
 }
 
 // runtime 返回指定服务器的运行时状态（缺失时创建）。
@@ -417,7 +418,6 @@ type confirmState struct {
 type listStates struct {
 	planList       components.ListState // 对话页待办条列表状态
 	cronList       components.ListState // 定时任务列表状态
-	cronSearch     string               // 定时任务页搜索词（按内容/调度/状态过滤）
 	toolList       components.ListState // 工具列表状态
 	mcpList        components.ListState // MCP 服务器列表状态（可滚动 + 虚拟化）
 	subagentList   components.ListState // 子代理列表状态

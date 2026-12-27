@@ -38,7 +38,7 @@ func TestSendWithoutConfigReturnsError(t *testing.T) {
 	if err := m.Send("to@example.com", "s", "b"); err == nil {
 		t.Errorf("未配置时 Send 应返回错误")
 	}
-	if err := New(config.SMTPConfig{Enabled: true, Host: "h", Port: 465, User: "u", Password: "p"}).
+	if err := New(config.SMTPConfig{Host: "h", Port: 465, User: "u", Password: "p"}).
 		Send("", "s", "b"); err == nil {
 		t.Errorf("空收件人应返回错误")
 	}

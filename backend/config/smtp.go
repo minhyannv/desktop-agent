@@ -5,7 +5,6 @@ import "strings"
 // SMTPConfig 是 SMTP 发信配置（持久化于 config.json 的 smtp 段）。
 // 配置类型归配置域：发信器（mailer）消费此类型，而非配置持有发信包的类型。
 type SMTPConfig struct {
-	Enabled  bool   `json:"enabled"`
 	Host     string `json:"host"`     // SMTP 服务器，如 smtp.qq.com
 	Port     int    `json:"port"`     // 端口：465 走隐式 TLS，其余走 STARTTLS
 	User     string `json:"user"`     // 登录账号（通常是完整邮箱）
@@ -13,9 +12,10 @@ type SMTPConfig struct {
 	From     string `json:"from"`     // 发件人邮箱（留空时回退到 User）
 }
 
-// EnabledConfigured 报告配置是否可用于发信（显式启用 + 服务器/端口/账号/密码齐备）。
-func (c SMTPConfig) EnabledConfigured() bool {
-	return c.Enabled && strings.TrimSpace(c.Host) != "" &&
+// Configured 报告配置是否可用于发信（服务器/端口/账号/密码齐备）。
+// 是否允许调用 send_email 由内置工具开关与审批控制，这里不再重复设开关。
+func (c SMTPConfig) Configured() bool {
+	return strings.TrimSpace(c.Host) != "" &&
 		strings.TrimSpace(c.User) != "" && c.Password != "" && c.Port > 0
 }
 

@@ -85,9 +85,7 @@ func TestListSearchBoxesShareWidthAndPlacement(t *testing.T) {
 		placeholder string
 		prepare     func(app *chatApp, fake *fakeBackend)
 	}{
-		{"cron", "cron", "搜索内容 / 调度 / 状态", func(app *chatApp, _ *fakeBackend) {
-			app.cron.jobs = []backend.CronJob{{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "p", State: backend.CronStateActive}}
-		}},
+		// 定时任务通常个位数、一屏看完，不设搜索框，故不在此列。
 		{"tools", "tools", "搜索名称 / 描述", func(app *chatApp, fake *fakeBackend) {
 			fake.tools = []backend.ToolInfo{{Name: "bash", Description: "shell", Enabled: true}}
 			app.applyStateSnapshots(stateSnapshots{version: 1, tools: fake.tools})

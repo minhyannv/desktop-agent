@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 )
 
 // cronExprPreview 渲染表达式/时刻输入框旁的实时预览（新建与编辑共用）：
@@ -47,72 +48,134 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 	components.Text(c, "→ 无法识别，将按原表达式调度").FontSize(fontCaption).TextColor(t.Warning)
 }
 
+// cronFieldLabel 渲染表单字段上方的小标题（弱化色，统一字号）。
+func cronFieldLabel(c *ui.Context, label string) {
+	components.Text(c, label).FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+}
+
 // cronTypeSelect 渲染类型下拉（新建与编辑共用）：
 // 类型决定输入形态：周期性填 cron 表达式，一次性填执行时刻。
 func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
-	t := c.Theme()
-	ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
-		components.Text(c, "类型").FontSize(fontCaption).TextColor(t.TextMuted)
-		sel := components.NativeSelect(c, &d.kind, []components.NativeSelectOption[string]{
-			{Value: backend.CronKindRecurring, Label: "周期性"},
-			{Value: backend.CronKindOnce, Label: "一次性"},
-		})
-		sel.Trigger.Label("任务类型")
-		if d.kind == backend.CronKindOnce {
-			components.Text(c, "执行一次后停止，保留记录").
-				FontSize(fontCaption).TextColor(t.TextMuted)
-		}
+	sel := components.NativeSelect(c, &d.kind, []components.NativeSelectOption[string]{
+		{Value: backend.CronKindRecurring, Label: "周期性"},
+		{Value: backend.CronKindOnce, Label: "一次性"},
 	})
+	sel.Trigger.Label("任务类型")
 }
 
-// cronSpecFields 渲染新建/编辑表单的共用字段段：类型下拉、
-// 表达式/时刻输入与实时预览、触发内容输入。
+// cronSpecFields 渲染新建/编辑表单的共用字段段：类型与调度同一行、
+// 任务内容多行输入、可选模型；每个字段带小标题，主次与设置页表单一致。
 // 占位文案由调用方传入：新建面板带示例引导，编辑面板保持简洁。
 func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *string, exprPH, promptPH string) {
 	t := c.Theme()
 	once := d.kind == backend.CronKindOnce
-	a.cronTypeSelect(c, d)
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		ph := exprPH
-		if once {
-			ph = "执行时刻，如 2026-11-25 22:00"
-		}
-		components.TextBox(c, expr, components.TextBoxOptions{}).
-			Placeholder(ph).Width(300)
-		cronExprPreview(c, *expr, once)
+	ui.Row(c).FillWidth().Wrap().Gap(space16).AlignItems(ui.Start).Children(func() {
+		ui.Column(c).Gap(space4).Children(func() {
+			cronFieldLabel(c, "类型")
+			a.cronTypeSelect(c, d)
+		})
+		ui.Column(c).Gap(space4).Grow(1).MinWidth(260).Children(func() {
+			cronFieldLabel(c, "调度")
+			ph := exprPH
+			if once {
+				ph = "执行时刻，如 2026-11-25 22:00"
+			}
+			ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Center).Children(func() {
+				components.TextBox(c, expr, components.TextBoxOptions{}).
+					Placeholder(ph).Width(300)
+				cronExprPreview(c, *expr, once)
+			})
+			if once {
+				components.Text(c, "执行一次后停止，保留记录").
+					FontSize(fontCaption).TextColor(t.TextMuted)
+			}
+		})
 	})
-	components.TextBox(c, prompt, components.TextBoxOptions{}).
-		Placeholder(promptPH).FillWidth()
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, "模型").FontSize(fontCaption).TextColor(t.TextMuted)
-		components.TextBox(c, &d.model, components.TextBoxOptions{}).
-			Placeholder("可选：指定模型名，留空跟随当前模型").Width(280)
+	ui.Column(c).Gap(space4).Children(func() {
+		cronFieldLabel(c, "任务内容")
+		components.TextBox(c, prompt, components.TextBoxOptions{Multiline: true}).
+			Placeholder(promptPH).FillWidth().Height(64)
+	})
+	ui.Column(c).Gap(space4).Children(func() {
+		cronFieldLabel(c, "模型（可选）")
+		sel := components.NativeSelect(c, &d.model, cronModelOptions(a.model.models, d.model))
+		sel.Trigger.Label("任务模型")
 	})
 }
 
-// cronCreatePanel 渲染新建面板（仅展开时占地方）。
-// 交互顺序与用户心智一致：先选类型 → 类型决定下一行输入
-// （周期性 = cron 表达式 + 实时调度预览；一次性 = 执行时刻）→
-// 内容 → 可选行为。
+// cronModelOptions 返回定时任务可选模型：空值 = 跟随默认模型，其后是设置页已配置的模型名。
+// 当前草稿里的模型若不在已配置列表（被删除或由 Agent 指定），仍保留为一项并标注，
+// 避免打开编辑表单时下拉显示错位，或保存时把原值悄悄清空。
+func cronModelOptions(models []backend.ModelEntry, current string) []components.NativeSelectOption[string] {
+	return modelSelectOptions(models, current, "跟随默认模型")
+}
+
+// modelConfigured 报告模型名是否仍在当前配置的模型列表中；
+// 用于卡片/选择器提示「未配置」，避免模型被删后只剩一个看不出问题的名字。
+func modelConfigured(models []backend.ModelEntry, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	for _, m := range models {
+		if strings.TrimSpace(m.Name) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// modelSelectOptions 返回「空值默认项 + 设置页已配置模型名」的通用下拉选项。
+// 当前值不在已配置列表（被删除或由 Agent 指定）时仍保留并标注「未配置」，
+// 避免打开编辑表单时下拉显示错位，或保存时把原值悄悄清空。
+func modelSelectOptions(models []backend.ModelEntry, current, emptyLabel string) []components.NativeSelectOption[string] {
+	opts := []components.NativeSelectOption[string]{{Value: "", Label: emptyLabel}}
+	seen := map[string]bool{"": true}
+	for _, m := range models {
+		name := strings.TrimSpace(m.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		opts = append(opts, components.NativeSelectOption[string]{Value: name, Label: name})
+	}
+	if cur := strings.TrimSpace(current); cur != "" && !seen[cur] {
+		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: cur + "（未配置）"})
+	}
+	return opts
+}
+
+// cronCreatePanel 渲染新建面板（仅展开时占地方）：
+// 字段带小标题、底部细分隔线隔开操作区，主按钮「创建任务」靠右，
+// 取消/关闭走弱化按钮，报错就地展示在操作区左侧。
 func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(func() {
-		components.Text(c, "新建任务").FontSize(fontBody).Bold()
+	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space12).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			components.Text(c, "新建任务").FontSize(fontBody).Bold().Grow(1)
+			if btn := components.IconButton(c, lucide.X(), "关闭新建面板", components.IconButtonPlain); btn.Clicked() {
+				a.cron.createOpen = false
+				a.cron.err = ""
+			}
+		})
 
 		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
 			"cron 表达式，如 0 9 * * *", "触发时执行的内容，如 总结昨天的任务进展")
 
+		ui.Box(c).FillWidth().Height(1).Background(t.Border)
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, "创建任务", components.ButtonPrimary); btn.Clicked() {
-				a.createCronJob()
+			if a.cron.err != "" {
+				components.Text(c, "创建失败："+a.cron.err).
+					FontSize(fontCaption).TextColor(t.Danger).Selectable().Grow(1).MinWidth(120)
+			} else {
+				ui.Box(c).Grow(1)
 			}
 			if btn := components.Button(c, "取消", components.ButtonGhost); btn.Clicked() {
 				a.cron.createOpen = false
 				a.cron.err = ""
 			}
-			if a.cron.err != "" {
-				components.Text(c, "创建失败："+a.cron.err).
-					FontSize(fontCaption).TextColor(t.Danger).Selectable()
+			if btn := components.Button(c, "创建任务", components.ButtonPrimary); btn.Clicked() {
+				a.createCronJob()
 			}
 		})
 	})
@@ -150,21 +213,23 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 	}
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
-		Background(t.Background.Mix(t.Text, .04)).Gap(space8).Children(func() {
-		components.Text(c, "编辑任务").FontSize(fontCaption).Bold()
+		Background(t.Background.Mix(t.Text, .04)).Gap(space10).Children(func() {
+		components.Text(c, "编辑任务").FontSize(fontCaption).Bold().TextColor(t.TextMuted)
 
 		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, "cron 表达式", "触发时执行的内容")
 
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
-				a.saveCronEdit(j)
+			if msg := a.cron.editErr[j.ID]; msg != "" {
+				components.Text(c, msg).FontSize(fontCaption).TextColor(t.Danger).Selectable().Grow(1).MinWidth(120)
+			} else {
+				ui.Box(c).Grow(1)
 			}
-			if btn := components.Button(c, "取消", components.ButtonOutline); btn.Clicked() {
+			if btn := components.Button(c, "取消", components.ButtonGhost); btn.Clicked() {
 				delete(a.cron.editDraft, j.ID)
 				delete(a.cron.editErr, j.ID)
 			}
-			if msg := a.cron.editErr[j.ID]; msg != "" {
-				components.Text(c, msg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+				a.saveCronEdit(j)
 			}
 		})
 	})

@@ -188,6 +188,11 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 		// 当前会话单独切过模型：明确标出这是会话覆盖，不是全局默认模型。
 		label = "本会话：" + a.model.activeModel
 	}
+	// 兜底提示：当前生效模型已不在配置列表（例如配置被外部改动），
+	// 正常经设置页删除时后端会回落到有效默认模型，不会走到这里。
+	if a.model.activeModel != "" && !modelConfigured(a.model.models, a.model.activeModel) {
+		label += "（未配置）"
+	}
 	health := make(map[string]backend.ModelHealthInfo, len(a.snapshots.modelHealth))
 	for _, h := range a.snapshots.modelHealth {
 		health[h.Name] = h

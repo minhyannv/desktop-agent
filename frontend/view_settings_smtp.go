@@ -14,17 +14,15 @@ import (
 
 // smtpPanel 渲染 SMTP 邮件发送面板：为 send_email 工具提供发信账号，
 // 独立于模型配置单独保存；不会自动发送定时任务结果邮件。
+// 是否允许调用 send_email 由「工具」页的内置工具开关与审批控制，这里不再重复设启用开关。
 func (a *chatApp) smtpPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, "邮件发送").FontSize(fontBody).Bold()
 		components.Text(c, "供 Agent（含定时任务与子代理）通过 send_email 发信；不会自动发送通知。").
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.Switch(c, &a.settings.smtpDraft.Enabled, "启用邮件发送",
-				components.SwitchOptions{HideLabel: true, Compact: true})
-		})
+		components.Text(c, "是否可用由「工具」页的 send_email 开关控制；全部字段留空保存可清除配置。").
+			FontSize(fontCaption).TextColor(t.TextMuted)
 		settingsField(c, "SMTP 服务器", &a.settings.smtpDraft.Host, "如 smtp.qq.com", false, "")
 		settingsField(c, "端口", &a.settings.smtpPortDraft, "465 或 587", false,
 			"465 = 隐式 TLS；其余端口走 STARTTLS")
@@ -76,9 +74,12 @@ func (a *chatApp) saveSMTP() {
 		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "保存失败："+err.Error(), false)
 		return
 	}
-	if cfg.Enabled {
-		if strings.TrimSpace(cfg.Host) == "" || strings.TrimSpace(cfg.User) == "" || cfg.Password == "" {
-			setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, "保存失败：启用时必须填写服务器、账号和密码", false)
+	// 填写了部分字段时必须补全服务器/账号/密码；全部留空表示清除配置。
+	host, user, password := strings.TrimSpace(cfg.Host), strings.TrimSpace(cfg.User), strings.TrimSpace(cfg.Password)
+	if host != "" || user != "" || password != "" {
+		if host == "" || user == "" || password == "" {
+			setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK,
+				"保存失败：请填写完整的 SMTP 服务器、账号和密码（全部留空保存可清除配置）", false)
 			return
 		}
 	}

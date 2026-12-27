@@ -5,10 +5,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components/chat"
 
 	"desktop-agent/backend"
 )
+
+// 输入区模型选择器兜底：当前生效模型已不在配置列表时，标签标注「未配置」。
+func TestModelPickerMarksMissingActiveModel(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.model.models = []backend.ModelEntry{{Name: "m1"}}
+	app.model.defaultModel = "m1"
+	app.model.activeModel = "gone"
+	tt := ui.NewTester(app.view, 1000, 800)
+	expectLabel(t, tt, "本会话：gone（未配置）", true)
+}
 
 // 从有模型覆盖的会话切到无覆盖会话后，选择器必须回落到默认模型：
 // 残留上一个会话的覆盖模型会让界面显示与后端实际请求用的模型不一致。
