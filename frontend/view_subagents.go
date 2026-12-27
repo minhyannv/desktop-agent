@@ -29,27 +29,27 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 	})
 
 	widePageLayout(c, func() {
-		pageHeader(c, "子代理", fmt.Sprintf("%d 个自定义子代理", len(a.snapshots.subagents)), func() {
-			if btn := components.Button(c, "新建子代理", components.ButtonPrimary).Disabled(a.subagentBusy); btn.Clicked() {
+		pageHeader(c, trText("子代理"), fmt.Sprintf(trText("%d 个自定义子代理"), len(a.snapshots.subagents)), func() {
+			if btn := components.Button(c, trText("新建子代理"), components.ButtonPrimary).Disabled(a.subagentBusy); btn.Clicked() {
 				a.openSubagentEdit(true, "")
 			}
 		})
 
-		components.Text(c, "子代理通过 spawn_subagent 的 subagent_type 调用；自定义同名子代理优先于插件短名，插件子代理仍可用 plugin:agent 限定名。未指定 subagent_type 时使用默认子代理；插件随包提供的子代理在「插件」页查看。").
+		components.Text(c, trText("子代理通过 spawn_subagent 的 subagent_type 调用；自定义同名子代理优先于插件短名，插件子代理仍可用 plugin:agent 限定名。未指定 subagent_type 时使用默认子代理；插件随包提供的子代理在「插件」页查看。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		if len(a.snapshots.subagents) > 0 {
-			listSearch(c, &a.lists.subagentSearch, "搜索名称 / 描述 / 模型 / 工具")
+			listSearch(c, &a.lists.subagentSearch, trText("搜索名称 / 描述 / 模型 / 工具"))
 		}
 
 		if len(a.snapshots.subagents) == 0 {
-			emptyState(c, lucide.Bot(), "暂无自定义子代理", "新建子代理，配置名称、模型、工具白名单与 MCP / 技能访问权限。",
-				"新建子代理", func() { a.openSubagentEdit(true, "") })
+			emptyState(c, lucide.Bot(), trText("暂无自定义子代理"), trText("新建子代理，配置名称、模型、工具白名单与 MCP / 技能访问权限。"),
+				trText("新建子代理"), func() { a.openSubagentEdit(true, "") })
 			return
 		}
 		if len(subagents) == 0 {
-			emptyState(c, lucide.Bot(), "没有匹配的子代理", "换个关键词试试。",
-				"清空搜索", func() { a.lists.subagentSearch = "" })
+			emptyState(c, lucide.Bot(), trText("没有匹配的子代理"), trText("换个关键词试试。"),
+				trText("清空搜索"), func() { a.lists.subagentSearch = "" })
 			return
 		}
 
@@ -67,58 +67,58 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Bot()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, d.Name).FontSize(fontSmall).Bold().MinWidth(0)
-			components.Badge(c, "自定义", components.BadgeOptions{Tone: components.BadgeNeutral})
+			components.Badge(c, trText("自定义"), components.BadgeOptions{Tone: components.BadgeNeutral})
 			if d.Model != "" {
-				label := "模型：" + d.Model
+				label := trText("模型：") + d.Model
 				tone := components.BadgeNeutral
 				if !modelConfigured(a.model.models, d.Model) {
-					label += "（未配置）"
+					label += trText("（未配置）")
 					tone = components.BadgeWarning
 				}
 				components.Badge(c, label, components.BadgeOptions{Tone: tone})
 			}
 			ui.Box(c).Grow(1)
 			cardMenuButton(c, func(m *ui.Menu) {
-				if m.Item("编辑").Disabled(a.subagentBusy).Chosen() {
+				if m.Item(trText("编辑")).Disabled(a.subagentBusy).Chosen() {
 					a.openSubagentEdit(false, d.Name)
 				}
-				if it := m.Item("删除").Disabled(a.subagentBusy).Danger(); it.Chosen() {
+				if it := m.Item(trText("删除")).Disabled(a.subagentBusy).Danger(); it.Chosen() {
 					name := d.Name
-					a.askConfirm("删除子代理",
-						"将删除「"+name+"」的自定义配置，此操作不可撤销。",
-						"删除", func() { a.deleteSubagentAsync(name) })
+					a.askConfirm(trText("删除子代理"),
+						trText("将删除「")+name+trText("」的自定义配置，此操作不可撤销。"),
+						trText("删除"), func() { a.deleteSubagentAsync(name) })
 				}
 			})
 		})
 		if d.Description != "" {
 			components.Text(c, d.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		}
-		turnText := fmt.Sprintf("默认（%d 轮）", backend.DefaultSubagentMaxTurns)
+		turnText := fmt.Sprintf(trText("默认（%d 轮）"), backend.DefaultSubagentMaxTurns)
 		if d.MaxTurns > 0 {
-			turnText = fmt.Sprintf("%d 轮", d.MaxTurns)
+			turnText = fmt.Sprintf(trText("%d 轮"), d.MaxTurns)
 		}
-		pluginDetailLine(c, "轮次上限", turnText)
-		tools := "全部默认子代理工具"
+		pluginDetailLine(c, trText("轮次上限"), turnText)
+		tools := trText("全部默认子代理工具")
 		if len(d.Tools) > 0 {
-			tools = strings.Join(d.Tools, "、")
+			tools = strings.Join(d.Tools, trText("、"))
 		}
-		pluginDetailLine(c, "工具", tools)
-		skillText := "无（仅用户技能）"
+		pluginDetailLine(c, trText("工具"), tools)
+		skillText := trText("无（仅用户技能）")
 		if d.AllSkills {
-			skillText = "全部"
+			skillText = trText("全部")
 		} else if len(d.Skills) > 0 {
-			skillText = strings.Join(d.Skills, "、")
+			skillText = strings.Join(d.Skills, trText("、"))
 		}
-		pluginDetailLine(c, "插件技能", skillText)
-		mcpText := "无"
+		pluginDetailLine(c, trText("插件技能"), skillText)
+		mcpText := trText("无")
 		if d.AllMCPServers {
-			mcpText = "全部"
+			mcpText = trText("全部")
 		} else if len(d.MCPServers) > 0 {
-			mcpText = strings.Join(d.MCPServers, "、")
+			mcpText = strings.Join(d.MCPServers, trText("、"))
 		}
 		pluginDetailLine(c, "MCP", mcpText)
 		if prompt := strings.Join(strings.Fields(d.Prompt), " "); prompt != "" {
-			pluginDetailLine(c, "系统提示", clipText(prompt, 120))
+			pluginDetailLine(c, trText("系统提示"), clipText(prompt, 120))
 		}
 	})
 }
@@ -126,7 +126,7 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 // openSubagentEdit 打开新建/编辑子代理对话框。列表快照已包含完整定义，无需异步读取。
 func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 	if a.subagentBusy {
-		a.showNotice("子代理操作进行中，请稍候", false)
+		a.showNotice(trText("子代理操作进行中，请稍候"), false)
 		return
 	}
 	if a.rejectOtherOrdinaryDialog(dialogSubagent) {
@@ -158,7 +158,7 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		a.subagentEdit = st
 		return
 	}
-	a.showNotice("子代理不存在："+name, false)
+	a.showNotice(trText("子代理不存在：")+name, false)
 }
 
 // splitSubagentList 把逗号/空白/换行分隔的输入拆成去重列表。
@@ -222,9 +222,9 @@ func availableMCPHint(list []backend.MCPServerStatus) string {
 		}
 	}
 	if len(names) == 0 {
-		return "当前没有可用的 MCP 服务器"
+		return trText("当前没有可用的 MCP 服务器")
 	}
-	return "可用 MCP 服务器：" + strings.Join(names, "、")
+	return trText("可用 MCP 服务器：") + strings.Join(names, trText("、"))
 }
 
 // availableSkillHint 返回当前可用的插件技能限定名提示。
@@ -236,9 +236,9 @@ func availableSkillHint(list []backend.SkillEntry) string {
 		}
 	}
 	if len(names) == 0 {
-		return "当前没有插件技能（用户技能始终可见）"
+		return trText("当前没有插件技能（用户技能始终可见）")
 	}
-	return "可用插件技能：" + strings.Join(names, "、")
+	return trText("可用插件技能：") + strings.Join(names, trText("、"))
 }
 
 // subagentDialog 渲染子代理配置对话框（名称、模型、工具/权限与系统提示）。
@@ -248,9 +248,9 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 	if !st.open {
 		return
 	}
-	title := "新建子代理"
+	title := trText("新建子代理")
 	if !st.isNew {
-		title = "编辑子代理 · " + st.originalName
+		title = trText("编辑子代理 · ") + st.originalName
 	}
 	frameDialog(c, &st.open, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
@@ -262,49 +262,49 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(space12).Children(func() {
 				if st.isNew {
-					settingsField(c, "名称", &st.name, "小写字母、数字与连字符，如 reviewer", false,
-						"作为 spawn_subagent 的 subagent_type；创建后不可改名")
+					settingsField(c, trText("名称"), &st.name, trText("小写字母、数字与连字符，如 reviewer"), false,
+						trText("作为 spawn_subagent 的 subagent_type；创建后不可改名"))
 				} else {
-					settingsRow(c, "名称", st.originalName)
+					settingsRow(c, trText("名称"), st.originalName)
 				}
-				settingsField(c, "描述", &st.description, "一句话说明该子代理的职责", false, "")
+				settingsField(c, trText("描述"), &st.description, trText("一句话说明该子代理的职责"), false, "")
 				ui.Column(c).FillWidth().Gap(space4).Children(func() {
-					components.Text(c, "模型").FontSize(fontSmall).TextColor(c.Theme().TextMuted)
+					components.Text(c, trText("模型")).FontSize(fontSmall).TextColor(c.Theme().TextMuted)
 					sel := components.NativeSelect(c, &st.model,
-						modelSelectOptions(a.model.models, st.model, "沿用默认子代理模型"))
-					sel.Trigger.Label("子代理模型")
-					components.Text(c, "留空沿用默认子代理模型（未配置时沿用当前主模型）；选项来自设置页已配置的模型。").
+						modelSelectOptions(a.model.models, st.model, trText("沿用默认子代理模型")))
+					sel.Trigger.Label(trText("子代理模型"))
+					components.Text(c, trText("留空沿用默认子代理模型（未配置时沿用当前主模型）；选项来自设置页已配置的模型。")).
 						FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 				})
-				settingsField(c, "轮次上限", &st.maxTurns,
-					fmt.Sprintf("留空默认 %d，范围 1-%d", backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns), false,
-					"子代理最多执行的 LLM 轮次；等价于插件 agents frontmatter 的 max_turns")
-				subagentMultilineField(c, "工具白名单", &st.tools,
-					"留空允许全部默认子代理工具；逗号或换行分隔，支持 * 后缀通配（如 mcp__server__*）", false)
-				components.Checkbox(c, &st.allMCP, "允许全部 MCP 服务器")
-				subagentMultilineField(c, "MCP 服务器", &st.mcpServers,
-					"指定允许的 MCP 服务器名（逗号或换行分隔）；留空不允许 MCP", st.allMCP)
+				settingsField(c, trText("轮次上限"), &st.maxTurns,
+					fmt.Sprintf(trText("留空默认 %d，范围 1-%d"), backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns), false,
+					trText("子代理最多执行的 LLM 轮次；等价于插件 agents frontmatter 的 max_turns"))
+				subagentMultilineField(c, trText("工具白名单"), &st.tools,
+					trText("留空允许全部默认子代理工具；逗号或换行分隔，支持 * 后缀通配（如 mcp__server__*）"), false)
+				components.Checkbox(c, &st.allMCP, trText("允许全部 MCP 服务器"))
+				subagentMultilineField(c, trText("MCP 服务器"), &st.mcpServers,
+					trText("指定允许的 MCP 服务器名（逗号或换行分隔）；留空不允许 MCP"), st.allMCP)
 				components.Text(c, availableMCPHint(a.snapshots.mcps)).
 					FontSize(fontCaption).TextColor(c.Theme().TextMuted).Selectable()
-				components.Checkbox(c, &st.allSkills, "允许全部插件技能")
-				subagentMultilineField(c, "插件技能", &st.skills,
-					"指定允许的插件技能（如 plugin:skill，逗号或换行分隔）；留空仅用户技能可见", st.allSkills)
+				components.Checkbox(c, &st.allSkills, trText("允许全部插件技能"))
+				subagentMultilineField(c, trText("插件技能"), &st.skills,
+					trText("指定允许的插件技能（如 plugin:skill，逗号或换行分隔）；留空仅用户技能可见"), st.allSkills)
 				components.Text(c, availableSkillHint(a.snapshots.skills)).
 					FontSize(fontCaption).TextColor(c.Theme().TextMuted).Selectable()
-				components.Text(c, "系统提示").FontSize(fontSmall).TextColor(c.Theme().TextMuted)
+				components.Text(c, trText("系统提示")).FontSize(fontSmall).TextColor(c.Theme().TextMuted)
 				components.TextBox(c, &st.prompt, components.TextBoxOptions{Multiline: true}).
-					Placeholder("子代理的系统提示与行为指令（可留空，沿用默认子代理提示）").
+					Placeholder(trText("子代理的系统提示与行为指令（可留空，沿用默认子代理提示）")).
 					Height(180).Grow(1)
 			})
 			if st.err != "" {
 				components.Text(c, st.err).FontSize(fontCaption).TextColor(c.Theme().Danger).Selectable()
 			}
-			saveLabel := "保存"
+			saveLabel := trText("保存")
 			if st.saving {
-				saveLabel = "保存中…"
+				saveLabel = trText("保存中…")
 			}
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: st.saving, onClick: func() { st.open = false }},
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, disabled: st.saving, onClick: func() { st.open = false }},
 				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: st.saving || a.subagentBusy,
 					onClick: a.saveSubagent},
 			)
@@ -319,23 +319,23 @@ func (a *chatApp) saveSubagent() {
 		return
 	}
 	if a.subagentBusy {
-		st.err = "子代理操作进行中，请稍后再保存"
+		st.err = trText("子代理操作进行中，请稍后再保存")
 		return
 	}
 	name := strings.TrimSpace(st.originalName)
 	if st.isNew {
 		name = strings.TrimSpace(st.name)
 		if name == "" {
-			st.err = "名称不能为空"
+			st.err = trText("名称不能为空")
 			return
 		}
 		if !backend.ValidSubagentName(name) {
-			st.err = "名称非法：仅允许小写字母、数字与连字符，长度 1-64"
+			st.err = trText("名称非法：仅允许小写字母、数字与连字符，长度 1-64")
 			return
 		}
 		for _, d := range a.snapshots.subagents {
 			if d.Name == name {
-				st.err = "已存在同名子代理：" + name + "（请直接编辑，或换一个名称）"
+				st.err = trText("已存在同名子代理：") + name + trText("（请直接编辑，或换一个名称）")
 				return
 			}
 		}
@@ -344,7 +344,7 @@ func (a *chatApp) saveSubagent() {
 	if raw := strings.TrimSpace(st.maxTurns); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > backend.MaxSubagentMaxTurns {
-			st.err = fmt.Sprintf("轮次上限非法：需为 1-%d 的整数，留空使用默认 %d 轮",
+			st.err = fmt.Sprintf(trText("轮次上限非法：需为 1-%d 的整数，留空使用默认 %d 轮"),
 				backend.MaxSubagentMaxTurns, backend.DefaultSubagentMaxTurns)
 			return
 		}
@@ -378,9 +378,9 @@ func (a *chatApp) saveSubagent() {
 		}
 		if err != nil {
 			if baseMatch && a.subagentEdit.open {
-				a.subagentEdit.err = "保存失败：" + err.Error()
+				a.subagentEdit.err = trText("保存失败：") + err.Error()
 			} else {
-				a.showNotice("保存子代理失败："+err.Error(), false)
+				a.showNotice(trText("保存子代理失败：")+err.Error(), false)
 			}
 			return
 		}
@@ -388,7 +388,7 @@ func (a *chatApp) saveSubagent() {
 			a.subagentEdit = subagentEditState{gen: a.subagentEdit.gen, saveSeq: a.subagentEdit.saveSeq}
 		}
 		a.upsertSubagentSnapshot(def)
-		a.showNotice("已保存子代理："+name, true)
+		a.showNotice(trText("已保存子代理：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -396,7 +396,7 @@ func (a *chatApp) saveSubagent() {
 // deleteSubagentAsync 后台删除自定义子代理并刷新快照。
 func (a *chatApp) deleteSubagentAsync(name string) {
 	if a.subagentBusy {
-		a.showNotice("子代理操作进行中，请稍候", false)
+		a.showNotice(trText("子代理操作进行中，请稍候"), false)
 		return
 	}
 	a.beginSubagentBusy()
@@ -406,7 +406,7 @@ func (a *chatApp) deleteSubagentAsync(name string) {
 	}, func() {
 		a.endSubagentBusy()
 		if err != nil {
-			a.showNotice("删除子代理失败："+err.Error(), false)
+			a.showNotice(trText("删除子代理失败：")+err.Error(), false)
 			return
 		}
 		if a.subagentEdit.open && !a.subagentEdit.isNew && a.subagentEdit.originalName == name {
@@ -415,7 +415,7 @@ func (a *chatApp) deleteSubagentAsync(name string) {
 			a.subagentEdit = subagentEditState{gen: gen}
 		}
 		a.removeSubagentSnapshot(name)
-		a.showNotice("已删除子代理："+name, true)
+		a.showNotice(trText("已删除子代理：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }

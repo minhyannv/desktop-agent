@@ -23,13 +23,13 @@ func (a *chatApp) quickView(c *ui.Context) {
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.18)).Gap(space10).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(controlGap).Children(func() {
 				components.Icon(c, lucide.Sparkles()).Size(16, 16).TextColor(t.Accent)
-				components.Text(c, "快速提问").FontSize(fontBody).Bold().Grow(1)
-				components.Text(c, "Esc 隐藏").FontSize(fontCaption).TextColor(t.TextMuted)
+				components.Text(c, trText("快速提问")).FontSize(fontBody).Bold().Grow(1)
+				components.Text(c, trText("Esc 隐藏")).FontSize(fontCaption).TextColor(t.TextMuted)
 			})
 
 			input := components.TextBox(c.Key("quick-input"), &a.quick.draft, components.TextBoxOptions{
 				LeadingIcon: lucide.MessageCircle(),
-			}).Label("快速提问").Placeholder("问点什么… Enter 发送").
+			}).Label(trText("快速提问")).Placeholder(trText("问点什么… Enter 发送")).
 				FocusBind(&a.quick.focus, a.quick.focus)
 			submitted := input.Submitted()
 
@@ -39,13 +39,13 @@ func (a *chatApp) quickView(c *ui.Context) {
 			}
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(controlGap).Children(func() {
-				hint := "Enter 发送"
+				hint := trText("Enter 发送")
 				if a.runningNow() {
-					hint = "回合进行中：Enter 发送到当前回合"
+					hint = trText("回合进行中：Enter 发送到当前回合")
 				}
 				components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted).
 					Grow(1).MinWidth(0)
-				if components.Button(c, "发送", components.ButtonPrimary).
+				if components.Button(c, trText("发送"), components.ButtonPrimary).
 					Disabled(strings.TrimSpace(a.quick.draft) == "").Clicked() {
 					submitted = true
 				}
@@ -66,15 +66,15 @@ func (a *chatApp) submitQuick() {
 	}
 	if a.runningNow() {
 		if err := a.steerTurn(text); err != nil {
-			a.quick.err = "插入当前回合失败：" + err.Error()
+			a.quick.err = trText("插入当前回合失败：") + err.Error()
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""
-		a.showNotice("已发送到当前回合，下一步生效", true)
+		a.showNotice(trText("已发送到当前回合，下一步生效"), true)
 	} else {
 		// 快速提问只提交输入框文本，不触碰主窗口待发送的附件（submitTextOnly 不带附件）。
 		if err := a.submitTextOnly(text); err != nil {
-			a.quick.err = "提交失败：" + err.Error()
+			a.quick.err = trText("提交失败：") + err.Error()
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""

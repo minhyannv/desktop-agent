@@ -27,10 +27,10 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 	if once {
 		if tt, ok := parseOnceTime(e); ok {
 			if tt.After(time.Now()) {
-				components.Text(c, "→ 将于 "+fmtTime(tt)+" 执行一次").
+				components.Text(c, trText("→ 将于 ")+fmtTime(tt)+trText(" 执行一次")).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			} else {
-				components.Text(c, "→ 已过期，请选择晚于当前时间的时刻").
+				components.Text(c, trText("→ 已过期，请选择晚于当前时间的时刻")).
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			return
@@ -41,11 +41,11 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 		return
 	}
 	if once {
-		components.Text(c, "→ 格式如 2026-11-25 22:00").
+		components.Text(c, trText("→ 格式如 2026-11-25 22:00")).
 			FontSize(fontCaption).TextColor(t.Warning)
 		return
 	}
-	components.Text(c, "→ 无法识别，将按原表达式调度").FontSize(fontCaption).TextColor(t.Warning)
+	components.Text(c, trText("→ 无法识别，将按原表达式调度")).FontSize(fontCaption).TextColor(t.Warning)
 }
 
 // cronFieldLabel 渲染表单字段上方的小标题（弱化色，统一字号）。
@@ -57,10 +57,10 @@ func cronFieldLabel(c *ui.Context, label string) {
 // 类型决定输入形态：周期性填 cron 表达式，一次性填执行时刻。
 func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 	sel := components.NativeSelect(c, &d.kind, []components.NativeSelectOption[string]{
-		{Value: backend.CronKindRecurring, Label: "周期性"},
-		{Value: backend.CronKindOnce, Label: "一次性"},
+		{Value: backend.CronKindRecurring, Label: trText("周期性")},
+		{Value: backend.CronKindOnce, Label: trText("一次性")},
 	})
-	sel.Trigger.Label("任务类型")
+	sel.Trigger.Label(trText("任务类型"))
 }
 
 // cronSpecFields 渲染新建/编辑表单的共用字段段：类型与调度同一行、
@@ -71,14 +71,14 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 	once := d.kind == backend.CronKindOnce
 	ui.Row(c).FillWidth().Wrap().Gap(space16).AlignItems(ui.Start).Children(func() {
 		ui.Column(c).Gap(space4).Children(func() {
-			cronFieldLabel(c, "类型")
+			cronFieldLabel(c, trText("类型"))
 			a.cronTypeSelect(c, d)
 		})
 		ui.Column(c).Gap(space4).Grow(1).MinWidth(260).Children(func() {
-			cronFieldLabel(c, "调度")
+			cronFieldLabel(c, trText("调度"))
 			ph := exprPH
 			if once {
-				ph = "执行时刻，如 2026-11-25 22:00"
+				ph = trText("执行时刻，如 2026-11-25 22:00")
 			}
 			ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Center).Children(func() {
 				components.TextBox(c, expr, components.TextBoxOptions{}).
@@ -86,20 +86,20 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 				cronExprPreview(c, *expr, once)
 			})
 			if once {
-				components.Text(c, "执行一次后停止，保留记录").
+				components.Text(c, trText("执行一次后停止，保留记录")).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		})
 	})
 	ui.Column(c).Gap(space4).Children(func() {
-		cronFieldLabel(c, "任务内容")
+		cronFieldLabel(c, trText("任务内容"))
 		components.TextBox(c, prompt, components.TextBoxOptions{Multiline: true}).
 			Placeholder(promptPH).FillWidth().Height(64)
 	})
 	ui.Column(c).Gap(space4).Children(func() {
-		cronFieldLabel(c, "模型（可选）")
+		cronFieldLabel(c, trText("模型（可选）"))
 		sel := components.NativeSelect(c, &d.model, cronModelOptions(a.model.models, d.model))
-		sel.Trigger.Label("任务模型")
+		sel.Trigger.Label(trText("任务模型"))
 	})
 }
 
@@ -107,7 +107,7 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 // 当前草稿里的模型若不在已配置列表（被删除或由 Agent 指定），仍保留为一项并标注，
 // 避免打开编辑表单时下拉显示错位，或保存时把原值悄悄清空。
 func cronModelOptions(models []backend.ModelEntry, current string) []components.NativeSelectOption[string] {
-	return modelSelectOptions(models, current, "跟随默认模型")
+	return modelSelectOptions(models, current, trText("跟随默认模型"))
 }
 
 // modelConfigured 报告模型名是否仍在当前配置的模型列表中；
@@ -140,7 +140,7 @@ func modelSelectOptions(models []backend.ModelEntry, current, emptyLabel string)
 		opts = append(opts, components.NativeSelectOption[string]{Value: name, Label: name})
 	}
 	if cur := strings.TrimSpace(current); cur != "" && !seen[cur] {
-		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: cur + "（未配置）"})
+		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: cur + trText("（未配置）")})
 	}
 	return opts
 }
@@ -152,29 +152,29 @@ func (a *chatApp) cronCreatePanel(c *ui.Context) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space12).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			components.Text(c, "新建任务").FontSize(fontBody).Bold().Grow(1)
-			if btn := components.IconButton(c, lucide.X(), "关闭新建面板", components.IconButtonPlain); btn.Clicked() {
+			components.Text(c, trText("新建任务")).FontSize(fontBody).Bold().Grow(1)
+			if btn := components.IconButton(c, lucide.X(), trText("关闭新建面板"), components.IconButtonPlain); btn.Clicked() {
 				a.cron.createOpen = false
 				a.cron.err = ""
 			}
 		})
 
 		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
-			"cron 表达式，如 0 9 * * *", "触发时执行的内容，如 总结昨天的任务进展")
+			trText("cron 表达式，如 0 9 * * *"), trText("触发时执行的内容，如 总结昨天的任务进展"))
 
 		ui.Box(c).FillWidth().Height(1).Background(t.Border)
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if a.cron.err != "" {
-				components.Text(c, "创建失败："+a.cron.err).
+				components.Text(c, trText("创建失败：")+a.cron.err).
 					FontSize(fontCaption).TextColor(t.Danger).Selectable().Grow(1).MinWidth(120)
 			} else {
 				ui.Box(c).Grow(1)
 			}
-			if btn := components.Button(c, "取消", components.ButtonGhost); btn.Clicked() {
+			if btn := components.Button(c, trText("取消"), components.ButtonGhost); btn.Clicked() {
 				a.cron.createOpen = false
 				a.cron.err = ""
 			}
-			if btn := components.Button(c, "创建任务", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, trText("创建任务"), components.ButtonPrimary); btn.Clicked() {
 				a.createCronJob()
 			}
 		})
@@ -199,7 +199,7 @@ func (a *chatApp) createCronJob() {
 	a.cron.createOpen = false
 	a.domains.jobs.markCommitted(a.backend.StateVersion())
 	a.pollSnapshotsAsync()
-	a.showNotice("定时任务已创建", true)
+	a.showNotice(trText("定时任务已创建"), true)
 }
 
 // cronEditForm 渲染行内编辑表单：类型、表达式/时刻与内容可改，
@@ -214,9 +214,9 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
 		Background(t.Background.Mix(t.Text, .04)).Gap(space10).Children(func() {
-		components.Text(c, "编辑任务").FontSize(fontCaption).Bold().TextColor(t.TextMuted)
+		components.Text(c, trText("编辑任务")).FontSize(fontCaption).Bold().TextColor(t.TextMuted)
 
-		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, "cron 表达式", "触发时执行的内容")
+		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, trText("cron 表达式"), trText("触发时执行的内容"))
 
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if msg := a.cron.editErr[j.ID]; msg != "" {
@@ -224,11 +224,11 @@ func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
 			} else {
 				ui.Box(c).Grow(1)
 			}
-			if btn := components.Button(c, "取消", components.ButtonGhost); btn.Clicked() {
+			if btn := components.Button(c, trText("取消"), components.ButtonGhost); btn.Clicked() {
 				delete(a.cron.editDraft, j.ID)
 				delete(a.cron.editErr, j.ID)
 			}
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, trText("保存"), components.ButtonPrimary); btn.Clicked() {
 				a.saveCronEdit(j)
 			}
 		})
@@ -257,7 +257,7 @@ func (a *chatApp) saveCronEdit(j backend.CronJob) {
 		u.Kind, u.Cron, u.OnceAt, u.Prompt, u.Model = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt, spec.Model
 	})
 	a.pollSnapshotsAsync()
-	a.showNotice("定时任务已更新", true)
+	a.showNotice(trText("定时任务已更新"), true)
 }
 
 // newCronEditDraft 按当前任务构造编辑草稿。
@@ -294,15 +294,15 @@ func (d cronKindDraft) toJobSpec(expr, prompt string) (backend.JobSpec, error) {
 	expr = strings.TrimSpace(expr)
 	prompt = strings.TrimSpace(prompt)
 	if expr == "" {
-		return backend.JobSpec{}, fmt.Errorf("表达式或时刻不能为空")
+		return backend.JobSpec{}, fmt.Errorf("%s", trText("表达式或时刻不能为空"))
 	}
 	if prompt == "" {
-		return backend.JobSpec{}, fmt.Errorf("内容不能为空")
+		return backend.JobSpec{}, fmt.Errorf("%s", trText("内容不能为空"))
 	}
 	if d.kind == backend.CronKindOnce {
 		at, ok := parseOnceTime(expr)
 		if !ok {
-			return backend.JobSpec{}, fmt.Errorf("无法解析时刻 %q，请用 2026-11-25 22:00 格式", expr)
+			return backend.JobSpec{}, fmt.Errorf(trText("无法解析时刻 %q，请用 2026-11-25 22:00 格式"), expr)
 		}
 		return backend.JobSpec{Kind: backend.CronKindOnce, OnceAt: at, Prompt: prompt, Model: strings.TrimSpace(d.model)}, nil
 	}

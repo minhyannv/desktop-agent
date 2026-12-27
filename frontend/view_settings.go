@@ -14,7 +14,7 @@ import (
 // maskKey 将 API Key 脱敏为 "前4位 •••• 后4位"。
 func maskKey(key string) string {
 	if key == "" {
-		return "未配置"
+		return trText("未配置")
 	}
 	r := []rune(key)
 	if len(r) <= 10 {
@@ -95,7 +95,7 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 // 阻断式弹窗（权限/提问/确认）存在时拒绝打开，避免双重模态遮挡必须处理的请求。
 func (a *chatApp) openSettings() {
 	if a.blockingModalOpen() {
-		a.showNotice("请先处理当前确认，再打开设置", false)
+		a.showNotice(trText("请先处理当前确认，再打开设置"), false)
 		return
 	}
 	if a.settings.open {
@@ -144,17 +144,17 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 
 	dlg := frameDialog(c, &a.settings.open, dialogXL, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "设置", func() {
+			dialogHeader(c, trText("设置"), func() {
 				// 关闭按钮回调里直接判断 dirty：无脏草稿直接关；有脏草稿弹确认且不先把 open 置 false。
 				if a.settingsDirty() {
-					a.askConfirm("关闭设置", "仍有未保存的修改，关闭后这些修改将丢失。", "放弃修改", func() {
+					a.askConfirm(trText("关闭设置"), trText("仍有未保存的修改，关闭后这些修改将丢失。"), trText("放弃修改"), func() {
 						a.settings.open = false
 					})
 					return
 				}
 				a.settings.open = false
 			})
-			components.Text(c, "主题、时区、审批下拉与开关类设置即时生效；模型、邮件、搜索、脚本 Hooks 等表单点卡片内「保存」后生效。").
+			components.Text(c, trText("主题、时区、审批下拉与开关类设置即时生效；模型、邮件、搜索、脚本 Hooks 等表单点卡片内「保存」后生效。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
 			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
@@ -162,15 +162,15 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			if cfg.LoadDegraded {
 				ui.Box(c).FillWidth().Padding(space10, space12).Radius(cardRadius).
 					Background(t.Surface).Border(1, t.Warning).Children(func() {
-					components.Text(c, "配置加载失败，已保护原文件不被覆盖：").
+					components.Text(c, trText("配置加载失败，已保护原文件不被覆盖：")).
 						FontSize(fontSmall).Bold().TextColor(t.Warning)
-					components.Text(c, cfg.DegradedReason+"。修复原文件后重启应用即可恢复正常保存。").
+					components.Text(c, cfg.DegradedReason+trText("。修复原文件后重启应用即可恢复正常保存。")).
 						FontSize(fontCaption).TextColor(t.Warning).Selectable()
 				})
 			}
 			// 回合进行中：新模型从下一回合起生效（Agent 在回合开头绑定模型与客户端）。
 			if a.runningNow() {
-				components.Text(c, "回合进行中：保存的配置下一回合生效").
+				components.Text(c, trText("回合进行中：保存的配置下一回合生效")).
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
 			// 分组按「配置作用对象」划分：模型 / 工具与服务 / 安全与隐私 / 界面与偏好 / 系统与维护。
@@ -208,7 +208,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 	// 普通弹窗在确认框期间保持挂载（见 renderOrdinaryDialogs），滚动位置与输入框焦点不丢失。
 	if dlg.Dismissed() && a.settingsDirty() {
 		a.settings.open = true
-		a.askConfirm("关闭设置", "仍有未保存的修改，关闭后这些修改将丢失。", "放弃修改", func() {
+		a.askConfirm(trText("关闭设置"), trText("仍有未保存的修改，关闭后这些修改将丢失。"), trText("放弃修改"), func() {
 			a.settings.open = false
 		})
 	}
@@ -292,6 +292,7 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 	}
 	if touch("uiPrefs") {
 		b.theme = a.settings.themeDraft
+		b.language = normalizeLang(a.settings.languageDraft)
 		b.recorded["uiPrefs"] = true
 	}
 	if touch("updateSource") {
@@ -385,6 +386,7 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	}
 	if want("uiPrefs") {
 		a.settings.themeDraft = cfg.Theme
+		a.settings.languageDraft = normalizeLang(cfg.Language)
 		a.settings.updateSourceDraft = cfg.UpdateSource
 	}
 	if want("hooks") {

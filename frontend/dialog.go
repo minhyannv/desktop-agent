@@ -232,7 +232,7 @@ func dialogHeaderIcon(c *ui.Context, title string, icon *ui.SVG, iconColor ui.Co
 		}
 		components.Text(c, title).FontSize(fontDialog).Bold().Grow(1).MinWidth(0)
 		if onClose != nil {
-			if components.IconButton(c, lucide.X(), "关闭", components.IconButtonPlain).Clicked() {
+			if components.IconButton(c, lucide.X(), trText("关闭"), components.IconButtonPlain).Clicked() {
 				onClose()
 			}
 		}
@@ -289,7 +289,7 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 				components.Text(c, req.body).FillWidth().FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
 			})
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() {
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, onClick: func() {
 					a.resolveConfirm(false)
 				}},
 				dialogAction{label: req.action, danger: true, onClick: func() {
@@ -316,13 +316,13 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 	t := c.Theme()
 	dlg := frameDialog(c, &a.perm.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeaderIcon(c, "权限确认", lucide.CircleAlert(), t.Warning, func() {
+			dialogHeaderIcon(c, trText("权限确认"), lucide.CircleAlert(), t.Warning, func() {
 				a.resolvePermission(backend.PermissionDeny)
 			})
 			// 限高滚动正文：长 bash 脚本/长路径在内部滚动查看，底部按钮始终可见。
 			components.ScrollView(c, components.ScrollViewOptions{}).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
-				components.Text(c, "工具 "+req.Tool+"："+req.Reason).
+				components.Text(c, trText("工具 ")+req.Tool+trText("：")+req.Reason).
 					FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
 				if detail := permInputDetail(req); detail != "" {
 					ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
@@ -333,17 +333,17 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 			})
 			// 最小授权优先：主按钮给「允许一次」，放权更广的「本会话允许」降为次级按钮。
 			dialogActions(c,
-				dialogAction{label: "拒绝", variant: components.ButtonOutline, onClick: func() {
+				dialogAction{label: trText("拒绝"), variant: components.ButtonOutline, onClick: func() {
 					a.resolvePermission(backend.PermissionDeny)
 				}},
-				dialogAction{label: "本会话允许", variant: components.ButtonSecondary, onClick: func() {
+				dialogAction{label: trText("本会话允许"), variant: components.ButtonSecondary, onClick: func() {
 					a.resolvePermission(backend.PermissionAllowSession)
 				}},
-				dialogAction{label: "允许一次", variant: components.ButtonPrimary, onClick: func() {
+				dialogAction{label: trText("允许一次"), variant: components.ButtonPrimary, onClick: func() {
 					a.resolvePermission(backend.PermissionAllowOnce)
 				}},
 			)
-			components.Text(c, "Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。").
+			components.Text(c, trText("Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
@@ -364,7 +364,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 	t := c.Theme()
 	dlg := frameDialog(c, &a.askUser.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "请回答", func() {
+			dialogHeader(c, trText("请回答"), func() {
 				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 			})
 			// 问题与选项放限高滚动区；输入框与发送按钮固定在底部不被推出可视区。
@@ -383,9 +383,9 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 					})
 				}
 			})
-			placeholder := "输入你的回答…"
+			placeholder := trText("输入你的回答…")
 			if len(q.Options) > 0 {
-				placeholder = "或直接输入你的回答…"
+				placeholder = trText("或直接输入你的回答…")
 			}
 			input := components.TextBox(c.Key("ask-user-input"), &a.askUser.draft,
 				components.TextBoxOptions{}).
@@ -393,7 +393,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				FocusBind(&a.askUser.focus, a.askUser.focus)
 			submitted := input.Submitted()
 			dialogActions(c, dialogAction{
-				label:    "发送",
+				label:    trText("发送"),
 				variant:  components.ButtonPrimary,
 				disabled: strings.TrimSpace(a.askUser.draft) == "",
 				onClick:  func() { submitted = true },
@@ -402,7 +402,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				a.submitAskUserText()
 			}
 
-			components.Text(c, "选一个选项或直接输入；Esc 关闭或按 Stop 视为未作答。").
+			components.Text(c, trText("选一个选项或直接输入；Esc 关闭或按 Stop 视为未作答。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
@@ -421,7 +421,7 @@ func permInputDetail(req *backend.PermissionRequest) string {
 			for cut > 0 && !utf8.RuneStart(s[cut]) {
 				cut--
 			}
-			return s[:cut] + "\n…（内容过长已截断显示）"
+			return s[:cut] + trText("\n…（内容过长已截断显示）")
 		}
 		return s
 	}
@@ -483,12 +483,12 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 					components.Text(c, opts.errMsg).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 				}
 			})
-			saveLabel := "保存"
+			saveLabel := trText("保存")
 			if opts.saving {
-				saveLabel = "保存中…"
+				saveLabel = trText("保存中…")
 			}
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: opts.saving, onClick: func() {
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, disabled: opts.saving, onClick: func() {
 					*opts.open = false
 				}},
 				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: opts.saving || opts.saveDisabled, onClick: opts.onSave},

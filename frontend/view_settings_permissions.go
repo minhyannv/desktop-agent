@@ -18,24 +18,24 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 	t := c.Theme()
 	sel := &a.settings.permSel
 	settingsCard(c, func() {
-		components.Text(c, "权限审批").FontSize(fontBody).Bold()
-		components.Text(c, "「本会话审批」仅当前会话有效，同一操作只确认一次；任何弹窗都可临场选择「本会话允许」。").
+		components.Text(c, trText("权限审批")).FontSize(fontBody).Bold()
+		components.Text(c, trText("「本会话审批」仅当前会话有效，同一操作只确认一次；任何弹窗都可临场选择「本会话允许」。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		components.Text(c, "定时任务无人值守，仅能执行「无需审批」的工具。").
+		components.Text(c, trText("定时任务无人值守，仅能执行「无需审批」的工具。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
-		components.Text(c, "工具审批").FontSize(fontCaption).Bold()
-		components.Text(c, "决定调用某个工具本身是否需要确认。").
+		components.Text(c, trText("工具审批")).FontSize(fontCaption).Bold()
+		components.Text(c, trText("决定调用某个工具本身是否需要确认。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "默认审批").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Text(c, trText("默认审批")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			defPtr := sel.ptr(backend.PermissionTargetDefault, a.settings.perm.Default)
 			selDefault := permissionSelect(c, defPtr, false)
-			selDefault.Trigger.Label("默认审批").Disabled(a.settings.permSaving)
+			selDefault.Trigger.Label(trText("默认审批")).Disabled(a.settings.permSaving)
 			if selDefault.Changed() {
 				a.savePermissionMode(backend.PermissionTargetDefault, *defPtr)
 			}
-			components.Text(c, "其余工具").FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, trText("其余工具")).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 
 		// 按工具定制默认折叠，避免二十多个工具下拉把面板撑长；折叠时标出已单独配置数量。
@@ -45,28 +45,28 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 				customCount++
 			}
 		}
-		label := "按工具定制"
+		label := trText("按工具定制")
 		if a.settings.permCustomOpen {
-			label = "收起按工具定制"
+			label = trText("收起按工具定制")
 		} else if customCount > 0 {
-			label = fmt.Sprintf("按工具定制（已配置 %d）", customCount)
+			label = fmt.Sprintf(trText("按工具定制（已配置 %d）"), customCount)
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
 				a.settings.permCustomOpen = !a.settings.permCustomOpen
 			}
-			components.Text(c, fmt.Sprintf("共 %d 个可配置工具", len(a.settings.perm.ToolNames))).
+			components.Text(c, fmt.Sprintf(trText("共 %d 个可配置工具"), len(a.settings.perm.ToolNames))).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		if a.settings.permCustomOpen {
-			components.Text(c, "未单独配置的工具跟随「默认审批」；可逐个覆盖为「本会话审批」或「无需审批」。").
+			components.Text(c, trText("未单独配置的工具跟随「默认审批」；可逐个覆盖为「本会话审批」或「无需审批」。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 			for _, name := range a.settings.perm.ToolNames {
 				ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 					components.Text(c, name).FontSize(fontSmall).Grow(1).MinWidth(120)
 					p := sel.ptr(name, a.settings.perm.Tools[name])
 					selItem := permissionSelect(c, p, true)
-					selItem.Trigger.Label(name + " 审批").Disabled(a.settings.permSaving)
+					selItem.Trigger.Label(name + trText(" 审批")).Disabled(a.settings.permSaving)
 					if selItem.Changed() {
 						a.savePermissionMode(name, *p)
 					}
@@ -74,18 +74,18 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 			}
 		}
 
-		components.Text(c, "越界审批").FontSize(fontCaption).Bold()
-		components.Text(c, "访问工作区外路径时额外适用；工具为「无需审批」时，越界仍需确认。").
+		components.Text(c, trText("越界审批")).FontSize(fontCaption).Bold()
+		components.Text(c, trText("访问工作区外路径时额外适用；工具为「无需审批」时，越界仍需确认。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "越界访问").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Text(c, trText("越界访问")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			outPtr := sel.ptr(backend.PermissionTargetOutsideWorkspace, a.settings.perm.OutsideWorkspace)
 			selOutside := permissionSelect(c, outPtr, false)
-			selOutside.Trigger.Label("越界访问").Disabled(a.settings.permSaving)
+			selOutside.Trigger.Label(trText("越界访问")).Disabled(a.settings.permSaving)
 			if selOutside.Changed() {
 				a.savePermissionMode(backend.PermissionTargetOutsideWorkspace, *outPtr)
 			}
-			components.Text(c, "读写、拷贝、重定向到工作区外路径").FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, trText("读写、拷贝、重定向到工作区外路径")).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 
 		statusLine(c, a.settings.permStatus, a.settings.permStatusOK, false)
@@ -96,12 +96,12 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 func permissionSelect(c *ui.Context, value *string, inherit bool) *components.NativeSelectParts {
 	options := []components.NativeSelectOption[string]{}
 	if inherit {
-		options = append(options, components.NativeSelectOption[string]{Value: "", Label: "跟随默认"})
+		options = append(options, components.NativeSelectOption[string]{Value: "", Label: trText("跟随默认")})
 	}
 	options = append(options,
-		components.NativeSelectOption[string]{Value: backend.PermissionModeAsk, Label: "每次审批"},
-		components.NativeSelectOption[string]{Value: backend.PermissionModeSession, Label: "本会话审批"},
-		components.NativeSelectOption[string]{Value: backend.PermissionModeAllow, Label: "无需审批"},
+		components.NativeSelectOption[string]{Value: backend.PermissionModeAsk, Label: trText("每次审批")},
+		components.NativeSelectOption[string]{Value: backend.PermissionModeSession, Label: trText("本会话审批")},
+		components.NativeSelectOption[string]{Value: backend.PermissionModeAllow, Label: trText("无需审批")},
 	)
 	return components.NativeSelect(c, value, options)
 }
@@ -124,7 +124,7 @@ func (a *chatApp) savePermissionMode(target, mode string) {
 		a.domains.perm.settle(a.backend.StateVersion())
 		if err != nil {
 			a.settings.permSel.rollback(target, prev)
-			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "保存失败："+err.Error(), false)
+			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, trText("保存失败：")+err.Error(), false)
 		} else {
 			a.settings.permSel.markSent(target, mode)
 			switch target {
@@ -137,7 +137,7 @@ func (a *chatApp) savePermissionMode(target, mode string) {
 					a.settings.perm.Tools[target] = mode
 				}
 			}
-			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, "已保存并写入配置文件，下一次工具调用生效", true)
+			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, trText("已保存并写入配置文件，下一次工具调用生效"), true)
 		}
 		a.pollSnapshotsAsync()
 	})

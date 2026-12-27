@@ -46,7 +46,16 @@ func findProviderPreset(id string) *providerPreset {
 	return nil
 }
 
-// providerKindAndLabel 把持久化/草稿中的 Provider 标识解析为模板类型与展示名。
+// providerDisplayLabel 按当前界面语言显示 Provider 名称；草稿中的 label 保持中文规范值，
+// 只在渲染时翻译（含「自定义 N」这类带序号的自定义 Provider）。
+func providerDisplayLabel(label string) string {
+	if strings.HasPrefix(label, "自定义 ") {
+		return trText("自定义 ") + strings.TrimPrefix(label, "自定义 ")
+	}
+	return trText(label)
+}
+
+// providerKindAndLabel 把持久化/草稿中的 Provider 标识解析为模板类型与展示名（规范中文值）。
 func providerKindAndLabel(id string) (string, string) {
 	id = strings.TrimSpace(id)
 	if p := findProviderPreset(id); p != nil {
@@ -128,12 +137,12 @@ func parseHeadersText(raw string) (map[string]string, string) {
 		}
 		idx := strings.Index(line, ":")
 		if idx <= 0 {
-			return nil, "请求头格式应为每行一条 Key: Value"
+			return nil, trText("请求头格式应为每行一条 Key: Value")
 		}
 		k := strings.TrimSpace(line[:idx])
 		v := strings.TrimSpace(line[idx+1:])
 		if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
-			return nil, "请求头包含非法字符"
+			return nil, trText("请求头包含非法字符")
 		}
 		out[k] = v
 	}
@@ -150,7 +159,7 @@ func parseExtraBody(raw string) (map[string]any, string) {
 	}
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil, "额外请求体必须是 JSON 对象"
+		return nil, trText("额外请求体必须是 JSON 对象")
 	}
 	if len(m) == 0 {
 		return nil, ""
@@ -182,7 +191,7 @@ func parseOptionalFloat(raw, label string) (*float64, string) {
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return nil, label + " 必须是数字"
+		return nil, label + trText(" 必须是数字")
 	}
 	return &v, ""
 }
@@ -194,7 +203,7 @@ func parseOptionalInt(raw, label string) (*int, string) {
 	}
 	v, err := strconv.Atoi(s)
 	if err != nil {
-		return nil, label + " 必须是整数"
+		return nil, label + trText(" 必须是整数")
 	}
 	return &v, ""
 }
@@ -206,7 +215,7 @@ func parseOptionalSeed(raw, label string) (*int64, string) {
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
-		return nil, label + " 必须是整数"
+		return nil, label + trText(" 必须是整数")
 	}
 	return &v, ""
 }

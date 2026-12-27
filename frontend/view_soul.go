@@ -37,10 +37,10 @@ func (a *chatApp) soulView(c *ui.Context) {
 	dirty := a.soul.loaded && a.soul.draft != a.soul.content
 	empty := strings.TrimSpace(a.soul.draft) == ""
 	widePageLayout(c, func() {
-		pageHeader(c, "人格", "编辑 SOUL.md：定义助手的语气、观点与边界，每轮对话自动注入系统提示", func() {
-			label := "保存人格"
+		pageHeader(c, trText("人格"), trText("编辑 SOUL.md：定义助手的语气、观点与边界，每轮对话自动注入系统提示"), func() {
+			label := trText("保存人格")
 			if a.soul.saving {
-				label = "保存中…"
+				label = trText("保存中…")
 			}
 			if btn := components.Button(c, label, components.ButtonPrimary).
 				Disabled(!a.soul.loaded || a.soul.saving || !dirty); btn.Clicked() {
@@ -50,19 +50,19 @@ func (a *chatApp) soulView(c *ui.Context) {
 
 		settingsCard(c, func() {
 			if !a.soul.loaded {
-				components.Text(c, "正在加载人格设定…").FontSize(fontSmall).TextColor(t.TextMuted)
+				components.Text(c, trText("正在加载人格设定…")).FontSize(fontSmall).TextColor(t.TextMuted)
 				return
 			}
-			components.Text(c, "写语气、观点、简洁度、幽默与边界，保持简短；留空保存可清除人格设定。").
+			components.Text(c, trText("写语气、观点、简洁度、幽默与边界，保持简短；留空保存可清除人格设定。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
-			placeholder := soulTemplate
+			placeholder := trText(soulTemplate)
 			if !empty {
 				placeholder = ""
 			}
 			components.TextBox(c, &a.soul.draft, components.TextBoxOptions{Multiline: true}).
 				Placeholder(placeholder).
 				Height(380).FillWidth()
-			components.Text(c, fmt.Sprintf("最多 %d KB，重启与备份后仍保留；保存后下一回合生效。", soul.MaxBytes/1024)).
+			components.Text(c, fmt.Sprintf(trText("最多 %d KB，重启与备份后仍保留；保存后下一回合生效。"), soul.MaxBytes/1024)).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
@@ -86,7 +86,7 @@ func (a *chatApp) saveSoul() {
 	}, func() {
 		a.soul.saving = false
 		if err != nil {
-			a.showNotice("保存人格设定失败："+err.Error(), false)
+			a.showNotice(trText("保存人格设定失败：")+err.Error(), false)
 			return
 		}
 		a.soul.loaded = true
@@ -94,7 +94,7 @@ func (a *chatApp) saveSoul() {
 		if a.soul.draft == pending {
 			a.soul.draft = saved
 		}
-		a.showNotice("人格设定已保存", true)
+		a.showNotice(trText("人格设定已保存"), true)
 		a.pollSnapshotsAsync()
 	})
 }

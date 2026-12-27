@@ -45,13 +45,13 @@ func cronJobStatus(j backend.CronJob, running bool) cronJobStatusKind {
 func cronStatusBadge(kind cronJobStatusKind) (string, components.BadgeTone) {
 	switch kind {
 	case cronStatusRunning:
-		return "运行中", components.BadgeAccent
+		return trText("运行中"), components.BadgeAccent
 	case cronStatusPaused:
-		return "已停用", components.BadgeNeutral
+		return trText("已停用"), components.BadgeNeutral
 	case cronStatusCompleted:
-		return "已完成", components.BadgeSuccess
+		return trText("已完成"), components.BadgeSuccess
 	case cronStatusMissed:
-		return "已错过", components.BadgeDanger
+		return trText("已错过"), components.BadgeDanger
 	default:
 		return "", components.BadgeNeutral
 	}
@@ -112,8 +112,8 @@ func (a *chatApp) cronView(c *ui.Context) {
 			a.cronCreatePanel(c)
 		}
 		if len(jobs) == 0 {
-			emptyState(c, lucide.AlarmClock(), "暂无定时任务", "点「新建任务」，或在对话里让 Agent 创建。",
-				"新建任务", func() { a.cron.createOpen = true })
+			emptyState(c, lucide.AlarmClock(), trText("暂无定时任务"), trText("点「新建任务」，或在对话里让 Agent 创建。"),
+				trText("新建任务"), func() { a.cron.createOpen = true })
 			return
 		}
 		components.List(c, &a.lists.cronList, len(jobs), func(i int) {
@@ -125,12 +125,12 @@ func (a *chatApp) cronView(c *ui.Context) {
 // cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建任务」。
 // 按钮文案固定不随面板展开改名（语义稳定）；面板展开时按钮禁用，由面板内「取消」收起。
 func (a *chatApp) cronHeader(c *ui.Context, count int) {
-	subtitle := fmt.Sprintf("%d 个任务", count)
+	subtitle := fmt.Sprintf(trText("%d 个任务"), count)
 	if len(a.cron.running) > 0 {
-		subtitle += fmt.Sprintf(" · %d 个运行中", len(a.cron.running))
+		subtitle += fmt.Sprintf(trText(" · %d 个运行中"), len(a.cron.running))
 	}
-	pageHeader(c, "定时任务", subtitle, func() {
-		if btn := components.Button(c, "新建任务", components.ButtonPrimary).
+	pageHeader(c, trText("定时任务"), subtitle, func() {
+		if btn := components.Button(c, trText("新建任务"), components.ButtonPrimary).
 			Disabled(a.cron.createOpen); btn.Clicked() {
 			a.cron.createOpen = true
 		}
@@ -142,9 +142,9 @@ func (a *chatApp) cronHeader(c *ui.Context, count int) {
 func cronJobScheduleText(j backend.CronJob) string {
 	if j.Kind == backend.CronKindOnce {
 		if j.OnceAt.IsZero() {
-			return "一次性任务"
+			return trText("一次性任务")
 		}
-		return "一次性 · " + fmtTime(j.OnceAt)
+		return trText("一次性 · ") + fmtTime(j.OnceAt)
 	}
 	return cronScheduleText(j.Cron)
 }
@@ -188,11 +188,11 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 			components.Text(c, cronJobScheduleText(j)).FontSize(fontCaption).FontWeight(500)
 			if j.Kind != backend.CronKindOnce {
 				if s := fmtNextRun(j.NextRun); s != "" {
-					components.Text(c, "· 下次 "+s).FontSize(fontCaption).TextColor(t.TextMuted)
+					components.Text(c, trText("· 下次 ")+s).FontSize(fontCaption).TextColor(t.TextMuted)
 				}
 			}
 			if j.RunCount > 0 {
-				components.Text(c, fmt.Sprintf("· 已运行 %d 次", j.RunCount)).
+				components.Text(c, fmt.Sprintf(trText("· 已运行 %d 次"), j.RunCount)).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		})
@@ -208,10 +208,10 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 			chips = append(chips, cronChip{label: j.Cron})
 		}
 		if j.Model != "" {
-			label := "模型 " + j.Model
+			label := trText("模型 ") + j.Model
 			missing := !modelConfigured(a.model.models, j.Model)
 			if missing {
-				label += "（未配置）"
+				label += trText("（未配置）")
 			}
 			chips = append(chips, cronChip{label: label, warn: missing})
 		}
@@ -227,17 +227,17 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		ui.Box(c).FillWidth().Height(1).Background(t.Border)
 		ui.Row(c).FillWidth().Wrap().Gap(space6).AlignItems(ui.Center).Children(func() {
 			if acts.cancelRun {
-				if btn := components.Button(c, "停止", components.ButtonOutline); btn.Clicked() {
+				if btn := components.Button(c, trText("停止"), components.ButtonOutline); btn.Clicked() {
 					if a.backend.CancelCronRun(j.ID) {
 						// 取消只是发信号，回合在检查点才结束；运行态交由 CronEnd 清除，
 						// 避免本地先删又被在途快照写回。
 						a.pollSnapshotsAsync() // 运行历史即将新增一条「已取消」记录
 					} else {
-						a.showNotice("取消失败：该任务当前没有运行中的执行", false)
+						a.showNotice(trText("取消失败：该任务当前没有运行中的执行"), false)
 					}
 				}
 			} else if acts.runNow {
-				if btn := components.Button(c, "立即运行", components.ButtonOutline); btn.Clicked() {
+				if btn := components.Button(c, trText("立即运行"), components.ButtonOutline); btn.Clicked() {
 					if a.backend.RunCronNow(j.ID) {
 						// 本地即时置位运行态，并记录本次提交后的服务端版本水印：
 						// 版本不足的在途快照不会把刚点亮的运行态抹掉。
@@ -245,39 +245,39 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 						a.domains.running.markCommitted(a.backend.StateVersion())
 						a.pollSnapshotsAsync()
 					} else {
-						a.showNotice("未能触发：任务可能已被删除、正在执行或执行器已关闭", false)
+						a.showNotice(trText("未能触发：任务可能已被删除、正在执行或执行器已关闭"), false)
 					}
 				}
 			}
 			// 启停即时生效并落盘；本地乐观更新，轮询以后端快照为准覆盖。
 			if acts.enable {
-				if btn := components.Button(c, "启用", components.ButtonSecondary); btn.Clicked() {
+				if btn := components.Button(c, trText("启用"), components.ButtonSecondary); btn.Clicked() {
 					if a.backend.PauseCronJob(j.ID, false) {
 						a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 							u.State = backend.CronStateActive
 						})
 						a.pollSnapshotsAsync()
 					} else {
-						a.showNotice("启用失败：任务可能已被删除", false)
+						a.showNotice(trText("启用失败：任务可能已被删除"), false)
 					}
 				}
 			} else if acts.pause {
-				if btn := components.Button(c, "停用", components.ButtonGhost); btn.Clicked() {
+				if btn := components.Button(c, trText("停用"), components.ButtonGhost); btn.Clicked() {
 					if a.backend.PauseCronJob(j.ID, true) {
 						a.updateJobLocal(j.ID, func(u *backend.CronJob) {
 							u.State = backend.CronStatePaused
 						})
 						a.pollSnapshotsAsync()
 					} else {
-						a.showNotice("停用失败：任务可能已被删除", false)
+						a.showNotice(trText("停用失败：任务可能已被删除"), false)
 					}
 				}
 			}
 			ui.Box(c).Grow(1)
 			if len(a.cron.runs[j.ID]) > 0 {
-				label := "执行历史"
+				label := trText("执行历史")
 				if a.cron.expanded[j.ID] {
-					label = "收起历史"
+					label = trText("收起历史")
 				}
 				if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
 					a.cron.expanded[j.ID] = !a.cron.expanded[j.ID]
@@ -325,14 +325,14 @@ func cronMetaChip(c *ui.Context, label string, warn bool) {
 // 编辑任务（全字段表单）与删除任务（红色项，仍走二次确认）。
 func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 	cardMenuButton(c, func(m *ui.Menu) {
-		if m.Item("编辑任务").Chosen() && a.cron.editDraft[j.ID] == nil {
+		if m.Item(trText("编辑任务")).Chosen() && a.cron.editDraft[j.ID] == nil {
 			a.cron.editDraft[j.ID] = newCronEditDraft(j)
 		}
-		if it := m.Item("删除任务").Danger(); it.Chosen() {
+		if it := m.Item(trText("删除任务")).Danger(); it.Chosen() {
 			name := cronJobScheduleText(j)
-			a.askConfirm("删除定时任务",
-				"将删除「"+name+" · "+clipText(j.Prompt, 40)+"」及其运行历史，此操作不可撤销。",
-				"删除", func() {
+			a.askConfirm(trText("删除定时任务"),
+				trText("将删除「")+name+" · "+clipText(j.Prompt, 40)+trText("」及其运行历史，此操作不可撤销。"),
+				trText("删除"), func() {
 					if a.backend.DeleteCronJob(j.ID) {
 						for i := range a.cron.jobs {
 							if a.cron.jobs[i].ID == j.ID {
@@ -345,7 +345,7 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 						a.clearCronRunState(j.ID)
 						a.pollSnapshotsAsync()
 					} else {
-						a.showNotice("删除失败：任务可能已被删除", false)
+						a.showNotice(trText("删除失败：任务可能已被删除"), false)
 					}
 				})
 		}
@@ -365,7 +365,7 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 	n := min(len(runs), maxRuns)
 	ui.Box(c).FillWidth().Height(1).Background(t.Border)
 	ui.Column(c).FillWidth().Gap(space6).Children(func() {
-		components.Text(c, fmt.Sprintf("最近 %d 次执行", n)).FontSize(fontCaption).Bold().TextColor(t.TextMuted)
+		components.Text(c, fmt.Sprintf(trText("最近 %d 次执行"), n)).FontSize(fontCaption).Bold().TextColor(t.TextMuted)
 		for _, r := range runs[:n] {
 			ui.Box(c).FillWidth().Padding(space8, space10).Radius(radiusSM).
 				Background(t.Background.Mix(t.Text, .03)).Gap(space4).Children(func() {

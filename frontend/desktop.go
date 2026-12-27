@@ -137,22 +137,22 @@ func (a *chatApp) handleSecondInstance() {
 // 回调均在主线程执行；状态变更经 runOnUI 回到视图构建线程。
 func (a *chatApp) buildTrayMenu() *mygo.Menu {
 	items := []*mygo.MenuItem{
-		{Label: "打开主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
-		{Label: "快速提问", Accelerator: a.desktop.shortcut, Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: trText("打开主窗口"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
+		{Label: trText("快速提问"), Accelerator: a.desktop.shortcut, Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.showQuickPanel()
 		}},
-		{Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: trText("设置"), Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.showMainWindow()
 			a.runOnUI(func() { a.openSettings() })
 		}},
 		mygo.Separator(),
-		{Label: "开机自启", Type: mygo.MenuItemCheckbox, Checked: mygo.App.OpenAtLogin(), Click: func(item *mygo.MenuItem, _ *mygo.Window) {
+		{Label: trText("开机自启"), Type: mygo.MenuItemCheckbox, Checked: mygo.App.OpenAtLogin(), Click: func(item *mygo.MenuItem, _ *mygo.Window) {
 			if err := mygo.App.SetOpenAtLogin(item.Checked); err != nil {
 				a.logger().Warn("set open at login failed", "open", item.Checked, "error", err)
 			}
 		}},
 		mygo.Separator(),
-		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+		{Label: trText("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	}
 	return mygo.NewMenu(items)
 }
@@ -160,7 +160,7 @@ func (a *chatApp) buildTrayMenu() *mygo.Menu {
 // createQuickPanel 创建隐藏的快速提问面板窗口（Panel 浮窗，不占任务栏）。
 func (a *chatApp) createQuickPanel() {
 	a.desktop.quickWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:             "快速提问",
+		Title:             trText("快速提问"),
 		Width:             560,
 		Height:            190,
 		Hidden:            true,
@@ -291,15 +291,15 @@ func (a *chatApp) notifyTurnFinished(tr *turnRecord) {
 	case chat.Failed:
 		body := clipText(strings.TrimSpace(tr.errText), 180)
 		if body == "" {
-			body = "回合执行失败"
+			body = trText("回合执行失败")
 		}
-		a.desktopNotify("回合失败", body, "desktop-agent-turn", a.openChatFromNotification)
+		a.desktopNotify(trText("回合失败"), body, "desktop-agent-turn", a.openChatFromNotification)
 	default:
 		body := clipText(strings.TrimSpace(tr.final), 180)
 		if body == "" {
-			body = "（无回复内容）"
+			body = trText("（无回复内容）")
 		}
-		a.desktopNotify("回复已完成", body, "desktop-agent-turn", a.openChatFromNotification)
+		a.desktopNotify(trText("回复已完成"), body, "desktop-agent-turn", a.openChatFromNotification)
 	}
 }
 
@@ -308,8 +308,8 @@ func (a *chatApp) notifyPermissionRequest(req backend.PermissionRequest) {
 	if !a.mainWindowAway() {
 		return
 	}
-	body := clipText("工具 "+req.Tool+"："+req.Reason, 180)
-	a.desktopNotify("需要确认权限", body, "desktop-agent-permission", a.showMainWindow)
+	body := clipText(trText("工具 ")+req.Tool+trText("：")+req.Reason, 180)
+	a.desktopNotify(trText("需要确认权限"), body, "desktop-agent-permission", a.showMainWindow)
 }
 
 // notifyUserQuestion 在模型提问弹窗出现且主窗口不在前台时提醒用户。
@@ -319,9 +319,9 @@ func (a *chatApp) notifyUserQuestion(q backend.UserQuestion) {
 	}
 	body := clipText(strings.TrimSpace(q.Question), 180)
 	if body == "" {
-		body = "助手需要你的回答"
+		body = trText("助手需要你的回答")
 	}
-	a.desktopNotify("需要你的回答", body, "desktop-agent-question", a.showMainWindow)
+	a.desktopNotify(trText("需要你的回答"), body, "desktop-agent-question", a.showMainWindow)
 }
 
 // 托盘图标候选像素尺寸：常规 DPI 16，常见高分屏 32，超高 DPI 48。

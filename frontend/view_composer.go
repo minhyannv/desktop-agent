@@ -29,7 +29,7 @@ func (a *chatApp) contextBar(c *ui.Context) {
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
 		if hasUsage {
 			b := usage.Session
-			label := fmt.Sprintf("本会话 %d tokens", b.PromptTokens+b.CompletionTokens)
+			label := fmt.Sprintf(trText("本会话 %d tokens"), b.PromptTokens+b.CompletionTokens)
 			components.Text(c, label).FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		if u.Tokens <= 0 {
@@ -39,11 +39,11 @@ func (a *chatApp) contextBar(c *ui.Context) {
 		if u.Tokens >= 1000 {
 			tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)
 		}
-		text := "上下文 ~" + tokens + " tokens（" + fmt.Sprint(u.Percent) + "%）"
+		text := trText("上下文 ~") + tokens + " tokens（" + fmt.Sprint(u.Percent) + "%）"
 		color := t.TextMuted
 		if u.Compacting || a.compactingNow {
 			// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间。
-			text = "正在压缩上下文… " + text
+			text = trText("正在压缩上下文… ") + text
 			color = t.Accent
 		} else if u.NearLimit {
 			color = t.Warning
@@ -75,7 +75,7 @@ func (a *chatApp) composerAttachments(c *ui.Context) {
 		name := filepath.Base(p)
 		res := chat.Attachment(c, chat.AttachmentOptions{
 			Label:       name,
-			RemoveLabel: "移除图片",
+			RemoveLabel: trText("移除图片"),
 			Icon:        lucide.Image,
 		})
 		if res.Remove {
@@ -87,7 +87,7 @@ func (a *chatApp) composerAttachments(c *ui.Context) {
 // pickImages 只筛选支持的图片格式。
 func (a *chatApp) pickImages() {
 	a.pickFiles("ui.pickImages", a.tr("添加图片"), []mygo.FileFilter{{
-		Name:       "图片",
+		Name:       trText("图片"),
 		Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "bmp"},
 	}})
 }
@@ -110,11 +110,11 @@ func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 		Filters:  filters,
 	}, func(paths []string, err error) {
 		if err != nil {
-			a.showNotice("打开文件选择框失败："+err.Error(), false)
+			a.showNotice(trText("打开文件选择框失败：")+err.Error(), false)
 			return
 		}
 		if parts := a.addPendingFiles(paths); len(parts) > 0 {
-			a.showNotice(strings.Join(parts, "；"), false)
+			a.showNotice(strings.Join(parts, trText("；")), false)
 		}
 	})
 }
@@ -144,7 +144,7 @@ func (a *chatApp) addPendingFiles(paths []string) []string {
 	}
 	var parts []string
 	if overflow {
-		parts = append(parts, fmt.Sprintf("图片最多 %d 个，已忽略超出部分", maxPendingFiles))
+		parts = append(parts, fmt.Sprintf(trText("图片最多 %d 个，已忽略超出部分"), maxPendingFiles))
 	}
 	parts = append(parts, a.attachmentCapabilityWarnings()...)
 	return parts
@@ -165,7 +165,7 @@ func (a *chatApp) attachmentCapabilityWarnings() []string {
 	if vision {
 		return nil
 	}
-	return []string{"当前模型未启用视觉输入，图片附件将不会被发送"}
+	return []string{trText("当前模型未启用视觉输入，图片附件将不会被发送")}
 }
 
 // warnAttachmentSupport 在添加图片或切换模型后提示当前模型不支持的视觉能力。
@@ -174,24 +174,24 @@ func (a *chatApp) warnAttachmentSupport() bool {
 	if len(warnings) == 0 {
 		return false
 	}
-	a.showNotice(strings.Join(warnings, "；"), false)
+	a.showNotice(strings.Join(warnings, trText("；")), false)
 	return true
 }
 
 // modelPickerView 渲染输入框卡片左下角的模型选择器（Composer.Accessory）。
 // 选中即写盘并热切换；回合进行中也能切，但当前回合仍使用回合开头绑定的模型。
 func (a *chatApp) modelPickerView(c *ui.Context) {
-	label := "模型：" + a.model.activeModel
+	label := trText("模型：") + a.model.activeModel
 	if a.model.activeModel == "" {
-		label = "选择模型"
+		label = trText("选择模型")
 	} else if a.model.defaultModel != "" && a.model.activeModel != a.model.defaultModel {
 		// 当前会话单独切过模型：明确标出这是会话覆盖，不是全局默认模型。
-		label = "本会话：" + a.model.activeModel
+		label = trText("本会话：") + a.model.activeModel
 	}
 	// 兜底提示：当前生效模型已不在配置列表（例如配置被外部改动），
 	// 正常经设置页删除时后端会回落到有效默认模型，不会走到这里。
 	if a.model.activeModel != "" && !modelConfigured(a.model.models, a.model.activeModel) {
-		label += "（未配置）"
+		label += trText("（未配置）")
 	}
 	health := make(map[string]backend.ModelHealthInfo, len(a.snapshots.modelHealth))
 	for _, h := range a.snapshots.modelHealth {
@@ -223,13 +223,13 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 			if detail != "" {
 				detail += " · "
 			}
-			detail += "视觉"
+			detail += trText("视觉")
 		}
 		if m.Name == a.model.defaultModel {
-			label += " · 默认"
+			label += trText(" · 默认")
 		}
 		if h, ok := health[m.Name]; ok && h.Unavailable {
-			label += " · 暂不可用"
+			label += trText(" · 暂不可用")
 		}
 		opts = append(opts, chat.Option{ID: m.Name, Label: label, Group: group, Detail: detail})
 	}
@@ -238,8 +238,8 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 		Options:     opts,
 		Selected:    a.model.activeModel,
 		Width:       288,
-		SearchLabel: "搜索模型",
-		EmptyText:   "尚未配置模型，请到设置中添加",
+		SearchLabel: trText("搜索模型"),
+		EmptyText:   trText("尚未配置模型，请到设置中添加"),
 	})
 	if res.Chosen != "" && res.Chosen != a.model.activeModel {
 		a.selectModel(res.Chosen)
@@ -249,15 +249,15 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 // selectModel 切换当前模型：失败给出明确原因，成功即时同步 UI 并回读确认。
 func (a *chatApp) selectModel(name string) {
 	if err := a.backend.SetSessionModel(name); err != nil {
-		a.showNotice("切换模型失败："+err.Error(), false)
+		a.showNotice(trText("切换模型失败：")+err.Error(), false)
 		return
 	}
 	a.syncConfigNow()
 	if !a.warnAttachmentSupport() {
 		if a.runningNow() {
-			a.showNotice("已切换到 "+name+"，当前回合继续用原模型，下一回合生效", true)
+			a.showNotice(trText("已切换到 ")+name+trText("，当前回合继续用原模型，下一回合生效"), true)
 		} else {
-			a.showNotice("已切换模型："+name, true)
+			a.showNotice(trText("已切换模型：")+name, true)
 		}
 	}
 }
@@ -268,7 +268,7 @@ func (a *chatApp) selectModel(name string) {
 func (a *chatApp) composer(c *ui.Context) {
 	placeholder, sendLabel := a.tr("输入消息"), a.tr("发送")
 	opts := chat.ComposerOptions{
-		Label:       "消息",
+		Label:       trText("消息"),
 		Placeholder: placeholder,
 		SendLabel:   sendLabel,
 		StopLabel:   a.tr("停止"),
@@ -311,16 +311,16 @@ func (a *chatApp) sendQueuedTextNow(text string) {
 		return
 	}
 	if a.submitting {
-		a.showNotice("正在处理上一条带附件的消息，请稍候再发送", false)
+		a.showNotice(trText("正在处理上一条带附件的消息，请稍候再发送"), false)
 		return
 	}
 	if a.handoffTurn != nil {
-		a.showNotice("正在中断当前回合并等待发送，请稍候…", false)
+		a.showNotice(trText("正在中断当前回合并等待发送，请稍候…"), false)
 		return
 	}
 	taken, err := a.backend.SendQueuedNow([]string{text})
 	if err != nil {
-		a.showNotice("立即发送失败："+err.Error(), false)
+		a.showNotice(trText("立即发送失败：")+err.Error(), false)
 		return
 	}
 	if len(taken) == 0 {
@@ -330,7 +330,7 @@ func (a *chatApp) sendQueuedTextNow(text string) {
 		tr.dequeueInput(t)
 	}
 	a.appendHandoffTurn(strings.Join(taken, "\n\n"))
-	a.showNotice("已中断当前回合，正在立即发送排队消息", true)
+	a.showNotice(trText("已中断当前回合，正在立即发送排队消息"), true)
 }
 
 // steerTurn 把用户补充消息作为引导插入当前回合（steering）并更新本地展示；
@@ -418,7 +418,7 @@ func (a *chatApp) slashHint(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space8).Children(func() {
-		components.Text(c, "指令：").FontSize(fontCaption).TextColor(t.TextMuted)
+		components.Text(c, trText("指令：")).FontSize(fontCaption).TextColor(t.TextMuted)
 		for _, cmd := range matched {
 			name := "/" + cmd.Name
 			label := name
@@ -445,16 +445,16 @@ func (a *chatApp) send() {
 	// 带附件的后台提交尚未返回时，回合卡已先放进去（runningNow 为 true），
 	// 必须在 steer 分支之前拦住，否则会误走「插入当前回合」并收到后端报错。
 	if a.submitting {
-		a.showNotice("正在处理上一条带附件的消息，请稍候再发送", false)
+		a.showNotice(trText("正在处理上一条带附件的消息，请稍候再发送"), false)
 		return
 	}
 	if a.runningNow() {
 		if hasFiles {
-			a.showNotice("回合运行中不支持附件，请等待结束或移除附件", false)
+			a.showNotice(trText("回合运行中不支持附件，请等待结束或移除附件"), false)
 			return
 		}
 		if err := a.steerTurn(text); err != nil {
-			a.showNotice("插入当前回合失败："+err.Error(), false)
+			a.showNotice(trText("插入当前回合失败：")+err.Error(), false)
 			return
 		}
 		a.draft = ""
@@ -483,7 +483,7 @@ func (a *chatApp) send() {
 	if len(files) == 0 {
 		if err := submit(); err != nil {
 			a.rollbackTurn(tr)
-			a.showNotice("提交失败："+err.Error(), false)
+			a.showNotice(trText("提交失败：")+err.Error(), false)
 			return
 		}
 		a.draft = ""
@@ -516,7 +516,7 @@ func (a *chatApp) finishAttachmentSubmit(originSession, draftBefore string, file
 	}
 	if submitErr != nil {
 		a.rollbackTurn(tr)
-		a.showNotice("提交失败："+submitErr.Error(), false)
+		a.showNotice(trText("提交失败：")+submitErr.Error(), false)
 		return
 	}
 	// 后台读图期间用户可能继续编辑草稿或增删附件：仅在未被改动时清空，避免吞掉新输入。

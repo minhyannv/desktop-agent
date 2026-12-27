@@ -20,36 +20,36 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 	t := c.Theme()
 	draft := &a.settings.webSearchDraft
 	settingsCard(c, func() {
-		components.Text(c, "联网搜索").FontSize(fontBody).Bold()
-		components.Text(c, "web_search 使用的搜索后端，保存后立即生效。").
+		components.Text(c, trText("联网搜索")).FontSize(fontBody).Bold()
+		components.Text(c, trText("web_search 使用的搜索后端，保存后立即生效。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "后端").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Text(c, trText("后端")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.NativeSelect(c, &draft.Provider, []components.NativeSelectOption[string]{
-				{Value: "duckduckgo", Label: "DuckDuckGo（无需 Key）"},
+				{Value: "duckduckgo", Label: trText("DuckDuckGo（无需 Key）")},
 				{Value: "brave", Label: "Brave"},
 				{Value: "tavily", Label: "Tavily"},
-			}).Trigger.Label("搜索后端")
+			}).Trigger.Label(trText("搜索后端"))
 		})
 		// 只渲染当前后端需要的 Key；切回其它后端时草稿里的旧 Key 仍保留。
 		switch draft.Provider {
 		case "brave":
 			settingsField(c, "Brave Key", &draft.BraveAPIKey,
-				"当前："+maskKey(draft.BraveAPIKey), true,
-				"Brave Search 的 X-Subscription-Token")
+				trText("当前：")+maskKey(draft.BraveAPIKey), true,
+				trText("Brave Search 的 X-Subscription-Token"))
 		case "tavily":
 			settingsField(c, "Tavily Key", &draft.TavilyAPIKey,
-				"当前："+maskKey(draft.TavilyAPIKey), true,
-				"Tavily 的 API Key")
+				trText("当前：")+maskKey(draft.TavilyAPIKey), true,
+				trText("Tavily 的 API Key"))
 		default:
-			components.Text(c, "DuckDuckGo 无需 API Key。").
+			components.Text(c, trText("DuckDuckGo 无需 API Key。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
-		settingsField(c, "结果数", &a.settings.webSearchResultsDraft, "默认 5，范围 1-10", false,
-			"单次返回的结果条数（上限 10）")
+		settingsField(c, trText("结果数"), &a.settings.webSearchResultsDraft, trText("默认 5，范围 1-10"), false,
+			trText("单次返回的结果条数（上限 10）"))
 		settingsActionRow(c, a.settings.wsStatus, a.settings.wsStatusOK, func() {
-			if btn := components.Button(c, "保存", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, trText("保存"), components.ButtonPrimary); btn.Clicked() {
 				a.saveWebSearch()
 			}
 		})
@@ -65,7 +65,7 @@ func (a *chatApp) webSearchResults() (int, error) {
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 || n > 10 {
-		return 0, fmt.Errorf("结果数必须是 1-10 的数字，当前为 %q", a.settings.webSearchResultsDraft)
+		return 0, fmt.Errorf(trText("结果数必须是 1-10 的数字，当前为 %q"), a.settings.webSearchResultsDraft)
 	}
 	return n, nil
 }
@@ -76,7 +76,7 @@ func (a *chatApp) saveWebSearch() {
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	results, err := a.webSearchResults()
 	if err != nil {
-		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存失败："+err.Error(), false)
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存失败：")+err.Error(), false)
 		return
 	}
 	cfg := a.settings.webSearchDraft
@@ -84,17 +84,17 @@ func (a *chatApp) saveWebSearch() {
 	cfg.TavilyAPIKey = strings.TrimSpace(cfg.TavilyAPIKey) // 同上
 	cfg.MaxResults = results
 	if err := a.backend.SetWebSearch(cfg); err != nil {
-		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存失败："+err.Error()+"（本进程内已生效，重启会丢失）", false)
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存失败：")+err.Error()+trText("（本进程内已生效，重启会丢失）"), false)
 		return
 	}
 	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较。
 	if after := a.backend.Config().WebSearch; after != cfg {
-		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, "保存未生效：请检查配置文件是否可写", false)
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存未生效：请检查配置文件是否可写"), false)
 		return
 	}
-	msg := "已保存联网搜索配置（下一次搜索生效）"
+	msg := trText("已保存联网搜索配置（下一次搜索生效）")
 	if !webSearchKeyPresent(cfg) {
-		msg += "；当前后端未填对应 API Key，搜索时会报错"
+		msg += trText("；当前后端未填对应 API Key，搜索时会报错")
 	}
 	setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, msg, true)
 	a.refreshCfgPanel("webSearch")

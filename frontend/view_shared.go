@@ -22,7 +22,7 @@ func capabilityCardLines(c *ui.Context, name, desc string, disabled bool, maxLin
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, name).FontSize(fontSmall).Bold().Grow(1).MinWidth(0)
 			if disabled {
-				components.Badge(c, "已禁用", components.BadgeOptions{Tone: components.BadgeWarning})
+				components.Badge(c, trText("已禁用"), components.BadgeOptions{Tone: components.BadgeWarning})
 			}
 			if trailing != nil {
 				trailing(c)

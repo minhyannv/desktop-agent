@@ -70,13 +70,13 @@ func fmtRelative(t time.Time) string {
 	d := time.Since(t)
 	switch {
 	case d < time.Minute:
-		return "刚刚"
+		return trText("刚刚")
 	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+		return fmt.Sprintf(trText("%d 分钟前"), int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+		return fmt.Sprintf(trText("%d 小时前"), int(d.Hours()))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+		return fmt.Sprintf(trText("%d 天前"), int(d.Hours()/24))
 	default:
 		return fmtTime(t)
 	}

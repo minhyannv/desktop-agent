@@ -17,15 +17,15 @@ func (a *chatApp) commandsView(c *ui.Context) {
 	t := c.Theme()
 	cmds := a.snapshots.userCommands
 	widePageLayout(c, func() {
-		pageHeader(c, a.tr("指令"), fmt.Sprintf("%d 条自定义指令", len(cmds)), func() {
+		pageHeader(c, a.tr("指令"), fmt.Sprintf(trText("%d 条自定义指令"), len(cmds)), func() {
 			if btn := components.Button(c, a.tr("新建指令"), components.ButtonPrimary); btn.Clicked() {
 				a.openCommandEdit(true, "")
 			}
 		})
-		components.Text(c, "在输入框输入 /指令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。").
+		components.Text(c, trText("在输入框输入 /指令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		if len(cmds) == 0 {
-			emptyState(c, lucide.Command(), a.tr("暂无自定义指令"), "新建一条 /指令，把常用提示词固定下来。",
+			emptyState(c, lucide.Command(), a.tr("暂无自定义指令"), trText("新建一条 /指令，把常用提示词固定下来。"),
 				a.tr("新建指令"), func() { a.openCommandEdit(true, "") })
 			return
 		}
@@ -37,17 +37,17 @@ func (a *chatApp) commandsView(c *ui.Context) {
 				if desc != "" {
 					desc += "\n"
 				}
-				desc += "参数提示：" + cmd.ArgumentHint
+				desc += trText("参数提示：") + cmd.ArgumentHint
 			}
 			capabilityCard(c, "/"+cmd.Name, desc, false, func(c *ui.Context) {
 				cardMenuButton(c, func(m *ui.Menu) {
-					if m.Item("编辑").Chosen() {
+					if m.Item(trText("编辑")).Chosen() {
 						a.openCommandEdit(false, cmd.Name)
 					}
-					if it := m.Item("删除").Danger(); it.Chosen() {
-						a.askConfirm("删除指令", "将永久删除 /"+cmd.Name+"，此操作不可撤销。", "删除", func() {
+					if it := m.Item(trText("删除")).Danger(); it.Chosen() {
+						a.askConfirm(trText("删除指令"), trText("将永久删除 /")+cmd.Name+trText("，此操作不可撤销。"), trText("删除"), func() {
 							if err := a.backend.DeleteUserCommand(cmd.Name); err != nil {
-								a.showNotice("删除失败："+err.Error(), false)
+								a.showNotice(trText("删除失败：")+err.Error(), false)
 								return
 							}
 							a.pollSnapshotsAsync()
@@ -65,7 +65,7 @@ func (a *chatApp) openCommandEdit(isNew bool, name string) {
 	if a.rejectOtherOrdinaryDialog(dialogCommand) {
 		return
 	}
-	if keep := !a.commandEdit.loadFailed && (a.commandEdit.loading || (a.commandEdit.body != "" && a.commandEdit.body != commandTemplate)); keep &&
+	if keep := !a.commandEdit.loadFailed && (a.commandEdit.loading || (a.commandEdit.body != "" && a.commandEdit.body != commandTemplate && a.commandEdit.body != trText(commandTemplate))); keep &&
 		a.commandEdit.isNew == isNew && a.commandEdit.name == name {
 		if a.commandEdit.saving {
 			a.commandEdit.gen.invalidate()
@@ -78,7 +78,7 @@ func (a *chatApp) openCommandEdit(isNew bool, name string) {
 	gen := oldGen.next()
 	a.commandEdit = skillEditState{open: true, isNew: isNew, name: name, gen: oldGen}
 	if isNew {
-		a.commandEdit.body = commandTemplate
+		a.commandEdit.body = trText(commandTemplate)
 		return
 	}
 	a.commandEdit.loading = true
@@ -93,7 +93,7 @@ func (a *chatApp) openCommandEdit(isNew bool, name string) {
 		a.commandEdit.loading = false
 		if !ok {
 			a.commandEdit.loadFailed = true
-			a.commandEdit.err = "读取指令失败：指令不存在或无法读取"
+			a.commandEdit.err = trText("读取指令失败：指令不存在或无法读取")
 			return
 		}
 		if a.commandEdit.body == "" {
@@ -123,9 +123,9 @@ func (a *chatApp) saveCommand() {
 		}
 		if err != nil {
 			if sameGen && a.commandEdit.open {
-				a.commandEdit.err = "保存失败：" + err.Error()
+				a.commandEdit.err = trText("保存失败：") + err.Error()
 			} else {
-				a.showNotice("保存指令失败："+err.Error(), false)
+				a.showNotice(trText("保存指令失败：")+err.Error(), false)
 			}
 			return
 		}
@@ -134,7 +134,7 @@ func (a *chatApp) saveCommand() {
 			a.commandEdit.err = ""
 			a.commandEdit.body = ""
 		}
-		a.showNotice("指令已保存", true)
+		a.showNotice(trText("指令已保存"), true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -147,9 +147,9 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 	if !a.commandEdit.isNew {
 		title = a.tr("编辑指令")
 	}
-	bodyPlaceholder := "---\nname: my-command\ndescription: ...\n---\n\n提示词正文"
+	bodyPlaceholder := trText("---\nname: my-command\ndescription: ...\n---\n\n提示词正文")
 	if a.commandEdit.loading {
-		bodyPlaceholder = "正在加载指令文件…"
+		bodyPlaceholder = trText("正在加载指令文件…")
 	}
 	a.formDialog(c, formDialogOptions{
 		open:            &a.commandEdit.open,

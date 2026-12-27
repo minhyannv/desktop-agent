@@ -93,17 +93,23 @@ var apiKindOptions = []components.NativeSelectOption[string]{
 	{Value: "anthropic", Label: "Anthropic Messages"},
 }
 
-var responseFormatOptions = []components.NativeSelectOption[string]{
-	{Value: "", Label: "默认"},
-	{Value: "text", Label: "text"},
-	{Value: "json_object", Label: "json_object"},
+// responseFormatOptions 返回响应格式下拉选项；渲染期求值，随界面语言切换。
+func responseFormatOptions() []components.NativeSelectOption[string] {
+	return []components.NativeSelectOption[string]{
+		{Value: "", Label: trText("默认")},
+		{Value: "text", Label: "text"},
+		{Value: "json_object", Label: "json_object"},
+	}
 }
 
-var toolChoiceOptions = []components.NativeSelectOption[string]{
-	{Value: "", Label: "默认"},
-	{Value: "auto", Label: "auto"},
-	{Value: "none", Label: "none"},
-	{Value: "required", Label: "required"},
+// toolChoiceOptions 返回工具选择下拉选项；渲染期求值，随界面语言切换。
+func toolChoiceOptions() []components.NativeSelectOption[string] {
+	return []components.NativeSelectOption[string]{
+		{Value: "", Label: trText("默认")},
+		{Value: "auto", Label: "auto"},
+		{Value: "none", Label: "none"},
+		{Value: "required", Label: "required"},
+	}
 }
 
 // providerAddOptionsFor 返回「添加 Provider」下拉选项：尚未添加的 Provider 模板 + 自定义。
@@ -120,23 +126,26 @@ func providerAddOptionsFor(providers []providerDraft) []components.NativeSelectO
 		if exists[p.ID] {
 			continue
 		}
-		opts = append(opts, components.NativeSelectOption[string]{Value: p.ID, Label: p.Label})
+		opts = append(opts, components.NativeSelectOption[string]{Value: p.ID, Label: providerDisplayLabel(p.Label)})
 	}
-	opts = append(opts, components.NativeSelectOption[string]{Value: "custom", Label: "自定义 Provider"})
+	opts = append(opts, components.NativeSelectOption[string]{Value: "custom", Label: trText("自定义 Provider")})
 	return opts
 }
 
 // reasoningEffortOptions 是模型思考强度的下拉选项；值需与后端
 // config.ValidReasoningEffort 保持一致，留空表示不发送思考参数。
-var reasoningEffortOptions = []components.NativeSelectOption[string]{
-	{Value: "", Label: "默认"},
-	{Value: "none", Label: "关闭"},
-	{Value: "minimal", Label: "极低"},
-	{Value: "low", Label: "低"},
-	{Value: "medium", Label: "中"},
-	{Value: "high", Label: "高"},
-	{Value: "xhigh", Label: "很高"},
-	{Value: "max", Label: "最高"},
+// reasoningEffortOptions 返回思考强度下拉选项；渲染期求值，随界面语言切换。
+func reasoningEffortOptions() []components.NativeSelectOption[string] {
+	return []components.NativeSelectOption[string]{
+		{Value: "", Label: trText("默认")},
+		{Value: "none", Label: trText("关闭思考")},
+		{Value: "minimal", Label: trText("极低")},
+		{Value: "low", Label: trText("低")},
+		{Value: "medium", Label: trText("中")},
+		{Value: "high", Label: trText("高")},
+		{Value: "xhigh", Label: trText("很高")},
+		{Value: "max", Label: trText("最高")},
+	}
 }
 
 // newModelDraftRow 返回带默认能力与稳定行 ID 的新模型草稿行（名称与模型 ID 留给用户填写）。
@@ -398,9 +407,9 @@ func (a *chatApp) fallbackRowNames() []string {
 // 未填写名称的行置灰但仍显示当前选中标签，避免改名/清空后下拉显示空白。
 func (a *chatApp) routingModelOptions() []components.NativeSelectOption[uint64] {
 	defaultName := strings.TrimSpace(a.currentDraftName())
-	followLabel := "跟随默认模型"
+	followLabel := trText("跟随默认模型")
 	if defaultName != "" {
-		followLabel += "（" + defaultName + "）"
+		followLabel += trText("（") + defaultName + trText("）")
 	}
 	opts := make([]components.NativeSelectOption[uint64], 0, len(a.settings.draft.models)+1)
 	opts = append(opts, components.NativeSelectOption[uint64]{Value: 0, Label: followLabel})
@@ -408,7 +417,7 @@ func (a *chatApp) routingModelOptions() []components.NativeSelectOption[uint64] 
 		name := strings.TrimSpace(r.name)
 		label := name
 		if label == "" {
-			label = "（未填写名称）"
+			label = trText("（未填写名称）")
 		}
 		opts = append(opts, components.NativeSelectOption[uint64]{
 			Value:    r.id,
@@ -442,19 +451,19 @@ func (a *chatApp) fallbackCandidateOptions() []components.NativeSelectOption[uin
 
 // routingSummary 汇总折叠状态下的高级路由：辅助/子代理未指定时显示「跟随默认」，回退链按顺序用箭头连接。
 func (a *chatApp) routingSummary() string {
-	util := "跟随默认"
+	util := trText("跟随默认")
 	if name := a.routingRowName(a.settings.draft.utilityRow); name != "" {
 		util = name
 	}
-	sub := "跟随默认"
+	sub := trText("跟随默认")
 	if name := a.routingRowName(a.settings.draft.subagentRow); name != "" {
 		sub = name
 	}
-	fb := "未设置"
+	fb := trText("未设置")
 	if names := a.fallbackRowNames(); len(names) > 0 {
 		fb = strings.Join(names, " → ")
 	}
-	return "辅助 " + util + " · 子代理 " + sub + " · 回退 " + fb
+	return trText("辅助 ") + util + trText(" · 子代理 ") + sub + trText(" · 回退 ") + fb
 }
 
 // addFallbackRow 把指定模型行追加到回退链末尾（忽略默认模型、未命名、重复或无效行）。
@@ -627,25 +636,25 @@ func (a *chatApp) removeModelRow(i int) {
 func providerAdvancedSummary(p providerDraft) string {
 	var parts []string
 	if k := strings.ToLower(strings.TrimSpace(p.apiKind)); k != "" && k != "chat" {
-		parts = append(parts, "协议 "+k)
+		parts = append(parts, trText("协议 ")+k)
 	}
 	if s := strings.TrimSpace(p.apiVersion); s != "" {
-		parts = append(parts, "版本 "+s)
+		parts = append(parts, trText("版本 ")+s)
 	}
 	if s := strings.TrimSpace(p.timeoutSeconds); s != "" {
-		parts = append(parts, "超时 "+s+"s")
+		parts = append(parts, trText("超时 ")+s+"s")
 	}
 	if strings.TrimSpace(p.proxyURL) != "" {
-		parts = append(parts, "代理")
+		parts = append(parts, trText("代理"))
 	}
 	if strings.TrimSpace(p.headers) != "" {
-		parts = append(parts, "请求头")
+		parts = append(parts, trText("请求头"))
 	}
 	if strings.TrimSpace(p.extraBody) != "" {
-		parts = append(parts, "额外参数")
+		parts = append(parts, trText("额外参数"))
 	}
 	if len(parts) == 0 {
-		return "全部默认"
+		return trText("全部默认")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -659,32 +668,32 @@ func modelAdvancedSummary(r modelDraftRow) string {
 			parts = append(parts, label+" "+s)
 		}
 	}
-	add("温度", r.temperature)
+	add(trText("温度"), r.temperature)
 	add("Top P", r.topP)
-	add("最大 tokens", r.maxTokens)
-	add("种子", r.seed)
-	add("频率惩罚", r.frequencyPenalty)
-	add("存在惩罚", r.presencePenalty)
-	add("上下文窗口", r.contextWindow)
+	add(trText("最大 tokens"), r.maxTokens)
+	add(trText("种子"), r.seed)
+	add(trText("频率惩罚"), r.frequencyPenalty)
+	add(trText("存在惩罚"), r.presencePenalty)
+	add(trText("上下文窗口"), r.contextWindow)
 	if r.vision {
-		parts = append(parts, "视觉")
+		parts = append(parts, trText("视觉"))
 	}
 	if !r.supportsTools {
-		parts = append(parts, "不支持工具")
+		parts = append(parts, trText("不支持工具"))
 	}
 	if !r.streamEnabled {
-		parts = append(parts, "非流式")
+		parts = append(parts, trText("非流式"))
 	}
 	if effort := strings.ToLower(strings.TrimSpace(r.reasoningEffort)); effort != "" {
-		for _, o := range reasoningEffortOptions {
+		for _, o := range reasoningEffortOptions() {
 			if o.Value == effort {
-				parts = append(parts, "思考 "+o.Label)
+				parts = append(parts, trText("思考 ")+o.Label)
 				break
 			}
 		}
 	}
 	if len(parts) == 0 {
-		return "全部默认"
+		return trText("全部默认")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -717,7 +726,7 @@ func (a *chatApp) setCurrentRow(i int) {
 // 表单只负责数字/JSON 语法解析，取值区间与选项合法性统一交给 backend.NormalizeModelConfig。
 func buildModelEntryFromRow(r modelDraftRow, p providerDraft) (backend.ModelEntry, string) {
 	name := strings.TrimSpace(r.name)
-	prefix := "模型 " + name + "："
+	prefix := trText("模型 ") + name + trText("：")
 	fail := func(msg string) (backend.ModelEntry, string) {
 		if name == "" {
 			return backend.ModelEntry{}, msg
@@ -753,7 +762,7 @@ func buildModelEntryFromRow(r modelDraftRow, p providerDraft) (backend.ModelEntr
 		return fail(msg)
 	}
 	if ctxWindow != nil && *ctxWindow <= 0 {
-		return fail("上下文窗口必须是正整数")
+		return fail(trText("上下文窗口必须是正整数"))
 	}
 	timeout, msg := parseOptionalInt(p.timeoutSeconds, "timeoutSeconds")
 	if msg != "" {
@@ -837,22 +846,22 @@ func buildModelEntryFromRow(r modelDraftRow, p providerDraft) (backend.ModelEntr
 func (a *chatApp) buildModelEntries() ([]backend.ModelEntry, string) {
 	rows := a.settings.draft.models
 	if len(rows) == 0 {
-		return nil, "至少保留一个模型"
+		return nil, trText("至少保留一个模型")
 	}
 	seen := make(map[string]bool, len(rows))
 	models := make([]backend.ModelEntry, 0, len(rows))
 	for _, r := range rows {
 		name := strings.TrimSpace(r.name)
 		if name == "" {
-			return nil, "模型名称不能为空"
+			return nil, trText("模型名称不能为空")
 		}
 		if seen[name] {
-			return nil, "模型名称重复：" + name
+			return nil, trText("模型名称重复：") + name
 		}
 		seen[name] = true
 		p := a.findProvider(r.provider)
 		if p == nil {
-			return nil, "模型 " + name + " 未归属有效的 Provider"
+			return nil, trText("模型 ") + name + trText(" 未归属有效的 Provider")
 		}
 		entry, reason := buildModelEntryFromRow(r, *p)
 		if reason != "" {
@@ -861,7 +870,7 @@ func (a *chatApp) buildModelEntries() ([]backend.ModelEntry, string) {
 		models = append(models, entry)
 	}
 	if !hasCurrentRow(rows) {
-		return nil, "请指定一个当前模型"
+		return nil, trText("请指定一个当前模型")
 	}
 	return models, ""
 }

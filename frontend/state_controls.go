@@ -153,7 +153,7 @@ func (a *chatApp) saveBoolToggle(set *toggleSet, key string, next bool, domain *
 		domain.settle(a.backend.StateVersion())
 		if err != nil {
 			set.rollback(key, !next)
-			a.showNotice(failMsg+"："+err.Error(), false)
+			a.showNotice(failMsg+trText("：")+err.Error(), false)
 		} else {
 			set.markSent(key, next)
 		}
@@ -177,7 +177,7 @@ func (a *chatApp) saveInstantPref(key string, apply func() error, rollback func(
 		a.settings.instantSaving[key] = false
 		if err != nil {
 			rollback()
-			setStatus(status, okFlag, "保存失败："+err.Error(), false)
+			setStatus(status, okFlag, trText("保存失败：")+err.Error(), false)
 			return
 		}
 		if onOK != nil {

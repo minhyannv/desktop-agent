@@ -57,7 +57,7 @@ func (a *chatApp) rejectOtherOrdinaryDialog(keep ordinaryDialogID) bool {
 	if !a.ordinaryDialogOpenExcept(keep) {
 		return false
 	}
-	a.showNotice("请先关闭当前弹窗", false)
+	a.showNotice(trText("请先关闭当前弹窗"), false)
 	return true
 }
 

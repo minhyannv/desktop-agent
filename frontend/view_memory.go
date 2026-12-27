@@ -26,10 +26,10 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	dirty := a.memory.loaded && a.memory.draft != a.memory.content
 	empty := strings.TrimSpace(a.memory.draft) == ""
 	widePageLayout(c, func() {
-		pageHeader(c, "记忆", "编辑 MEMORY.md：记录长期偏好、项目约定与持久事实，每轮对话自动注入系统提示", func() {
-			label := "保存记忆"
+		pageHeader(c, trText("记忆"), trText("编辑 MEMORY.md：记录长期偏好、项目约定与持久事实，每轮对话自动注入系统提示"), func() {
+			label := trText("保存记忆")
 			if a.memory.saving {
-				label = "保存中…"
+				label = trText("保存中…")
 			}
 			if btn := components.Button(c, label, components.ButtonPrimary).
 				Disabled(!a.memory.loaded || a.memory.saving || !dirty); btn.Clicked() {
@@ -41,26 +41,26 @@ func (a *chatApp) memoryView(c *ui.Context) {
 		if !a.snapshots.memoryEnabled {
 			ui.Box(c).FillWidth().Padding(space10, space12).Radius(cardRadius).
 				Background(t.Surface).Border(1, t.Warning).Children(func() {
-				components.Text(c, "记忆功能已关闭").FontSize(fontSmall).Bold().TextColor(t.Warning)
-				components.Text(c, "自动注入与记忆读写工具均已停用；可在「设置 → 安全与隐私」中重新启用。").
+				components.Text(c, trText("记忆功能已关闭")).FontSize(fontSmall).Bold().TextColor(t.Warning)
+				components.Text(c, trText("自动注入与记忆读写工具均已停用；可在「设置 → 安全与隐私」中重新启用。")).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			})
 		}
 
 		settingsCard(c, func() {
 			if !a.memory.loaded {
-				components.Text(c, "正在加载记忆设定…").FontSize(fontSmall).TextColor(t.TextMuted)
+				components.Text(c, trText("正在加载记忆设定…")).FontSize(fontSmall).TextColor(t.TextMuted)
 				return
 			}
-			components.Text(c, "写长期偏好、项目约定与持久事实，保持简短；留空保存可清除记忆设定。").
+			components.Text(c, trText("写长期偏好、项目约定与持久事实，保持简短；留空保存可清除记忆设定。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
-			placeholder := memoryBodyPlaceholder
+			placeholder := trText(memoryBodyPlaceholder)
 			if !empty {
 				placeholder = ""
 			}
 			components.TextBox(c, &a.memory.draft, components.TextBoxOptions{Multiline: true}).
 				Placeholder(placeholder).Height(380).FillWidth()
-			components.Text(c, fmt.Sprintf("最多 %d KB，重启与备份后仍保留；保存后下一回合生效。", memory.MaxBytes/1024)).
+			components.Text(c, fmt.Sprintf(trText("最多 %d KB，重启与备份后仍保留；保存后下一回合生效。"), memory.MaxBytes/1024)).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
@@ -84,14 +84,14 @@ func (a *chatApp) saveMemory() {
 	}, func() {
 		a.memory.saving = false
 		if err != nil {
-			a.showNotice("保存记忆设定失败："+err.Error(), false)
+			a.showNotice(trText("保存记忆设定失败：")+err.Error(), false)
 			return
 		}
 		a.memory.content = saved
 		if a.memory.draft == pending {
 			a.memory.draft = saved
 		}
-		a.showNotice("记忆设定已保存", true)
+		a.showNotice(trText("记忆设定已保存"), true)
 		a.pollSnapshotsAsync()
 	})
 }

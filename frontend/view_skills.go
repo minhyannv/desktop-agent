@@ -23,44 +23,44 @@ func (a *chatApp) skillsView(c *ui.Context) {
 	a.lists.skillList.Key = func(i int) any { return skills[i].Name }
 
 	widePageLayout(c, func() {
-		pageHeader(c, "技能", fmt.Sprintf("%d 个技能", len(a.snapshots.skills)), func() {
-			if btn := components.Button(c, "导入压缩包", components.ButtonOutline).Disabled(a.importing); btn.Clicked() {
+		pageHeader(c, trText("技能"), fmt.Sprintf(trText("%d 个技能"), len(a.snapshots.skills)), func() {
+			if btn := components.Button(c, trText("导入压缩包"), components.ButtonOutline).Disabled(a.importing); btn.Clicked() {
 				a.importSkill()
 			}
-			if btn := components.Button(c, "新建技能", components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, trText("新建技能"), components.ButtonPrimary); btn.Clicked() {
 				a.openSkillEdit(true, "")
 			}
 		})
 
-		listSearch(c, &a.lists.skillSearch, "搜索名称 / 描述")
+		listSearch(c, &a.lists.skillSearch, trText("搜索名称 / 描述"))
 
 		if len(a.snapshots.skills) == 0 {
-			emptyState(c, lucide.BookOpen(), "暂无技能", "在 skills 目录放置，或导入 / 新建技能。",
-				"新建技能", func() { a.openSkillEdit(true, "") })
+			emptyState(c, lucide.BookOpen(), trText("暂无技能"), trText("在 skills 目录放置，或导入 / 新建技能。"),
+				trText("新建技能"), func() { a.openSkillEdit(true, "") })
 			return
 		}
 		if len(skills) == 0 {
-			emptyState(c, lucide.BookOpen(), "没有匹配的技能", "换个关键词试试。",
-				"清空搜索", func() { a.lists.skillSearch = "" })
+			emptyState(c, lucide.BookOpen(), trText("没有匹配的技能"), trText("换个关键词试试。"),
+				trText("清空搜索"), func() { a.lists.skillSearch = "" })
 			return
 		}
 
 		components.List(c, &a.lists.skillList, len(skills), func(i int) {
 			s := skills[i]
 			capabilityCard(c, s.Name, s.Description, !s.Enabled, func(c *ui.Context) {
-				appSwitch(c, a.toggles.skillOn.ptr(s.Name, s.Enabled), "启用 "+s.Name, a.toggles.skillOn.isPending(s.Name), func(on bool) {
+				appSwitch(c, a.toggles.skillOn.ptr(s.Name, s.Enabled), trText("启用 ")+s.Name, a.toggles.skillOn.isPending(s.Name), func(on bool) {
 					a.saveBoolToggle(&a.toggles.skillOn, s.Name, on, &a.domains.skills, func() error {
 						return a.backend.SetSkillEnabled(s.Name, on)
-					}, "技能开关保存失败")
+					}, trText("技能开关保存失败"))
 				})
 				cardMenuButton(c, func(m *ui.Menu) {
-					if m.Item("编辑").Chosen() {
+					if m.Item(trText("编辑")).Chosen() {
 						a.openSkillEdit(false, s.Name)
 					}
-					if it := m.Item("删除").Danger(); it.Chosen() {
-						a.askConfirm("删除技能", "将永久删除「"+s.Name+"」及其 SKILL.md，此操作不可撤销。", "删除", func() {
+					if it := m.Item(trText("删除")).Danger(); it.Chosen() {
+						a.askConfirm(trText("删除技能"), trText("将永久删除「")+s.Name+trText("」及其 SKILL.md，此操作不可撤销。"), trText("删除"), func() {
 							if err := a.backend.DeleteSkill(s.Name); err != nil {
-								a.showNotice("删除失败："+err.Error(), false)
+								a.showNotice(trText("删除失败：")+err.Error(), false)
 								return
 							}
 							a.pollSnapshotsAsync()
@@ -79,7 +79,7 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	if a.rejectOtherOrdinaryDialog(dialogSkill) {
 		return
 	}
-	if keep := !a.skillEdit.loadFailed && (a.skillEdit.loading || (a.skillEdit.body != "" && a.skillEdit.body != skillTemplate)); keep &&
+	if keep := !a.skillEdit.loadFailed && (a.skillEdit.loading || (a.skillEdit.body != "" && a.skillEdit.body != skillTemplate && a.skillEdit.body != trText(skillTemplate))); keep &&
 		a.skillEdit.isNew == isNew && a.skillEdit.name == name {
 		if a.skillEdit.saving {
 			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新输入的草稿。
@@ -98,7 +98,7 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	a.skillEdit.loadFailed = false
 	a.skillEdit.saving = false
 	if isNew {
-		a.skillEdit.body = skillTemplate
+		a.skillEdit.body = trText(skillTemplate)
 	} else {
 		// GetSkill 读磁盘，不能阻塞 UI 主线程；加载期间展示加载态并禁用保存。
 		a.skillEdit.loading = true
@@ -113,7 +113,7 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 			a.skillEdit.loading = false
 			if !ok {
 				a.skillEdit.loadFailed = true
-				a.skillEdit.err = "读取技能失败：技能不存在或无法读取"
+				a.skillEdit.err = trText("读取技能失败：技能不存在或无法读取")
 				return
 			}
 			// 加载窗口内用户已开始输入：不覆盖草稿。
@@ -154,7 +154,7 @@ func (a *chatApp) saveSkill() {
 			if sameGen && a.skillEdit.open {
 				a.skillEdit.err = err.Error()
 			} else {
-				a.showNotice("保存技能失败："+err.Error(), false)
+				a.showNotice(trText("保存技能失败：")+err.Error(), false)
 			}
 			return
 		}
@@ -176,12 +176,12 @@ func (a *chatApp) importSkill() {
 	}
 	a.importing = true
 	chooseOpenPathAsync(a, "ui.skillImport", mygo.OpenDialogOptions{
-		Title:   "导入技能压缩包",
-		Filters: []mygo.FileFilter{{Name: "Zip 压缩包", Extensions: []string{"zip"}}},
+		Title:   trText("导入技能压缩包"),
+		Filters: []mygo.FileFilter{{Name: trText("Zip 压缩包"), Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
 		if err != nil {
 			a.importing = false
-			a.showNotice("打开文件选择框失败："+err.Error(), false)
+			a.showNotice(trText("打开文件选择框失败：")+err.Error(), false)
 			return
 		}
 		if path == "" {
@@ -195,10 +195,10 @@ func (a *chatApp) importSkill() {
 		}, func() {
 			a.importing = false
 			if importErr != nil {
-				a.showNotice("导入失败："+importErr.Error(), false)
+				a.showNotice(trText("导入失败：")+importErr.Error(), false)
 				return
 			}
-			a.showNotice("已导入技能："+name, true)
+			a.showNotice(trText("已导入技能：")+name, true)
 			a.pollSnapshotsAsync()
 		})
 	})
@@ -210,13 +210,13 @@ func (a *chatApp) skillDialog(c *ui.Context) {
 	if !a.skillEdit.open {
 		return
 	}
-	title := "新建技能"
+	title := trText("新建技能")
 	if !a.skillEdit.isNew {
-		title = "编辑技能"
+		title = trText("编辑技能")
 	}
-	bodyPlaceholder := "---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）"
+	bodyPlaceholder := trText("---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）")
 	if a.skillEdit.loading {
-		bodyPlaceholder = "正在加载技能内容…"
+		bodyPlaceholder = trText("正在加载技能内容…")
 	}
 	a.formDialog(c, formDialogOptions{
 		open:            &a.skillEdit.open,

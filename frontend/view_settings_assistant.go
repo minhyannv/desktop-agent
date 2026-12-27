@@ -15,13 +15,13 @@ import (
 func (a *chatApp) timezonePanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "时区").FontSize(fontBody).Bold()
-		components.Text(c, "get_current_time 使用的时区，选择后立即保存生效。").
+		components.Text(c, trText("时区")).FontSize(fontBody).Bold()
+		components.Text(c, trText("get_current_time 使用的时区，选择后立即保存生效。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "时区").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Text(c, trText("时区")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			sel := components.NativeSelect(c, &a.settings.timezoneDraft, a.timezoneSelectOptions(cfg))
-			sel.Trigger.Label("时区").Disabled(a.settings.instantSaving["timezone"])
+			sel.Trigger.Label(trText("时区")).Disabled(a.settings.instantSaving["timezone"])
 			if sel.Changed() {
 				a.saveTimezone()
 			}
@@ -34,7 +34,7 @@ func (a *chatApp) timezonePanel(c *ui.Context, cfg backend.ConfigInfo) {
 // 当前配置若不在常用列表（手工写入的合法 IANA 名称）也保留在选项中。
 func (a *chatApp) timezoneSelectOptions(cfg backend.ConfigInfo) []components.NativeSelectOption[string] {
 	opts := []components.NativeSelectOption[string]{
-		{Value: "", Label: "跟随系统本地时区"},
+		{Value: "", Label: trText("跟随系统本地时区")},
 	}
 	seen := map[string]bool{"": true}
 	for _, tz := range cfg.TimezoneOptions {
@@ -56,7 +56,7 @@ func (a *chatApp) saveTimezone() {
 	prev := a.settings.baseline.timezone
 	a.saveInstantPref("timezone", func() error { return a.backend.SetTimezone(tz) }, func() {
 		a.settings.timezoneDraft = prev
-	}, &a.settings.tzStatus, &a.settings.tzStatusOK, "已保存时区（下一次时间查询生效）", func() {
+	}, &a.settings.tzStatus, &a.settings.tzStatusOK, trText("已保存时区（下一次时间查询生效）"), func() {
 		a.settings.baseline.timezone = tz
 		if a.settings.cfg != nil {
 			a.settings.cfg.Timezone = tz

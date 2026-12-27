@@ -14,7 +14,7 @@ import (
 // 根目录路径保持原样，完整路径通过 Tooltip / 次行展示。
 func workspaceBase(dir string) string {
 	if dir == "" {
-		return "未选择"
+		return trText("未选择")
 	}
 	trimmed := strings.TrimRight(dir, `/\`)
 	if trimmed == "" {
@@ -33,13 +33,13 @@ func workspaceBase(dir string) string {
 func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 	t := c.Theme()
 	cur := a.workspace.current
-	label := "未选择"
+	label := trText("未选择")
 	if cur != "" {
 		label = workspaceBase(cur)
 	}
-	tip := "切换工作区"
+	tip := trText("切换工作区")
 	if cur != "" {
-		tip += "：" + cur
+		tip += trText("：") + cur
 	}
 	ui.Column(c).FillWidth().Padding(space8, space10, space4, space10).Children(func() {
 		ui.Box(c).FillWidth().Padding(space10, space12).Radius(radiusMD).Background(t.Surface).
@@ -48,7 +48,7 @@ func (a *chatApp) workspaceSwitcher(c *ui.Context) {
 			ui.Row(c).Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.FolderOpen()).Size(14, 14).TextColor(t.TextMuted)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(space2).Children(func() {
-					components.Text(c, "工作区").FontSize(fontCaption).TextColor(t.TextMuted)
+					components.Text(c, trText("工作区")).FontSize(fontCaption).TextColor(t.TextMuted)
 					components.Text(c, label).FontSize(fontSmall).SingleLine().
 						Ellipsis("…").TextColor(t.Text)
 				})
@@ -86,7 +86,7 @@ func (a *chatApp) switchWorkspace(dir string) {
 		a.workspace.busy = false
 		if err != nil {
 			a.workspace.err = err.Error()
-			a.showNotice("切换工作区失败："+err.Error(), false)
+			a.showNotice(trText("切换工作区失败：")+err.Error(), false)
 			return
 		}
 		a.workspace.open = false
@@ -95,7 +95,7 @@ func (a *chatApp) switchWorkspace(dir string) {
 		a.workspace.current = cfg.WorkDir
 		a.workspace.recent = append([]string(nil), a.backend.RecentWorkspaces()...)
 		a.settings.cfg = nil // 设置页环境信息缓存失效（工作目录行需刷新）
-		a.showNotice("已切换工作区："+cfg.WorkDir, true)
+		a.showNotice(trText("已切换工作区：")+cfg.WorkDir, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -107,14 +107,14 @@ func (a *chatApp) pickWorkspace() {
 		return
 	}
 	chooseOpenPathAsync(a, "ui.pickWorkspace", mygo.OpenDialogOptions{
-		Title:       "选择工作区",
+		Title:       trText("选择工作区"),
 		DefaultPath: a.workspace.current,
-		ButtonLabel: "选择",
+		ButtonLabel: trText("选择"),
 		Directory:   true,
 	}, func(path string, err error) {
 		if err != nil {
-			a.workspace.err = "打开文件夹选择框失败：" + err.Error()
-			a.showNotice("打开文件夹选择框失败："+err.Error(), false)
+			a.workspace.err = trText("打开文件夹选择框失败：") + err.Error()
+			a.showNotice(trText("打开文件夹选择框失败：")+err.Error(), false)
 			return
 		}
 		if path == "" {
@@ -133,16 +133,16 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 	t := c.Theme()
 	cur := a.workspace.current
 	if cur == "" {
-		cur = "未选择"
+		cur = trText("未选择")
 	}
 	frameDialog(c, &a.workspace.open, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "切换工作区", func() { a.workspace.open = false })
-			components.Text(c, "只影响文件与命令的作用目录及越界审批；会话、记忆、技能、定时任务仍全局共享。").
+			dialogHeader(c, trText("切换工作区"), func() { a.workspace.open = false })
+			components.Text(c, trText("只影响文件与命令的作用目录及越界审批；会话、记忆、技能、定时任务仍全局共享。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 
 			ui.Column(c).FillWidth().Gap(space6).Children(func() {
-				components.Text(c, "当前目录").FontSize(fontCaption).TextColor(t.TextMuted)
+				components.Text(c, trText("当前目录")).FontSize(fontCaption).TextColor(t.TextMuted)
 				ui.Box(c).FillWidth().Padding(space10, space12).Radius(radiusSM).Background(t.Surface).
 					Border(1, t.Border).Children(func() {
 					components.Text(c, cur).FontSize(fontSmall).Selectable().TextColor(t.Text)
@@ -150,21 +150,21 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 			})
 
 			ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-				label := "选择文件夹…"
+				label := trText("选择文件夹…")
 				if a.workspace.busy {
-					label = "切换中…"
+					label = trText("切换中…")
 				}
 				if btn := components.Button(c, label, components.ButtonPrimary).
 					Disabled(a.workspace.busy); btn.Clicked() {
 					a.pickWorkspace()
 				}
-				components.Text(c, "目录必须存在；数据目录及其内部不可选。").
+				components.Text(c, trText("目录必须存在；数据目录及其内部不可选。")).
 					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			})
 
 			if len(a.workspace.recent) > 0 {
 				ui.Column(c).FillWidth().Gap(space6).Children(func() {
-					components.Text(c, "最近使用").FontSize(fontCaption).TextColor(t.TextMuted)
+					components.Text(c, trText("最近使用")).FontSize(fontCaption).TextColor(t.TextMuted)
 					// 最近目录改两行展示（末级目录名 + 完整路径），并限制高度可滚动，
 					// 避免历史很多时把弹窗底部按钮挤出屏幕。
 					components.ScrollView(c, components.ScrollViewOptions{}).

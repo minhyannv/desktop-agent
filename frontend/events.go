@@ -266,7 +266,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		bind := func(tc *toolCall) {
 			tc.runID = ev.RunID
 			tc.subs = append(tc.subs, subStep{
-				id: ev.RunID + "-start", action: "子代理",
+				id: ev.RunID + "-start", action: trText("子代理"),
 				detail: ev.Text, status: chat.Running,
 			})
 			tc.state.Expanded = true
@@ -290,7 +290,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		if tc := card(); tc != nil {
 			tc.subs = append(tc.subs, subStep{
 				id:     fmt.Sprintf("%s-turn-%d", ev.RunID, len(tc.subs)),
-				action: "轮次", detail: ev.Detail + " " + ev.Text,
+				action: trText("轮次"), detail: ev.Detail + " " + ev.Text,
 				status: chat.Completed,
 			})
 		}
@@ -298,7 +298,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		if tc := card(); tc != nil {
 			tc.subs = append(tc.subs, subStep{
 				id:     fmt.Sprintf("%s-tool-%d", ev.RunID, len(tc.subs)),
-				action: "工具", detail: ev.Detail, status: chat.Running,
+				action: trText("工具"), detail: ev.Detail, status: chat.Running,
 			})
 		}
 	case backend.EventSubToolEnd:
@@ -347,7 +347,7 @@ func (a *chatApp) cancelLiveTurn(note string) {
 	tr.status = chat.Cancelled
 	tr.stopNote = note
 	if tr.stopNote == "" {
-		tr.stopNote = "回合已被用户中断"
+		tr.stopNote = trText("回合已被用户中断")
 	}
 	tr.stream = ""
 	tr.reasoningStream = ""
@@ -365,7 +365,7 @@ func (a *chatApp) finishTurn() {
 		for i := range tr.tools {
 			if tr.tools[i].status == chat.Running {
 				tr.tools[i].status = chat.Cancelled
-				tr.tools[i].output = "回合已结束，工具未返回结果"
+				tr.tools[i].output = trText("回合已结束，工具未返回结果")
 			}
 			// 子步骤同样收敛：Stop/异常结束时不能让进度行永久转圈。
 			for j := range tr.tools[i].subs {
@@ -384,7 +384,7 @@ func (a *chatApp) finishTurn() {
 			// 绝不借用 LastAssistantText：模型返回空内容或回合刚起就被停止时，
 			// 那是上一回合的回复，显示成当前回复会误导用户。空回复用明确占位。
 			if tr.final == "" {
-				tr.final = emptyTurnFinalText
+				tr.final = trText(emptyTurnFinalText)
 			}
 		}
 		tr.stream = ""
@@ -429,10 +429,10 @@ func (a *chatApp) handleNoticeEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventCompactStart:
 		a.compactingNow = true
-		a.entries = append(a.entries, convEntry{system: "正在压缩上下文…"})
+		a.entries = append(a.entries, convEntry{system: trText("正在压缩上下文…")})
 	case backend.EventCompactEnd:
 		a.compactingNow = false
-		a.entries = append(a.entries, convEntry{system: "上下文已压缩"})
+		a.entries = append(a.entries, convEntry{system: trText("上下文已压缩")})
 	}
 }
 

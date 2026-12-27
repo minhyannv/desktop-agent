@@ -17,19 +17,19 @@ func (a *chatApp) marketplacesSection(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(space8).Children(func() {
 		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
 			components.Icon(c, lucide.Store()).Size(14, 14).TextColor(t.TextMuted)
-			components.Text(c, "插件市场").FontSize(fontSmall).Bold()
+			components.Text(c, trText("插件市场")).FontSize(fontSmall).Bold()
 			ui.Box(c).Grow(1)
-			if btn := components.Button(c, "添加官方市场", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			if btn := components.Button(c, trText("添加官方市场"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
 				a.addMarketplaceAsync(backend.OfficialMarketplaceSource)
 			}
-			if btn := components.Button(c, "添加市场", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			if btn := components.Button(c, trText("添加市场"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
 				a.openMarketAdd()
 			}
 		})
-		components.Text(c, "支持本地目录、Git 仓库（owner/repo 或 Git 地址）与 npm:包名；添加后可在市场条目中安装插件。").
+		components.Text(c, trText("支持本地目录、Git 仓库（owner/repo 或 Git 地址）与 npm:包名；添加后可在市场条目中安装插件。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		if len(a.snapshots.marketplaces) == 0 {
-			components.Text(c, "尚未添加插件市场。").FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, trText("尚未添加插件市场。")).FontSize(fontCaption).TextColor(t.TextMuted)
 			return
 		}
 		for _, mk := range a.snapshots.marketplaces {
@@ -46,27 +46,27 @@ func (a *chatApp) marketplaceCard(c *ui.Context, mk backend.MarketplaceInfo) {
 		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
 			components.Text(c, mk.Name).FontSize(fontSmall).Bold()
 			if mk.Error != "" {
-				components.Badge(c, "清单异常", components.BadgeOptions{Tone: components.BadgeWarning})
+				components.Badge(c, trText("清单异常"), components.BadgeOptions{Tone: components.BadgeWarning})
 			}
 			ui.Box(c).Grow(1)
-			if btn := components.Button(c, "刷新", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			if btn := components.Button(c, trText("刷新"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
 				a.refreshMarketplaceAsync(mk.Name)
 			}
-			if btn := components.Button(c, "移除", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			if btn := components.Button(c, trText("移除"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
 				name := mk.Name
-				a.askConfirm("移除插件市场",
-					"将移除市场「"+name+"」的缓存与记录；已安装的插件不受影响。",
-					"移除", func() { a.removeMarketplaceAsync(name) })
+				a.askConfirm(trText("移除插件市场"),
+					trText("将移除市场「")+name+trText("」的缓存与记录；已安装的插件不受影响。"),
+					trText("移除"), func() { a.removeMarketplaceAsync(name) })
 			}
 		})
 		if mk.Source != "" {
-			pluginDetailLine(c, "来源", mk.Source)
+			pluginDetailLine(c, trText("来源"), mk.Source)
 		}
 		if mk.Error != "" {
-			components.Text(c, "读取失败："+mk.Error).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+			components.Text(c, trText("读取失败：")+mk.Error).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		}
 		if len(mk.Plugins) == 0 {
-			components.Text(c, "该市场暂无插件条目。").FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, trText("该市场暂无插件条目。")).FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		for _, p := range mk.Plugins {
 			plugin := p
@@ -83,13 +83,13 @@ func (a *chatApp) marketplaceCard(c *ui.Context, mk backend.MarketplaceInfo) {
 					}
 					ui.Box(c).Grow(1)
 					if plugin.Installed {
-						components.Badge(c, "已安装", components.BadgeOptions{Tone: components.BadgeNeutral})
+						components.Badge(c, trText("已安装"), components.BadgeOptions{Tone: components.BadgeNeutral})
 						if a.pluginHasUpdate(plugin) {
-							if btn := components.Button(c, "更新", components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+							if btn := components.Button(c, trText("更新"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
 								a.updateMarketplacePluginAsync(market, plugin.Name)
 							}
 						}
-					} else if btn := components.Button(c, "安装", components.ButtonSecondary).Disabled(a.pluginBusy); btn.Clicked() {
+					} else if btn := components.Button(c, trText("安装"), components.ButtonSecondary).Disabled(a.pluginBusy); btn.Clicked() {
 						a.installMarketplacePluginAsync(market, plugin.Name)
 					}
 				})
@@ -117,7 +117,7 @@ func (a *chatApp) addMarketplaceAsync(source string) {
 	}
 	source = strings.TrimSpace(source)
 	if source == "" {
-		a.marketAdd.err = "请输入市场来源"
+		a.marketAdd.err = trText("请输入市场来源")
 		return
 	}
 	a.beginPluginBusy()
@@ -129,16 +129,16 @@ func (a *chatApp) addMarketplaceAsync(source string) {
 		a.endPluginBusy()
 		if err != nil {
 			if a.marketAdd.open {
-				a.marketAdd.err = "添加失败：" + err.Error()
+				a.marketAdd.err = trText("添加失败：") + err.Error()
 			} else {
-				a.showNotice("添加插件市场失败："+err.Error(), false)
+				a.showNotice(trText("添加插件市场失败：")+err.Error(), false)
 			}
 			return
 		}
 		a.marketAdd.open = false
 		a.marketAdd.source = ""
 		a.marketAdd.err = ""
-		a.showNotice("已添加插件市场："+name, true)
+		a.showNotice(trText("已添加插件市场：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -155,10 +155,10 @@ func (a *chatApp) removeMarketplaceAsync(name string) {
 	}, func() {
 		a.endPluginBusy()
 		if err != nil {
-			a.showNotice("移除插件市场失败："+err.Error(), false)
+			a.showNotice(trText("移除插件市场失败：")+err.Error(), false)
 			return
 		}
-		a.showNotice("已移除插件市场："+name, true)
+		a.showNotice(trText("已移除插件市场：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -175,10 +175,10 @@ func (a *chatApp) refreshMarketplaceAsync(name string) {
 	}, func() {
 		a.endPluginBusy()
 		if err != nil {
-			a.showNotice("刷新插件市场失败："+err.Error(), false)
+			a.showNotice(trText("刷新插件市场失败：")+err.Error(), false)
 			return
 		}
-		a.showNotice("已刷新插件市场："+name, true)
+		a.showNotice(trText("已刷新插件市场：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -196,10 +196,10 @@ func (a *chatApp) installMarketplacePluginAsync(market, pluginName string) {
 	}, func() {
 		a.endPluginBusy()
 		if err != nil {
-			a.showNotice("从市场安装失败："+err.Error(), false)
+			a.showNotice(trText("从市场安装失败：")+err.Error(), false)
 			return
 		}
-		a.showNotice("已安装插件："+name+"（默认停用，启用前请确认其权限）", true)
+		a.showNotice(trText("已安装插件：")+name+trText("（默认停用，启用前请确认其权限）"), true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -230,10 +230,10 @@ func (a *chatApp) updateMarketplacePluginAsync(market, pluginName string) {
 	}, func() {
 		a.endPluginBusy()
 		if err != nil {
-			a.showNotice("更新插件失败："+err.Error(), false)
+			a.showNotice(trText("更新插件失败：")+err.Error(), false)
 			return
 		}
-		a.showNotice("已更新插件："+name, true)
+		a.showNotice(trText("已更新插件：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -247,17 +247,17 @@ func (a *chatApp) marketAddDialog(c *ui.Context) {
 	t := c.Theme()
 	frameDialog(c, &st.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "添加插件市场", func() { st.open = false })
-			components.Text(c, "输入本地目录路径、Git 仓库（owner/repo 或 Git 地址）或 npm:包名。官方市场为 anthropics/claude-plugins-official。").
+			dialogHeader(c, trText("添加插件市场"), func() { st.open = false })
+			components.Text(c, trText("输入本地目录路径、Git 仓库（owner/repo 或 Git 地址）或 npm:包名。官方市场为 anthropics/claude-plugins-official。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 			components.TextBox(c, &st.source, components.TextBoxOptions{}).
-				Placeholder("例如 ./my-marketplace、owner/repo 或 npm:pkg").FillWidth()
+				Placeholder(trText("例如 ./my-marketplace、owner/repo 或 npm:pkg")).FillWidth()
 			if st.err != "" {
 				components.Text(c, st.err).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, onClick: func() { st.open = false }},
-				dialogAction{label: "添加", variant: components.ButtonPrimary, disabled: a.pluginBusy,
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, onClick: func() { st.open = false }},
+				dialogAction{label: trText("添加"), variant: components.ButtonPrimary, disabled: a.pluginBusy,
 					onClick: func() { a.addMarketplaceAsync(st.source) }},
 			)
 		})

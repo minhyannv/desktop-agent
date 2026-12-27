@@ -31,7 +31,7 @@ func (a *chatApp) openPluginConfig(name string) {
 		a.pluginConfig.loading = false
 		if err != nil {
 			a.pluginConfig.loadFailed = true
-			a.pluginConfig.err = "读取配置失败：" + err.Error()
+			a.pluginConfig.err = trText("读取配置失败：") + err.Error()
 			return
 		}
 		a.pluginConfig.fields = info.Fields
@@ -161,13 +161,13 @@ func parsePluginConfigScalar(typ, raw string) (any, error) {
 	case "number":
 		n, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 		if err != nil {
-			return nil, fmt.Errorf("需要数字")
+			return nil, fmt.Errorf("%s", trText("需要数字"))
 		}
 		return n, nil
 	case "boolean":
 		b, err := strconv.ParseBool(strings.TrimSpace(raw))
 		if err != nil {
-			return nil, fmt.Errorf("需要布尔值")
+			return nil, fmt.Errorf("%s", trText("需要布尔值"))
 		}
 		return b, nil
 	default:
@@ -182,7 +182,7 @@ func (a *chatApp) savePluginConfig() {
 		return
 	}
 	if a.pluginBusy {
-		st.err = "插件操作进行中，请稍后再保存"
+		st.err = trText("插件操作进行中，请稍后再保存")
 		return
 	}
 	values := map[string]any{}
@@ -199,7 +199,7 @@ func (a *chatApp) savePluginConfig() {
 					}
 					val, err := parsePluginConfigScalar(field.Type, opt)
 					if err != nil {
-						st.err = "配置项「" + field.Title + "」" + err.Error()
+						st.err = trText("配置项「") + field.Title + trText("」") + err.Error()
 						return
 					}
 					arr = append(arr, val)
@@ -226,7 +226,7 @@ func (a *chatApp) savePluginConfig() {
 				}
 				val, err := parsePluginConfigScalar(field.Type, item)
 				if err != nil {
-					st.err = "配置项「" + field.Title + "」" + err.Error()
+					st.err = trText("配置项「") + field.Title + "」" + err.Error()
 					return
 				}
 				arr = append(arr, val)
@@ -257,7 +257,7 @@ func (a *chatApp) savePluginConfig() {
 			}
 			n, err := strconv.ParseFloat(trimmed, 64)
 			if err != nil {
-				st.err = "配置项「" + field.Title + "」需要数字"
+				st.err = trText("配置项「") + field.Title + trText("」需要数字")
 				return
 			}
 			values[field.Key] = n
@@ -282,9 +282,9 @@ func (a *chatApp) savePluginConfig() {
 		}
 		if err != nil {
 			if baseMatch && a.pluginConfig.open {
-				a.pluginConfig.err = "保存失败：" + err.Error()
+				a.pluginConfig.err = trText("保存失败：") + err.Error()
 			} else {
-				a.showNotice("插件配置保存失败："+err.Error(), false)
+				a.showNotice(trText("插件配置保存失败：")+err.Error(), false)
 			}
 			return
 		}
@@ -292,7 +292,7 @@ func (a *chatApp) savePluginConfig() {
 			a.pluginConfig.open = false
 			a.pluginConfig.err = ""
 		}
-		a.showNotice("已保存插件配置："+name, true)
+		a.showNotice(trText("已保存插件配置：")+name, true)
 		a.pollSnapshotsAsync()
 	})
 }
@@ -306,13 +306,13 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 	t := c.Theme()
 	frameDialog(c, &st.open, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-			dialogHeader(c, "插件配置 · "+st.plugin, func() { st.open = false })
+			dialogHeader(c, trText("插件配置 · ")+st.plugin, func() { st.open = false })
 			if st.loading {
-				components.Text(c, "正在读取配置…").FontSize(fontSmall).TextColor(t.TextMuted)
+				components.Text(c, trText("正在读取配置…")).FontSize(fontSmall).TextColor(t.TextMuted)
 				return
 			}
 			if len(st.fields) == 0 && st.err == "" {
-				components.Text(c, "该插件没有可配置项。").FontSize(fontSmall).TextColor(t.TextMuted)
+				components.Text(c, trText("该插件没有可配置项。")).FontSize(fontSmall).TextColor(t.TextMuted)
 			}
 			for _, f := range st.fields {
 				field := f
@@ -320,10 +320,10 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 					ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space8).Children(func() {
 						components.Text(c, field.Title).FontSize(fontSmall).Bold()
 						if field.Required {
-							components.Badge(c, "必填", components.BadgeOptions{Tone: components.BadgeWarning})
+							components.Badge(c, trText("必填"), components.BadgeOptions{Tone: components.BadgeWarning})
 						}
 						if field.Sensitive {
-							components.Badge(c, "敏感", components.BadgeOptions{Tone: components.BadgeNeutral})
+							components.Badge(c, trText("敏感"), components.BadgeOptions{Tone: components.BadgeNeutral})
 						}
 						if field.Key != field.Title {
 							components.Text(c, field.Key).FontSize(fontCaption).TextColor(t.TextMuted)
@@ -349,7 +349,7 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 								components.Checkbox(c, p, opt)
 							}
 							if field.Sensitive {
-								components.Text(c, "不勾选任何项将保持已保存值不变").
+								components.Text(c, trText("不勾选任何项将保持已保存值不变")).
 									FontSize(fontCaption).TextColor(t.TextMuted)
 							}
 						} else {
@@ -357,9 +357,9 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 								s := ""
 								st.values[field.Key] = &s
 							}
-							placeholder := "每行一个值"
+							placeholder := trText("每行一个值")
 							if field.Sensitive {
-								placeholder = "留空保持不变，每行一个值"
+								placeholder = trText("留空保持不变，每行一个值")
 							}
 							box := components.TextBox(c, st.values[field.Key], components.TextBoxOptions{Multiline: true}).
 								Placeholder(placeholder).FillWidth()
@@ -382,14 +382,14 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 						placeholder := ""
 						switch field.Type {
 						case "directory":
-							placeholder = "目录路径"
+							placeholder = trText("目录路径")
 						case "file":
-							placeholder = "文件路径"
+							placeholder = trText("文件路径")
 						default:
 							if field.Sensitive {
-								placeholder = "留空保持不变"
+								placeholder = trText("留空保持不变")
 							} else if len(field.Options) > 0 {
-								placeholder = "可选：" + strings.Join(field.Options, " / ")
+								placeholder = trText("可选：") + strings.Join(field.Options, " / ")
 							}
 						}
 						box := components.TextBox(c, st.values[field.Key], components.TextBoxOptions{}).
@@ -403,12 +403,12 @@ func (a *chatApp) pluginConfigDialog(c *ui.Context) {
 			if st.err != "" {
 				components.Text(c, st.err).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}
-			saveLabel := "保存"
+			saveLabel := trText("保存")
 			if st.saving {
-				saveLabel = "保存中…"
+				saveLabel = trText("保存中…")
 			}
 			dialogActions(c,
-				dialogAction{label: "取消", variant: components.ButtonOutline, disabled: st.saving, onClick: func() { st.open = false }},
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, disabled: st.saving, onClick: func() { st.open = false }},
 				dialogAction{label: saveLabel, variant: components.ButtonPrimary, disabled: st.saving || a.pluginBusy || st.loadFailed,
 					onClick: a.savePluginConfig},
 			)

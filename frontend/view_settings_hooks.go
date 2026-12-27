@@ -25,22 +25,26 @@ type hookDraft struct {
 	timeout   string // 超时秒数；空 = 默认 10
 }
 
-// hookEventOptions 是事件下拉选项：值用后端约定的事件名，标签补充语义说明。
-var hookEventOptions = []components.NativeSelectOption[string]{
-	{Value: "UserPromptSubmit", Label: "UserPromptSubmit · 提交用户输入（可拦截/注入上下文）"},
-	{Value: "PreToolUse", Label: "PreToolUse · 工具调用前（可拦截/改写参数）"},
-	{Value: "PostToolUse", Label: "PostToolUse · 工具调用后（可改写输出/反馈）"},
-	{Value: "Stop", Label: "Stop · 回合结束（可要求继续）"},
-	{Value: "SessionStart", Label: "SessionStart · 会话启动/压缩后（注入上下文）"},
-	{Value: "SessionEnd", Label: "SessionEnd · 会话结束（观察）"},
-	{Value: "PreCompact", Label: "PreCompact · 上下文压缩前（可给指引/阻止压缩）"},
-	{Value: "SubagentStop", Label: "SubagentStop · 子代理结束（可要求继续）"},
+// hookEventOptions 返回事件下拉选项：值用后端约定的事件名，标签补充语义说明；渲染期求值随语言切换。
+func hookEventOptions() []components.NativeSelectOption[string] {
+	return []components.NativeSelectOption[string]{
+		{Value: "UserPromptSubmit", Label: trText("UserPromptSubmit · 提交用户输入（可拦截/注入上下文）")},
+		{Value: "PreToolUse", Label: trText("PreToolUse · 工具调用前（可拦截/改写参数）")},
+		{Value: "PostToolUse", Label: trText("PostToolUse · 工具调用后（可改写输出/反馈）")},
+		{Value: "Stop", Label: trText("Stop · 回合结束（可要求继续）")},
+		{Value: "SessionStart", Label: trText("SessionStart · 会话启动/压缩后（注入上下文）")},
+		{Value: "SessionEnd", Label: trText("SessionEnd · 会话结束（观察）")},
+		{Value: "PreCompact", Label: trText("PreCompact · 上下文压缩前（可给指引/阻止压缩）")},
+		{Value: "SubagentStop", Label: trText("SubagentStop · 子代理结束（可要求继续）")},
+	}
 }
 
-// hookFailureOptions 是失败策略下拉选项。
-var hookFailureOptions = []components.NativeSelectOption[string]{
-	{Value: backend.ScriptHookFailureBlock, Label: "block（默认：失败/超时拦截）"},
-	{Value: backend.ScriptHookFailureAllow, Label: "allow（失败/超时放行并告警）"},
+// hookFailureOptions 返回失败策略下拉选项；渲染期求值随语言切换。
+func hookFailureOptions() []components.NativeSelectOption[string] {
+	return []components.NativeSelectOption[string]{
+		{Value: backend.ScriptHookFailureBlock, Label: trText("block（默认：失败/超时拦截）")},
+		{Value: backend.ScriptHookFailureAllow, Label: trText("allow（失败/超时放行并告警）")},
+	}
 }
 
 // hooksPanel 渲染脚本 hooks 设置：已有 hook 列表、按需展开的新增表单与保存回执。
@@ -49,10 +53,10 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "脚本 Hooks").FontSize(fontBody).Bold().Grow(1)
-			label, variant := "新增 Hook", components.ButtonOutline
+			components.Text(c, trText("脚本 Hooks")).FontSize(fontBody).Bold().Grow(1)
+			label, variant := trText("新增 Hook"), components.ButtonOutline
 			if a.settings.hookAddOpen {
-				label, variant = "收起", components.ButtonGhost
+				label, variant = trText("收起"), components.ButtonGhost
 			}
 			if btn := components.Button(c, label, variant); btn.Clicked() {
 				a.settings.hookAddOpen = !a.settings.hookAddOpen
@@ -69,17 +73,17 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 				}
 			}
 		})
-		components.Text(c, "在固定事件点同步运行外部脚本（stdin 传 JSON、stdout 返回决策），"+
-			"保存后下一次事件触发即生效；内置权限与敏感词检查始终先执行，脚本无法绕过。").
+		components.Text(c, trText("在固定事件点同步运行外部脚本（stdin 传 JSON、stdout 返回决策），")+
+			trText("保存后下一次事件触发即生效；内置权限与敏感词检查始终先执行，脚本无法绕过。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		if a.settings.hookAddOpen {
-			a.hookForm(c, "新增 Hook", &a.settings.hookAdd, "添加", a.submitHookAdd, func() {
+			a.hookForm(c, trText("新增 Hook"), &a.settings.hookAdd, trText("添加"), a.submitHookAdd, func() {
 				a.settings.hookAddOpen = false
 				a.settings.hookAddErr = ""
 			}, a.settings.hookAddErr)
 		}
 		if len(a.settings.hooksDraft) == 0 && !a.settings.hookAddOpen {
-			components.Text(c, "暂无脚本 hook，点击「新增 Hook」添加。").
+			components.Text(c, trText("暂无脚本 hook，点击「新增 Hook」添加。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		for i, cfg := range a.settings.hooksDraft {
@@ -93,7 +97,7 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 // 正在编辑该条时整卡替换为行内编辑表单。
 func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 	if a.settings.hookEditing && a.settings.hookEditIdx == i {
-		a.hookForm(c, "编辑 Hook #"+strconv.Itoa(i+1), &a.settings.hookEdit, "保存",
+		a.hookForm(c, trText("编辑 Hook #")+strconv.Itoa(i+1), &a.settings.hookEdit, trText("保存"),
 			a.submitHookEdit, a.cancelHookEdit, a.settings.hookEditErr)
 		return
 	}
@@ -108,13 +112,13 @@ func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 			}
 			ui.Box(c).Grow(1)
 			cardMenuButton(c, func(m *ui.Menu) {
-				if m.Item("编辑").Chosen() {
+				if m.Item(trText("编辑")).Chosen() {
 					a.startHookEdit(i)
 				}
-				if it := m.Item("删除").Danger(); it.Chosen() {
-					a.askConfirm("删除 Hook",
-						"将删除「"+cfg.Event+" · "+cfg.Command+"」这条 hook，此操作不可撤销。",
-						"删除", func() { a.deleteHook(i) })
+				if it := m.Item(trText("删除")).Danger(); it.Chosen() {
+					a.askConfirm(trText("删除 Hook"),
+						trText("将删除「")+cfg.Event+" · "+cfg.Command+trText("」这条 hook，此操作不可撤销。"),
+						trText("删除"), func() { a.deleteHook(i) })
 				}
 			})
 		})
@@ -125,18 +129,18 @@ func (a *chatApp) hookCard(c *ui.Context, i int, cfg backend.ScriptHookConfig) {
 		components.Text(c, line).FontSize(fontSmall).Selectable().Grow(1).MinWidth(0)
 		var meta []string
 		if cfg.Matcher != "" && cfg.Matcher != "*" {
-			meta = append(meta, "匹配："+cfg.Matcher)
+			meta = append(meta, trText("匹配：")+cfg.Matcher)
 		}
 		onFailure := cfg.OnFailure
 		if onFailure == "" {
 			onFailure = backend.ScriptHookFailureBlock
 		}
-		meta = append(meta, "失败策略："+onFailure)
+		meta = append(meta, trText("失败策略：")+onFailure)
 		timeout := cfg.TimeoutSeconds
 		if timeout <= 0 {
 			timeout = backend.ScriptHookDefaultTimeoutSeconds
 		}
-		meta = append(meta, "超时："+strconv.Itoa(timeout)+"s")
+		meta = append(meta, trText("超时：")+strconv.Itoa(timeout)+"s")
 		components.Text(c, strings.Join(meta, " · ")).FontSize(fontCaption).TextColor(t.TextMuted)
 	})
 }
@@ -168,39 +172,39 @@ func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, action
 		Background(t.Background.Mix(t.Text, .04)).Gap(controlGap).Children(func() {
 		components.Text(c, title).FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "事件").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.NativeSelect(c, &draft.event, hookEventOptions).Trigger.Label("Hook 事件")
+			components.Text(c, trText("事件")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.NativeSelect(c, &draft.event, hookEventOptions()).Trigger.Label(trText("Hook 事件"))
 		})
-		settingsField(c, "命令", &draft.command, "可执行文件路径或命令（shell 模式为命令字符串）", false,
-			"默认直接 exec 启动，不经过 shell；开启 Shell 后交给系统 shell 执行")
-		settingsField(c, "参数", &draft.args, "空格分隔，含空格用引号", false,
-			"传给可执行文件的参数；shell 模式下逐项加引号追加到命令后")
+		settingsField(c, trText("命令"), &draft.command, trText("可执行文件路径或命令（shell 模式为命令字符串）"), false,
+			trText("默认直接 exec 启动，不经过 shell；开启 Shell 后交给系统 shell 执行"))
+		settingsField(c, trText("参数"), &draft.args, trText("空格分隔，含空格用引号"), false,
+			trText("传给可执行文件的参数；shell 模式下逐项加引号追加到命令后"))
 		if placeholder, tip := hookMatcherHint(draft.event); placeholder != "" {
-			settingsField(c, "匹配", &draft.matcher, placeholder, false, tip)
+			settingsField(c, trText("匹配"), &draft.matcher, placeholder, false, tip)
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "Shell").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.Switch(c, &draft.shell, "经系统 shell 执行",
+			components.Switch(c, &draft.shell, trText("经系统 shell 执行"),
 				components.SwitchOptions{HideLabel: true, Compact: true})
-			components.Text(c, "Windows 下 shell 参数不支持 % 与换行").
+			components.Text(c, trText("Windows 下 shell 参数不支持 % 与换行")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "失败策略").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			components.NativeSelect(c, &draft.onFailure, hookFailureOptions).Trigger.Label("Hook 失败策略")
-			components.Text(c, "退出码 2 始终拦截").FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, trText("失败策略")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.NativeSelect(c, &draft.onFailure, hookFailureOptions()).Trigger.Label(trText("Hook 失败策略"))
+			components.Text(c, trText("退出码 2 始终拦截")).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
-		settingsField(c, "超时(秒)", &draft.timeout,
-			fmt.Sprintf("默认 %d，最大 %d", backend.ScriptHookDefaultTimeoutSeconds, backend.ScriptHookMaxTimeoutSeconds), false,
-			"超过该秒数终止脚本，并按失败策略处理")
+		settingsField(c, trText("超时(秒)"), &draft.timeout,
+			fmt.Sprintf(trText("默认 %d，最大 %d"), backend.ScriptHookDefaultTimeoutSeconds, backend.ScriptHookMaxTimeoutSeconds), false,
+			trText("超过该秒数终止脚本，并按失败策略处理"))
 		if errText != "" {
-			components.Text(c, "无法保存："+errText).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+			components.Text(c, trText("无法保存：")+errText).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, actionLabel, components.ButtonPrimary); btn.Clicked() {
 				onSave()
 			}
-			if btn := components.Button(c, "取消", components.ButtonGhost); btn.Clicked() {
+			if btn := components.Button(c, trText("取消"), components.ButtonGhost); btn.Clicked() {
 				onCancel()
 			}
 		})
@@ -212,15 +216,15 @@ func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, action
 func hookMatcherHint(event string) (placeholder, tip string) {
 	switch event {
 	case "PreToolUse", "PostToolUse":
-		return "工具名正则；空或 * 匹配全部", "匹配工具名（如 bash、read_file）"
+		return trText("工具名正则；空或 * 匹配全部"), trText("匹配工具名（如 bash、read_file）")
 	case "SessionStart":
-		return "source 正则（startup/clear/resume/compact）", "匹配 SessionStart 的 source"
+		return trText("source 正则（startup/clear/resume/compact）"), trText("匹配 SessionStart 的 source")
 	case "SessionEnd":
-		return "reason 正则（如 clear、prompt_input_exit）", "匹配 SessionEnd 的 reason"
+		return trText("reason 正则（如 clear、prompt_input_exit）"), trText("匹配 SessionEnd 的 reason")
 	case "PreCompact":
-		return "trigger 正则（manual / auto）", "匹配 PreCompact 的 trigger"
+		return trText("trigger 正则（manual / auto）"), trText("匹配 PreCompact 的 trigger")
 	case "SubagentStop":
-		return "agent_type 正则；空或 * 匹配全部", "匹配 SubagentStop 的 agent_type"
+		return trText("agent_type 正则；空或 * 匹配全部"), trText("匹配 SubagentStop 的 agent_type")
 	default:
 		return "", ""
 	}
@@ -254,13 +258,13 @@ func hookDraftFromConfig(cfg backend.ScriptHookConfig) hookDraft {
 // 前端负责即时提示且更严格（拒绝越界超时），后端负责最终兜底（越界收敛/默认）。
 func parseHookDraft(d hookDraft) (backend.ScriptHookConfig, error) {
 	if strings.TrimSpace(d.event) == "" {
-		return backend.ScriptHookConfig{}, fmt.Errorf("请选择事件")
+		return backend.ScriptHookConfig{}, fmt.Errorf("%s", trText("请选择事件"))
 	}
 	timeout := 0
 	if s := strings.TrimSpace(d.timeout); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > backend.ScriptHookMaxTimeoutSeconds {
-			return backend.ScriptHookConfig{}, fmt.Errorf("超时秒数必须是 1-%d 的数字，当前为 %q",
+			return backend.ScriptHookConfig{}, fmt.Errorf(trText("超时秒数必须是 1-%d 的数字，当前为 %q"),
 				backend.ScriptHookMaxTimeoutSeconds, d.timeout)
 		}
 		timeout = n
@@ -334,7 +338,7 @@ func (a *chatApp) submitHookAdd() {
 	a.settings.hookAdd = hookDraft{}
 	a.settings.hookAddErr = ""
 	a.settings.hookAddOpen = false
-	a.syncHooks("已添加 hook（下一次事件触发生效）", true)
+	a.syncHooks(trText("已添加 hook（下一次事件触发生效）"), true)
 }
 
 // submitHookEdit 校验并替换当前编辑的 hook：失败保留编辑态与草稿，成功后收起回填。
@@ -356,7 +360,7 @@ func (a *chatApp) submitHookEdit() {
 		a.settings.hooksStatus = ""
 		return
 	}
-	a.syncHooks("已保存 hook（下一次事件触发生效）", true)
+	a.syncHooks(trText("已保存 hook（下一次事件触发生效）"), true)
 }
 
 // deleteHook 删除一条 hook 并整体写回；写盘失败保留原列表并给出失败回执。
@@ -368,8 +372,8 @@ func (a *chatApp) deleteHook(i int) {
 	next = append(next, a.settings.hooksDraft[:i]...)
 	next = append(next, a.settings.hooksDraft[i+1:]...)
 	if err := a.backend.SetScriptHooks(next); err != nil {
-		a.settings.hooksStatus, a.settings.hooksStatusOK = "删除失败："+err.Error(), false
+		a.settings.hooksStatus, a.settings.hooksStatusOK = trText("删除失败：")+err.Error(), false
 		return
 	}
-	a.syncHooks("已删除 hook", true)
+	a.syncHooks(trText("已删除 hook"), true)
 }

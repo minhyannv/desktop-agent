@@ -20,12 +20,12 @@ import (
 // copyText 把文本写入系统剪贴板并给出提示；单测/窗口未就绪时不触碰原生剪贴板。
 func (a *chatApp) copyText(text, okMsg string) {
 	if strings.TrimSpace(text) == "" {
-		a.showNotice("没有可复制的内容", false)
+		a.showNotice(trText("没有可复制的内容"), false)
 		return
 	}
 	if a.win != nil {
 		if err := mygo.Clipboard.Write(transfer.TextData(text)); err != nil {
-			a.showNotice("复制失败："+err.Error(), false)
+			a.showNotice(trText("复制失败：")+err.Error(), false)
 			return
 		}
 	}
@@ -48,7 +48,7 @@ func (a *chatApp) chatView(c *ui.Context) {
 		if len(a.entries) == 0 && !a.runningNow() {
 			a.welcome(c)
 		} else {
-			chat.Conversation(c, &a.conv, "回到底部", func(c *ui.Context) {
+			chat.Conversation(c, &a.conv, trText("回到底部"), func(c *ui.Context) {
 				for i := range a.entries {
 					e := a.entries[i]
 					if e.turn != nil {
@@ -87,8 +87,9 @@ func (a *chatApp) welcome(c *ui.Context) {
 		ui.Row(c).MaxWidth(560).Wrap().Justify(ui.Center).Gap(space8).Margin(space20, 0, 0, 0).Children(func() {
 			for _, s := range suggestions {
 				s := s
-				if components.Button(c, a.tr(s), components.ButtonOutline).Clicked() {
-					a.draft = s
+				prompt := trText(s)
+				if components.Button(c, prompt, components.ButtonOutline).Clicked() {
+					a.draft = prompt
 					a.send()
 				}
 			}
@@ -164,8 +165,8 @@ func (a *chatApp) renderUserBubble(c *ui.Context, text string, files []string) {
 	})
 	ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(space4).Margin(space2, 0, t.Space(2), 0).Children(func() {
 		if text != "" {
-			if btn := components.IconButton(c, lucide.Copy(), "复制输入", components.IconButtonPlain); btn.Clicked() {
-				a.copyText(text, "已复制输入")
+			if btn := components.IconButton(c, lucide.Copy(), trText("复制输入"), components.IconButtonPlain); btn.Clicked() {
+				a.copyText(text, trText("已复制输入"))
 			}
 		}
 	})
@@ -181,8 +182,8 @@ func (a *chatApp) renderQueuedPrompt(c *ui.Context, text string) {
 			Border(1, t.Border).Background(t.Background.Mix(t.Text, .025)).Children(func() {
 			renderTurnPrompt(c, text, nil)
 			ui.Row(c).AlignItems(ui.Center).Gap(space6).Wrap().Children(func() {
-				components.Text(c, "排队中…").FontSize(fontCaption).TextColor(t.TextMuted)
-				b := ui.ButtonBase(c).Label("立即发送").Padding(1, 6).Radius(t.Radius).
+				components.Text(c, trText("排队中…")).FontSize(fontCaption).TextColor(t.TextMuted)
+				b := ui.ButtonBase(c).Label(trText("立即发送")).Padding(1, 6).Radius(t.Radius).
 					Background(ui.Color{}).TextColor(t.TextMuted)
 				hover := b.Hovered() || b.Focused()
 				b.Children(func() {
@@ -190,7 +191,7 @@ func (a *chatApp) renderQueuedPrompt(c *ui.Context, text string) {
 					if hover {
 						color = t.Text
 					}
-					components.Text(c, "立即发送").FontSize(fontCaption).TextColor(color).SingleLine()
+					components.Text(c, trText("立即发送")).FontSize(fontCaption).TextColor(color).SingleLine()
 				})
 				if b.Clicked() {
 					a.sendQueuedTextNow(text)
@@ -240,7 +241,7 @@ func (a *chatApp) renderToolGroup(c *ui.Context, tr *turnRecord, seg int, idxs [
 	if st.chosen {
 		open = st.open
 	}
-	label := fmt.Sprintf("执行了 %d 个工具", len(idxs))
+	label := fmt.Sprintf(trText("执行了 %d 个工具"), len(idxs))
 	ui.Column(c).Key(fmt.Sprintf("%s-tools-%d", tr.id, seg)).FillWidth().MinWidth(0).Gap(4).Children(func() {
 		b := ui.ButtonBase(c).Label(label).Expanded(open).FillWidth().MinWidth(0).Height(26).Justify(ui.Start).
 			AlignItems(ui.Center).Gap(6).Background(ui.Color{}).TextColor(t.TextMuted)
@@ -281,8 +282,8 @@ func (a *chatApp) renderAssistantItem(c *ui.Context, text string) {
 	ui.Column(c).FillWidth().MinWidth(0).Gap(space4).Children(func() {
 		markdown.View(c, text, &a.md)
 		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-			if btn := components.IconButton(c, lucide.Copy(), "复制回复", components.IconButtonPlain); btn.Clicked() {
-				a.copyText(text, "已复制回复")
+			if btn := components.IconButton(c, lucide.Copy(), trText("复制回复"), components.IconButtonPlain); btn.Clicked() {
+				a.copyText(text, trText("已复制回复"))
 			}
 		})
 	})
@@ -290,11 +291,11 @@ func (a *chatApp) renderAssistantItem(c *ui.Context, text string) {
 
 // renderTurnFinal 渲染最终回复区（思考过程、Markdown 回复、复制与失败重试）。
 func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
-	working := "正在处理…"
+	working := trText("正在处理…")
 	if tr.stream != "" {
-		working = "正在输出…"
+		working = trText("正在输出…")
 	} else if tr.reasoningStream != "" {
-		working = "正在思考…"
+		working = trText("正在思考…")
 	}
 	opts := chat.TurnOptions{
 		ID:      tr.id + "-final",
@@ -327,8 +328,8 @@ func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
 					markdown.View(c, rendered, &a.md)
 					if tr.status == chat.Completed || tr.status == chat.Cancelled {
 						ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-							if btn := components.IconButton(c, lucide.Copy(), "复制回复", components.IconButtonPlain); btn.Clicked() {
-								a.copyText(body, "已复制回复")
+							if btn := components.IconButton(c, lucide.Copy(), trText("复制回复"), components.IconButtonPlain); btn.Clicked() {
+								a.copyText(body, trText("已复制回复"))
 							}
 						})
 					}
@@ -365,14 +366,14 @@ func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
 	ui.Column(c).FillWidth().MinWidth(0).Gap(space6).Children(func() {
 		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space6).Children(func() {
 			components.Icon(c, lucide.Lightbulb()).Size(13, 13).Shrink(0).TextColor(t.TextMuted)
-			components.Text(c, "思考过程").FontSize(fontCaption).Bold().TextColor(t.TextMuted)
+			components.Text(c, trText("思考过程")).FontSize(fontCaption).Bold().TextColor(t.TextMuted)
 			if tr.reasoningStream != "" {
-				components.Text(c, "思考中…").FontSize(fontCaption).TextColor(t.Accent)
+				components.Text(c, trText("思考中…")).FontSize(fontCaption).TextColor(t.Accent)
 			}
 			ui.Box(c).Grow(1)
-			toggle := "收起"
+			toggle := trText("收起")
 			if tr.thinkingCollapsed {
-				toggle = "展开"
+				toggle = trText("展开")
 			}
 			if btn := components.Button(c, toggle, components.ButtonGhost); btn.Clicked() {
 				tr.thinkingCollapsed = !tr.thinkingCollapsed
@@ -415,7 +416,7 @@ func renderTurnPrompt(c *ui.Context, prompt string, files []string) {
 				}
 			}
 			if len(names) > 0 {
-				components.Text(c, "图片附件："+strings.Join(names, "、")).FontSize(fontCaption).TextColor(t.TextMuted)
+				components.Text(c, trText("图片附件：")+strings.Join(names, trText("、"))).FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		}
 		if paras := promptParagraphs(prompt); len(paras) > 0 {
@@ -506,7 +507,7 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 	}
 	if btn := components.Button(c, a.tr("重试"), components.ButtonGhost); btn.Clicked() {
 		if strings.TrimSpace(a.draft) != "" || len(a.pendingFiles) > 0 {
-			a.showNotice("输入框还有未发送内容或附件，请先发送或清空后再重试", false)
+			a.showNotice(trText("输入框还有未发送内容或附件，请先发送或清空后再重试"), false)
 			return
 		}
 		// 重试始终用结构化原始输入与附件路径（实时与历史恢复一致），不解析 prompt 文本。

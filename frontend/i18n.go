@@ -1,44 +1,52 @@
 package frontend
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+	"sync/atomic"
+)
 
-// i18nDict 是简体中文 → English 的核心界面文案映射。
-// 未收录的文案回退中文，保证新增界面不会出现空标签。
-var i18nDict = map[string]string{
-	"协作": "Workspace", "能力": "Capabilities", "设置": "Settings",
-	"对话": "Chat", "定时任务": "Scheduled",
-	"工具": "Tools", "技能": "Skills", "子代理": "Subagents", "插件": "Plugins", "人格": "Persona", "记忆": "Memory", "指令": "Commands",
-	"新建对话": "New Chat", "历史对话": "History", "搜索会话": "Search sessions",
-	"搜索会话标题或消息内容": "Search session titles or messages",
-	"输入消息":        "Message", "发送": "Send", "停止": "Stop", "立即发送": "Send now", "排队中…": "Queued…",
-	"添加图片": "Add image", "移除图片": "Remove image",
-	"复制输入": "Copy prompt", "复制回复": "Copy reply", "重试": "Retry",
-	"有什么可以帮你？": "How can I help?", "尚未配置模型": "No model configured", "去设置": "Open settings",
-	"总结项目进展": "Summarize progress", "梳理项目结构": "Outline the project",
-	"查看定时任务": "View schedules", "你能做什么": "What can you do?",
-	"模型":    "Models",
-	"工具与服务": "Tools & Services", "安全与隐私": "Security & Privacy", "界面与偏好": "Appearance & Preferences", "系统与维护": "System & Maintenance",
-	"外观与语言": "Appearance & Language", "主题": "Theme", "语言": "Language",
-	"跟随系统": "System", "浅色": "Light", "深色": "Dark", "保存": "Save", "取消": "Cancel", "删除": "Delete",
-	"用量统计": "Usage", "本会话": "This session", "今日": "Today", "累计": "Total",
-	"检查更新": "Check for updates", "更新源": "Update source", "保存更新源": "Save source",
-	"检查中…": "Checking…", "下载更新包": "Download update", "配置与数据备份": "Backup & Restore",
-	"导出备份": "Export backup", "导入备份": "Import backup",
-	"新建指令": "New command", "编辑指令": "Edit command", "指令文件（Markdown + frontmatter）": "Command file (Markdown + frontmatter)",
-	"暂无自定义指令": "No custom commands",
-	"新建会话":    "New session", "新建技能": "New skill", "新建记忆": "New memory", "新建子代理": "New subagent",
-	"当前": "Current", "关闭": "Close", "重命名": "Rename", "导出会话": "Export", "删除会话": "Delete",
-	"思考过程": "Thinking", "收起": "Collapse", "展开": "Expand",
-	"保存人格": "Save persona",
+// uiLang 保存当前界面语言（"zh" / "en"），供包级翻译函数 trText 读取；
+// 默认空值按中文处理。只在 UI 主线程写入（启动恢复、配置同步与设置页切换）。
+var uiLang atomic.Value // string
+
+// normalizeLang 归一界面语言取值：仅 "en" 视为英文，其余（含空串）回退中文。
+func normalizeLang(lang string) string {
+	if strings.EqualFold(strings.TrimSpace(lang), "en") {
+		return "en"
+	}
+	return "zh"
 }
 
-// tr 按当前界面语言翻译静态文案（中文缺失或英文未收录时回退原文）。
-func (a *chatApp) tr(s string) string {
-	if a == nil || !strings.EqualFold(a.lang, "en") {
+// setUILang 更新当前界面语言（启动恢复、配置同步与设置页切换调用）。
+func setUILang(lang string) {
+	uiLang.Store(normalizeLang(lang))
+}
+
+// currentUILang 返回当前界面语言（未设置时为 "zh"）。
+func currentUILang() string {
+	if v, ok := uiLang.Load().(string); ok && v != "" {
+		return v
+	}
+	return "zh"
+}
+
+// trText 按当前界面语言翻译中文源文案：中文界面原样返回；英文界面查 i18nEN，
+// 未收录时回退中文原文，保证新增界面不会出现空标签。
+func trText(s string) string {
+	if currentUILang() != "en" {
 		return s
 	}
-	if v, ok := i18nDict[s]; ok {
+	if v, ok := i18nEN[s]; ok {
 		return v
 	}
 	return s
 }
+
+// trTextf 先翻译格式串再格式化，确保占位符顺序随英文译法一致。
+func trTextf(format string, args ...any) string {
+	return fmt.Sprintf(trText(format), args...)
+}
+
+// tr 按当前界面语言翻译静态文案（保留既有调用点形态）。
+func (a *chatApp) tr(s string) string { return trText(s) }

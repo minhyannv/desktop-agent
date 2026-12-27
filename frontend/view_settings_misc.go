@@ -22,16 +22,16 @@ import (
 func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "敏感词检测").FontSize(fontBody).Bold()
+		components.Text(c, trText("敏感词检测")).FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			appSwitch(c, &a.settings.swDraft, "启用敏感词检测", a.settings.instantSaving["sensitiveWord"], func(bool) {
+			components.Text(c, trText("启用")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			appSwitch(c, &a.settings.swDraft, trText("启用敏感词检测"), a.settings.instantSaving["sensitiveWord"], func(bool) {
 				a.saveSensitiveWord()
 			})
 		})
-		settingsRow(c, "内置词库", "约 1.6 万条分类敏感词（go-swd）")
-		settingsRow(c, "自定义词库", dictPath)
-		components.Text(c, "一行一词（# 开头为注释），自动热加载；命中即拦截，不发送给模型。开关即时生效。").
+		settingsRow(c, trText("内置词库"), trText("约 1.6 万条分类敏感词（go-swd）"))
+		settingsRow(c, trText("自定义词库"), dictPath)
+		components.Text(c, trText("一行一词（# 开头为注释），自动热加载；命中即拦截，不发送给模型。开关即时生效。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		statusLine(c, a.settings.swStatus, a.settings.swStatusOK, false)
 	})
@@ -44,7 +44,7 @@ func (a *chatApp) saveSensitiveWord() {
 	prev := !next
 	a.saveInstantPref("sensitiveWord", func() error { return a.backend.SetSensitiveWordEnabled(next) }, func() {
 		a.settings.swDraft = prev
-	}, &a.settings.swStatus, &a.settings.swStatusOK, "已自动保存（即时生效）", func() {
+	}, &a.settings.swStatus, &a.settings.swStatusOK, trText("已自动保存（即时生效）"), func() {
 		a.settings.baseline.sensitiveWord = next
 		if a.settings.cfg != nil {
 			a.settings.cfg.SensitiveWordEnabled = next
@@ -56,14 +56,14 @@ func (a *chatApp) saveSensitiveWord() {
 func (a *chatApp) memoryPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "跨会话记忆").FontSize(fontBody).Bold()
+		components.Text(c, trText("跨会话记忆")).FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "启用").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
-			appSwitch(c, &a.settings.memEnabledDraft, "启用跨会话记忆", a.settings.instantSaving["memory"], func(bool) {
+			components.Text(c, trText("启用")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			appSwitch(c, &a.settings.memEnabledDraft, trText("启用跨会话记忆"), a.settings.instantSaving["memory"], func(bool) {
 				a.saveMemoryEnabled()
 			})
 		})
-		components.Text(c, "开关即时生效：关闭后模型不再自动注入、搜索或读写记忆，已有记忆保留；重新启用即恢复。").
+		components.Text(c, trText("开关即时生效：关闭后模型不再自动注入、搜索或读写记忆，已有记忆保留；重新启用即恢复。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		statusLine(c, a.settings.memStatus, a.settings.memStatusOK, false)
 	})
@@ -75,7 +75,7 @@ func (a *chatApp) saveMemoryEnabled() {
 	prev := !draft
 	a.saveInstantPref("memory", func() error { return a.backend.SetMemoryEnabled(draft) }, func() {
 		a.settings.memEnabledDraft = prev
-	}, &a.settings.memStatus, &a.settings.memStatusOK, "已保存（即时生效）", func() {
+	}, &a.settings.memStatus, &a.settings.memStatusOK, trText("已保存（即时生效）"), func() {
 		a.settings.baseline.memory = draft
 		if a.settings.cfg != nil {
 			a.settings.cfg.MemoryEnabled = draft
@@ -87,25 +87,25 @@ func (a *chatApp) saveMemoryEnabled() {
 func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, "环境信息").FontSize(fontBody).Bold()
-		settingsRow(c, "当前模型", cfg.ActiveModel)
-		settingsRow(c, "工作区", cfg.WorkDir)
-		settingsRow(c, "配置文件", cfg.ConfigPath)
-		settingsRow(c, "版本", cfg.Version)
-		settingsRow(c, "Go 版本", cfg.GoVersion)
+		components.Text(c, trText("环境信息")).FontSize(fontBody).Bold()
+		settingsRow(c, trText("当前模型"), cfg.ActiveModel)
+		settingsRow(c, trText("工作区"), cfg.WorkDir)
+		settingsRow(c, trText("配置文件"), cfg.ConfigPath)
+		settingsRow(c, trText("版本"), cfg.Version)
+		settingsRow(c, trText("Go 版本"), cfg.GoVersion)
 
 		// 日志导出：打包日志文件夹（slog 落盘日志）为 zip；
 		// 压缩是磁盘 IO：后台执行，进行中禁用按钮。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			exportLabel := "导出日志"
+			exportLabel := trText("导出日志")
 			if a.settings.exporting {
-				exportLabel = "导出中…"
+				exportLabel = trText("导出中…")
 			}
 			if btn := components.Button(c, exportLabel, components.ButtonOutline).Disabled(a.settings.exporting); btn.Clicked() {
 				a.exportLogs()
 			}
 			if a.settings.diagPath != "" {
-				components.Text(c, "已导出："+a.settings.diagPath).FontSize(fontCaption).Selectable().
+				components.Text(c, trText("已导出：")+a.settings.diagPath).FontSize(fontCaption).Selectable().
 					TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			}
 			if a.settings.diagErr != "" {
@@ -120,11 +120,11 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 // 桌面集成注册的快速提问全局热键一致）。
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	settingsCard(c, func() {
-		components.Text(c, "快捷键").FontSize(fontBody).Bold()
-		settingsRow(c, "新建对话", acceleratorLabel("CmdOrCtrl+N"))
-		settingsRow(c, "打开设置", acceleratorLabel("CmdOrCtrl+,"))
+		components.Text(c, trText("快捷键")).FontSize(fontBody).Bold()
+		settingsRow(c, trText("新建对话"), acceleratorLabel("CmdOrCtrl+N"))
+		settingsRow(c, trText("打开设置"), acceleratorLabel("CmdOrCtrl+,"))
 		if a.desktop.shortcut != "" {
-			settingsRow(c, "快速提问（全局）", acceleratorLabel(a.desktop.shortcut))
+			settingsRow(c, trText("快速提问（全局）"), acceleratorLabel(a.desktop.shortcut))
 		}
 	})
 }
@@ -147,16 +147,16 @@ func (a *chatApp) exportLogs() {
 	}
 	a.settings.exporting = true
 	chooseSavePathAsync(a, "ui.exportLogs", mygo.SaveDialogOptions{
-		Title:       "导出日志",
+		Title:       trText("导出日志"),
 		DefaultPath: logsExportDefaultPath(),
-		ButtonLabel: "导出",
-		Filters:     []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
+		ButtonLabel: trText("导出"),
+		Filters:     []mygo.FileFilter{{Name: trText("ZIP 压缩包"), Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
 		a.settings.exporting = false
 		if err != nil {
 			a.settings.diagPath = ""
-			a.settings.diagErr = "打开保存对话框失败：" + err.Error()
-			a.showNotice("打开保存对话框失败："+err.Error(), false)
+			a.settings.diagErr = trText("打开保存对话框失败：") + err.Error()
+			a.showNotice(trText("打开保存对话框失败：")+err.Error(), false)
 			return
 		}
 		if path == "" {
@@ -180,8 +180,8 @@ func (a *chatApp) writeLogsExport(path string) {
 		a.settings.exporting = false
 		if err != nil {
 			a.settings.diagPath = ""
-			a.settings.diagErr = "导出失败：" + err.Error()
-			a.showNotice("导出日志失败："+err.Error(), false)
+			a.settings.diagErr = trText("导出失败：") + err.Error()
+			a.showNotice(trText("导出日志失败：")+err.Error(), false)
 			return
 		}
 		a.settings.diagPath = path

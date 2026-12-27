@@ -190,6 +190,7 @@ type settingsBaseline struct {
 	webSearchMax  string
 	timezone      string
 	theme         string
+	language      string
 	updateSource  string
 	hooks         []backend.ScriptHookConfig
 	hookAdd       hookDraft
@@ -212,6 +213,7 @@ type settingsState struct {
 	usageExportPath       string
 	usageExportErr        string
 	themeDraft            string // 主题草稿：system/light/dark
+	languageDraft         string // 界面语言草稿：zh/en
 	uiStatus              string
 	uiStatusOK            bool
 	updateSourceDraft     string
@@ -454,7 +456,6 @@ type chatApp struct {
 	sh      *shell.Shell
 	log     *slog.Logger // 未注入时回退进程默认日志器
 
-	lang         string         // 界面文案语言（当前完整支持 zh）
 	pendingFiles []string       // 待随下一条消息提交的本地附件路径
 	submitting   bool           // 带图片附件的后台读图/编码提交进行中（防连点重复提交）
 	commandEdit  skillEditState // 用户斜杠命令编辑器状态
@@ -562,7 +563,7 @@ func Run(bk Backend) error {
 	app := newChatApp(bk)
 	cfg := bk.Config()
 	applyThemeSource(cfg.Theme)
-	app.lang = "zh"
+	setUILang(cfg.Language)
 	app.model.models, app.model.defaultModel = cfg.Models, cfg.ActiveModel
 	app.model.activeModel = cfg.ActiveModel
 	if cfg.SessionModel != "" {
@@ -623,7 +624,7 @@ func (a *chatApp) setNav(id string) {
 // 仅在 UI 主线程调用；窗口未就绪时跳过补拉，同步部分仍然生效。
 func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
-	a.lang = "zh" // 界面目前仅完整支持中文，统一中文显示避免英文侧栏配中文正文的割裂
+	setUILang(cfg.Language) // 跟随配置中的界面语言（zh/en）；syncConfigNow 也覆盖语言切换后的同步
 	a.model.models, a.model.defaultModel = cfg.Models, cfg.ActiveModel
 	a.applySessionModel(cfg.ActiveModel)
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）

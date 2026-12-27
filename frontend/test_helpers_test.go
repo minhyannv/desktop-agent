@@ -39,6 +39,7 @@ type fakeBackend struct {
 	smtpTestCalls    int                          // TestSMTP 调用次数
 	webSearchSet     []backend.WebSearchConfig    // SetWebSearch 调用记录
 	timezoneSet      []string                     // SetTimezone 调用记录
+	languageSet      []string                     // SetLanguage 调用记录
 	hooks            []backend.ScriptHookConfig   // ScriptHooks 当前快照
 	hookSet          [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
 
@@ -406,6 +407,15 @@ func (f *fakeBackend) SetTimezone(name string) error {
 	}
 	f.timezoneSet = append(f.timezoneSet, name)
 	f.cfg.Timezone = name
+	return nil
+}
+
+func (f *fakeBackend) SetLanguage(lang string) error {
+	if f.cfgReadOnly {
+		return errors.New("写盘失败：配置文件只读")
+	}
+	f.languageSet = append(f.languageSet, lang)
+	f.cfg.Language = lang
 	return nil
 }
 

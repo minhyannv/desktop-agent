@@ -17,8 +17,8 @@ func (a *chatApp) toolTabs(c *ui.Context) {
 		id    string
 		label string
 	}{
-		{"builtin", fmt.Sprintf("内置工具 %d", len(a.snapshots.tools))},
-		{"mcp", fmt.Sprintf("MCP 服务器 %d", len(a.snapshots.mcps))},
+		{"builtin", fmt.Sprintf(trText("内置工具 %d"), len(a.snapshots.tools))},
+		{"mcp", fmt.Sprintf(trText("MCP 服务器 %d"), len(a.snapshots.mcps))},
 	}
 	active := a.toolPanel.tab
 	if active == "" {
@@ -47,11 +47,11 @@ func (a *chatApp) toolsView(c *ui.Context) {
 	t := c.Theme()
 
 	widePageLayout(c, func() {
-		pageHeader(c, "工具", fmt.Sprintf("%d 个内置 · %d 个 MCP 服务器", len(a.snapshots.tools), len(a.snapshots.mcps)), nil)
+		pageHeader(c, trText("工具"), fmt.Sprintf(trText("%d 个内置 · %d 个 MCP 服务器"), len(a.snapshots.tools), len(a.snapshots.mcps)), nil)
 
 		// 回合进行中：开关立即写入配置，但当前回合的工具池不会重组。
 		if a.runningNow() {
-			components.Text(c, "回合进行中：改动即时保存，下一回合生效。").
+			components.Text(c, trText("回合进行中：改动即时保存，下一回合生效。")).
 				FontSize(fontCaption).TextColor(t.Warning)
 		}
 
@@ -119,16 +119,16 @@ func buildBuiltinToolRows(tools []backend.ToolInfo) []builtinToolRow {
 func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 	t := c.Theme()
 	if len(a.snapshots.tools) == 0 {
-		emptyState(c, lucide.Wrench(), "没有可用的内置工具", "请检查后端工具注册或重启应用。", "", nil)
+		emptyState(c, lucide.Wrench(), trText("没有可用的内置工具"), trText("请检查后端工具注册或重启应用。"), "", nil)
 		return
 	}
-	listSearch(c, &a.lists.toolSearch, "搜索名称 / 描述")
+	listSearch(c, &a.lists.toolSearch, trText("搜索名称 / 描述"))
 	filtered := filterByKey(a.snapshots.tools, a.lists.toolSearch, func(tool backend.ToolInfo) string {
 		return tool.Name + " " + tool.Description
 	})
 	if len(filtered) == 0 {
-		emptyState(c, lucide.Wrench(), "没有匹配的工具", "换个关键词，或清空搜索。",
-			"清空搜索", func() { a.lists.toolSearch = "" })
+		emptyState(c, lucide.Wrench(), trText("没有匹配的工具"), trText("换个关键词，或清空搜索。"),
+			trText("清空搜索"), func() { a.lists.toolSearch = "" })
 		return
 	}
 	rows := buildBuiltinToolRows(filtered)
@@ -136,16 +136,16 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 	components.List(c, &a.lists.toolList, len(rows), func(i int) {
 		row := rows[i]
 		if row.group != "" {
-			components.Text(c, row.group).FontSize(fontCaption).Bold().TextColor(t.TextMuted).
+			components.Text(c, trText(row.group)).FontSize(fontCaption).Bold().TextColor(t.TextMuted).
 				Padding(space8, space2, 0, space2)
 			return
 		}
 		tool := row.tool
 		capabilityCard(c, tool.Name, tool.Description, !tool.Enabled, func(c *ui.Context) {
-			appSwitch(c, a.toggles.toolOn.ptr(tool.Name, tool.Enabled), "启用 "+tool.Name, a.toggles.toolOn.isPending(tool.Name), func(on bool) {
+			appSwitch(c, a.toggles.toolOn.ptr(tool.Name, tool.Enabled), trText("启用 ")+tool.Name, a.toggles.toolOn.isPending(tool.Name), func(on bool) {
 				a.saveBoolToggle(&a.toggles.toolOn, tool.Name, on, &a.domains.tools, func() error {
 					return a.backend.SetToolEnabled(tool.Name, on)
-				}, "工具开关保存失败")
+				}, trText("工具开关保存失败"))
 			})
 		})
 	}).Grow(1).Gap(space8)

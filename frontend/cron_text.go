@@ -17,16 +17,16 @@ import (
 func cronRunStatusText(status string) string {
 	switch status {
 	case "completed":
-		return "完成"
+		return trText("完成")
 	case "failed":
-		return "失败"
+		return trText("失败")
 	case "timeout":
-		return "超时"
+		return trText("超时")
 	case "cancelled":
-		return "已取消"
+		return trText("已取消")
 	default:
 		if status == "" {
-			return "未知状态"
+			return trText("未知状态")
 		}
 		return status // 未知状态原样显示。
 	}
@@ -55,15 +55,15 @@ func cronScheduleText(expr string) string {
 	e := strings.TrimSpace(expr)
 	switch e {
 	case "@yearly", "@annually":
-		return "每年 1 月 1 日 00:00"
+		return trText("每年 1 月 1 日 00:00")
 	case "@monthly":
-		return "每月 1 日 00:00"
+		return trText("每月 1 日 00:00")
 	case "@weekly":
-		return "每周日 00:00"
+		return trText("每周日 00:00")
 	case "@daily", "@midnight":
-		return "每天 00:00"
+		return trText("每天 00:00")
 	case "@hourly":
-		return "每小时整点"
+		return trText("每小时整点")
 	}
 	if strings.HasPrefix(e, "@every ") {
 		return e // @every 1h30m 已经足够可读
@@ -89,14 +89,14 @@ func cronScheduleText(expr string) string {
 		return true
 	}
 	if allStar(min, hour, dom, mon, dow) {
-		return "每分钟"
+		return trText("每分钟")
 	}
 	if n, ok := every(min); ok && allStar(hour, dom, mon, dow) {
-		return fmt.Sprintf("每 %d 分钟", n)
+		return fmt.Sprintf(trText("每 %d 分钟"), n)
 	}
 	if min == "0" {
 		if n, ok := every(hour); ok && allStar(dom, mon, dow) {
-			return fmt.Sprintf("每 %d 小时", n)
+			return fmt.Sprintf(trText("每 %d 小时"), n)
 		}
 	}
 	if !cronNumList(min) || !cronNumList(hour) {
@@ -104,17 +104,17 @@ func cronScheduleText(expr string) string {
 	}
 	when := cronJoinTime(hour, min)
 	if allStar(dom, mon, dow) {
-		return "每天 " + when
+		return trText("每天 ") + when
 	}
 	if (dow == "1-5" || strings.EqualFold(dow, "MON-FRI")) && allStar(dom, mon) {
-		return "工作日 " + when
+		return trText("工作日 ") + when
 	}
 	if d, err := strconv.Atoi(dow); err == nil && d >= 0 && d <= 7 && allStar(dom, mon) {
-		names := []string{"日", "一", "二", "三", "四", "五", "六", "日"}
-		return fmt.Sprintf("每周%s %s", names[d], when)
+		names := []string{trText("日"), trText("一"), trText("二"), trText("三"), trText("四"), trText("五"), trText("六"), trText("日")}
+		return fmt.Sprintf(trText("每周%s %s"), names[d], when)
 	}
 	if d, err := strconv.Atoi(dom); err == nil && d >= 1 && d <= 31 && mon == "*" && dow == "*" {
-		return fmt.Sprintf("每月 %d 日 %s", d, when)
+		return fmt.Sprintf(trText("每月 %d 日 %s"), d, when)
 	}
 	return expr
 }
@@ -148,7 +148,7 @@ func cronJoinTime(hours, mins string) string {
 			parts = append(parts, fmt.Sprintf("%02d:%02d", hi, mi))
 		}
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, trText("、"))
 }
 
 // sameDay 判断两个时刻是否同一天（自然日，非 24 小时窗口）。
@@ -166,12 +166,12 @@ func fmtNextRun(t time.Time) string {
 	now := time.Now()
 	switch {
 	case sameDay(t, now):
-		return "今天 " + t.Format("15:04")
+		return trText("今天 ") + t.Format("15:04")
 	case sameDay(t, now.AddDate(0, 0, 1)):
-		return "明天 " + t.Format("15:04")
+		return trText("明天 ") + t.Format("15:04")
 	case t.Sub(now) < 7*24*time.Hour:
-		weekdays := []rune("日一二三四五六")
-		return "周" + string(weekdays[int(t.Weekday())]) + " " + t.Format("15:04")
+		weekdays := []string{trText("周日"), trText("周一"), trText("周二"), trText("周三"), trText("周四"), trText("周五"), trText("周六")}
+		return weekdays[int(t.Weekday())] + " " + t.Format("15:04")
 	default:
 		return fmtTime(t)
 	}

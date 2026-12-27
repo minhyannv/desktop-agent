@@ -24,27 +24,59 @@ func applyThemeSource(theme string) {
 	}
 }
 
-var themeOptions = []components.NativeSelectOption[string]{
-	{Value: "system", Label: "跟随系统"},
-	{Value: "light", Label: "浅色"},
-	{Value: "dark", Label: "深色"},
-}
-
-// uiPreferencesPanel 渲染外观设置（「界面与偏好」分组）：主题选择立即预览并后台落盘，无需再点保存。
+// uiPreferencesPanel 渲染外观与语言设置（「界面与偏好」分组）：主题与语言选择立即生效并后台落盘，无需再点保存。
 func (a *chatApp) uiPreferencesPanel(c *ui.Context) {
 	t := c.Theme()
+	// 选项标签必须是渲染期求值，不能在包初始化时冻结语言。
+	themeOptions := []components.NativeSelectOption[string]{
+		{Value: "system", Label: trText("跟随系统")},
+		{Value: "light", Label: trText("浅色")},
+		{Value: "dark", Label: trText("深色")},
+	}
+	languageOptions := []components.NativeSelectOption[string]{
+		{Value: "zh", Label: trText("简体中文")},
+		{Value: "en", Label: "English"},
+	}
 	settingsCard(c, func() {
-		components.Text(c, "外观").FontSize(fontBody).Bold()
+		components.Text(c, trText("外观")).FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, "主题").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			components.Text(c, trText("主题")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			sel := components.NativeSelect(c, &a.settings.themeDraft, themeOptions)
-			sel.Trigger.Label("主题").Disabled(a.settings.instantSaving["theme"])
+			sel.Trigger.Label(trText("主题")).Disabled(a.settings.instantSaving["theme"])
 			if sel.Changed() {
 				a.applyThemeChange()
 			}
 		})
-		components.Text(c, "主题选择后立即预览并自动保存。").FontSize(fontCaption).TextColor(t.TextMuted)
+		components.Text(c, trText("主题选择后立即预览并自动保存。")).FontSize(fontCaption).TextColor(t.TextMuted)
+		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
+			components.Text(c, trText("语言")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			langSel := components.NativeSelect(c, &a.settings.languageDraft, languageOptions)
+			langSel.Trigger.Label(trText("语言")).Disabled(a.settings.instantSaving["language"])
+			if langSel.Changed() {
+				a.applyLanguageChange()
+			}
+		})
+		components.Text(c, trText("语言选择后立即切换整个界面并自动保存，无需重启。")).FontSize(fontCaption).TextColor(t.TextMuted)
 		statusLine(c, a.settings.uiStatus, a.settings.uiStatusOK, false)
+	})
+}
+
+// applyLanguageChange 在语言下拉 Changed 事件中立即切换界面语言并异步落盘（失败回滚预览与草稿）。
+func (a *chatApp) applyLanguageChange() {
+	lang := normalizeLang(a.settings.languageDraft)
+	a.settings.languageDraft = lang
+	prev := normalizeLang(a.settings.baseline.language)
+	prevLang := currentUILang()
+	setUILang(lang)
+	a.saveInstantPref("language", func() error { return a.backend.SetLanguage(lang) }, func() {
+		a.settings.languageDraft = prev
+		setUILang(prevLang)
+	}, &a.settings.uiStatus, &a.settings.uiStatusOK, trText("已切换语言并保存"), func() {
+		a.settings.baseline.language = lang
+		if a.settings.cfg != nil {
+			a.settings.cfg.Language = lang
+		}
+		a.notice.notice = "" // 清掉旧语言留下的提示条，避免中英混排
 	})
 }
 
@@ -63,7 +95,7 @@ func (a *chatApp) applyThemeChange() {
 		if a.win != nil {
 			applyThemeSource(prev)
 		}
-	}, &a.settings.uiStatus, &a.settings.uiStatusOK, "已应用主题并保存", func() {
+	}, &a.settings.uiStatus, &a.settings.uiStatusOK, trText("已应用主题并保存"), func() {
 		a.settings.baseline.theme = theme
 		if a.settings.cfg != nil {
 			a.settings.cfg.Theme = theme
@@ -77,12 +109,12 @@ func (a *chatApp) usagePanel(c *ui.Context) {
 	settingsCard(c, func() {
 		components.Text(c, a.tr("用量统计")).FontSize(fontBody).Bold()
 		row := func(label string, b backend.UsageBucket) {
-			settingsRow(c, label, fmt.Sprintf("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens",
+			settingsRow(c, label, fmt.Sprintf(trText("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens"),
 				b.Calls, b.PromptTokens, b.CompletionTokens, b.CachedTokens))
 		}
-		row("本会话", u.Session)
-		row("今日", u.Today)
-		row("累计", u.Total)
+		row(trText("本会话"), u.Session)
+		row(trText("今日"), u.Today)
+		row(trText("累计"), u.Total)
 		modelSet := map[string]bool{}
 		for name := range u.Models {
 			modelSet[name] = true
@@ -99,44 +131,44 @@ func (a *chatApp) usagePanel(c *ui.Context) {
 				names = append(names, name)
 			}
 			sortStrings(names)
-			components.Text(c, "按模型").FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
+			components.Text(c, trText("按模型")).FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
 			for _, name := range names {
 				today := u.Models[name]
 				total := u.ModelTotal[name]
 				sess := u.SessionModels[name]
-				settingsRow(c, name, fmt.Sprintf("今日 %d tokens · 本会话 %d · 累计 %d",
+				settingsRow(c, name, fmt.Sprintf(trText("今日 %d tokens · 本会话 %d · 累计 %d"),
 					today.PromptTokens+today.CompletionTokens,
 					sess.PromptTokens+sess.CompletionTokens,
 					total.PromptTokens+total.CompletionTokens))
 			}
 		}
 		if len(u.History) > 0 {
-			components.Text(c, "历史趋势（最近 7 天）").FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
+			components.Text(c, trText("历史趋势（最近 7 天）")).FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
 			limit := len(u.History)
 			if limit > 7 {
 				limit = 7
 			}
 			for _, day := range u.History[:limit] {
-				settingsRow(c, day.Date, fmt.Sprintf("%d 次 · %d tokens",
+				settingsRow(c, day.Date, fmt.Sprintf(trText("%d 次 · %d tokens"),
 					day.Calls, day.PromptTokens+day.CompletionTokens))
 			}
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			exportLabel := "导出用量"
+			exportLabel := trText("导出用量")
 			if a.settings.usageExporting {
-				exportLabel = "导出中…"
+				exportLabel = trText("导出中…")
 			}
 			if btn := components.Button(c, exportLabel, components.ButtonOutline).Disabled(a.settings.usageExporting); btn.Clicked() {
 				a.exportUsage()
 			}
 		})
 		if a.settings.usageExportPath != "" {
-			components.Text(c, "已导出："+a.settings.usageExportPath).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+			components.Text(c, trText("已导出：")+a.settings.usageExportPath).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		}
 		if a.settings.usageExportErr != "" {
 			components.Text(c, a.settings.usageExportErr).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		}
-		components.Text(c, "仅统计成功响应。").
+		components.Text(c, trText("仅统计成功响应。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 	})
 }
@@ -148,14 +180,14 @@ func (a *chatApp) exportUsage() {
 	}
 	a.settings.usageExporting = true
 	chooseSavePathAsync(a, "ui.exportUsage", mygo.SaveDialogOptions{
-		Title:       "导出用量统计",
+		Title:       trText("导出用量统计"),
 		DefaultPath: "desktop-agent-usage.json",
-		ButtonLabel: "导出",
+		ButtonLabel: trText("导出"),
 		Filters:     []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
 	}, func(path string, err error) {
 		if err != nil {
 			a.settings.usageExporting = false
-			a.settings.usageExportErr = "打开保存对话框失败：" + err.Error()
+			a.settings.usageExportErr = trText("打开保存对话框失败：") + err.Error()
 			return
 		}
 		if path == "" {
@@ -168,7 +200,7 @@ func (a *chatApp) exportUsage() {
 		}, func() {
 			a.settings.usageExporting = false
 			if exportErr != nil {
-				a.settings.usageExportErr = "导出失败：" + exportErr.Error()
+				a.settings.usageExportErr = trText("导出失败：") + exportErr.Error()
 				a.settings.usageExportPath = ""
 				return
 			}
@@ -192,16 +224,16 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 	settingsCard(c, func() {
 		components.Text(c, a.tr("检查更新")).FontSize(fontBody).Bold()
 		settingsField(c, a.tr("更新源"), &a.settings.updateSourceDraft,
-			"GitHub Release API 或返回 {version,url,notes,sha256} 的 JSON 地址", false, "")
+			trText("GitHub Release API 或返回 {version,url,notes,sha256} 的 JSON 地址"), false, "")
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, a.tr("保存更新源"), components.ButtonOutline); btn.Clicked() {
 				url := strings.TrimSpace(a.settings.updateSourceDraft)
 				if err := a.backend.SetUpdateSource(url); err != nil {
-					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, "保存失败："+err.Error(), false)
+					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("保存失败：")+err.Error(), false)
 				} else {
 					a.settings.cfg = nil
 					a.setSettingsBaseline("updateSource")
-					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, "已保存更新源", true)
+					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("已保存更新源"), true)
 				}
 			}
 			label := a.tr("检查更新")
@@ -219,9 +251,9 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					a.settings.updateChecking = false
 					a.settings.updateInfo = &info
 					if checkErr != nil {
-						a.settings.updateStatus, a.settings.updateStatusOK = "检查失败："+checkErr.Error(), false
+						a.settings.updateStatus, a.settings.updateStatusOK = trText("检查失败：")+checkErr.Error(), false
 					} else {
-						a.settings.updateStatus, a.settings.updateStatusOK = "已检查更新", true
+						a.settings.updateStatus, a.settings.updateStatusOK = trText("已检查更新"), true
 					}
 				})
 			}
@@ -229,7 +261,7 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 		})
 		if info := a.settings.updateInfo; info != nil {
 			if info.HasUpdate {
-				settingsRow(c, "最新版本", info.Latest+"（当前 "+info.Current+"）")
+				settingsRow(c, trText("最新版本"), info.Latest+trText("（当前 ")+info.Current+trText("）"))
 				if info.Notes != "" {
 					components.Text(c, info.Notes).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 				}
@@ -244,7 +276,7 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					}
 				}
 			} else {
-				settingsRow(c, "状态", "当前已是最新版本（"+info.Current+"）")
+				settingsRow(c, trText("状态"), trText("当前已是最新版本（")+info.Current+trText("）"))
 			}
 		}
 	})
@@ -253,12 +285,12 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 // downloadUpdate 选择保存路径并下载更新包（带可选 SHA256 校验）。
 func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 	chooseSavePathAsync(a, "ui.updateDownload", mygo.SaveDialogOptions{
-		Title:       "保存更新包",
+		Title:       trText("保存更新包"),
 		DefaultPath: "desktop-agent-update-" + info.Latest,
-		ButtonLabel: "下载",
+		ButtonLabel: trText("下载"),
 	}, func(path string, err error) {
 		if err != nil {
-			a.showNotice("打开保存对话框失败："+err.Error(), false)
+			a.showNotice(trText("打开保存对话框失败：")+err.Error(), false)
 			return
 		}
 		if path == "" {
@@ -271,14 +303,14 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 		}, func() {
 			a.settings.updateDownloading = false
 			if downloadErr != nil {
-				a.showNotice("下载失败："+downloadErr.Error(), false)
+				a.showNotice(trText("下载失败：")+downloadErr.Error(), false)
 				return
 			}
 			if info.SHA256 == "" {
-				a.showNotice("更新包已下载，但更新源未提供 SHA256，未校验完整性："+path, false)
+				a.showNotice(trText("更新包已下载，但更新源未提供 SHA256，未校验完整性：")+path, false)
 				return
 			}
-			a.showNotice("更新包已下载（已校验 SHA256）："+path, true)
+			a.showNotice(trText("更新包已下载（已校验 SHA256）：")+path, true)
 		})
 	})
 }
@@ -288,7 +320,7 @@ func (a *chatApp) backupPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, a.tr("配置与数据备份")).FontSize(fontBody).Bold()
-		components.Text(c, "备份包含配置（自动剔除 API Key、SMTP 密码与联网搜索 Key）、技能、自定义指令、记忆与定时任务。").
+		components.Text(c, trText("备份包含配置（自动剔除 API Key、SMTP 密码与联网搜索 Key）、技能、自定义指令、记忆与定时任务。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, a.tr("导出备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
@@ -304,13 +336,13 @@ func (a *chatApp) backupPanel(c *ui.Context) {
 
 func (a *chatApp) exportBackup() {
 	chooseSavePathAsync(a, "ui.exportBackup", mygo.SaveDialogOptions{
-		Title:       "导出备份",
+		Title:       trText("导出备份"),
 		DefaultPath: "desktop-agent-backup.zip",
-		ButtonLabel: "导出",
-		Filters:     []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
+		ButtonLabel: trText("导出"),
+		Filters:     []mygo.FileFilter{{Name: trText("ZIP 压缩包"), Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
 		if err != nil {
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "打开保存对话框失败："+err.Error(), false)
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("打开保存对话框失败：")+err.Error(), false)
 			return
 		}
 		if path == "" {
@@ -323,10 +355,10 @@ func (a *chatApp) exportBackup() {
 		}, func() {
 			a.settings.backupBusy = false
 			if exportErr != nil {
-				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "导出失败："+exportErr.Error(), false)
+				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("导出失败：")+exportErr.Error(), false)
 				return
 			}
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "已导出备份："+path, true)
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("已导出备份：")+path, true)
 		})
 	})
 }
@@ -341,13 +373,13 @@ func (a *chatApp) afterBackupImported() {
 	if a.win != nil { // 测试路径无原生窗口，跳过跨线程主题应用
 		applyThemeSource(cfg.Theme)
 	}
-	setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "备份已导入", true)
+	setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("备份已导入"), true)
 }
 
 func (a *chatApp) importBackup() {
 	chooseOpenPathAsync(a, "ui.importBackup", mygo.OpenDialogOptions{
-		Title:   "导入备份",
-		Filters: []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
+		Title:   trText("导入备份"),
+		Filters: []mygo.FileFilter{{Name: trText("ZIP 压缩包"), Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
 		if err != nil || path == "" {
 			return
@@ -360,9 +392,9 @@ func (a *chatApp) importBackup() {
 // 导入会用备份覆盖当前数据，二次确认与删会话/删插件等破坏性操作一致；
 // 取消、Esc 或点遮罩都不执行导入。
 func (a *chatApp) confirmImportBackup(path string) {
-	a.askConfirm("导入备份",
-		"导入将用备份覆盖当前的配置、记忆、人格设定、自定义指令、同名技能与全部定时任务，且无法撤销。确定继续？",
-		"覆盖并导入", func() {
+	a.askConfirm(trText("导入备份"),
+		trText("导入将用备份覆盖当前的配置、记忆、人格设定、自定义指令、同名技能与全部定时任务，且无法撤销。确定继续？"),
+		trText("覆盖并导入"), func() {
 			a.runImportBackup(path)
 		})
 }
@@ -377,13 +409,13 @@ func (a *chatApp) runImportBackup(path string) {
 	}, func() {
 		a.settings.backupBusy = false
 		if importErr != nil {
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "导入失败："+importErr.Error(), false)
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("导入失败：")+importErr.Error(), false)
 			return
 		}
 		a.afterBackupImported()
 		if summary != nil && len(summary.Warnings) > 0 {
 			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK,
-				"备份已导入，但部分项目未成功："+strings.Join(summary.Warnings, "；"), false)
+				trText("备份已导入，但部分项目未成功：")+strings.Join(summary.Warnings, trText("；")), false)
 		}
 		if summary != nil && len(summary.PendingPlugins) > 0 {
 			a.askConfirmImportPlugins(summary.PendingPlugins)
@@ -401,8 +433,8 @@ func (a *chatApp) askConfirmImportPlugins(names []string) {
 	for _, n := range names {
 		lines = append(lines, "- "+n)
 	}
-	body := "以下插件在备份中处于启用状态，本机已安装但当前未启用。\n\n恢复启用后其脚本 Hooks、MCP 服务器与指令将接入当前环境，是否逐个启用？\n\n" + strings.Join(lines, "\n")
-	a.askConfirm("启用备份中的插件", body, "启用这些插件", func() {
+	body := trText("以下插件在备份中处于启用状态，本机已安装但当前未启用。\n\n恢复启用后其脚本 Hooks、MCP 服务器与指令将接入当前环境，是否逐个启用？\n\n") + strings.Join(lines, "\n")
+	a.askConfirm(trText("启用备份中的插件"), body, trText("启用这些插件"), func() {
 		a.enableImportedPluginsSequentially(append([]string(nil), names...), 0)
 	})
 }

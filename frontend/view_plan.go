@@ -12,11 +12,11 @@ import (
 func todoStatusText(status string) string {
 	switch status {
 	case "in_progress":
-		return "进行中"
+		return trText("进行中")
 	case "completed":
-		return "已完成"
+		return trText("已完成")
 	default:
-		return "待处理"
+		return trText("待处理")
 	}
 }
 
@@ -54,18 +54,18 @@ func (a *chatApp) todoSection(c *ui.Context) {
 	// 标题行：折叠开关 + 待办计数 + 进行中预览（整体是输入区上方的极简条）。
 	ui.Column(c).FillWidth().Gap(space8).Children(func() {
 		ui.Row(c).FillWidth().Gap(space8).AlignItems(ui.Center).Children(func() {
-			label := fmt.Sprintf("待办 · %d 项", len(a.snapshots.todos))
+			label := fmt.Sprintf(trText("待办 · %d 项"), len(a.snapshots.todos))
 			if a.todoExpanded {
-				label = "收起待办"
+				label = trText("收起待办")
 			}
 			if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
 				a.todoExpanded = !a.todoExpanded
 			}
 			if current != "" {
-				components.Text(c, "进行中："+current).
+				components.Text(c, trText("进行中：")+current).
 					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
 			} else {
-				components.Text(c, fmt.Sprintf("进行中 %d 项", inProgress)).
+				components.Text(c, fmt.Sprintf(trText("进行中 %d 项"), inProgress)).
 					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1)
 			}
 		})
