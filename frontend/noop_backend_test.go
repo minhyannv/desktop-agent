@@ -8,7 +8,7 @@ type noopBackend struct{}
 
 func (noopBackend) StateVersion() uint64                       { return 0 }
 func (noopBackend) Submit(string) bool                         { return false }
-func (noopBackend) SubmitWithFiles(string, []string) bool      { return false }
+func (noopBackend) SubmitWithFiles(string, []string) error     { return backend.ErrTurnBusy }
 func (noopBackend) Steer(string) error                         { return nil }
 func (noopBackend) Cancel()                                    {}
 func (noopBackend) ContextUsage() backend.ContextUsage         { return backend.ContextUsage{} }

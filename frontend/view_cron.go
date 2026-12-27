@@ -242,7 +242,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 							a.domains.running.markCommitted(a.backend.StateVersion())
 							a.pollSnapshotsAsync()
 						} else {
-							a.showNotice("触发失败：任务可能已被删除", false)
+							a.showNotice("未能触发：任务可能已被删除、正在执行或执行器已关闭", false)
 						}
 					}
 				}

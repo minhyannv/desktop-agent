@@ -200,6 +200,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 	escalated := false
 	maxTokens := int64(8000)
 	continuations := 0
+	promptTrimmed := false
 	for turn := 0; turn < maxTurns; turn++ {
 		if cancelled() {
 			return cancelledResult()
@@ -269,6 +270,17 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		if err != nil {
 			if cancelled() {
 				return cancelledResult()
+			}
+			// 与主循环同口径：API 明确报 prompt 超长时先强制裁剪中段旧消息重试一次，
+			// 仍失败才按出错终止（子代理不做 LLM 摘要式压缩，保持轻量）。
+			if !promptTrimmed && recovery.IsPromptTooLongErr(err) && len(subMessages) > 3 {
+				if trimmed := forceTrimSubagentMessages(subMessages); len(trimmed) < len(subMessages) {
+					a.logger().Warn("subagent: prompt too long, trimmed old context and retrying", "run", runID)
+					subMessages = trimmed
+					promptTrimmed = true
+					turn-- // 同请求重试，不消耗轮次额度
+					continue
+				}
 			}
 			a.logger().Warn("subagent: error", "err", err)
 			endStatus, endText = toolEndError, fmt.Sprintf("子代理出错: %v", err)
@@ -397,22 +409,13 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 	return result // 只返回摘要，整个子消息历史丢弃
 }
 
-// appendSubagentContinuation 追加 max_tokens 续写提示；若末尾已是 user 消息则合并，
-// 避免给部分兼容端点发送连续两条 user 消息。
+// appendSubagentContinuation 追加 max_tokens 续写提示：末尾是 user 消息时复用主循环的
+// appendUserMessageText 合并文本部分（兼容纯文本与 content parts），避免给部分兼容端点
+// 发送连续两条 user 消息；否则追加一条新的 user 消息。
 func appendSubagentContinuation(msgs *[]openai.ChatCompletionMessageParamUnion) {
-	if len(*msgs) > 0 {
-		last := (*msgs)[len(*msgs)-1]
-		if last.OfUser != nil {
-			orig := ""
-			if last.OfUser.Content.OfString.Valid() {
-				orig = last.OfUser.Content.OfString.Value
-			}
-			merged := strings.TrimSpace(orig)
-			if merged != "" {
-				merged += "\n\n"
-			}
-			merged += recovery.ContinuationPrompt
-			(*msgs)[len(*msgs)-1] = openai.UserMessage(merged)
+	if n := len(*msgs); n > 0 {
+		if merged, ok := appendUserMessageText((*msgs)[n-1], recovery.ContinuationPrompt); ok {
+			(*msgs)[n-1] = merged
 			return
 		}
 	}
@@ -532,21 +535,33 @@ func trimSubagentMessages(msgs []openai.ChatCompletionMessageParamUnion, cfg con
 	if compact.EstimateSize(msgs) <= limit {
 		return msgs
 	}
+	return cutSubagentMessages(msgs, 6)
+}
+
+// forceTrimSubagentMessages 是 API 明确报 prompt 超长后的强制裁剪（不看上下文占比）：
+// 直接丢弃中段旧消息，只保留 system、首条 user 与最近两条。
+func forceTrimSubagentMessages(msgs []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
+	return cutSubagentMessages(msgs, 2)
+}
+
+// cutSubagentMessages 保留 head（system + 首条 user）与最近 keepTail 条消息，
+// 中段用一行说明占位；裁剪起点落在非 tool 消息上，避免产生孤儿 tool result。
+func cutSubagentMessages(msgs []openai.ChatCompletionMessageParamUnion, keepTail int) []openai.ChatCompletionMessageParamUnion {
 	if len(msgs) <= 5 {
 		return msgs
 	}
-	cut := len(msgs) - 6
+	cut := len(msgs) - keepTail
+	if cut < 2 {
+		cut = 2
+	}
 	for cut < len(msgs) && msgs[cut].OfTool != nil {
 		cut++
 	}
 	if cut >= len(msgs)-1 {
 		return msgs
 	}
-	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs)-cut+2)
-	out = append(out, msgs[0])
-	if len(msgs) > 1 {
-		out = append(out, msgs[1])
-	}
+	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs)-cut+3)
+	out = append(out, msgs[0], msgs[1])
 	out = append(out, openai.UserMessage("[earlier subagent context trimmed to fit the model context window]"))
 	out = append(out, msgs[cut:]...)
 	return out

@@ -106,18 +106,27 @@ func (s *System) SearchSessions(query string) []session.SearchHit {
 }
 
 // SubmitWithFiles 读取用户选择的图片附件并提交回合（图片转 data URL），仅支持图片。
-func (s *System) SubmitWithFiles(input string, paths []string) bool {
+// 返回 nil 表示回合已受理；否则返回可直接展示给用户的原因：
+// 附件校验失败（格式/大小/读取）、或引擎未受理（ErrTurnBusy）。
+// 附件读取与 base64 编码是阻塞 IO（最多 20MB），调用方应放在后台线程执行。
+func (s *System) SubmitWithFiles(input string, paths []string) error {
 	defer s.bumpStateVersion()
 
 	atts, err := loadAttachments(paths)
 	if err != nil {
 		s.logger().Warn("attachments: load failed", "error", err)
-		return false
+		return err
 	}
+	var accepted bool
 	if len(atts) == 0 {
-		return s.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
+		accepted = s.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
+	} else {
+		accepted = s.engine.SubmitTurn(s.expandSlashInput(input), input, atts)
 	}
-	return s.engine.SubmitTurn(s.expandSlashInput(input), input, atts)
+	if !accepted {
+		return ErrTurnBusy
+	}
+	return nil
 }
 
 // UsageStats 返回 token 用量统计快照（按当前会话、今日、累计与今日按模型）。

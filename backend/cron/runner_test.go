@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -68,6 +69,64 @@ func TestRunnerCancelRun(t *testing.T) {
 	delete(r.running, "job-1")
 	if r.CancelRun("job-1") {
 		t.Error("清除运行态后 CancelRun 应返回 false")
+	}
+}
+
+// gatedExecutor 在执行中阻塞直到 release 关闭，用于验证「执行中再次触发被拒绝」。
+type gatedExecutor struct {
+	started chan struct{}
+	once    sync.Once
+	release chan struct{}
+}
+
+func (g *gatedExecutor) RunJob(ctx context.Context, _ CronJob) RunResult {
+	g.once.Do(func() { close(g.started) })
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+	}
+	return RunResult{TurnStatus: "done"}
+}
+
+// TryStart 立即返回准入结果（不等待整次运行）：首次获准、运行中再次触发被拒绝并带原因、
+// 任务删除后拒绝且无原因；手动触发不再把被拒绝的请求当成功上报给调用方。
+func TestRunnerTryStartReportsAdmission(t *testing.T) {
+	dir := t.TempDir()
+	cs := NewCronScheduler(dir)
+	job, err := cs.Schedule(recurringSpec("@hourly", "手动触发"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := &gatedExecutor{started: make(chan struct{}), release: make(chan struct{})}
+	r := NewRunner(ex, context.Background(), filepath.Join(dir, "cron-runs"),
+		WithJobAlive(func(id string) bool { _, ok := cs.GetJob(id); return ok }))
+
+	accepted, reason := r.TryStart(job)
+	if !accepted || reason != "" {
+		t.Fatalf("首次触发应获准: accepted=%v reason=%q", accepted, reason)
+	}
+	<-ex.started
+	if accepted, reason := r.TryStart(job); accepted || reason == "" {
+		t.Errorf("运行中再次触发应被拒绝并带原因: accepted=%v reason=%q", accepted, reason)
+	}
+	close(ex.release)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(r.RunningJobs()) != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(r.RunningJobs()) != 0 {
+		t.Fatal("执行完成后运行态应清空")
+	}
+	if got := r.Runs(job.ID); len(got) != 1 || got[0].Status != CronStatusCompleted {
+		t.Errorf("后台执行应落运行记录: %+v", got)
+	}
+
+	if !r.Execute(job) {
+		t.Error("完成后应可再次触发")
+	}
+	cs.Delete(job.ID)
+	if accepted, reason := r.TryStart(job); accepted || reason != "" {
+		t.Errorf("已删除任务应拒绝且无原因: accepted=%v reason=%q", accepted, reason)
 	}
 }
 

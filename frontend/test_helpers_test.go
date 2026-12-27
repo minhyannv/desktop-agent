@@ -12,31 +12,32 @@ import (
 type fakeBackend struct {
 	stateVersion uint64 // 模拟服务端单调状态版本（测试显式推进）
 	noopBackend
-	submitted     []string
-	steerCalls    []string
-	steerErr      error
-	pausedJobs    map[string]bool // PauseCronJob 调用记录（jobID → paused）
-	sessionID     string          // 后端当前会话 ID（会话同步测试用）
-	history       []backend.TurnSummary
-	cfg           backend.ConfigInfo
-	cfgReadOnly   bool // 模拟写盘失败
-	recent        []string
-	switchCalls   []string
-	switchErr     error
-	jobs          []backend.CronJob
-	cronRunsCalls int
-	todos         []backend.Todo
-	createdSpec   backend.JobSpec
-	updatedSpec   backend.JobSpec
-	updatedJob    backend.CronJob              // UpdateCronJob 最近一次调用快照
-	submitBusy    bool                         // true = 模拟引擎忙（Submit 返回 false）
-	smtpSet       []backend.SMTPConfig         // SetSMTP 调用记录
-	smtpTestErr   error                        // TestSMTP 返回值（模拟发送失败）
-	smtpTestCalls int                          // TestSMTP 调用次数
-	webSearchSet  []backend.WebSearchConfig    // SetWebSearch 调用记录
-	timezoneSet   []string                     // SetTimezone 调用记录
-	hooks         []backend.ScriptHookConfig   // ScriptHooks 当前快照
-	hookSet       [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
+	submitted      []string
+	steerCalls     []string
+	steerErr       error
+	pausedJobs     map[string]bool // PauseCronJob 调用记录（jobID → paused）
+	sessionID      string          // 后端当前会话 ID（会话同步测试用）
+	history        []backend.TurnSummary
+	cfg            backend.ConfigInfo
+	cfgReadOnly    bool // 模拟写盘失败
+	recent         []string
+	switchCalls    []string
+	switchErr      error
+	jobs           []backend.CronJob
+	cronRunsCalls  int
+	todos          []backend.Todo
+	createdSpec    backend.JobSpec
+	updatedSpec    backend.JobSpec
+	updatedJob     backend.CronJob              // UpdateCronJob 最近一次调用快照
+	submitBusy     bool                         // true = 模拟引擎忙（Submit 返回 false）
+	submitFilesErr error                        // SubmitWithFiles 固定错误（附件校验失败测试用）
+	smtpSet        []backend.SMTPConfig         // SetSMTP 调用记录
+	smtpTestErr    error                        // TestSMTP 返回值（模拟发送失败）
+	smtpTestCalls  int                          // TestSMTP 调用次数
+	webSearchSet   []backend.WebSearchConfig    // SetWebSearch 调用记录
+	timezoneSet    []string                     // SetTimezone 调用记录
+	hooks          []backend.ScriptHookConfig   // ScriptHooks 当前快照
+	hookSet        [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
 
 	tools          []backend.ToolInfo        // 内置工具快照（开关指针稳定性测试用）
 	mcps           []backend.MCPServerStatus // MCP 快照（子代理权限提示测试用）
@@ -759,16 +760,19 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 
 // ---- 新增能力桩：用户命令 / 附件 / 搜索 / 主题 / 备份 ----
 
-func (f *fakeBackend) SubmitWithFiles(input string, paths []string) bool {
+func (f *fakeBackend) SubmitWithFiles(input string, paths []string) error {
+	if f.submitFilesErr != nil {
+		return f.submitFilesErr
+	}
 	if f.submitBusy {
-		return false
+		return backend.ErrTurnBusy
 	}
 	if len(paths) > 0 {
 		f.submitted = append(f.submitted, input+" [files:"+strings.Join(paths, ",")+"]")
 	} else {
 		f.submitted = append(f.submitted, input)
 	}
-	return true
+	return nil
 }
 
 func (f *fakeBackend) UsageStats() backend.UsageSnapshot {

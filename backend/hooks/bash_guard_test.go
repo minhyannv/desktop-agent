@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -150,5 +152,40 @@ func TestBashGuardWindowsShellInlineCommands(t *testing.T) {
 		if got := checkBashCommand(cmd); got != "" {
 			t.Errorf("checkBashCommand(%q) 不应被硬拒绝: %s", cmd, got)
 		}
+	}
+}
+
+// WSL 挂载路径与 MSYS /c/... 写法同样归一到盘符：/mnt/c/... 越界要进审批、
+// /mnt/c 与 /mnt/c/* 属于盘符根要硬拒绝，不能因为 filepath.IsAbs 为 false 而放行。
+func TestBashGuardWSLMountPathsNormalized(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("msysToWindows 仅在 Windows 生效")
+	}
+	if got := msysToWindows("/mnt/c/Users/a/.ssh/id_rsa"); got != "C:/Users/a/.ssh/id_rsa" {
+		t.Errorf("msysToWindows(/mnt/c/...) = %q", got)
+	}
+	if got := msysToWindows("/mnt/D/Work"); got != "D:/Work" {
+		t.Errorf("msysToWindows(/mnt/D/Work) = %q", got)
+	}
+	if got := msysToWindows("/mnt/wsl/data"); got != "/mnt/wsl/data" {
+		t.Errorf("非盘符挂载不应改写: %q", got)
+	}
+	for _, target := range []string{"/mnt/c", "/mnt/c/", "/mnt/c/*", "/mnt/d/*"} {
+		if !isRootOrHomeTarget(target) {
+			t.Errorf("%q 应判为盘符根/顶层通配", target)
+		}
+	}
+	if isRootOrHomeTarget("/mnt/c/Users/*") {
+		t.Error("盘符下子目录通配不应判为根目标")
+	}
+	base := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !outOfWorkspace(base, "/mnt/c/Users/a/.ssh/id_rsa") {
+		t.Error("WSL 盘符路径应判为工作区外")
+	}
+	if got := checkBashCommand("rm -rf /mnt/c"); got == "" {
+		t.Error("rm -rf /mnt/c 应被硬拒绝")
 	}
 }

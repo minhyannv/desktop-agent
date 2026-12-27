@@ -234,6 +234,11 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					components.Text(c, info.Notes).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 				}
 				if info.URL != "" {
+					// 更新源未给 SHA256 时明确警示：下载后无法校验完整性。
+					if info.SHA256 == "" {
+						components.Text(c, a.tr("该更新源未提供 SHA256，下载的更新包无法校验完整性，请确认来源可信后再使用。")).
+							FontSize(fontCaption).TextColor(t.Danger)
+					}
 					if btn := components.Button(c, a.tr("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading); btn.Clicked() {
 						a.downloadUpdate(info)
 					}
@@ -269,7 +274,11 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 				a.showNotice("下载失败："+downloadErr.Error(), false)
 				return
 			}
-			a.showNotice("更新包已下载："+path, true)
+			if info.SHA256 == "" {
+				a.showNotice("更新包已下载，但更新源未提供 SHA256，未校验完整性："+path, false)
+				return
+			}
+			a.showNotice("更新包已下载（已校验 SHA256）："+path, true)
 		})
 	})
 }
@@ -343,26 +352,42 @@ func (a *chatApp) importBackup() {
 		if err != nil || path == "" {
 			return
 		}
-		a.settings.backupBusy = true
-		var summary *backend.BackupImportSummary
-		var importErr error
-		runAsync(a, "ui.importBackup", func() {
-			summary, importErr = a.backend.ImportBackup(path)
-		}, func() {
-			a.settings.backupBusy = false
-			if importErr != nil {
-				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "导入失败："+importErr.Error(), false)
-				return
-			}
-			a.afterBackupImported()
-			if summary != nil && len(summary.Warnings) > 0 {
-				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK,
-					"备份已导入，但部分项目未成功："+strings.Join(summary.Warnings, "；"), false)
-			}
-			if summary != nil && len(summary.PendingPlugins) > 0 {
-				a.askConfirmImportPlugins(summary.PendingPlugins)
-			}
+		a.confirmImportBackup(path)
+	})
+}
+
+// confirmImportBackup 对选中的备份文件先二次确认，确认后才执行导入（独立成函数便于测试）。
+// 导入会用备份覆盖当前数据，二次确认与删会话/删插件等破坏性操作一致；
+// 取消、Esc 或点遮罩都不执行导入。
+func (a *chatApp) confirmImportBackup(path string) {
+	a.askConfirm("导入备份",
+		"导入将用备份覆盖当前的配置、记忆、人格设定、自定义指令、同名技能与全部定时任务，且无法撤销。确定继续？",
+		"覆盖并导入", func() {
+			a.runImportBackup(path)
 		})
+}
+
+// runImportBackup 用户确认后执行实际导入（后台线程执行，完成后回主线程展示回执）。
+func (a *chatApp) runImportBackup(path string) {
+	a.settings.backupBusy = true
+	var summary *backend.BackupImportSummary
+	var importErr error
+	runAsync(a, "ui.importBackup", func() {
+		summary, importErr = a.backend.ImportBackup(path)
+	}, func() {
+		a.settings.backupBusy = false
+		if importErr != nil {
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, "导入失败："+importErr.Error(), false)
+			return
+		}
+		a.afterBackupImported()
+		if summary != nil && len(summary.Warnings) > 0 {
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK,
+				"备份已导入，但部分项目未成功："+strings.Join(summary.Warnings, "；"), false)
+		}
+		if summary != nil && len(summary.PendingPlugins) > 0 {
+			a.askConfirmImportPlugins(summary.PendingPlugins)
+		}
 	})
 }
 

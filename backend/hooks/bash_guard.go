@@ -444,16 +444,29 @@ func expandHome(p string) string {
 // driveRootRe 匹配 Windows 盘符根及其通配：C:、C:\、C:/、C:\\、C:\*、C:/*。
 var driveRootRe = regexp.MustCompile(`^[a-zA-Z]:[/\\]{0,2}\*?$`)
 
-// msysToWindows 把 Git Bash/MSYS 风格的 /c/... 盘符路径规范为 C:/...（仅 Windows 生效）。
+// msysToWindows 把 POSIX 风格的盘符路径规范为 C:/...（仅 Windows 生效），同时覆盖：
+//   - Git Bash / MSYS 的 /c/...、/c（bash 工具在 Windows 上优先解析到 Git Bash）
+//   - WSL 挂载盘的 /mnt/c/...、/mnt/c（用户手动配置 WSL bash 时）
+//
 // Windows 上 filepath.IsAbs("/c/x") 为 false、filepath.Clean("/c/*") 也不是盘符根，
-// 不转换会让 /c/* 与 /tmp 这类路径同时绕过根目录保护与越界判定。
+// 不转换会让这些路径同时绕过根目录保护与越界判定。
 func msysToWindows(p string) string {
 	if runtime.GOOS != "windows" || len(p) < 2 || p[0] != '/' || p[1] == '/' {
 		return p
 	}
+	if strings.HasPrefix(p, "/mnt/") {
+		rest := p[len("/mnt/"):]
+		if len(rest) >= 1 && isDriveLetter(rest[0]) && (len(rest) == 1 || rest[1] == '/') {
+			tail := ""
+			if len(rest) > 2 {
+				tail = rest[2:]
+			}
+			return strings.ToUpper(string(rest[0])) + ":/" + tail
+		}
+		return p
+	}
 	drive := p[1]
-	isLetter := drive >= 'a' && drive <= 'z' || drive >= 'A' && drive <= 'Z'
-	if !isLetter || len(p) > 2 && p[2] != '/' {
+	if !isDriveLetter(drive) || len(p) > 2 && p[2] != '/' {
 		return p
 	}
 	rest := ""
@@ -461,6 +474,11 @@ func msysToWindows(p string) string {
 		rest = p[3:]
 	}
 	return strings.ToUpper(string(drive)) + ":/" + rest
+}
+
+// isDriveLetter 判断字节是否为 ASCII 盘符字母。
+func isDriveLetter(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 // isRootOrHomeTarget 判断 rm 的目标 token 是否指向根目录或家目录。

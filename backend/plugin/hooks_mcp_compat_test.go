@@ -128,6 +128,9 @@ func TestLoadBundleMCPSemanticErrorsSkipped(t *testing.T) {
 }
 
 func TestLoadBundleMCPSafetyAndStructuralErrorsStillFail(t *testing.T) {
+	// 准备阶段创建符号链接在 Windows 非开发者模式下可能因权限不足失败；
+	// 用 symlinkErr 记下来在子测试里跳过，避免整个用例被误判失败。
+	var symlinkErr error
 	cases := []struct {
 		name string
 		set  func(root, outside string)
@@ -190,7 +193,7 @@ func TestLoadBundleMCPSafetyAndStructuralErrorsStillFail(t *testing.T) {
 				writeFile(t, root, "plugin.json", `{"name":"mcp-link"}`)
 				writeFile(t, outside, "mcp-target.json", `{"mcpServers":{"x":{"command":"echo"}}}`)
 				if err := os.Symlink(filepath.Join(outside, "mcp-target.json"), filepath.Join(root, ".mcp.json")); err != nil {
-					t.Fatalf("symlink: %v", err)
+					symlinkErr = err
 				}
 			},
 		},
@@ -200,7 +203,7 @@ func TestLoadBundleMCPSafetyAndStructuralErrorsStillFail(t *testing.T) {
 				writeFile(t, outside, "ref-mcp.json", `{"mcpServers":{"x":{"command":"echo"}}}`)
 				writeFile(t, root, "plugin.json", `{"name":"mcp-ref-link","mcpServers":"./link-mcp.json"}`)
 				if err := os.Symlink(filepath.Join(outside, "ref-mcp.json"), filepath.Join(root, "link-mcp.json")); err != nil {
-					t.Fatalf("symlink: %v", err)
+					symlinkErr = err
 				}
 			},
 		},
@@ -209,7 +212,11 @@ func TestLoadBundleMCPSafetyAndStructuralErrorsStillFail(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			outside := t.TempDir()
+			symlinkErr = nil
 			tc.set(root, outside)
+			if symlinkErr != nil {
+				t.Skipf("当前环境无法创建符号链接，跳过: %v", symlinkErr)
+			}
 			if _, err := LoadBundle(root, filepath.Join(root, "data")); err == nil {
 				t.Fatal("安全/结构边界错误必须导致 LoadBundle 整体报错")
 			}
@@ -343,7 +350,7 @@ func TestHooksLayoutOverrideVsMerge(t *testing.T) {
 		writeFile(t, root, "plugin.json", `{"name":"root-hooks-link"}`)
 		writeFile(t, outside, "hooks.json", defaultHooks)
 		if err := os.Symlink(filepath.Join(outside, "hooks.json"), filepath.Join(root, "hooks.json")); err != nil {
-			t.Fatalf("symlink: %v", err)
+			t.Skipf("当前环境无法创建符号链接，跳过: %v", err)
 		}
 		if _, err := LoadBundle(root, filepath.Join(root, "data")); err == nil || !strings.Contains(err.Error(), "链接") {
 			t.Fatalf("根 hooks.json 为链接应拒绝，err = %v", err)

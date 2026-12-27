@@ -16,7 +16,8 @@ import (
 
 // askPermission 处理一次权限确认请求（回合 goroutine 调用，阻塞直至用户决策）。
 // 状态置位经 win.Update 切到主线程渲染对话框，随后等待 perm.result 的决策；
-// 已有未决请求时直接拒绝（回合内工具串行执行，此处仅防御并发路径）。
+// 并行工具批（最多 4 个工具同时执行）里的多个审批请求由 ApprovalStore 的容量 1
+// FIFO 排队依次送达这里，因此同一时刻只会有一个未决弹窗；直接拒绝仅是防御性兜底。
 func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionRequest) backend.PermissionDecision {
 	if a.win == nil {
 		return backend.PermissionDeny

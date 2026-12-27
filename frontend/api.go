@@ -7,18 +7,20 @@ import "desktop-agent/backend"
 // SettingsAPI 运行时配置。backend.System 实现全部角色；测试可整体替换，
 // 新页面也可只依赖所需角色接口。
 type ChatAPI interface {
-	StateVersion() uint64                              // 后端单调状态版本（纯内存读，用于快照一致性核对）
-	Submit(input string) bool                          // 提交用户输入开始回合；忙时返回 false
-	SubmitWithFiles(input string, paths []string) bool // 带本地图片附件提交回合
-	Steer(input string) error                          // 向进行中的回合插入引导消息；不可插入时返回原因
-	Cancel()                                           // 请求中断当前进行中的回合（幂等）
-	ContextUsage() backend.ContextUsage                // 上下文占用快照（token 估算 + 压缩状态）
-	UsageStats() backend.UsageSnapshot                 // token 用量统计快照
-	ModelHealth() []backend.ModelHealthInfo            // 模型运行时健康状态
-	HistoryTurns() []backend.TurnSummary               // 跨重启持久化的回合摘要（恢复对话展示）
-	SetOnEvent(fn func(backend.AgentEvent))            // 注册事件回调（唯一事件通道）
-	SetPermissionAsker(fn backend.PermissionAsker)     // 注册权限确认通道（未注册时后端安全拒绝）
-	SetUserAsker(fn backend.UserAsker)                 // 注册用户提问通道（未注册时 ask_user 自动降级）
+	StateVersion() uint64     // 后端单调状态版本（纯内存读，用于快照一致性核对）
+	Submit(input string) bool // 提交用户输入开始回合；忙时返回 false
+	// 带本地图片附件提交回合（阻塞读图/编码，调用方应放在后台线程）。
+	// nil=已受理；error=可直接展示的失败原因（附件校验失败或 backend.ErrTurnBusy）。
+	SubmitWithFiles(input string, paths []string) error
+	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
+	Cancel()                                       // 请求中断当前进行中的回合（幂等）
+	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
+	UsageStats() backend.UsageSnapshot             // token 用量统计快照
+	ModelHealth() []backend.ModelHealthInfo        // 模型运行时健康状态
+	HistoryTurns() []backend.TurnSummary           // 跨重启持久化的回合摘要（恢复对话展示）
+	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
+	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
+	SetUserAsker(fn backend.UserAsker)             // 注册用户提问通道（未注册时 ask_user 自动降级）
 }
 
 type SessionAPI interface {

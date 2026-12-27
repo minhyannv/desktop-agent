@@ -36,7 +36,7 @@ func NewGlobTool(workDir workspace.Provider) *GlobTool {
 }
 
 // globToolDescription 是 glob 工具的人类可读描述，Definition 与 Description 共用。
-const globToolDescription = "Find files matching a glob pattern. Patterns are relative to the workspace root; at most 2000 matches are returned."
+const globToolDescription = "Find files matching a glob pattern. Patterns are relative to the workspace root; VCS, dependency and build directories (e.g. .git, node_modules, vendor, dist, target) are skipped; at most 2000 matches are returned."
 
 // Name 返回工具名称。
 func (g *GlobTool) Name() string {
@@ -121,6 +121,10 @@ func globWorkspace(workDir, pattern string) ([]string, bool, error) {
 		rel, rerr := filepath.Rel(workDir, p)
 		if rerr != nil || rel == "." {
 			return nil
+		}
+		// VCS/依赖/构建目录不参与匹配（与 grep 口径一致），避免大仓库被 node_modules 等挤爆结果。
+		if d.IsDir() && shouldSkipWalkDir(d.Name(), p, workDir) {
+			return fs.SkipDir
 		}
 		segs := strings.Split(filepath.ToSlash(rel), "/")
 		if !recursive {

@@ -82,12 +82,8 @@ func TestGrepSkipsBinaryAndSymlinkEscapes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("needle outside secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(dir, "linkfile.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(dir, "linkdir")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, filepath.Join(outside, "secret.txt"), filepath.Join(dir, "linkfile.txt"))
+	symlinkOrSkip(t, outside, filepath.Join(dir, "linkdir"))
 
 	g := NewGrepTool(workspace.NewRoot(dir, workspace.Options{}))
 	out, st := g.Execute(`{"pattern":"needle"}`)
@@ -96,6 +92,66 @@ func TestGrepSkipsBinaryAndSymlinkEscapes(t *testing.T) {
 	}
 	if out != "(no matches)" {
 		t.Fatalf("二进制与符号链接指向的外部内容均不应命中: %q", out)
+	}
+}
+
+// symlinkOrSkip 创建符号链接；Windows 未开启开发者模式/非管理员时返回
+// ERROR_PRIVILEGE_NOT_HELD（无权创建符号链接），属于环境能力限制而非回归，跳过当前用例。
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(target, link)
+	if err == nil {
+		return
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "privilege") || strings.Contains(msg, "access is denied") ||
+		strings.Contains(msg, "拒绝访问") || strings.Contains(msg, "privilege is not held") {
+		t.Skipf("当前账号无权创建符号链接，跳过: %v", err)
+	}
+	t.Fatalf("创建符号链接失败: %v", err)
+}
+
+// grep 与 glob 默认跳过依赖/构建产物目录，避免扫描预算被 node_modules 等耗尽后
+// 误报「无匹配」；显式把 path 指到依赖目录内部时仍照常搜索。
+func TestGrepAndGlobSkipDependencyAndBuildDirs(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(rel, content string) {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("src/main.go", "needle in source\n")
+	mk("node_modules/pkg/index.js", "needle in dep\n")
+	mk("vendor/lib/x.go", "needle in vendor\n")
+	mk(".venv/lib/site.py", "needle in venv\n")
+	mk("dist/app.js", "needle in dist\n")
+	mk("build/out.txt", "needle in build\n")
+	mk("target/out.txt", "needle in target\n")
+	mk("pkg/__pycache__/a.py", "needle in pycache\n")
+
+	root := workspace.NewRoot(dir, workspace.Options{})
+	out, st := NewGrepTool(root).Execute(`{"pattern":"needle"}`)
+	if st != ToolStatusSuccess || out != "src/main.go:1:needle in source" {
+		t.Errorf("默认搜索应只命中源码: %s %q", st, out)
+	}
+	// 显式指向被跳过目录内部：遍历根自身不跳过，照常搜索。
+	out, st = NewGrepTool(root).Execute(`{"pattern":"needle","path":"node_modules"}`)
+	if st != ToolStatusSuccess || !strings.Contains(out, "node_modules/pkg/index.js:1:needle in dep") {
+		t.Errorf("显式搜索依赖目录应生效: %s %q", st, out)
+	}
+
+	gout, st := NewGlobTool(root).Execute(`{"pattern":"**/*"}`)
+	if st != ToolStatusSuccess || !strings.Contains(gout, filepath.Join("src", "main.go")) {
+		t.Fatalf("glob 应命中源码: %s %q", st, gout)
+	}
+	for _, skipped := range []string{"node_modules", "vendor", ".venv", "dist", "build", "target", "__pycache__"} {
+		if strings.Contains(gout, skipped) {
+			t.Errorf("glob 不应枚举 %s: %q", skipped, gout)
+		}
 	}
 }
 

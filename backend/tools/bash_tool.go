@@ -99,7 +99,13 @@ func (b *BashTool) run(parent context.Context, command string) (string, ToolStat
 	ctx, cancel := context.WithTimeout(parent, b.timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	// 显式解析 bash：Windows 上拒绝静默落到 WSL 的 System32\bash.exe（路径/编码/越界
+	// 防护口径都会与工作区脱节），改用 Git Bash 或 DESKTOP_AGENT_BASH 指定的路径。
+	bashPath, err := resolveBash()
+	if err != nil {
+		return toolError(err)
+	}
+	cmd := exec.CommandContext(ctx, bashPath, "-c", command)
 	// WaitDelay 兜底：孙进程持有管道时，取消后最多等 2s 即释放管道返回。
 	cmd.WaitDelay = 2 * time.Second
 	if b.workDir != nil {

@@ -311,22 +311,43 @@ func (a *chatApp) steerTurn(text string) error {
 	return nil
 }
 
-// submitTurn 提交一轮新的用户输入并追加本地 Waiting 回合卡。
-// 斜杠指令展开由后端完成，对话气泡仍展示用户原始输入。
-// 返回 false 表示引擎忙或已关闭，调用方负责提示并保留草稿。
-func (a *chatApp) submitTurn(text string) bool {
-	files := append([]string(nil), a.pendingFiles...)
-	if len(files) > 0 {
-		if !a.backend.SubmitWithFiles(text, files) {
-			return false
-		}
-		a.pendingFiles = nil
-	} else if !a.backend.Submit(text) {
-		return false
+// submitTextOnly 只提交文本（不携带待发送附件），用于快速提问等无附件入口。
+// 成功时追加本地 Waiting 回合卡；失败返回可直接展示的原因（如引擎忙）。
+func (a *chatApp) submitTextOnly(text string) error {
+	if !a.backend.Submit(text) {
+		return backend.ErrTurnBusy
 	}
 	a.session.historyExpanded = false
-	tr := a.appendTurn(text, chat.Waiting)
-	tr.files = append([]string(nil), files...)
+	a.appendTurn(text, chat.Waiting)
+	return nil
+}
+
+// rollbackTurn 撤销刚追加、尚未提交成功的 Waiting 回合卡（提交失败时主线程调用）。
+func (a *chatApp) rollbackTurn(tr *turnRecord) {
+	if tr == nil {
+		return
+	}
+	for i := len(a.entries) - 1; i >= 0; i-- {
+		if a.entries[i].turn == tr {
+			a.entries = append(a.entries[:i], a.entries[i+1:]...)
+			break
+		}
+	}
+	if a.currentTurn == tr {
+		a.currentTurn = nil
+	}
+}
+
+// samePaths 判断两个路径切片是否逐项相同（忽略顺序无关的细节，只做快照比较）。
+func samePaths(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
 	return true
 }
 
@@ -368,10 +389,17 @@ func (a *chatApp) slashHint(c *ui.Context) {
 // send 由输入框 Enter、发送按钮或欢迎页 chip 触发（主线程）。
 // 提交成功后追加一个 Waiting 状态的回合记录，后续事件由 handleEvent 归属到该回合。
 // 发送即收起历史抽屉：新消息的回合流紧接着就要渲染，抽屉遮在上面没有意义。
+// 带图片附件时读盘/校验/base64 编码（最多 20MB）放在后台线程，失败时展示后端给的具体原因。
 func (a *chatApp) send() {
 	text := strings.TrimSpace(a.draft)
 	hasFiles := len(a.pendingFiles) > 0
 	if text == "" && !hasFiles {
+		return
+	}
+	// 带附件的后台提交尚未返回时，回合卡已先放进去（runningNow 为 true），
+	// 必须在 steer 分支之前拦住，否则会误走「插入当前回合」并收到后端报错。
+	if a.submitting {
+		a.showNotice("正在处理上一条带附件的消息，请稍候再发送", false)
 		return
 	}
 	if a.runningNow() {
@@ -387,14 +415,70 @@ func (a *chatApp) send() {
 		a.showNotice("已插入当前回合，下一步生效", true)
 		return
 	}
-	// 通过统一引擎提交回合；引擎忙或附件读取失败时返回 false，必须给用户反馈。
-	if !a.submitTurn(text) {
-		if hasFiles {
-			a.showNotice("提交失败：请检查图片格式/大小，或稍后重试", false)
-		} else {
-			a.showNotice("上一回合尚未结束，请稍后再发送", false)
+	if a.submitting {
+		return // 上一笔带附件的提交仍在读图/编码中，避免连点重复提交
+	}
+	files := append([]string(nil), a.pendingFiles...)
+	draftBefore := a.draft
+	// 先放 Waiting 回合卡再提交：后台提交期间到达的事件可能早于完成回调，
+	// 回合卡必须已存在才能被 handleEvent 正确归属；提交失败时回滚这张卡。
+	tr := a.appendTurn(text, chat.Waiting)
+	tr.files = append([]string(nil), files...)
+	a.session.historyExpanded = false
+
+	submit := func() error {
+		if len(files) > 0 {
+			return a.backend.SubmitWithFiles(text, files)
+		}
+		if !a.backend.Submit(text) {
+			return backend.ErrTurnBusy
+		}
+		return nil
+	}
+	if len(files) == 0 {
+		if err := submit(); err != nil {
+			a.rollbackTurn(tr)
+			a.showNotice("提交失败："+err.Error(), false)
+			return
+		}
+		a.draft = ""
+		return
+	}
+
+	a.submitting = true
+	originSession := a.session.sessionID
+	var submitErr error
+	runAsync(a, "ui.submitTurn", func() {
+		submitErr = submit()
+	}, func() {
+		a.finishAttachmentSubmit(originSession, draftBefore, files, tr, submitErr)
+	})
+}
+
+// finishAttachmentSubmit 是带附件后台提交完成后的主线程收尾：复位 submitting、
+// 失败时回滚 Waiting 回合卡并提示原因、成功时清理与提交快照一致的草稿与附件；
+// 后台读图期间用户切换了会话时不触碰新会话输入区，但要清掉旧会话里
+// 本次已成功提交内容的暂存草稿，避免切回旧会话时已发送内容又变回未发送草稿。
+func (a *chatApp) finishAttachmentSubmit(originSession, draftBefore string, files []string, tr *turnRecord, submitErr error) {
+	a.submitting = false
+	if a.session.sessionID != originSession {
+		if submitErr == nil && a.session.drafts != nil {
+			if d, ok := a.session.drafts[originSession]; ok && d.text == draftBefore && samePaths(d.files, files) {
+				delete(a.session.drafts, originSession)
+			}
 		}
 		return
 	}
-	a.draft = ""
+	if submitErr != nil {
+		a.rollbackTurn(tr)
+		a.showNotice("提交失败："+submitErr.Error(), false)
+		return
+	}
+	// 后台读图期间用户可能继续编辑草稿或增删附件：仅在未被改动时清空，避免吞掉新输入。
+	if a.draft == draftBefore {
+		a.draft = ""
+	}
+	if samePaths(a.pendingFiles, files) {
+		a.pendingFiles = nil
+	}
 }

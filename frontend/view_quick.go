@@ -72,13 +72,9 @@ func (a *chatApp) submitQuick() {
 		a.quick.draft, a.quick.err = "", ""
 		a.showNotice("已插入当前回合，下一步生效", true)
 	} else {
-		// 快速提问只提交输入框文本，不得吞掉主窗口尚未发送的附件。
-		pending := a.pendingFiles
-		a.pendingFiles = nil
-		submitted := a.submitTurn(text)
-		a.pendingFiles = pending
-		if !submitted {
-			a.quick.err = "上一回合尚未结束，请稍后再试"
+		// 快速提问只提交输入框文本，不触碰主窗口待发送的附件（submitTextOnly 不带附件）。
+		if err := a.submitTextOnly(text); err != nil {
+			a.quick.err = "提交失败：" + err.Error()
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""

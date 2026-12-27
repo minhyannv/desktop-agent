@@ -2,7 +2,6 @@ package tools
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -79,9 +78,11 @@ func TestWorkspaceToolsFollowSwitchedRoot(t *testing.T) {
 		t.Errorf("glob 结果 = %q, 应只匹配新工作区文件", out)
 	}
 
-	if _, err := exec.LookPath("bash"); err == nil {
+	if _, err := resolveBash(); err == nil {
 		// Git Bash 的 /tmp 是 MSYS 挂载点（映射到 %TEMP%），pwd -P 输出
 		// /tmp/... 无法与盘符路径比较；Windows 下用 pwd -W 取原生盘符路径。
+		// resolveBash 在 Windows 上只返回 Git Bash，因此 -W 可用；找不到 Git Bash
+		// （例如只装了 WSL）时跳过，不再假设 PATH 上的 bash 一定是 MSYS。
 		cmd := `{"command":"pwd -P"}`
 		if runtime.GOOS == "windows" {
 			cmd = `{"command":"pwd -W"}`
@@ -90,6 +91,8 @@ func TestWorkspaceToolsFollowSwitchedRoot(t *testing.T) {
 		if st != ToolStatusSuccess || !sameShellDir(strings.TrimSpace(out), root.Current()) {
 			t.Errorf("切换后 bash pwd = (%s, %q), want %q", st, out, root.Current())
 		}
+	} else {
+		t.Logf("跳过 bash cwd 断言：%v", err)
 	}
 }
 

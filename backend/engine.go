@@ -126,6 +126,10 @@ func (e *TurnEngine) Cancel() {
 	}
 }
 
+// ErrTurnBusy 表示本次提交未获受理：上一回合仍在进行，或应用已进入关闭流程。
+// 与附件读取/校验失败的错误一起，供提交接口把真实原因透出到界面。
+var ErrTurnBusy = errors.New("上一回合尚未结束或应用正在关闭，请稍后再发送")
+
 // Submit 尝试提交一次用户输入并异步执行回合；上一回合进行中返回 false。
 func (e *TurnEngine) Submit(input string) bool {
 	return e.SubmitWithAttachments(input, nil)

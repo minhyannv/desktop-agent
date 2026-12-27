@@ -445,6 +445,20 @@ func (a *chatApp) syncSessionID(id string) {
 	a.session.sessionID = id
 	a.rebuildChat()
 	a.restoreSessionDraft(id)
+	a.applySessionModel(a.backend.Config().ActiveModel)
+}
+
+// applySessionModel 让输入区的当前模型与后端保持一致：defaultModel 是调用方已读到的
+// 全局默认模型（不在本函数里重复调 Config），再叠加当前会话的覆盖。切到「没有覆盖」的
+// 会话时必须回落到默认模型——只在新值非空时赋值会让上一个会话的覆盖模型残留在选择器
+// 与视觉能力判断里，与实际请求不一致。
+func (a *chatApp) applySessionModel(defaultModel string) {
+	a.model.defaultModel = defaultModel
+	active := defaultModel
+	if m := a.backend.SessionModel(); m != "" {
+		active = m
+	}
+	a.model.activeModel = active
 }
 
 // rememberCurrentDraft 把当前会话未发送的输入与附件按会话 ID 暂存；
@@ -486,10 +500,7 @@ func (a *chatApp) refreshSessions() {
 	a.session.sessions = a.backend.ListSessions()
 	a.syncSessionID(a.backend.SessionID())
 	a.domains.session.markCommitted(a.backend.StateVersion())
-	a.model.defaultModel = a.backend.Config().ActiveModel
-	if m := a.backend.SessionModel(); m != "" {
-		a.model.activeModel = m
-	}
+	a.applySessionModel(a.backend.Config().ActiveModel)
 }
 
 // rebuildChat 切换会话后重建对话区：按新会话历史重建回合流。

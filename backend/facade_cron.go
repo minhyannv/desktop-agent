@@ -1,9 +1,5 @@
 package backend
 
-import (
-	"desktop-agent/backend/safego"
-)
-
 func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
 
 // CreateCronJob 手动创建一个定时任务（调度定义非法时返回错误）。
@@ -48,7 +44,9 @@ func (s *System) DeleteCronJob(id string) bool {
 // CronRuns 返回指定定时任务的运行历史（新的在前；独立会话执行的记录落盘于此）。
 func (s *System) CronRuns(jobID string) []CronRunRecord { return s.cronR.Runs(jobID) }
 
-// RunCronNow 手动触发一次定时任务（与到点触发同一执行路径）；任务不存在返回 false。
+// RunCronNow 手动触发一次定时任务（与到点触发同一执行路径）。
+// 返回是否获准执行：任务不存在、已在执行中或执行器已关闭都返回 false，
+// 前端据此区分「已触发」与「未触发」，不会把被拒绝的请求显示成已启动。
 func (s *System) RunCronNow(jobID string) bool {
 	defer s.bumpStateVersion()
 
@@ -56,8 +54,11 @@ func (s *System) RunCronNow(jobID string) bool {
 	if !ok {
 		return false
 	}
-	safego.Go("cron.manual", func() { s.cronR.Execute(job) })
-	return true
+	accepted, reason := s.cronR.TryStart(job)
+	if !accepted {
+		s.logger().Info("cron manual run refused", "id", jobID, "reason", reason)
+	}
+	return accepted
 }
 
 // CronRunning 返回正在执行的定时任务 ID 集合（运行态权威来源；

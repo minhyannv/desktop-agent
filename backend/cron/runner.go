@@ -152,21 +152,41 @@ func (r *Runner) Fire(job CronJob) FireHandle {
 
 // Execute 手动触发一次定时任务；返回是否获准执行（任务已删除、关门或同任务重入时为 false）。
 func (r *Runner) Execute(job CronJob) bool {
-	if !r.jobExists(job.ID) {
-		return false
-	}
-	run, _ := r.admit(job)
+	run, _ := r.admitManual(job)
 	if run == nil {
-		return false
-	}
-	// 准入后再复查一次：检查与登记之间任务可能被删除，
-	// 此时 RemoveJob 已错过这次 run，必须在这里放弃，避免已删任务继续执行。
-	if !r.jobExists(job.ID) {
-		r.releaseRun(run)
 		return false
 	}
 	r.executeAdmitted(job, run)
 	return true
+}
+
+// TryStart 立即返回准入结果，获准后在后台执行（供手动触发路径用：调用方需要
+// 立刻知道是「已触发」还是「已在执行中/执行器已关闭」，而不是等整次运行结束）。
+// 返回 accepted=false 时 reason 为拒绝原因；任务不存在（或准入后消失）时 reason 为空。
+func (r *Runner) TryStart(job CronJob) (accepted bool, reason string) {
+	run, why := r.admitManual(job)
+	if run == nil {
+		return false, why
+	}
+	safego.Go("cron.run", func() { r.executeAdmitted(job, run) })
+	return true, ""
+}
+
+// admitManual 是手动触发的准入序列：任务存在 → 准入登记 → 再复查任务仍存在。
+// 检查与登记之间任务可能被删除，此时 RemoveJob 已错过这次 run，必须放弃执行。
+func (r *Runner) admitManual(job CronJob) (*cronRun, string) {
+	if !r.jobExists(job.ID) {
+		return nil, ""
+	}
+	run, why := r.admit(job)
+	if run == nil {
+		return nil, why
+	}
+	if !r.jobExists(job.ID) {
+		r.releaseRun(run)
+		return nil, ""
+	}
+	return run, ""
 }
 
 // jobExists 查询任务是否仍存在；未注入查询时视为存在（测试/最小组装）。

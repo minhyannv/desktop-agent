@@ -46,7 +46,7 @@ func NewGrepTool(workDir workspace.Provider) *GrepTool {
 	return &GrepTool{workDir: workDir}
 }
 
-const grepToolDescription = "Search file contents with a regular expression and return matching lines as path:line:text. Symlinks, binary files and VCS directories are skipped; large files and results are bounded."
+const grepToolDescription = "Search file contents with a regular expression and return matching lines as path:line:text. Symlinks, binary files, VCS directories and dependency/build directories (e.g. node_modules, vendor, dist, build, target) are skipped; large files and results are bounded."
 
 // Name 返回工具名称。
 func (g *GrepTool) Name() string { return "grep" }
@@ -232,11 +232,9 @@ func (g *GrepTool) ExecuteWithOutside(args string, allowOutside bool) (string, T
 				return nil
 			}
 			if d.IsDir() {
-				switch d.Name() {
-				case ".git", ".hg", ".svn":
-					if p != abs {
-						return fs.SkipDir
-					}
+				// 跳过 VCS 与依赖/构建目录（遍历根自身不跳过：显式 path 指进去照常搜索）。
+				if shouldSkipWalkDir(d.Name(), p, abs) {
+					return fs.SkipDir
 				}
 				if tooMany() {
 					truncated = true

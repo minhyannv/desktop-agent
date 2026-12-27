@@ -442,6 +442,7 @@ type chatApp struct {
 
 	lang         string         // 界面文案语言（当前完整支持 zh）
 	pendingFiles []string       // 待随下一条消息提交的本地附件路径
+	submitting   bool           // 带图片附件的后台读图/编码提交进行中（防连点重复提交）
 	commandEdit  skillEditState // 用户斜杠命令编辑器状态
 	soul         soulState      // 人格设定（SOUL.md）页面状态
 
@@ -609,10 +610,7 @@ func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
 	a.lang = "zh" // 界面目前仅完整支持中文，统一中文显示避免英文侧栏配中文正文的割裂
 	a.model.models, a.model.defaultModel = cfg.Models, cfg.ActiveModel
-	a.model.activeModel = cfg.ActiveModel
-	if cfg.SessionModel != "" {
-		a.model.activeModel = cfg.SessionModel
-	}
+	a.applySessionModel(cfg.ActiveModel)
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）
 	a.pollSnapshotsAsync()
 }
