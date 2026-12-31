@@ -43,6 +43,9 @@ const (
 	cardPadX   = space18 // 卡片横向内边距
 	controlGap = space8  // 控件与操作行统一间距
 	sectionGap = space12 // 弹窗内分组间距
+	// scrollViewGutter 为悬浮滚动条预留的右侧内边距：主题滚动条宽 8，再留 6 间隙，
+	// 保证全宽输入框/卡片/按钮的右边缘不被覆盖式滚动条压住。
+	scrollViewGutter = space14
 )
 
 // contentTheme 返回内容优先版主题。配色、语义色完全沿用 Onevra；

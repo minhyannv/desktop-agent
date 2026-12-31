@@ -482,3 +482,80 @@ func TestSubagentRawProtocolSystemPromptNotDuplicated(t *testing.T) {
 		t.Fatalf("system prompt duplicated or missing: %q", systems)
 	}
 }
+
+// 默认子代理配置在运行时生效：自定义提示拼在内置身份说明之前，工具白名单与轮次上限生效，
+// 模型为空时回退路由 SubagentModel，未配置时使用默认工具集与默认提示。
+func TestDefaultSubagentConfigRuntime(t *testing.T) {
+	cfg := config.LoadConfigFrom(t.TempDir() + "/config.json")
+	if err := cfg.SetModelsAndRouting([]config.ModelConfig{
+		{Name: "active", BaseURL: "https://x/v1", APIKey: "k"},
+		{Name: "sub", BaseURL: "https://x/v1", APIKey: "k"},
+	}, "active", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	ag := NewAgent(Params{Cfg: cfg})
+	base := ag.defaultSubagentDef()
+	if base == nil || len(base.Tools) != len(config.DefaultSubagentTools()) {
+		t.Fatalf("未配置时默认子代理应使用默认工具集: %+v", base)
+	}
+	for i, want := range config.DefaultSubagentTools() {
+		if base.Tools[i] != want {
+			t.Fatalf("默认工具集不符: %+v", base.Tools)
+		}
+	}
+	if err := cfg.SaveDefaultSubagent(config.SubagentDef{
+		Name:        config.DefaultSubagentName,
+		Description: "团队默认",
+		Prompt:      "你是团队默认子代理。",
+		Tools:       []string{"read_file"},
+		MaxTurns:    7,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ag.RefreshContext()
+	def := ag.defaultSubagentDef()
+	if def == nil || def.Type != config.DefaultSubagentName || def.Prompt != "你是团队默认子代理。" ||
+		def.MaxTurns != 7 || len(def.Tools) != 1 || def.Tools[0] != "read_file" {
+		t.Fatalf("defaultSubagentDef = %+v", def)
+	}
+	if got := effectiveSubagentMaxTurns(def); got != 7 {
+		t.Errorf("默认子代理轮次上限 = %d, want 7", got)
+	}
+	ag0 := NewAgent(Params{Cfg: config.LoadConfigFrom(t.TempDir() + "/config0.json")})
+	if p0 := ag0.subagentSystemPrompt(); !strings.Contains(p0, config.DefaultSubagentPrompt) {
+		t.Errorf("未配置默认提示时应使用内置通用提示:\n%s", p0)
+	}
+	prompt := ag.subagentSystemPrompt()
+	if !strings.HasPrefix(prompt, "你是团队默认子代理。") || strings.Contains(prompt, "You are a capable AI assistant") {
+		t.Errorf("默认提示应作为基础提示本身（不再拼接另一段固定身份说明）:\n%s", prompt)
+	}
+	_, name, _, err := ag.resolveSubagentLLM(nil)
+	if err != nil || name != "active" {
+		t.Errorf("未配置默认模型应回退默认模型: name=%q err=%v", name, err)
+	}
+	// 会话级模型覆盖不影响未指定模型的子代理（默认与自定义均跟随设置默认模型）。
+	if err := cfg.SetSessionModel("s-test", "sub"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
+	}
+	ag.bindSession("s-test", nil, nil)
+	if _, name, _, err := ag.resolveSubagentLLM(nil); err != nil || name != "active" {
+		t.Errorf("默认子代理应跟随设置默认模型而非会话覆盖: name=%q err=%v", name, err)
+	}
+	if _, name, _, err := ag.resolveSubagentLLM(&SubagentDef{Type: "reviewer"}); err != nil || name != "active" {
+		t.Errorf("自定义子代理未指定模型应跟随设置默认模型: name=%q err=%v", name, err)
+	}
+	if err := cfg.SaveDefaultSubagent(config.SubagentDef{
+		Name:     config.DefaultSubagentName,
+		Prompt:   "你是团队默认子代理。",
+		Tools:    []string{"read_file"},
+		MaxTurns: 7,
+		Model:    "sub",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ag.RefreshContext()
+	_, name, _, err = ag.resolveSubagentLLM(&SubagentDef{Type: config.DefaultSubagentName})
+	if err != nil || name != "sub" {
+		t.Errorf("默认子代理模型应使用路由 SubagentModel: name=%q err=%v", name, err)
+	}
+}

@@ -109,6 +109,7 @@ type stateSnapshots struct {
 	marketplaces     []backend.MarketplaceInfo
 	slashCommands    []backend.SlashCommandInfo
 	subagents        []backend.SubagentDef
+	defaultSubagent  *backend.SubagentDef
 	memory           string
 	memorySet        bool
 	memoryEnabled    bool
@@ -191,6 +192,8 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
 	case "subagents":
 		sn.subagents = nonNilSlice(a.backend.ListSubagents())
+		def := a.backend.DefaultSubagent()
+		sn.defaultSubagent = &def
 	case "memory":
 		sn.memory = a.backend.GetMemory()
 		sn.memorySet = true
@@ -339,6 +342,9 @@ func (a *chatApp) applyPluginSnapshots(sn stateSnapshots) {
 
 // applySubagentSnapshot 应用自定义子代理快照；本地保存/删除后版本不足的快照不得覆盖。
 func (a *chatApp) applySubagentSnapshot(sn stateSnapshots) {
+	if sn.defaultSubagent != nil && a.domains.subagents.allows(sn.version) {
+		a.snapshots.defaultSubagent = cloneSubagentView(*sn.defaultSubagent)
+	}
 	if sn.subagents != nil && a.domains.subagents.allows(sn.version) {
 		a.snapshots.subagents = sn.subagents
 		a.domains.subagents.clear()

@@ -126,6 +126,15 @@ type pluginSubagentCatalog struct {
 	cfg *config.Config
 }
 
+// pluginSubagentTools 返回插件子代理的工具白名单：frontmatter 显式声明时使用声明值，
+// 省略时使用默认子代理工具集（全部内置默认可开工具）。
+func pluginSubagentTools(tools []string) []string {
+	if len(tools) == 0 {
+		return config.DefaultSubagentTools()
+	}
+	return append([]string(nil), tools...)
+}
+
 // ResolveSubagent 查找具名子代理：先匹配用户自定义名称，再匹配插件限定名或唯一短名。
 func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef, bool) {
 	if c == nil {
@@ -134,6 +143,15 @@ func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef,
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return agent.SubagentDef{}, false
+	}
+	// 内置默认子代理有自己的固定名称；按名称显式调用与省略 subagent_type 等价，
+	// 且不接受用户自定义/插件覆盖（名称已保留）。
+	if name == config.DefaultSubagentName {
+		return agent.SubagentDef{
+			Type:        config.DefaultSubagentName,
+			Description: config.DefaultSubagentDescription,
+			Tools:       config.DefaultSubagentTools(),
+		}, true
 	}
 	if c.cfg != nil {
 		if d, ok := c.cfg.Subagent(name); ok {
@@ -157,7 +175,7 @@ func (c *pluginSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef,
 			def := agent.SubagentDef{
 				Type:        b.Name + ":" + a.Name,
 				Description: a.Description,
-				Tools:       append([]string(nil), a.Tools...),
+				Tools:       pluginSubagentTools(a.Tools),
 				Model:       a.Model,
 				Prompt:      a.Prompt,
 				MaxTurns:    a.MaxTurns,
@@ -205,7 +223,7 @@ func (c *pluginSubagentCatalog) ListSubagents() []agent.SubagentDef {
 				out = append(out, agent.SubagentDef{
 					Type:        b.Name + ":" + a.Name,
 					Description: a.Description,
-					Tools:       append([]string(nil), a.Tools...),
+					Tools:       pluginSubagentTools(a.Tools),
 					Model:       a.Model,
 					Prompt:      a.Prompt,
 				})
@@ -219,11 +237,10 @@ func (c *pluginSubagentCatalog) ListSubagents() []agent.SubagentDef {
 // SubagentAccess 返回指定具名子代理可访问的能力：
 //   - 用户自定义子代理（Type 为普通名称，无冒号）读取其自身配置的 MCP/技能权限；
 //   - 插件子代理仅开放所属插件 manifest.subagentAccess 声明的自身组件，不跨插件；
-//   - 默认子代理（def == nil）不获得任何插件能力。
+//   - 默认子代理（def == nil 时未配置权限）不获得任何插件能力；已配置的默认子代理按自身权限放行。
 func (c *pluginSubagentCatalog) SubagentAccess(def *agent.SubagentDef) agent.SubagentAccess {
 	acc := agent.SubagentAccess{
 		MCPServers: map[string]bool{},
-		Skills:     map[string]bool{},
 	}
 	if c == nil || def == nil {
 		return acc
@@ -232,26 +249,19 @@ func (c *pluginSubagentCatalog) SubagentAccess(def *agent.SubagentDef) agent.Sub
 		if c.cfg == nil {
 			return acc
 		}
-		d, ok := c.cfg.Subagent(def.Type)
+		var d config.SubagentDef
+		var ok bool
+		if def.Type == config.DefaultSubagentName {
+			d, ok = c.cfg.DefaultSubagent(), true
+		} else {
+			d, ok = c.cfg.Subagent(def.Type)
+		}
 		if !ok {
 			return acc
 		}
-		if d.AllMCPServers {
-			acc.AllMCPServers = true
-		} else {
-			for _, name := range d.MCPServers {
-				if name = strings.TrimSpace(name); name != "" {
-					acc.MCPServers[name] = true
-				}
-			}
-		}
-		if d.AllSkills {
-			acc.AllSkills = true
-		} else {
-			for _, name := range d.Skills {
-				if name = strings.TrimSpace(name); name != "" {
-					acc.Skills[name] = true
-				}
+		for _, name := range d.MCPServers {
+			if name = strings.TrimSpace(name); name != "" {
+				acc.MCPServers[name] = true
 			}
 		}
 		return acc
@@ -277,10 +287,6 @@ func (c *pluginSubagentCatalog) SubagentAccess(def *agent.SubagentDef) agent.Sub
 	for _, srv := range bundle.MCPServers {
 		ownServers[srv.Name] = true
 	}
-	ownSkills := make(map[string]bool, len(bundle.Skills))
-	for _, ref := range bundle.Skills {
-		ownSkills[ref.Name] = true
-	}
 	sa := bundle.SubagentAccess
 	if sa.AllMCPServers {
 		for name := range ownServers {
@@ -293,19 +299,6 @@ func (c *pluginSubagentCatalog) SubagentAccess(def *agent.SubagentDef) agent.Sub
 				continue
 			}
 			acc.MCPServers[bundle.QualifiedServer(raw)] = true
-		}
-	}
-	if sa.AllSkills {
-		for name := range ownSkills {
-			acc.Skills[bundle.QualifiedSkill(name)] = true
-		}
-	} else {
-		for _, raw := range sa.Skills {
-			raw = strings.TrimSpace(raw)
-			if raw == "" || strings.Contains(raw, "__") || strings.Contains(raw, ":") || !ownSkills[raw] {
-				continue
-			}
-			acc.Skills[bundle.QualifiedSkill(raw)] = true
 		}
 	}
 	return acc

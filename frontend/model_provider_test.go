@@ -232,8 +232,11 @@ func TestRoutingSelectorsUseRowIDsAndSaveNames(t *testing.T) {
 		ids[r.name] = r.id
 	}
 	d := &app.settings.draft
-	if d.utilityRow != ids["b"] || d.subagentRow != ids["a"] {
-		t.Fatalf("辅助/子代理引用应映射到行 ID: utility=%d subagent=%d ids=%v", d.utilityRow, d.subagentRow, ids)
+	if d.utilityRow != ids["b"] {
+		t.Fatalf("辅助引用应映射到行 ID: utility=%d ids=%v", d.utilityRow, ids)
+	}
+	if app.model.subagentModel != "a" {
+		t.Fatalf("默认子代理模型应从配置同步: model=%q", app.model.subagentModel)
 	}
 	if len(d.fallbackRows) != 2 || d.fallbackRows[0] != ids["b"] || d.fallbackRows[1] != ids["c"] {
 		t.Fatalf("回退链应保持顺序映射到行 ID: %v", d.fallbackRows)
@@ -246,7 +249,7 @@ func TestRoutingSelectorsUseRowIDsAndSaveNames(t *testing.T) {
 		t.Fatalf("保存失败: %q", app.settings.status)
 	}
 	if fake.modelRoutingSet[0] != "b2" || fake.modelRoutingSet[1] != "a" {
-		t.Errorf("路由保存名称不对: %+v", fake.modelRoutingSet)
+		t.Errorf("路由保存名称不对（默认子代理模型应原样保留）: %+v", fake.modelRoutingSet)
 	}
 	fb, _ := fake.modelRoutingSet[2].([]string)
 	if len(fb) != 2 || fb[0] != "b2" || fb[1] != "c" {
@@ -284,10 +287,10 @@ func TestRoutingReferencesCleanup(t *testing.T) {
 	if len(app.settings.draft.fallbackRows) != 1 {
 		t.Fatalf("默认模型不应能加入回退链: %v", app.settings.draft.fallbackRows)
 	}
-	// 删除 c：子代理引用清空，回退链移除 c。
+	// 删除 c：回退链移除 c。
 	app.removeModelRow(idx["c"])
-	if app.settings.draft.subagentRow != 0 || len(app.settings.draft.fallbackRows) != 0 {
-		t.Fatalf("删除模型应清理路由引用: subagent=%d fallbacks=%v", app.settings.draft.subagentRow, app.settings.draft.fallbackRows)
+	if len(app.settings.draft.fallbackRows) != 0 {
+		t.Fatalf("删除模型应清理回退链引用: fallbacks=%v", app.settings.draft.fallbackRows)
 	}
 	// 删除 b（当前默认 + 辅助引用）：默认标记落到剩余首行，辅助引用清空。
 	app.removeModelRow(idx["b"])
@@ -297,7 +300,8 @@ func TestRoutingReferencesCleanup(t *testing.T) {
 }
 
 // 设置页模型行用「默认模型」单选表达默认；无停用开关；
-// 「高级路由」默认收起，展开后用下拉/列表管理辅助、子代理与回退链。
+// 「高级路由」默认收起，展开后用下拉/列表管理辅助模型与回退链；
+// 默认子代理模型已迁到子代理页，不再出现在高级路由里。
 func TestSettingsRendersDefaultModelAndAdvancedRouting(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg.Models = []backend.ModelEntry{
@@ -311,15 +315,16 @@ func TestSettingsRendersDefaultModelAndAdvancedRouting(t *testing.T) {
 	expectLabel(t, tt, "● 默认模型", true)
 	expectLabel(t, tt, "设为默认", true)
 	expectLabel(t, tt, "停用", false)
-	expectLabel(t, tt, "高级路由（可选）：辅助 b · 子代理 跟随默认 · 回退 未设置", true)
+	expectLabel(t, tt, "高级路由（可选）：辅助 b · 回退 未设置", true)
 	expectLabel(t, tt, "辅助模型", false)
 
 	// 展开高级路由（滚动区内的按钮在测试窗口外，直接置位后重建视图验证展开内容）。
 	app.settings.routingOpen = true
 	tt = ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "辅助模型", true)
-	expectLabel(t, tt, "子代理模型", true)
+	expectLabel(t, tt, "子代理模型", false)
 	expectLabel(t, tt, "回退链", true)
+	expectLabel(t, tt, "辅助模型用于上下文压缩与摘要；回退链在当前模型调用失败时按顺序依次尝试；默认子代理模型在「子代理」页的默认子代理卡片中配置。", true)
 	expectLabel(t, tt, "未设置回退模型", true)
 	expectLabel(t, tt, "+ 添加回退", true)
 	expectLabel(t, tt, "收起高级路由", true)

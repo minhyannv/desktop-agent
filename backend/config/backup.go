@@ -136,6 +136,9 @@ func (c *Config) ApplyBackup(data []byte) error {
 	}
 
 	// 自定义子代理：逐条校验后合并。
+	if b.DefaultSubagent != nil {
+		c.defaultSubagent = normalizeLoadedDefaultSubagent(b.DefaultSubagent)
+	}
 	c.subagents = make(map[string]SubagentDef, len(b.Subagents))
 	for _, def := range b.Subagents {
 		norm, err := normalizeSubagentDef(def)

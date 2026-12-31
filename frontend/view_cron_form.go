@@ -145,6 +145,20 @@ func modelSelectOptions(models []backend.ModelEntry, current, emptyLabel string)
 	return opts
 }
 
+// modelUsable 报告模型中是否存在同名且未停用的条目（保存路由引用前校验用）。
+func modelUsable(models []backend.ModelEntry, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	for _, m := range models {
+		if strings.TrimSpace(m.Name) == name && !m.Disabled {
+			return true
+		}
+	}
+	return false
+}
+
 // cronCreatePanel 渲染新建面板（仅展开时占地方）：
 // 字段带小标题、底部细分隔线隔开操作区，主按钮「创建任务」靠右，
 // 取消/关闭走弱化按钮，报错就地展示在操作区左侧。

@@ -395,13 +395,16 @@ func TestBuiltinToolsSearchAndGrouping(t *testing.T) {
 		{Name: "bash", Description: "Run shell", Enabled: true},
 		{Name: "read_file", Description: "Read file", Enabled: true},
 		{Name: "web_search", Description: "Search web", Enabled: false},
+		{Name: "save_artifact", Description: "Save artifact", Enabled: true},
 	}
 	app.applyStateSnapshots(stateSnapshots{version: 1, tools: fake.tools})
 
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "文件与执行", true)
+	expectLabel(t, tt, "产物", true)
 	expectLabel(t, tt, "网络", true)
 	expectLabel(t, tt, "bash", true)
+	expectLabel(t, tt, "save_artifact", true)
 	expectLabel(t, tt, "web_search", true)
 
 	app.lists.toolSearch = "web"

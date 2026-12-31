@@ -38,21 +38,25 @@ func defaultPermissions() PermissionsConfig {
 		Default:          PermissionAsk,
 		OutsideWorkspace: PermissionAsk,
 		Tools: map[string]string{
-			"read_file":           PermissionAllow,
-			"glob":                PermissionAllow,
-			"grep":                PermissionAllow,
-			"list_skills":         PermissionAllow,
-			"load_skill":          PermissionAllow,
-			"load_skill_resource": PermissionAllow,
-			"memory_read":         PermissionAllow, // 只读本用户自己的记忆库
-			"list_schedule_tasks": PermissionAllow,
-			"todo_write":          PermissionAllow,
-			"compact":             PermissionAllow,
-			"ask_user":            PermissionAllow, // 弹窗本身就是用户决策，不再叠一层权限确认
-			"write_file":          PermissionSession,
-			"edit_file":           PermissionSession,
-			"web_fetch":           PermissionSession, // 每会话确认一次：URL 可能来自网页里的提示词注入
-			"web_search":          PermissionSession, // 与 web_fetch 同属外发，会话确认一次
+			"read_file":              PermissionAllow,
+			"glob":                   PermissionAllow,
+			"grep":                   PermissionAllow,
+			"list_skills":            PermissionAllow,
+			"load_skill":             PermissionAllow,
+			"load_skill_resource":    PermissionAllow,
+			"memory_read":            PermissionAllow, // 只读本用户自己的记忆库
+			"list_schedule_tasks":    PermissionAllow,
+			"list_artifacts":         PermissionAllow,
+			"list_artifact_versions": PermissionAllow,
+			"todo_write":             PermissionAllow,
+			"compact":                PermissionAllow,
+			"ask_user":               PermissionAllow, // 弹窗本身就是用户决策，不再叠一层权限确认
+			"write_file":             PermissionSession,
+			"edit_file":              PermissionSession,
+			"save_artifact":          PermissionSession, // 与文件写入同属写操作，会话确认一次
+			"delete_artifact":        PermissionAsk,     // 删除产物全部版本不可恢复，每次确认
+			"web_fetch":              PermissionSession, // 每会话确认一次：URL 可能来自网页里的提示词注入
+			"web_search":             PermissionSession, // 与 web_fetch 同属外发，会话确认一次
 		},
 	}
 }

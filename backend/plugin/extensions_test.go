@@ -88,7 +88,7 @@ func writePluginExtensionsFixture(t *testing.T, root string) {
 			"limit": {"type": "number", "default": 3},
 			"tags": {"type": "string", "multiple": true, "options": ["a", "b"]}
 		},
-		"subagentAccess": {"mcpServers": ["fetch"], "skills": "*"},
+		"subagentAccess": {"mcpServers": ["fetch"]},
 		"mcpServers": {
 			"fetch": {
 				"type": "http",
@@ -213,8 +213,8 @@ func TestLoadBundleExtensionsParsing(t *testing.T) {
 		t.Errorf("workdir 字段不符: %+v", f)
 	}
 
-	// subagentAccess 解析：mcpServers 为数组、skills 为 "*"。
-	if b.SubagentAccess.AllSkills != true || b.SubagentAccess.AllMCPServers {
+	// subagentAccess 解析：mcpServers 为数组。
+	if b.SubagentAccess.AllMCPServers {
 		t.Errorf("SubagentAccess 通配不符: %+v", b.SubagentAccess)
 	}
 	if len(b.SubagentAccess.MCPServers) != 1 || b.SubagentAccess.MCPServers[0] != "fetch" {
@@ -288,7 +288,7 @@ func TestLoadBundleExtensionsRejectsInvalid(t *testing.T) {
 		{
 			name: "subagentAccess 类型非法",
 			set: func(root string) {
-				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"skills":123}}`)
+				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"mcpServers":123}}`)
 			},
 			want: "subagentAccess",
 		},
@@ -296,13 +296,6 @@ func TestLoadBundleExtensionsRejectsInvalid(t *testing.T) {
 			name: "subagentAccess 跨插件 MCP 名",
 			set: func(root string) {
 				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"mcpServers":["other__fetch"]}}`)
-			},
-			want: "subagentAccess",
-		},
-		{
-			name: "subagentAccess 跨插件技能名",
-			set: func(root string) {
-				writeFile(t, root, "plugin.json", `{"name":"bad-access","subagentAccess":{"skills":["other:hello"]}}`)
 			},
 			want: "subagentAccess",
 		},

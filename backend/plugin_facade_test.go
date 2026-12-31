@@ -14,6 +14,18 @@ import (
 )
 
 // writePluginFixtureFile 在插件源目录下写入测试文件（自动建父目录）。
+// pluginSkillEntries 过滤出插件来源的技能：目录中始终有内置技能（如 skill-creator），
+// 插件开关断言只看插件来源条目。
+func pluginSkillEntries(list []SkillEntry) []SkillEntry {
+	out := make([]SkillEntry, 0, len(list))
+	for _, e := range list {
+		if strings.HasPrefix(e.Source, "plugin:") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func writePluginFixtureFile(t *testing.T, root, rel, content string) {
 	t.Helper()
 	p := filepath.Join(root, filepath.FromSlash(rel))
@@ -67,7 +79,7 @@ func TestPluginFacadeEnableDisableRemove(t *testing.T) {
 		t.Errorf("组件摘要不符: %+v", info)
 	}
 	// 默认停用：技能与 hooks 均不挂载。
-	if got := sys.ListSkills(); len(got) != 0 {
+	if got := pluginSkillEntries(sys.ListSkills()); len(got) != 0 {
 		t.Errorf("停用插件的技能不应出现在目录中: %+v", got)
 	}
 	if got := pluginHooksProvider(plugins)(); len(got) != 0 {
@@ -80,7 +92,7 @@ func TestPluginFacadeEnableDisableRemove(t *testing.T) {
 	if !sys.ListPlugins()[0].Enabled {
 		t.Error("启用后 Enabled 应为 true")
 	}
-	skills := sys.ListSkills()
+	skills := pluginSkillEntries(sys.ListSkills())
 	if len(skills) != 1 || skills[0].Name != "demo:hello" ||
 		skills[0].Source != "plugin:demo" || !skills[0].ReadOnly || !skills[0].Enabled {
 		t.Fatalf("启用后技能目录不符: %+v", skills)
@@ -110,7 +122,7 @@ func TestPluginFacadeEnableDisableRemove(t *testing.T) {
 	if err := sys.SetPluginEnabled("demo", false); err != nil {
 		t.Fatalf("SetPluginEnabled(false): %v", err)
 	}
-	if got := sys.ListSkills(); len(got) != 0 {
+	if got := pluginSkillEntries(sys.ListSkills()); len(got) != 0 {
 		t.Errorf("停用后技能应卸载: %+v", got)
 	}
 	if got := pluginHooksProvider(plugins)(); len(got) != 0 {
@@ -127,7 +139,7 @@ func TestPluginFacadeEnableDisableRemove(t *testing.T) {
 	if got := sys.ListPlugins(); len(got) != 0 {
 		t.Errorf("移除后应无插件: %+v", got)
 	}
-	if got := sys.ListSkills(); len(got) != 0 {
+	if got := pluginSkillEntries(sys.ListSkills()); len(got) != 0 {
 		t.Errorf("移除后技能应卸载: %+v", got)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "plugins", "installed", "demo")); !os.IsNotExist(err) {
@@ -286,7 +298,7 @@ func TestPluginConfigRequiredBeforeEnable(t *testing.T) {
 	if sys.ListPlugins()[0].Enabled {
 		t.Error("启用失败后插件应保持停用")
 	}
-	if got := sys.ListSkills(); len(got) != 0 {
+	if got := pluginSkillEntries(sys.ListSkills()); len(got) != 0 {
 		t.Errorf("启用失败后不应挂载技能: %+v", got)
 	}
 
@@ -315,7 +327,7 @@ func TestPluginConfigRequiredBeforeEnable(t *testing.T) {
 	if err := sys.SetPluginEnabled("cfg-demo", true); err != nil {
 		t.Fatalf("SetPluginEnabled: %v", err)
 	}
-	if got := sys.ListSkills(); len(got) != 1 || got[0].Name != "cfg-demo:hello" {
+	if got := pluginSkillEntries(sys.ListSkills()); len(got) != 1 || got[0].Name != "cfg-demo:hello" {
 		t.Errorf("启用后应挂载插件技能: %+v", got)
 	}
 	// 启用中更新配置（敏感值留空保持旧值）应成功且不丢旧值。

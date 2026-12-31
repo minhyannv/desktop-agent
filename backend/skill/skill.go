@@ -30,24 +30,36 @@ type Skill struct {
 // SkillCatalog 管理技能注册表，提供扫描、列表和加载功能。
 // 支持外部注入「启用判定」回调（config.Config.IsSkillEnabled），
 // 被禁用的技能不出现在清单中，也无法通过 load_skill 加载。
-// 技能来源分两类：用户自己的 skills/ 目录（可编辑、删除）与外部（插件）注册的技能（只读）。
+// 技能来源分三类：用户自己的 skills/ 目录（可编辑、删除）、
+// 嵌入并落盘的内置技能（只读）与外部（插件）注册的技能（只读）。
+// 同名时优先级：用户 > 内置 > 插件。
 type SkillCatalog struct {
-	log       *slog.Logger             // 注入日志器
-	skillsDir string                   // skills/ 目录路径
+	log       *slog.Logger
+	skillsDir string                   // 用户 skills/ 目录路径
 	registry  map[string]Skill         // 用户技能注册表（按名称索引，名称即目录名）
-	external  map[string]externalSkill // 外部（插件）技能：目录层别名 → 技能与所在目录
+	builtin   map[string]readOnlySkill // 内置技能：技能名 → 技能与落盘目录
+	external  map[string]readOnlySkill // 外部（插件）技能：目录层别名 → 技能与所在目录
 	enabledFn func(string) bool        // 启用判定（nil 表示全部启用）
 
-	// mu 保护 registry/external/enabledFn，UI 写技能与回合、cron 并发读取会触发 map 并发读写 fatal panic（Go map 非并发安全）。
+	// mu 保护 registry/builtin/external/enabledFn，UI 写技能与回合、cron 并发读取会触发 map 并发读写 fatal panic（Go map 非并发安全）。
 	mu sync.RWMutex
 }
 
-// externalSkill 是一条外部注册技能：owner 为来源（如 "plugin:name"），dir 为技能目录。
-type externalSkill struct {
+// readOnlySkill 是一条只读来源技能（内置或插件）：owner 为来源标识（"builtin" 或 "plugin:name"），dir 为技能目录。
+type readOnlySkill struct {
 	owner string
 	dir   string
 	skill Skill
 }
+
+// skillSource 标识技能来源，决定名称冲突时的优先级与只读判定。
+type skillSource int
+
+const (
+	sourceUser     skillSource = iota // 用户 skills/ 目录，可编辑
+	sourceBuiltin                     // 内置嵌入技能，只读
+	sourceExternal                    // 插件注册技能，只读
+)
 
 // ExternalSkill 是外部（插件）注册一个技能的输入。
 // Name 是目录层唯一键（插件命名空间别名，如 plugin-name:skill-name），Dir 是技能目录。
@@ -63,7 +75,7 @@ type ExternalSkill struct {
 func (c *SkillCatalog) SetExternalSkills(groups map[string][]ExternalSkill) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next := make(map[string]externalSkill)
+	next := make(map[string]readOnlySkill)
 	for owner, list := range groups {
 		for _, es := range list {
 			if es.Name == "" {
@@ -75,10 +87,13 @@ func (c *SkillCatalog) SetExternalSkills(groups map[string][]ExternalSkill) erro
 			if _, dup := c.registry[es.Name]; dup {
 				return fmt.Errorf("插件技能 %q 与现有技能重名", es.Name)
 			}
+			if _, dup := c.builtin[es.Name]; dup {
+				return fmt.Errorf("插件技能 %q 与内置技能重名", es.Name)
+			}
 			s := es.Skill
 			// 目录层别名是模型看到的技能名；frontmatter 原始内容保留在 Content 中供查看。
 			s.Frontmatter.Name = es.Name
-			next[es.Name] = externalSkill{owner: owner, dir: es.Dir, skill: s}
+			next[es.Name] = readOnlySkill{owner: owner, dir: es.Dir, skill: s}
 		}
 	}
 	c.external = next
@@ -89,19 +104,38 @@ func (c *SkillCatalog) SetExternalSkills(groups map[string][]ExternalSkill) erro
 func (c *SkillCatalog) ClearExternalSkills() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.external = make(map[string]externalSkill)
+	c.external = make(map[string]readOnlySkill)
 }
 
-// lookupLocked 按名称查找用户技能或外部技能；调用方须持有读/写锁。
-// 返回技能、技能目录与是否外部来源。
-func (c *SkillCatalog) lookupLocked(name string) (Skill, string, bool, bool) {
+// lookupLocked 按名称查找生效技能（用户 > 内置 > 外部）；调用方须持有读/写锁。
+// 返回技能、技能目录与来源。
+func (c *SkillCatalog) lookupLocked(name string) (Skill, string, skillSource, bool) {
 	if s, ok := c.registry[name]; ok {
-		return s, filepath.Join(c.skillsDir, name), false, true
+		return s, filepath.Join(c.skillsDir, name), sourceUser, true
+	}
+	if b, ok := c.builtin[name]; ok {
+		return b.skill, b.dir, sourceBuiltin, true
 	}
 	if es, ok := c.external[name]; ok {
-		return es.skill, es.dir, true, true
+		return es.skill, es.dir, sourceExternal, true
 	}
-	return Skill{}, "", false, false
+	return Skill{}, "", sourceUser, false
+}
+
+// effectiveNamesLocked 返回生效技能名及来源（同名低优先级被遮蔽），调用方须持有读/写锁。
+func (c *SkillCatalog) effectiveNamesLocked() map[string]skillSource {
+	names := make(map[string]skillSource, len(c.registry)+len(c.builtin)+len(c.external))
+	// 按优先级从低到高写入，高优先级覆盖低优先级。
+	for n := range c.external {
+		names[n] = sourceExternal
+	}
+	for n := range c.builtin {
+		names[n] = sourceBuiltin
+	}
+	for n := range c.registry {
+		names[n] = sourceUser
+	}
+	return names
 }
 
 // NewSkillCatalog 创建 SkillCatalog 并扫描 skills/ 目录。
@@ -110,7 +144,8 @@ func NewSkillCatalog(skillsDir string, loggers ...*slog.Logger) *SkillCatalog {
 		log:       logkit.Or(loggers...),
 		skillsDir: skillsDir,
 		registry:  map[string]Skill{},
-		external:  map[string]externalSkill{},
+		builtin:   map[string]readOnlySkill{},
+		external:  map[string]readOnlySkill{},
 	}
 	c.mu.Lock()
 	c.scan()
@@ -133,19 +168,41 @@ func (c *SkillCatalog) isDisabled(name string) bool {
 	return c.enabledFn != nil && !c.enabledFn(name)
 }
 
-// scan 遍历 skills/ 目录，重建注册表（调用方需持有写锁）。
+// scan 遍历用户 skills/ 目录，重建注册表（调用方需持有写锁）。
+func (c *SkillCatalog) scan() {
+	c.registry = c.scanSkillsDir(c.skillsDir)
+}
+
+// SetBuiltinDir 扫描内置技能落盘目录并整体替换内置技能集合（只读来源）。
+// 目录不存在时清空内置技能集合；不兼容的目录跳过并记录 warn。
+func (c *SkillCatalog) SetBuiltinDir(dir string) error {
+	scanned := c.scanSkillsDir(dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := make(map[string]readOnlySkill, len(scanned))
+	for name, s := range scanned {
+		next[name] = readOnlySkill{owner: "builtin", dir: filepath.Join(dir, name), skill: s}
+	}
+	c.builtin = next
+	return nil
+}
+
+// scanSkillsDir 读取目录下全部合规技能（目录名与 frontmatter.name 一致）。
 // 严格模式：SKILL.md 必须有合规 frontmatter 且 name 与目录名一致，
 // 不合规的目录跳过并记录 warn（单个坏技能不拖垮整个技能系统），
 // 与 adk-go fileSystemSource 的行为一致。
-func (c *SkillCatalog) scan() {
-	c.registry = map[string]Skill{}
-	if _, err := os.Stat(c.skillsDir); os.IsNotExist(err) {
-		return
+func (c *SkillCatalog) scanSkillsDir(root string) map[string]Skill {
+	out := map[string]Skill{}
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return out
 	}
 
-	entries, err := os.ReadDir(c.skillsDir)
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return
+		if !os.IsNotExist(err) {
+			c.logger().Warn("skill: read skills dir failed", "dir", root, "error", err)
+		}
+		return out
 	}
 
 	// os.ReadDir 保证按文件名排序返回，直接顺序遍历。
@@ -157,7 +214,7 @@ func (c *SkillCatalog) scan() {
 		if strings.HasPrefix(dirName, ".") {
 			continue // 隐藏目录（含导入中的临时目录）不是技能。
 		}
-		s, err := readSkillDir(filepath.Join(c.skillsDir, dirName))
+		s, err := readSkillDir(filepath.Join(root, dirName))
 		if err != nil {
 			c.logger().Warn("skill: skip invalid skill directory", "dir", dirName, "error", err)
 			continue
@@ -167,8 +224,9 @@ func (c *SkillCatalog) scan() {
 				"name", s.Name, "dir", dirName)
 			continue
 		}
-		c.registry[s.Name] = s
+		out[s.Name] = s
 	}
+	return out
 }
 
 // readSkillDir 读取并严格解析一个技能目录的 SKILL.md。
@@ -221,18 +279,13 @@ func (c *SkillCatalog) IsExternal(name string) bool {
 func (c *SkillCatalog) ListXMLFiltered(allowExternal func(string) bool) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	names := make([]string, 0, len(c.registry)+len(c.external))
-	for n := range c.registry {
+	effective := c.effectiveNamesLocked()
+	names := make([]string, 0, len(effective))
+	for n, src := range effective {
 		if c.isDisabled(n) {
 			continue
 		}
-		names = append(names, n)
-	}
-	for n := range c.external {
-		if c.isDisabled(n) {
-			continue
-		}
-		if allowExternal != nil && !allowExternal(n) {
+		if src == sourceExternal && allowExternal != nil && !allowExternal(n) {
 			continue
 		}
 		names = append(names, n)
@@ -274,8 +327,9 @@ func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 	return &fm, s.Instructions, nil
 }
 
-// LoadResource 读取技能目录内的资源文件（references/、assets/、scripts/）。
-// resourcePath 是相对技能目录的路径，只允许三个白名单子目录，
+// LoadResource 读取技能目录内的资源文件。
+// resourcePath 是相对技能目录的路径，必须落在子目录内（如 references/、assets/、scripts/，
+// 也兼容第三方技能自带的 agents/、eval-viewer/ 等目录），根目录文件（SKILL.md 等）与隐藏目录拒绝；
 // 且在技能目录根上做词法 + 物理路径校验（挡住 .. 穿越与指向目录外的链接），
 // 文件大小不得超过 maxResourceSize。
 func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
@@ -293,9 +347,8 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	// 反斜杠在 Windows 上也是分隔符：先统一为 '/' 再清洗，
 	// 否则 "references/..\SKILL.md" 会保留白名单前缀却在 Join 时跳到技能根。
 	cleanPath := path.Clean(strings.ReplaceAll(resourcePath, "\\", "/"))
-	if !strings.HasPrefix(cleanPath, "references/") && !strings.HasPrefix(cleanPath, "assets/") &&
-		!strings.HasPrefix(cleanPath, "scripts/") {
-		return nil, fmt.Errorf("resource path %q must be within 'references/', 'assets/', or 'scripts/'", resourcePath)
+	if !isAllowedResourcePath(cleanPath) {
+		return nil, fmt.Errorf("resource path %q must be within a subdirectory of the skill directory", resourcePath)
 	}
 
 	// 词法前缀检查挡不住链接，技能目录内的符号链接或 junction 可把白名单子目录下的路径指到技能目录外。
@@ -322,6 +375,16 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	return os.ReadFile(abs)
 }
 
+// isAllowedResourcePath 校验技能资源相对路径（已 Clean、斜杠分隔）：
+// 必须位于某个子目录内，拒绝根目录文件、绝对路径、隐藏目录与 .. 穿越。
+func isAllowedResourcePath(cleanPath string) bool {
+	if cleanPath == "" || strings.HasPrefix(cleanPath, "/") || !strings.Contains(cleanPath, "/") {
+		return false
+	}
+	first, _, _ := strings.Cut(cleanPath, "/")
+	return first != "" && first != "." && first != ".." && !strings.HasPrefix(first, ".")
+}
+
 // Get 返回单个技能的完整内容（含原始 SKILL.md），用于编辑，不存在返回 false。
 // 外部（插件）技能同样可读取查看，但写入/删除会被拒绝。
 func (c *SkillCatalog) Get(name string) (Skill, bool) {
@@ -344,19 +407,23 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// 外部（插件）技能只读：不允许编辑、改名或覆盖同名插件技能。
-	if _, isExt := c.external[srcName]; srcName != "" && isExt {
-		return fmt.Errorf("插件提供的技能不可编辑：%s", srcName)
-	}
-	if _, isExt := c.external[target]; isExt {
-		return fmt.Errorf("技能名 %q 已被插件占用，请换一个名称", target)
-	}
-	// srcName 是「要改名的既有技能」，必须命中注册表。
-	// DeleteSkill 同理，避免把任意路径送进 os.RemoveAll。
+	// 只读来源（内置/插件）不可编辑：用户存在同名技能时优先编辑用户技能（用户 > 内置 > 插件）。
 	if srcName != "" {
 		if _, ok := c.registry[srcName]; !ok {
+			if _, isBuiltin := c.builtin[srcName]; isBuiltin {
+				return fmt.Errorf("内置技能不可编辑：%s", srcName)
+			}
+			if _, isExt := c.external[srcName]; isExt {
+				return fmt.Errorf("插件提供的技能不可编辑：%s", srcName)
+			}
+			// srcName 是「要改名的既有技能」，必须命中注册表。
+			// DeleteSkill 同理，避免把任意路径送进 os.RemoveAll。
 			return fmt.Errorf("待编辑技能不存在：%s", srcName)
 		}
+	}
+	// 插件技能名不可被用户技能覆盖；内置技能名允许被用户同名技能遮蔽。
+	if _, isExt := c.external[target]; isExt {
+		return fmt.Errorf("技能名 %q 已被插件占用，请换一个名称", target)
 	}
 	// 新建撞名，或改名撞上另一个技能，拒绝覆盖。
 	if _, exists := c.registry[target]; exists && srcName != target {
@@ -402,10 +469,13 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 func (c *SkillCatalog) DeleteSkill(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, isExt := c.external[name]; isExt {
-		return fmt.Errorf("插件提供的技能不可删除：%s", name)
-	}
 	if _, ok := c.registry[name]; !ok {
+		if _, isBuiltin := c.builtin[name]; isBuiltin {
+			return fmt.Errorf("内置技能不可删除：%s", name)
+		}
+		if _, isExt := c.external[name]; isExt {
+			return fmt.Errorf("插件提供的技能不可删除：%s", name)
+		}
 		return os.ErrNotExist
 	}
 	if err := os.RemoveAll(filepath.Join(c.skillsDir, name)); err != nil {
@@ -420,40 +490,48 @@ type SkillEntry struct {
 	Name        string
 	Description string
 	Enabled     bool
-	Source      string // 来源：空=用户技能；"plugin:<插件名>"=插件提供
+	Source      string // 来源：空=用户技能；"builtin"=内置技能；"plugin:<插件名>"=插件提供
 	ReadOnly    bool   // 插件提供的技能只读（不可编辑/删除）
 }
 
-// Entries 返回全部技能（用户 + 外部插件）的名称、描述、来源与启用状态（按名称排序）。
+// Entries 返回全部生效技能（用户 + 内置 + 插件，同名按优先级遮蔽）的名称、描述、来源与启用状态（按名称排序）。
 func (c *SkillCatalog) Entries() []SkillEntry {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	names := make([]string, 0, len(c.registry)+len(c.external))
-	for n := range c.registry {
-		names = append(names, n)
-	}
-	for n := range c.external {
+	effective := c.effectiveNamesLocked()
+	names := make([]string, 0, len(effective))
+	for n := range effective {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	entries := make([]SkillEntry, 0, len(names))
 	for _, n := range names {
-		if s, ok := c.registry[n]; ok {
+		switch effective[n] {
+		case sourceUser:
+			s := c.registry[n]
 			entries = append(entries, SkillEntry{
 				Name:        n,
 				Description: s.Description,
 				Enabled:     !c.isDisabled(n),
 			})
-			continue
+		case sourceBuiltin:
+			entries = append(entries, SkillEntry{
+				Name:        n,
+				Description: c.builtin[n].skill.Description,
+				Enabled:     !c.isDisabled(n),
+				Source:      c.builtin[n].owner,
+				ReadOnly:    true,
+			})
+		case sourceExternal:
+			es := c.external[n]
+			entries = append(entries, SkillEntry{
+				Name:        n,
+				Description: es.skill.Description,
+				Enabled:     !c.isDisabled(n),
+				Source:      es.owner,
+				ReadOnly:    true,
+			})
 		}
-		es := c.external[n]
-		entries = append(entries, SkillEntry{
-			Name:        n,
-			Description: es.skill.Description,
-			Enabled:     !c.isDisabled(n),
-			Source:      es.owner,
-			ReadOnly:    true,
-		})
 	}
 	return entries
 }

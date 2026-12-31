@@ -9,7 +9,7 @@ import (
 )
 
 // identitySection 是代理身份与行为准则的静态提示词片段。
-const identitySection = "You are a coding agent. Act, don't explain."
+const identitySection = "You are a capable AI assistant. Act, don't explain."
 
 // soulSectionPrefix 引导模型把 SOUL.md 当作持续生效的人格与表达风格设定。
 // 具体内容来自用户可编辑的 SOUL.md，仅在非空时注入身份段之后。

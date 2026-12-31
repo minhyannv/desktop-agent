@@ -113,8 +113,9 @@ func TestSetupMemoryAndSkillsUseDataDir(t *testing.T) {
 	if len(entries) != 1 || entries[0].Name() != "MEMORY.md" {
 		t.Errorf("dataDir/.memory 下应只生成 MEMORY.md, got %v", entries)
 	}
-	if got := catalog.Entries(); len(got) != 0 {
-		t.Errorf("空技能目录不应有条目, got %d", len(got))
+	// 用户技能目录为空时，条目只剩启动落盘的内置只读技能。
+	if got := catalog.Entries(); len(got) != 1 || got[0].Name != "skill-creator" || !got[0].ReadOnly {
+		t.Errorf("空用户技能目录应只含内置技能 skill-creator, got %+v", got)
 	}
 	// 技能目录是懒创建的，写入一条技能后才能确证它挂在 dataDir 下。
 	const probeSkill = "---\nname: probe\ndescription: 组装根路径探针\n---\n\n正文\n"

@@ -208,6 +208,17 @@ func TestModelRoutingSessionModelAndCronModel(t *testing.T) {
 	if cfg.UtilityModel != "b" || cfg.SubagentModel != "b" || len(cfg.FallbackModels) != 1 || cfg.FallbackModels[0] != "b" {
 		t.Errorf("Config routing = %+v", cfg)
 	}
+	// 默认子代理模型单独保存：只改该字段，辅助模型与回退链保持不变；未知模型拒绝。
+	if err := sys.SetDefaultSubagentModel("a"); err != nil {
+		t.Fatalf("SetDefaultSubagentModel: %v", err)
+	}
+	cfg = sys.Config()
+	if cfg.SubagentModel != "a" || cfg.UtilityModel != "b" || len(cfg.FallbackModels) != 1 || cfg.FallbackModels[0] != "b" {
+		t.Errorf("Config routing after subagent model change = %+v", cfg)
+	}
+	if err := sys.SetDefaultSubagentModel("missing"); err == nil {
+		t.Error("unknown default subagent model should fail")
+	}
 	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x", Model: "b"})
 	if err != nil {
 		t.Fatalf("CreateCronJob: %v", err)

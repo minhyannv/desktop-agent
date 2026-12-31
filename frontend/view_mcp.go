@@ -304,7 +304,7 @@ func (a *chatApp) mcpAddDialog(c *ui.Context) {
 	frameDialog(c, &a.toolPanel.addOpen, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("新增 MCP 服务器"), closeDialog)
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
 				a.mcpDraftFields(c, &a.toolPanel.draft, true)
 				if a.toolPanel.draftErr != "" {
@@ -331,7 +331,7 @@ func (a *chatApp) mcpEditDialog(c *ui.Context) {
 	dlg := frameDialog(c, &a.toolPanel.editOpen, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("编辑 MCP 服务器 · ")+name, a.cancelMCPEdit)
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
 				a.mcpDraftFields(c, &a.toolPanel.editDraft, false)
 				if a.toolPanel.editErr != "" {

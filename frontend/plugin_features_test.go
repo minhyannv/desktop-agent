@@ -115,30 +115,57 @@ func TestPluginsViewRendersMarketplaces(t *testing.T) {
 		},
 	})
 
+	// 插件市场子标签：只展示市场管理、市场条目与安装/更新入口。
+	app.lists.pluginTab = "market"
 	tt := ui.NewTester(app.view, 1000, 900)
 	for _, want := range []string{
-		"插件市场", "添加官方市场", "添加市场",
-		"支持本地目录、Git 仓库（owner/repo 或 Git 地址）与 npm:包名；添加后可在市场条目中安装插件。",
+		"1 个已安装 · 2 个市场", "已安装 1", "插件市场 2",
+		"添加官方市场", "添加自定义市场",
+		"插件市场只是目录：添加后不会自动安装插件，可在条目中安装或更新。",
 		"official", "来源", "anthropics/claude-plugins-official",
 		"alpha", "Alpha 插件", "local", "已安装",
 		"beta", "Beta 插件", "v0.2.0", "npm", "安装",
 		"broken-market", "清单异常", "读取失败：市场清单 JSON 解析失败",
-		"指令：/alpha:deploy", "子代理：alpha:reviewer · 审查代码", "配置项：apiKey",
 	} {
 		if !tt.HasText(want) {
-			t.Errorf("插件页缺少文本 %q; texts=%v", want, tt.Texts())
+			t.Errorf("插件市场页缺少文本 %q; texts=%v", want, tt.Texts())
 		}
 	}
 	// 已安装条目显示「已安装」徽标而非安装按钮；未安装条目渲染安装按钮。
 	if _, ok := tt.Find("安装"); !ok {
 		t.Error("应存在至少一个安装按钮（beta）")
 	}
+	if tt.HasText("指令：/alpha:deploy") {
+		t.Error("插件市场页不应混入已安装插件的组件详情")
+	}
 
-	// 无市场时显示空态。
+	// 已安装子标签：本地安装入口、搜索与插件组件详情。
+	app.lists.pluginTab = "installed"
+	it := ui.NewTester(app.view, 1000, 900)
+	for _, want := range []string{
+		"从文件夹安装", "导入 zip",
+		"指令：/alpha:deploy", "子代理：alpha:reviewer · 审查代码", "配置项：apiKey",
+		"本地已有插件文件夹或 zip 包时可直接安装，效果与从市场安装相同；安装后默认停用。",
+	} {
+		if !it.HasText(want) {
+			t.Errorf("已安装插件页缺少文本 %q; texts=%v", want, it.Texts())
+		}
+	}
+	if it.HasText("添加官方市场") {
+		t.Error("已安装插件页不应混入市场管理入口")
+	}
+
+	// 无市场时，插件市场标签显示空态与官方市场快捷入口。
 	empty, _ := newTestApp("plugins")
 	empty.snapshots.marketplaces = nil
-	if et := ui.NewTester(empty.view, 1000, 800); !et.HasText("尚未添加插件市场。") {
-		t.Errorf("无市场应显示空态; texts=%v", et.Texts())
+	et := ui.NewTester(empty.view, 1000, 800)
+	for _, want := range []string{
+		"还没有插件市场",
+		"添加官方市场获取官方插件目录，或添加自定义市场（Git 仓库 / 本地目录 / npm 包）。",
+	} {
+		if !et.HasText(want) {
+			t.Errorf("无市场应显示空态 %q; texts=%v", want, et.Texts())
+		}
 	}
 }
 
@@ -202,7 +229,8 @@ func TestMarketAddAndPluginConfigDialogsRender(t *testing.T) {
 
 	ct := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
-		"插件配置 · demo", "API Key", "服务密钥", "必填", "敏感",
+		"插件配置 · demo", "配置项", "修改后点击保存生效；留空的敏感项会保持原值。",
+		"API Key", "服务密钥", "必填", "敏感",
 		"上限", "详细输出", "工作目录", "模式", "快速模式", "详细模式", "保存",
 	} {
 		if !ct.HasText(want) {
@@ -480,6 +508,7 @@ func TestMarketplaceShowsUpdateButtonWhenVersionDiffers(t *testing.T) {
 			},
 		}},
 	})
+	app.lists.pluginTab = "market"
 	tt := ui.NewTester(app.view, 1000, 900)
 	if !tt.HasText("更新") {
 		t.Errorf("版本不同应显示更新按钮; texts=%v", tt.Texts())

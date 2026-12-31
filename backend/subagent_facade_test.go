@@ -20,7 +20,6 @@ func TestSubagentFacadeCRUD(t *testing.T) {
 		Tools:       []string{"read_file"},
 		Prompt:      "你是审查者。",
 		MCPServers:  []string{"demo__fetch"},
-		Skills:      []string{"alpha:hello"},
 	}
 	if err := sys.SaveSubagent(def); err != nil {
 		t.Fatalf("SaveSubagent: %v", err)
@@ -30,7 +29,7 @@ func TestSubagentFacadeCRUD(t *testing.T) {
 		t.Fatalf("ListSubagents = %+v", list)
 	}
 	reloaded := config.LoadConfigFrom(cfg.Path()).Subagents()
-	if len(reloaded) != 1 || reloaded[0].Name != "reviewer" || len(reloaded[0].Skills) != 1 {
+	if len(reloaded) != 1 || reloaded[0].Name != "reviewer" || len(reloaded[0].MCPServers) != 1 {
 		t.Errorf("重启持久化结果不符: %+v", reloaded)
 	}
 	if err := sys.SaveSubagent(SubagentDef{Name: "Bad_Name"}); err == nil {

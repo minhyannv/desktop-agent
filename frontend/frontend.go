@@ -322,20 +322,27 @@ type pluginConfigState struct {
 	saveSeq    requestSeq // 当前保存请求代际：同一窗口内也只采信最后一次保存的回包
 }
 
+// subagentChoice 是子代理对话框中的一个可勾选项（工具 / MCP 服务器）。
+// Configured 为 false 表示保存过的引用已失效（对应资源已删除或未配置），界面标注「未配置」。
+type subagentChoice struct {
+	Name       string
+	On         bool
+	Configured bool
+}
+
 // subagentEditState：自定义子代理新建/编辑对话框状态。
 type subagentEditState struct {
 	open         bool
 	isNew        bool
+	isDefault    bool // 编辑内置默认子代理：名称固定 default，不提供删除
 	originalName string
 	name         string
 	description  string
 	model        string
-	maxTurns     string // 轮次上限（文本输入，留空使用默认值）
-	tools        string // 逗号或换行分隔的工具白名单
-	mcpServers   string // 逗号或换行分隔的 MCP 服务器权限
-	skills       string // 逗号或换行分隔的插件技能权限
-	allMCP       bool
-	allSkills    bool
+	maxTurns     string           // 轮次上限（文本输入，留空使用默认值）
+	tools        []subagentChoice // 工具白名单候选项（内置工具）
+	mcpServers   []subagentChoice // MCP 服务器候选项
+	choiceSig    string           // 构建候选项时的快照签名，快照变化时重建并保留勾选
 	prompt       string
 	err          string
 	saving       bool
@@ -398,28 +405,30 @@ type noticeState struct {
 // modelState：模型选择状态（全部主线程读写；models/activeModel 每轮
 // 快照从 Config() 同步，选择器切换经 syncConfigNow 即时回读）。
 type modelState struct {
-	models       []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
-	defaultModel string               // 全局默认模型名（设置页「默认模型」，新会话使用）
-	activeModel  string               // 当前会话生效模型名（输入框左下角选择器显示）
-	modelPicker  chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
+	models        []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
+	defaultModel  string               // 全局默认模型名（设置页「默认模型」，新会话使用）
+	activeModel   string               // 当前会话生效模型名（输入框左下角选择器显示）
+	subagentModel string               // 默认子代理模型（空=跟随默认模型；子代理页默认子代理配置）
+	modelPicker   chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
 }
 
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
 // 写入，各面板渲染只读）。列表滚动与搜索过滤在 lists，开关图在 toggles。
 type snapshotsState struct {
-	modelHealth   []backend.ModelHealthInfo // 模型健康状态
-	usage         backend.UsageSnapshot     // token 用量统计快照
-	usageSet      bool
-	userCommands  []backend.UserCommandInfo  // 用户自定义斜杠命令
-	todos         []backend.Todo             // agent 计划快照（每 2 秒刷新）
-	tools         []backend.ToolInfo         // 内置工具快照
-	mcps          []backend.MCPServerStatus  // MCP 服务器状态快照
-	skills        []backend.SkillEntry       // 技能快照
-	memoryEnabled bool                       // 记忆功能总开关状态（记忆页停用提示）
-	plugins       []backend.PluginInfo       // 已安装插件快照（插件页）
-	marketplaces  []backend.MarketplaceInfo  // 插件市场快照（插件页）
-	slashCommands []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
-	subagents     []backend.SubagentDef      // 用户自定义具名子代理定义（子代理页）
+	modelHealth     []backend.ModelHealthInfo // 模型健康状态
+	usage           backend.UsageSnapshot     // token 用量统计快照
+	usageSet        bool
+	userCommands    []backend.UserCommandInfo  // 用户自定义斜杠命令
+	todos           []backend.Todo             // agent 计划快照（每 2 秒刷新）
+	tools           []backend.ToolInfo         // 内置工具快照
+	mcps            []backend.MCPServerStatus  // MCP 服务器状态快照
+	skills          []backend.SkillEntry       // 技能快照
+	memoryEnabled   bool                       // 记忆功能总开关状态（记忆页停用提示）
+	plugins         []backend.PluginInfo       // 已安装插件快照（插件页）
+	marketplaces    []backend.MarketplaceInfo  // 插件市场快照（插件页）
+	slashCommands   []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
+	subagents       []backend.SubagentDef      // 用户自定义具名子代理定义（子代理页）
+	defaultSubagent backend.SubagentDef        // 内置默认子代理配置快照（子代理页）
 }
 
 // confirmState：危险操作二次确认对话框状态（全局浮层；askConfirm 置位、
@@ -445,6 +454,7 @@ type listStates struct {
 	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
 	mcpSearch      string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
 	pluginSearch   string               // 插件页搜索词（按名称/描述/组件过滤）
+	pluginTab      string               // 插件页子标签："installed"（已安装）| "market"（插件市场）
 }
 
 // chatApp 持有 UI 的全部状态，只在主线程（视图构建 / win.Update 回调）读写。
@@ -565,6 +575,7 @@ func Run(bk Backend) error {
 	applyThemeSource(cfg.Theme)
 	setUILang(cfg.Language)
 	app.model.models, app.model.defaultModel = cfg.Models, cfg.ActiveModel
+	app.model.subagentModel = cfg.SubagentModel
 	app.model.activeModel = cfg.ActiveModel
 	if cfg.SessionModel != "" {
 		app.model.activeModel = cfg.SessionModel
@@ -626,6 +637,7 @@ func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
 	setUILang(cfg.Language) // 跟随配置中的界面语言（zh/en）；syncConfigNow 也覆盖语言切换后的同步
 	a.model.models, a.model.defaultModel = cfg.Models, cfg.ActiveModel
+	a.model.subagentModel = cfg.SubagentModel
 	a.applySessionModel(cfg.ActiveModel)
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）
 	a.pollSnapshotsAsync()

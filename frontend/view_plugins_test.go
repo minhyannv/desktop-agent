@@ -37,7 +37,8 @@ func TestPluginsViewRendersDetailsAndFilters(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
-		"2 个插件", "demo", "v1.2.0", "演示插件",
+		"2 个已安装 · 0 个市场", "已安装 2", "插件市场 0",
+		"demo", "v1.2.0", "演示插件",
 		"技能：hello", "MCP：fetch: echo hi", "Hooks：PreToolUse: ./guard.sh",
 		"注意：跳过未知事件 Notification",
 		"broken", "加载失败", "加载失败：manifest 缺少 name",

@@ -13,10 +13,61 @@ import (
 	"desktop-agent/backend"
 )
 
-// pluginsView 渲染插件面板：已安装插件列表（名称/版本/组件摘要/告警/加载错误）
-// 与启用开关；顶部提供本地目录安装与 zip 导入，卡片菜单提供移除。
-// 插件安装后默认停用，启用由用户显式切换（hooks/MCP 会执行外部进程）。
+// pluginsView 渲染插件面板：顶部子标签在「已安装」与「插件市场」两屏间切换，
+// 每屏只承担一件事——已安装管理本地安装/启停/配置/移除，市场负责添加来源与安装/更新。
 func (a *chatApp) pluginsView(c *ui.Context) {
+	widePageLayout(c, func() {
+		pageHeader(c, trText("插件"),
+			fmt.Sprintf(trText("%d 个已安装 · %d 个市场"), len(a.snapshots.plugins), len(a.snapshots.marketplaces)), nil)
+		a.pluginTabs(c)
+		if a.pluginTabID() == "market" {
+			a.marketplacesPanel(c)
+			return
+		}
+		a.installedPluginsPanel(c)
+	})
+}
+
+// pluginTabID 返回当前生效的插件页子标签：未选择时，已安装插件为空默认进市场，否则进已安装。
+func (a *chatApp) pluginTabID() string {
+	switch a.lists.pluginTab {
+	case "installed", "market":
+		return a.lists.pluginTab
+	}
+	if len(a.snapshots.plugins) == 0 {
+		return "market"
+	}
+	return "installed"
+}
+
+// pluginTabs 渲染插件页子标签（已安装 / 插件市场），点击切换 a.lists.pluginTab。
+func (a *chatApp) pluginTabs(c *ui.Context) {
+	tabs := []struct {
+		id    string
+		label string
+	}{
+		{"installed", fmt.Sprintf(trText("已安装 %d"), len(a.snapshots.plugins))},
+		{"market", fmt.Sprintf(trText("插件市场 %d"), len(a.snapshots.marketplaces))},
+	}
+	active := a.pluginTabID()
+	ui.Row(c).Gap(controlGap).Children(func() {
+		for _, tb := range tabs {
+			label := tb.label
+			var btn ui.Element
+			if active == tb.id {
+				btn = components.Button(c, label, components.ButtonSecondary)
+			} else {
+				btn = components.Button(c, label, components.ButtonGhost)
+			}
+			if btn.Clicked() {
+				a.lists.pluginTab = tb.id
+			}
+		}
+	})
+}
+
+// installedPluginsPanel 渲染已安装插件屏：本地安装入口、搜索与插件卡片列表。
+func (a *chatApp) installedPluginsPanel(c *ui.Context) {
 	t := c.Theme()
 	plugins := filterByKey(a.snapshots.plugins, a.lists.pluginSearch, func(p backend.PluginInfo) string {
 		return strings.Join([]string{
@@ -32,40 +83,36 @@ func (a *chatApp) pluginsView(c *ui.Context) {
 		}, " ")
 	})
 
-	widePageLayout(c, func() {
-		pageHeader(c, trText("插件"), fmt.Sprintf(trText("%d 个插件"), len(a.snapshots.plugins)), func() {
-			if btn := components.Button(c, trText("安装目录"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
-				a.installPluginDirAsync()
-			}
-			if btn := components.Button(c, trText("导入压缩包"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
-				a.importPluginZipAsync()
-			}
-		})
-
-		components.Text(c, trText("插件是本地目录包（兼容 Claude Code / Codex 布局），安装后默认停用；启用后其技能、MCP 服务器、hooks、斜杠指令与具名子代理接入当前会话。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
-
-		a.marketplacesSection(c)
-
-		if len(a.snapshots.plugins) == 0 {
-			emptyState(c, lucide.Plug(), trText("暂无插件"), trText("安装本地插件目录，或导入插件 zip 压缩包。"),
-				trText("安装目录"), func() { a.installPluginDirAsync() })
-			return
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
+		ui.Box(c).Grow(1)
+		if btn := components.Button(c, trText("从文件夹安装"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			a.installPluginDirAsync()
 		}
-
-		listSearch(c, &a.lists.pluginSearch, trText("搜索名称 / 描述 / 组件"))
-
-		if len(plugins) == 0 {
-			emptyState(c, lucide.Plug(), trText("没有匹配的插件"), trText("换个关键词试试。"),
-				trText("清空搜索"), func() { a.lists.pluginSearch = "" })
-			return
+		if btn := components.Button(c, trText("导入 zip"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			a.importPluginZipAsync()
 		}
-
-		a.lists.pluginList.Key = func(i int) any { return plugins[i].Name }
-		components.List(c, &a.lists.pluginList, len(plugins), func(i int) {
-			a.pluginCard(c, plugins[i])
-		}).Grow(1).Gap(space8)
 	})
+	components.Text(c, trText("本地已有插件文件夹或 zip 包时可直接安装，效果与从市场安装相同；安装后默认停用。")).
+		FontSize(fontCaption).TextColor(t.TextMuted)
+
+	if len(a.snapshots.plugins) == 0 {
+		emptyState(c, lucide.Plug(), trText("暂无已安装插件"), trText("到「插件市场」发现插件，或从本地文件夹 / zip 导入已有插件。"),
+			trText("从文件夹安装"), func() { a.installPluginDirAsync() })
+		return
+	}
+
+	listSearch(c, &a.lists.pluginSearch, trText("搜索名称 / 描述 / 组件"))
+
+	if len(plugins) == 0 {
+		emptyState(c, lucide.Plug(), trText("没有匹配的插件"), trText("换个关键词试试。"),
+			trText("清空搜索"), func() { a.lists.pluginSearch = "" })
+		return
+	}
+
+	a.lists.pluginList.Key = func(i int) any { return plugins[i].Name }
+	components.List(c, &a.lists.pluginList, len(plugins), func(i int) {
+		a.pluginCard(c, plugins[i])
+	}).Grow(1).Gap(space8)
 }
 
 // pluginCard 渲染单个插件卡片：头部为名称、版本/加载失败徽标与启用开关菜单，

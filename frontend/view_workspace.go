@@ -167,7 +167,7 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 					components.Text(c, trText("最近使用")).FontSize(fontCaption).TextColor(t.TextMuted)
 					// 最近目录改两行展示（末级目录名 + 完整路径），并限制高度可滚动，
 					// 避免历史很多时把弹窗底部按钮挤出屏幕。
-					components.ScrollView(c, components.ScrollViewOptions{}).
+					scrollView(c, components.ScrollViewOptions{}).
 						FillWidth().MaxHeight(220).Gap(space6).Children(func() {
 						for _, dir := range a.workspace.recent {
 							dir := dir

@@ -6,29 +6,30 @@ import "desktop-agent/backend/hooks"
 // 用于写盘失败时把内存完整还原到保存前状态，保证「磁盘未变 = 内存未变」，
 // 避免 UI 回滚到旧值而运行中的后端仍使用新值、后续无关保存又顺带落盘。
 type configSnapshot struct {
-	models         []ModelConfig
-	active         string
-	mcpServers     map[string]*MCPServerConfig
-	disabledTools  map[string]bool
-	disabledSkills map[string]bool
-	permissions    PermissionsConfig
-	smtp           SMTPConfig
-	sensitiveWord  SensitiveWordConfig
-	webSearch      WebSearchConfig
-	timezone       string
-	scriptHooks    []hooks.ScriptHookConfig
-	enabledPlugins map[string]bool
-	marketplaces   map[string]string
-	pluginConfigs  map[string]map[string]any
-	subagents      map[string]SubagentDef
-	theme          string
-	language       string
-	updateSource   string
-	memoryEnabled  bool
-	utilityModel   string
-	subagentModel  string
-	fallbackModels []string
-	sessionModels  map[string]string
+	models          []ModelConfig
+	active          string
+	mcpServers      map[string]*MCPServerConfig
+	disabledTools   map[string]bool
+	disabledSkills  map[string]bool
+	permissions     PermissionsConfig
+	smtp            SMTPConfig
+	sensitiveWord   SensitiveWordConfig
+	webSearch       WebSearchConfig
+	timezone        string
+	scriptHooks     []hooks.ScriptHookConfig
+	enabledPlugins  map[string]bool
+	marketplaces    map[string]string
+	pluginConfigs   map[string]map[string]any
+	subagents       map[string]SubagentDef
+	defaultSubagent DefaultSubagentConfig
+	theme           string
+	language        string
+	updateSource    string
+	memoryEnabled   bool
+	utilityModel    string
+	subagentModel   string
+	fallbackModels  []string
+	sessionModels   map[string]string
 }
 
 // snapshotLocked 深拷贝全部配置内存状态（调用方须持 c.mu 写锁或保证无并发写）。
@@ -54,29 +55,30 @@ func (c *Config) snapshotLocked() configSnapshot {
 		pluginConfigs[name] = copyAnyMap(vals)
 	}
 	return configSnapshot{
-		models:         models,
-		active:         c.active,
-		mcpServers:     mcpServers,
-		disabledTools:  copyBoolMap(c.disabledTools),
-		disabledSkills: copyBoolMap(c.disabledSkills),
-		permissions:    copyPermissions(c.permissions),
-		smtp:           c.smtp,
-		sensitiveWord:  c.sensitiveWord,
-		webSearch:      c.webSearch,
-		timezone:       c.timezone,
-		scriptHooks:    copyScriptHooks(c.scriptHooks),
-		enabledPlugins: copyBoolMap(c.enabledPlugins),
-		marketplaces:   copyStringMap(c.marketplaces),
-		pluginConfigs:  pluginConfigs,
-		subagents:      subagents,
-		theme:          c.theme,
-		language:       c.language,
-		updateSource:   c.updateSource,
-		memoryEnabled:  c.memoryEnabled,
-		utilityModel:   c.utilityModel,
-		subagentModel:  c.subagentModel,
-		fallbackModels: append([]string(nil), c.fallbackModels...),
-		sessionModels:  copyStringMap(c.sessionModels),
+		models:          models,
+		active:          c.active,
+		mcpServers:      mcpServers,
+		disabledTools:   copyBoolMap(c.disabledTools),
+		disabledSkills:  copyBoolMap(c.disabledSkills),
+		permissions:     copyPermissions(c.permissions),
+		smtp:            c.smtp,
+		sensitiveWord:   c.sensitiveWord,
+		webSearch:       c.webSearch,
+		timezone:        c.timezone,
+		scriptHooks:     copyScriptHooks(c.scriptHooks),
+		enabledPlugins:  copyBoolMap(c.enabledPlugins),
+		marketplaces:    copyStringMap(c.marketplaces),
+		pluginConfigs:   pluginConfigs,
+		subagents:       subagents,
+		defaultSubagent: cloneDefaultSubagentConfig(c.defaultSubagent),
+		theme:           c.theme,
+		language:        c.language,
+		updateSource:    c.updateSource,
+		memoryEnabled:   c.memoryEnabled,
+		utilityModel:    c.utilityModel,
+		subagentModel:   c.subagentModel,
+		fallbackModels:  append([]string(nil), c.fallbackModels...),
+		sessionModels:   copyStringMap(c.sessionModels),
 	}
 }
 
@@ -97,6 +99,7 @@ func (c *Config) restoreLocked(s configSnapshot) {
 	c.marketplaces = s.marketplaces
 	c.pluginConfigs = s.pluginConfigs
 	c.subagents = s.subagents
+	c.defaultSubagent = s.defaultSubagent
 	c.theme = s.theme
 	c.language = s.language
 	c.updateSource = s.updateSource

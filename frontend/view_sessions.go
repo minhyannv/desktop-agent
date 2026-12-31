@@ -134,7 +134,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 	ui.Box(c).FillWidth().Height(1).Background(t.Border)
 
 	q := strings.TrimSpace(a.session.search)
-	components.ScrollView(c, components.ScrollViewOptions{}).
+	scrollView(c, components.ScrollViewOptions{}).
 		FillWidth().Grow(1).Padding(space12, space14, space20, space14).Gap(space8).Children(func() {
 		if len(a.session.sessions) == 0 {
 			emptyState(c, lucide.BotMessageSquare(), trText("暂无会话"), trText("发送第一条消息后会自动创建会话。"), "", nil)

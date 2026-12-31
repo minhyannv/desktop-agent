@@ -10,6 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"desktop-agent/backend/artifact"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/workspace"
 )
@@ -93,6 +94,11 @@ func TestToolDefinitionsAreSelfConsistent(t *testing.T) {
 		NewGetCurrentTimeTool(),
 		NewAskUserTool(nil),
 		NewSendEmailTool(nil),
+		NewSaveArtifactTool(artifact.NewService(""), nil, nil),
+		NewLoadArtifactTool(artifact.NewService(""), nil),
+		NewListArtifactsTool(artifact.NewService(""), nil),
+		NewListArtifactVersionsTool(artifact.NewService(""), nil),
+		NewDeleteArtifactTool(artifact.NewService(""), nil),
 	}
 	for _, tool := range cases {
 		t.Run(tool.Name(), func(t *testing.T) {
@@ -244,6 +250,12 @@ func TestRequiredParamsAreEnforced(t *testing.T) {
 		{"web_search 负数 max_results", NewWebSearchTool(WebSearchOptions{}), `{"query":"go","max_results":-3}`},
 		{"send_email 漏传全部", NewSendEmailTool(nil), `{}`},
 		{"send_email 空白收件人", NewSendEmailTool(nil), `{"to":" ","subject":"s","body":"b"}`},
+		{"save_artifact 漏传 filename", NewSaveArtifactTool(artifact.NewService(""), nil, nil), `{"content":"x"}`},
+		{"save_artifact 漏传 content", NewSaveArtifactTool(artifact.NewService(""), nil, nil), `{"filename":"a.txt"}`},
+		{"load_artifact 漏传 filename", NewLoadArtifactTool(artifact.NewService(""), nil), `{}`},
+		{"load_artifact 负数 version", NewLoadArtifactTool(artifact.NewService(""), nil), `{"filename":"a.txt","version":-1}`},
+		{"list_artifact_versions 漏传 filename", NewListArtifactVersionsTool(artifact.NewService(""), nil), `{}`},
+		{"delete_artifact 漏传 filename", NewDeleteArtifactTool(artifact.NewService(""), nil), `{}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

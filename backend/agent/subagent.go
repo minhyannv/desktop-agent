@@ -37,6 +37,22 @@ func (a *Agent) SpawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagent(ctx, description)
 }
 
+// defaultSubagentDef 把配置中的默认子代理可编辑项（描述、提示、工具白名单、轮次上限）
+// 转成运行时定义；未配置配置中心时返回 nil，由运行时按默认工具集回退。
+func (a *Agent) defaultSubagentDef() *SubagentDef {
+	if a.cfg == nil {
+		return nil
+	}
+	d := a.cfg.DefaultSubagent()
+	return &SubagentDef{
+		Type:        config.DefaultSubagentName,
+		Description: d.Description,
+		Tools:       append([]string(nil), d.Tools...),
+		Prompt:      d.Prompt,
+		MaxTurns:    d.MaxTurns,
+	}
+}
+
 // SpawnNamedSubagent 按具名子代理类型启动子任务（插件 agents/*.md 定义）。
 // 类型未知时返回错误文本而不启动子代理。
 func (a *Agent) SpawnNamedSubagent(ctx context.Context, agentType, description string) string {
@@ -50,13 +66,16 @@ func (a *Agent) SpawnNamedSubagent(ctx context.Context, agentType, description s
 	if !ok || def.Type == "" {
 		return fmt.Sprintf("Error: unknown subagent_type %q", agentType)
 	}
+	if def.Type == config.DefaultSubagentName || strings.TrimSpace(agentType) == config.DefaultSubagentName {
+		return a.spawnSubagentWithDef(ctx, a.defaultSubagentDef(), description)
+	}
 	return a.spawnSubagentWithDef(ctx, &def, description)
 }
 
 // subagentSystemPrompt 组装默认子代理系统提示：固定身份 +
 // 时间工具使用说明（仅在工具可用时注入，避免下达无法执行的指令）。
 func (a *Agent) subagentSystemPrompt() string {
-	return a.subagentSystemPromptFor(nil)
+	return a.subagentSystemPromptFor(a.defaultSubagentDef())
 }
 
 // subagentHasTimeTool 判断子代理当前是否可调用 get_current_time：
@@ -68,8 +87,12 @@ func (a *Agent) subagentHasTimeTool() bool {
 // resolveSubagentLLM 返回一轮子代理调用的 LLM 客户端、模型名与模型配置：
 //   - def.Model 非空：按名称在配置的模型列表中查找，使用该模型独立的 BaseURL/APIKey
 //     （未配置该名称时报错，而不是把名字硬塞给当前端点的 client）；
-//   - def.Model 为空：沿用当前主模型快照（modelCfg 为 nil，保持默认子代理轻量参数）。
+//   - 默认子代理（def 为 nil 或 Type 为 default）且未指定模型：使用配置的默认子代理模型，
+//     未配置时跟随设置中的默认模型（不跟随会话级模型覆盖）；
+//   - 自定义具名子代理未指定模型：跟随设置中的默认模型（不跟随会话级模型覆盖，
+//     也不继承默认子代理模型）。
 func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *config.ModelConfig, error) {
+	isDefault := def == nil || def.Type == config.DefaultSubagentName
 	if a.cfg == nil {
 		client, model := a.llm.Snapshot()
 		if def != nil && strings.TrimSpace(def.Model) != "" {
@@ -81,7 +104,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 	if def != nil {
 		target = strings.TrimSpace(def.Model)
 	}
-	if target == "" {
+	if target == "" && isDefault {
 		target = strings.TrimSpace(a.cfg.ModelRoutingInfo().SubagentModel)
 	}
 	if target != "" {
@@ -100,8 +123,8 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 			return openai.Client{}, "", nil, fmt.Errorf("unknown model %q (configured: %s)", target, strings.Join(names, ", "))
 		}
 	}
-	// 默认继承当前生效模型（含采样参数、上下文窗口、工具/视觉能力）。
-	info := a.currentLLMInfo()
+	// 未指定模型时统一跟随设置中的默认模型（不跟随当前会话的模型覆盖）。
+	info := a.cfg.LLMInfo()
 	m := info.Active
 	return NewModelClient(m), m.Name, &m, nil
 }
@@ -111,7 +134,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 // 具名子代理可通过 SubagentDef.MaxTurns 覆盖。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
 func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
-	return a.spawnSubagentWithDef(ctx, nil, description)
+	return a.spawnSubagentWithDef(ctx, a.defaultSubagentDef(), description)
 }
 
 // effectiveSubagentMaxTurns 返回子代理实际轮次上限：0 使用默认值，并防御性夹在 1-最大轮次之间。
@@ -170,10 +193,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 
 	subSystem := a.subagentSystemPromptFor(def)
 	toolDefs, toolReg, mcpHandlers := a.subagentRuntime(def)
-	var allowTools []string
-	if def != nil {
-		allowTools = def.Tools
-	}
+	allowTools := subagentToolPolicy(def)
 
 	subMessages := []openai.ChatCompletionMessageParamUnion{
 		openai.SystemMessage(subSystem),

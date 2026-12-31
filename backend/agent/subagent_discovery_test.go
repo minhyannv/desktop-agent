@@ -67,6 +67,24 @@ func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
 		t.Errorf("默认模型解析不符: model=%q cfg=%+v err=%v", model, modelCfg, err)
 	}
 
+	// 配置默认子代理模型后：默认子代理使用它；自定义具名子代理未指定模型时跟随设置默认模型，
+	// 不继承默认子代理配置。
+	if err := cfg.SetSubagentModel("beta"); err != nil {
+		t.Fatalf("SetSubagentModel: %v", err)
+	}
+	_, model, modelCfg, err = ag.resolveSubagentLLM(nil)
+	if err != nil || model != "beta" || modelCfg == nil || modelCfg.Name != "beta" {
+		t.Errorf("默认子代理应使用默认子代理模型: model=%q cfg=%+v err=%v", model, modelCfg, err)
+	}
+	_, model, modelCfg, err = ag.resolveSubagentLLM(&SubagentDef{Type: config.DefaultSubagentName})
+	if err != nil || model != "beta" || modelCfg == nil || modelCfg.Name != "beta" {
+		t.Errorf("按名称调用的默认子代理应使用默认子代理模型: model=%q cfg=%+v err=%v", model, modelCfg, err)
+	}
+	_, model, modelCfg, err = ag.resolveSubagentLLM(&SubagentDef{Type: "reviewer"})
+	if err != nil || model != "alpha" || modelCfg == nil || modelCfg.Name != "alpha" {
+		t.Errorf("自定义子代理未指定模型应跟随设置默认模型: model=%q cfg=%+v err=%v", model, modelCfg, err)
+	}
+
 	// 未知模型报错并列出已配置名称。
 	_, _, _, err = ag.resolveSubagentLLM(&SubagentDef{Model: "missing"})
 	if err == nil || !strings.Contains(err.Error(), "unknown model") ||
@@ -80,7 +98,6 @@ func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
 func TestSubagentPromptHonorsToolWhitelist(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{},
-		Skills:     map[string]bool{"demo:hello": true},
 	})
 	def := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}}
 	prompt := ag.subagentSystemPromptFor(def)

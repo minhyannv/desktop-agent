@@ -11,31 +11,29 @@ import (
 	"desktop-agent/backend"
 )
 
-// marketplacesSection 渲染插件市场区域：添加官方/自定义市场，列出市场及其插件条目。
-func (a *chatApp) marketplacesSection(c *ui.Context) {
+// marketplacesPanel 渲染插件市场屏：添加入口、说明、空状态与已添加市场卡片列表。
+func (a *chatApp) marketplacesPanel(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(space8).Children(func() {
-		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
-			components.Icon(c, lucide.Store()).Size(14, 14).TextColor(t.TextMuted)
-			components.Text(c, trText("插件市场")).FontSize(fontSmall).Bold()
-			ui.Box(c).Grow(1)
-			if btn := components.Button(c, trText("添加官方市场"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
-				a.addMarketplaceAsync(backend.OfficialMarketplaceSource)
-			}
-			if btn := components.Button(c, trText("添加市场"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
-				a.openMarketAdd()
-			}
-		})
-		components.Text(c, trText("支持本地目录、Git 仓库（owner/repo 或 Git 地址）与 npm:包名；添加后可在市场条目中安装插件。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
-		if len(a.snapshots.marketplaces) == 0 {
-			components.Text(c, trText("尚未添加插件市场。")).FontSize(fontCaption).TextColor(t.TextMuted)
-			return
+	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
+		ui.Box(c).Grow(1)
+		if btn := components.Button(c, trText("添加官方市场"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			a.addMarketplaceAsync(backend.OfficialMarketplaceSource)
 		}
-		for _, mk := range a.snapshots.marketplaces {
-			a.marketplaceCard(c, mk)
+		if btn := components.Button(c, trText("添加自定义市场"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+			a.openMarketAdd()
 		}
 	})
+	components.Text(c, trText("插件市场只是目录：添加后不会自动安装插件，可在条目中安装或更新。")).
+		FontSize(fontCaption).TextColor(t.TextMuted)
+	if len(a.snapshots.marketplaces) == 0 {
+		emptyState(c, lucide.Store(), trText("还没有插件市场"),
+			trText("添加官方市场获取官方插件目录，或添加自定义市场（Git 仓库 / 本地目录 / npm 包）。"),
+			trText("添加官方市场"), func() { a.addMarketplaceAsync(backend.OfficialMarketplaceSource) })
+		return
+	}
+	for _, mk := range a.snapshots.marketplaces {
+		a.marketplaceCard(c, mk)
+	}
 }
 
 // marketplaceCard 渲染一个已添加市场：名称/来源/刷新移除操作与插件条目（可安装）。
@@ -67,34 +65,38 @@ func (a *chatApp) marketplaceCard(c *ui.Context, mk backend.MarketplaceInfo) {
 		}
 		if len(mk.Plugins) == 0 {
 			components.Text(c, trText("该市场暂无插件条目。")).FontSize(fontCaption).TextColor(t.TextMuted)
-		}
-		for _, p := range mk.Plugins {
-			plugin := p
-			market := mk.Name
-			ui.Column(c).FillWidth().Gap(2).Children(func() {
-				ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space8).Children(func() {
-					components.Text(c, plugin.Name).FontSize(fontSmall).Bold()
-					if plugin.Version != "" {
-						components.Badge(c, "v"+strings.TrimPrefix(plugin.Version, "v"),
-							components.BadgeOptions{Tone: components.BadgeNeutral})
-					}
-					if plugin.SourceKind != "" {
-						components.Badge(c, plugin.SourceKind, components.BadgeOptions{Tone: components.BadgeNeutral})
-					}
-					ui.Box(c).Grow(1)
-					if plugin.Installed {
-						components.Badge(c, trText("已安装"), components.BadgeOptions{Tone: components.BadgeNeutral})
-						if a.pluginHasUpdate(plugin) {
-							if btn := components.Button(c, trText("更新"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
-								a.updateMarketplacePluginAsync(market, plugin.Name)
+		} else {
+			ui.Box(c).FillWidth().Height(1).Background(t.Border)
+			ui.Column(c).FillWidth().Gap(space8).Children(func() {
+				for _, p := range mk.Plugins {
+					plugin := p
+					market := mk.Name
+					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space8).Children(func() {
+							components.Text(c, plugin.Name).FontSize(fontSmall).Bold()
+							if plugin.Version != "" {
+								components.Badge(c, "v"+strings.TrimPrefix(plugin.Version, "v"),
+									components.BadgeOptions{Tone: components.BadgeNeutral})
 							}
+							if plugin.SourceKind != "" {
+								components.Badge(c, plugin.SourceKind, components.BadgeOptions{Tone: components.BadgeNeutral})
+							}
+							ui.Box(c).Grow(1)
+							if plugin.Installed {
+								components.Badge(c, trText("已安装"), components.BadgeOptions{Tone: components.BadgeNeutral})
+								if a.pluginHasUpdate(plugin) {
+									if btn := components.Button(c, trText("更新"), components.ButtonOutline).Disabled(a.pluginBusy); btn.Clicked() {
+										a.updateMarketplacePluginAsync(market, plugin.Name)
+									}
+								}
+							} else if btn := components.Button(c, trText("安装"), components.ButtonSecondary).Disabled(a.pluginBusy); btn.Clicked() {
+								a.installMarketplacePluginAsync(market, plugin.Name)
+							}
+						})
+						if plugin.Description != "" {
+							components.Text(c, plugin.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 						}
-					} else if btn := components.Button(c, trText("安装"), components.ButtonSecondary).Disabled(a.pluginBusy); btn.Clicked() {
-						a.installMarketplacePluginAsync(market, plugin.Name)
-					}
-				})
-				if plugin.Description != "" {
-					components.Text(c, plugin.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+					})
 				}
 			})
 		}

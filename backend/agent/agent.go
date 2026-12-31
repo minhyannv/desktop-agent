@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"desktop-agent/backend/artifact"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/hooks"
 	logkit "desktop-agent/backend/logger"
@@ -34,6 +35,7 @@ type Params struct {
 	Soul      SoulReader           // 人格设定（SOUL.md）只读面；可选
 	Workspace workspace.Provider   // 当前工作区（文件工具根、bash cwd、系统提示与 hooks 边界来源）
 	DataDir   string               // 用户级数据根（transcripts/sessions 等）
+	Artifacts *artifact.Service    // 产物服务（按当前会话隔离；nil 时不注册产物工具）
 	MCP       *mcp.MCPManager      // MCP 管理器
 	Todos     *plan.Store          // 本 Agent 的计划存储（主代理与 cron 子代理各持一份，避免串会话）
 	Sessions  *session.Store       // 会话存储（跨 Agent 共享：index.json 互斥）
@@ -226,6 +228,11 @@ func NewAgent(p Params) *Agent {
 	// 实例：否则定时任务的子代理会跑在主 Agent 的 hooks / 事件通道 / ctx 上，
 	// 弹主界面审批框且取消不掉。
 	a.tools.Register(tools.NewSpawnSubagentTool(a))
+	// 产物工具按当前 Agent 的会话 ID 隔离（注册时绑定 a，调用时实时读取会话），
+	// 因此只在主表克隆之后按 Agent 实例注册；子代理共享父 Agent 的会话作用域。
+	if p.Artifacts != nil {
+		tools.RegisterArtifactTools(a.tools, p.Artifacts, a, p.Workspace)
+	}
 
 	// 子代理工具注册表：工作区文件工具 + 时间工具 + 共享的 send_email 工具，
 	// 不含 task/todo_write（禁止递归）。技能工具在每次派生子代理时按访问策略构建受限视图。
@@ -237,6 +244,9 @@ func NewAgent(p Params) *Agent {
 	// 是否可发仍由设置页工具开关与权限审批控制。
 	if mailTool := p.Tools.Get("send_email"); mailTool != nil {
 		a.subTools.Register(mailTool)
+	}
+	if p.Artifacts != nil {
+		tools.RegisterArtifactTools(a.subTools, p.Artifacts, a, p.Workspace)
 	}
 
 	return a

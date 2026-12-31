@@ -17,7 +17,6 @@ type cfgDraft struct {
 	providers    []providerDraft
 	models       []modelDraftRow
 	utilityRow   uint64   // 辅助/压缩模型行 ID（0=跟随默认模型）
-	subagentRow  uint64   // 默认子代理模型行 ID（0=跟随默认模型）
 	fallbackRows []uint64 // 回退模型链：模型行 ID，按尝试顺序排列
 }
 
@@ -165,6 +164,7 @@ func (a *chatApp) findProvider(id string) *providerDraft {
 
 // initModelDraft 从配置快照重建 Provider 与模型列表草稿（initCfgDraft 的 models 面板）。
 func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
+	a.model.subagentModel = cfg.SubagentModel
 	providers := make([]providerDraft, 0)
 	providerIdx := map[string]int{}
 	rows := make([]modelDraftRow, 0, len(cfg.Models))
@@ -263,7 +263,6 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 		}
 	}
 	a.settings.draft.utilityRow = nameToID[strings.TrimSpace(cfg.UtilityModel)]
-	a.settings.draft.subagentRow = nameToID[strings.TrimSpace(cfg.SubagentModel)]
 	for _, raw := range cfg.FallbackModels {
 		id := nameToID[strings.TrimSpace(raw)]
 		if id == 0 {
@@ -403,7 +402,7 @@ func (a *chatApp) fallbackRowNames() []string {
 	return out
 }
 
-// routingModelOptions 返回辅助/子代理模型下拉选项：0 = 跟随默认模型，其后是各个模型行。
+// routingModelOptions 返回辅助模型下拉选项：0 = 跟随默认模型，其后是各个模型行。
 // 未填写名称的行置灰但仍显示当前选中标签，避免改名/清空后下拉显示空白。
 func (a *chatApp) routingModelOptions() []components.NativeSelectOption[uint64] {
 	defaultName := strings.TrimSpace(a.currentDraftName())
@@ -449,21 +448,17 @@ func (a *chatApp) fallbackCandidateOptions() []components.NativeSelectOption[uin
 	return opts
 }
 
-// routingSummary 汇总折叠状态下的高级路由：辅助/子代理未指定时显示「跟随默认」，回退链按顺序用箭头连接。
+// routingSummary 汇总折叠状态下的高级路由：辅助模型未指定时显示「跟随默认」，回退链按顺序用箭头连接。
 func (a *chatApp) routingSummary() string {
 	util := trText("跟随默认")
 	if name := a.routingRowName(a.settings.draft.utilityRow); name != "" {
 		util = name
 	}
-	sub := trText("跟随默认")
-	if name := a.routingRowName(a.settings.draft.subagentRow); name != "" {
-		sub = name
-	}
 	fb := trText("未设置")
 	if names := a.fallbackRowNames(); len(names) > 0 {
 		fb = strings.Join(names, " → ")
 	}
-	return trText("辅助 ") + util + trText(" · 子代理 ") + sub + trText(" · 回退 ") + fb
+	return trText("辅助 ") + util + trText(" · 回退 ") + fb
 }
 
 // addFallbackRow 把指定模型行追加到回退链末尾（忽略默认模型、未命名、重复或无效行）。
@@ -583,7 +578,7 @@ func (a *chatApp) addModelRow(providerID string) {
 }
 
 // removeModelRow 删除一行；删掉默认模型行时把「默认」标记移到第一行。
-// 其他模型对它的路由引用同步清理（辅助/子代理回到跟随默认，回退链移出该项）。
+// 其他模型对它的路由引用同步清理（辅助模型回到跟随默认，回退链移出该项）。
 // 某 Provider 的最后一行被删掉时同时移除该 Provider 分组及其折叠状态。
 func (a *chatApp) removeModelRow(i int) {
 	if i < 0 || i >= len(a.settings.draft.models) {
@@ -597,9 +592,6 @@ func (a *chatApp) removeModelRow(i int) {
 	}
 	if a.settings.draft.utilityRow == removedID {
 		a.settings.draft.utilityRow = 0
-	}
-	if a.settings.draft.subagentRow == removedID {
-		a.settings.draft.subagentRow = 0
 	}
 	kept := a.settings.draft.fallbackRows[:0]
 	for _, fb := range a.settings.draft.fallbackRows {

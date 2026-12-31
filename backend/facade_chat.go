@@ -1,10 +1,12 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"desktop-agent/backend/artifact"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -106,6 +108,9 @@ func (s *System) DeleteSession(id string) bool {
 	if s.usage != nil {
 		s.usage.DeleteSession(id)
 	}
+	if s.artifacts != nil {
+		_ = s.artifacts.DeleteSessionArtifacts(context.Background(), artifact.Info{SessionID: id})
+	}
 	s.hooks.SetSession(s.agent.SessionID())
 	return true
 }
@@ -142,6 +147,19 @@ func (s *System) SetModelRouting(utility, subagent string, fallbacks []string) e
 	}
 	s.agent.ApplyConfig()
 	s.logConfigUpdated("setModelRouting", "utility", utility, "subagent", subagent, "fallbacks", len(fallbacks))
+	return nil
+}
+
+// SetDefaultSubagentModel 保存默认子代理模型（子代理页内置默认子代理卡片使用），
+// 只更新该字段，辅助模型与失败回退链保持不变。
+func (s *System) SetDefaultSubagentModel(model string) error {
+	defer s.bumpStateVersion()
+
+	if err := s.cfg.SetSubagentModel(model); err != nil {
+		return err
+	}
+	s.agent.ApplyConfig()
+	s.logConfigUpdated("setDefaultSubagentModel", "subagent", model)
 	return nil
 }
 

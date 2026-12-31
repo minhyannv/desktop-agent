@@ -41,6 +41,8 @@ type fileConfig struct {
 	PluginUserConfig map[string]map[string]any `json:"pluginUserConfig,omitempty"`
 	// Subagents 用户自定义具名子代理定义（按名称唯一）。
 	Subagents []SubagentDef `json:"subagents,omitempty"`
+	// DefaultSubagent 内置默认子代理的可编辑配置（模型仍在 subagentModel 路由字段）。
+	DefaultSubagent *DefaultSubagentConfig `json:"defaultSubagent,omitempty"`
 	// Theme / Language / UpdateSource 界面偏好与更新源。
 	Theme        string `json:"theme,omitempty"`
 	Language     string `json:"language,omitempty"`
@@ -81,27 +83,28 @@ type Config struct {
 	models []ModelConfig // 可切换的模型列表（Name 唯一；BaseURL/APIKey 必填）
 	active string        // 当前选中模型的 Name
 
-	mcpServers     map[string]*MCPServerConfig // MCP 服务器配置（按名称索引）
-	disabledTools  map[string]bool             // 被禁用的内置工具
-	disabledSkills map[string]bool             // 被禁用的技能
-	permissions    PermissionsConfig           // 工具审批配置（读写走锁；Tools 为独立副本）
-	smtp           SMTPConfig                  // SMTP 邮件发送配置（含明文密码，读写走锁）
-	sensitiveWord  SensitiveWordConfig         // 敏感词检测配置（读写走锁）
-	webSearch      WebSearchConfig             // 联网搜索配置（读写走锁）
-	timezone       string                      // 时区配置（空 = 跟随系统；读写走锁）
-	scriptHooks    []hooks.ScriptHookConfig    // 用户脚本 hook 列表（读写走锁）
-	enabledPlugins map[string]bool             // 已启用插件名集合（读写走锁）
-	marketplaces   map[string]string           // 已添加插件市场（名称 → 来源）
-	pluginConfigs  map[string]map[string]any   // 插件 userConfig 持久化值（插件名 → 键值）
-	subagents      map[string]SubagentDef      // 用户自定义具名子代理（名称 → 定义）
-	theme          string                      // 界面主题：system/light/dark
-	language       string                      // 界面语言：zh/en
-	updateSource   string                      // 更新检查源地址
-	memoryEnabled  bool                        // 记忆功能总开关（默认开启）
-	utilityModel   string                      // 辅助/压缩模型
-	subagentModel  string                      // 默认子代理模型
-	fallbackModels []string                    // 失败回退模型链
-	sessionModels  map[string]string           // 会话级模型覆盖
+	mcpServers      map[string]*MCPServerConfig // MCP 服务器配置（按名称索引）
+	disabledTools   map[string]bool             // 被禁用的内置工具
+	disabledSkills  map[string]bool             // 被禁用的技能
+	permissions     PermissionsConfig           // 工具审批配置（读写走锁；Tools 为独立副本）
+	smtp            SMTPConfig                  // SMTP 邮件发送配置（含明文密码，读写走锁）
+	sensitiveWord   SensitiveWordConfig         // 敏感词检测配置（读写走锁）
+	webSearch       WebSearchConfig             // 联网搜索配置（读写走锁）
+	timezone        string                      // 时区配置（空 = 跟随系统；读写走锁）
+	scriptHooks     []hooks.ScriptHookConfig    // 用户脚本 hook 列表（读写走锁）
+	enabledPlugins  map[string]bool             // 已启用插件名集合（读写走锁）
+	marketplaces    map[string]string           // 已添加插件市场（名称 → 来源）
+	pluginConfigs   map[string]map[string]any   // 插件 userConfig 持久化值（插件名 → 键值）
+	subagents       map[string]SubagentDef      // 用户自定义具名子代理（名称 → 定义）
+	defaultSubagent DefaultSubagentConfig       // 内置默认子代理的可编辑配置
+	theme           string                      // 界面主题：system/light/dark
+	language        string                      // 界面语言：zh/en
+	updateSource    string                      // 更新检查源地址
+	memoryEnabled   bool                        // 记忆功能总开关（默认开启）
+	utilityModel    string                      // 辅助/压缩模型
+	subagentModel   string                      // 默认子代理模型
+	fallbackModels  []string                    // 失败回退模型链
+	sessionModels   map[string]string           // 会话级模型覆盖
 }
 
 // LLMInfo 是当前选中模型的一致性快照。
@@ -248,27 +251,28 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	}
 
 	cfg := &Config{
-		path:           path,
-		loadDegraded:   degraded,
-		degradedReason: degradedReason,
-		models:         loadedModels,
-		active:         loadedActive,
-		mcpServers:     make(map[string]*MCPServerConfig, len(f.MCPServers)),
-		disabledTools:  make(map[string]bool, len(f.DisabledTools)),
-		disabledSkills: make(map[string]bool, len(f.DisabledSkills)),
-		permissions:    copyPermissions(f.Permissions),
-		enabledPlugins: make(map[string]bool, len(f.EnabledPlugins)),
-		marketplaces:   make(map[string]string, len(f.Marketplaces)),
-		pluginConfigs:  make(map[string]map[string]any, len(f.PluginUserConfig)),
-		subagents:      make(map[string]SubagentDef, len(f.Subagents)),
-		theme:          normalizeTheme(f.Theme),
-		language:       normalizeLanguage(f.Language),
-		updateSource:   strings.TrimSpace(f.UpdateSource),
-		memoryEnabled:  f.MemoryEnabled,
-		utilityModel:   strings.TrimSpace(f.UtilityModel),
-		subagentModel:  strings.TrimSpace(f.SubagentModel),
-		fallbackModels: append([]string(nil), f.FallbackModels...),
-		sessionModels:  make(map[string]string),
+		path:            path,
+		loadDegraded:    degraded,
+		degradedReason:  degradedReason,
+		models:          loadedModels,
+		active:          loadedActive,
+		mcpServers:      make(map[string]*MCPServerConfig, len(f.MCPServers)),
+		disabledTools:   make(map[string]bool, len(f.DisabledTools)),
+		disabledSkills:  make(map[string]bool, len(f.DisabledSkills)),
+		permissions:     copyPermissions(f.Permissions),
+		enabledPlugins:  make(map[string]bool, len(f.EnabledPlugins)),
+		marketplaces:    make(map[string]string, len(f.Marketplaces)),
+		pluginConfigs:   make(map[string]map[string]any, len(f.PluginUserConfig)),
+		subagents:       make(map[string]SubagentDef, len(f.Subagents)),
+		theme:           normalizeTheme(f.Theme),
+		language:        normalizeLanguage(f.Language),
+		updateSource:    strings.TrimSpace(f.UpdateSource),
+		memoryEnabled:   f.MemoryEnabled,
+		utilityModel:    strings.TrimSpace(f.UtilityModel),
+		subagentModel:   strings.TrimSpace(f.SubagentModel),
+		defaultSubagent: normalizeLoadedDefaultSubagent(f.DefaultSubagent),
+		fallbackModels:  append([]string(nil), f.FallbackModels...),
+		sessionModels:   make(map[string]string),
 	}
 	for sid, mname := range f.SessionModels {
 		if sid != "" && strings.TrimSpace(mname) != "" {
@@ -280,6 +284,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	for name, sc := range normalizeLoadedMCPServers(f.MCPServers, log) {
 		cfg.mcpServers[name] = sc
 	}
+
 	for _, n := range f.DisabledTools {
 		cfg.disabledTools[n] = true
 	}
@@ -383,6 +388,12 @@ func (c *Config) save() error {
 	f.MemoryEnabled = c.memoryEnabled
 	f.UtilityModel = c.utilityModel
 	f.SubagentModel = c.subagentModel
+	if c.defaultSubagent.Description != "" || c.defaultSubagent.Prompt != "" ||
+		len(c.defaultSubagent.Tools) > 0 || c.defaultSubagent.MaxTurns > 0 ||
+		len(c.defaultSubagent.MCPServers) > 0 {
+		d := cloneDefaultSubagentConfig(c.defaultSubagent)
+		f.DefaultSubagent = &d
+	}
 	f.FallbackModels = append([]string(nil), c.fallbackModels...)
 	if len(c.sessionModels) > 0 {
 		f.SessionModels = make(map[string]string, len(c.sessionModels))

@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/artifact"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/fileutil"
@@ -30,6 +32,7 @@ import (
 	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
 	"desktop-agent/backend/workspace"
+	"desktop-agent/resources"
 )
 
 // System 是后端的组装结果。
@@ -50,7 +53,8 @@ type System struct {
 	todos       *plan.Store
 	skills      *skill.SkillCatalog
 	memory      *memory.MemorySystem
-	soul        *soul.Store // 用户级人格设定（SOUL.md）
+	artifacts   *artifact.Service // 版本化产物存储（按会话隔离，随会话删除清理）
+	soul        *soul.Store       // 用户级人格设定（SOUL.md）
 	engine      *TurnEngine
 	cronR       *cron.Runner               // cron 执行器（面板运行史/手动触发经此访问）
 	sw          *sensitiveword.Service     // 敏感词检测服务（始终非 nil；开关在 Service 内）
@@ -206,6 +210,8 @@ func Setup(rootCtx context.Context) *System {
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), log)
 	memSys.SetEnabled(cfg.MemoryEnabled())
 	soulStore := soul.NewStore(dataDir, log)
+	// 产物文件只存放在配置目录（config.json 所在的 dataDir）下的 artifacts/。
+	artifactStore := artifact.NewService(filepath.Join(dataDir, "artifacts"), log)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
 	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
@@ -233,6 +239,7 @@ func Setup(rootCtx context.Context) *System {
 		Soul:      soulStore,
 		Workspace: ws,
 		DataDir:   dataDir,
+		Artifacts: artifactStore,
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
@@ -265,6 +272,7 @@ func Setup(rootCtx context.Context) *System {
 			Soul:      soulStore,
 			Workspace: ws,
 			DataDir:   dataDir,
+			Artifacts: artifactStore,
 			MCP:       mcpManager,
 			Sessions:  cronSessions,
 			Subagents: pluginSubagents,
@@ -303,6 +311,7 @@ func Setup(rootCtx context.Context) *System {
 		todos:       todoStore,
 		skills:      catalog,
 		memory:      memSys,
+		artifacts:   artifactStore,
 		soul:        soulStore,
 		cronR:       cronRunner,
 		sw:          swSvc,
@@ -346,11 +355,29 @@ func startMCPReconnect(m *mcp.MCPManager, log *slog.Logger) {
 
 // setupSkills 初始化技能目录与注册表
 // （用户级：与配置同在 ~/.desktop-agent，跨项目共享；禁用判定接入配置中心）。
+// 嵌入的内置技能落盘到数据目录的 builtin-skills/ 后以只读来源挂载；
+// 落盘或加载失败只记 warn，不影响用户技能与启动。
 func setupSkills(dataDir string, cfg *config.Config, loggers ...*slog.Logger) *skill.SkillCatalog {
 	skillsDir := filepath.Join(dataDir, "skills")
 	catalog := skill.NewSkillCatalog(skillsDir, loggers...)
 	catalog.SetEnabledFn(cfg.IsSkillEnabled)
+
+	builtinDir := filepath.Join(dataDir, "builtin-skills")
+	if err := installBuiltinSkills(builtinDir); err != nil {
+		logkit.Or(loggers...).Warn("skill: install builtin skills failed", "error", err)
+	} else if err := catalog.SetBuiltinDir(builtinDir); err != nil {
+		logkit.Or(loggers...).Warn("skill: load builtin skills failed", "error", err)
+	}
 	return catalog
+}
+
+// installBuiltinSkills 把嵌入的内置技能落盘到 builtinDir（应用独占管理目录）。
+func installBuiltinSkills(builtinDir string) error {
+	sub, err := fs.Sub(resources.Skills, "skills")
+	if err != nil {
+		return err
+	}
+	return skill.MaterializeBuiltin(sub, builtinDir)
 }
 
 // toolConfigPorts 是内置工具所需的动态配置端口集合：

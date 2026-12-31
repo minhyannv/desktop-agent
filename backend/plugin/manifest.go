@@ -87,13 +87,11 @@ type UserConfigField struct {
 	Options     []string
 }
 
-// SubagentAccess 是插件向子代理开放自身 MCP 服务器与技能的声明。
-// 默认全部关闭（子代理默认看不到插件 MCP 与插件技能）；All* 为 true 时开放该插件全部组件。
+// SubagentAccess 是插件向子代理开放自身 MCP 服务器的声明。
+// 默认关闭（子代理默认看不到插件 MCP 服务器）；AllMCPServers 为 true 时开放该插件全部服务器。
 type SubagentAccess struct {
 	MCPServers    []string // 允许的本插件服务器原始名
-	Skills        []string // 允许的本插件技能原始名
 	AllMCPServers bool
-	AllSkills     bool
 }
 
 // MCPServer 是插件声明的一个 MCP 服务器（变量已在加载时展开为绝对路径）。

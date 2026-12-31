@@ -7,37 +7,12 @@ import (
 
 	"github.com/openai/openai-go/v3"
 
-	"desktop-agent/backend/skill"
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/tools"
 )
 
-// subagentSkills 是技能目录的子代理受限视图：用户技能始终可见，
-// 插件技能仅在插件声明对子代理开放（或通配）时可见、可加载。
-type subagentSkills struct {
-	catalog SkillTreeCatalog
-	allow   func(string) bool
-}
-
-func (s *subagentSkills) ListXML() string {
-	return s.catalog.ListXMLFiltered(s.allow)
-}
-
-func (s *subagentSkills) LoadSkill(name string) (*skill.Frontmatter, string, error) {
-	if s.catalog.IsExternal(name) && !s.allow(name) {
-		return nil, "", fmt.Errorf("skill not found: %s", name)
-	}
-	return s.catalog.LoadSkill(name)
-}
-
-func (s *subagentSkills) LoadResource(name, resourcePath string) ([]byte, error) {
-	if s.catalog.IsExternal(name) && !s.allow(name) {
-		return nil, fmt.Errorf("skill not found: %s", name)
-	}
-	return s.catalog.LoadResource(name, resourcePath)
-}
-
-// subagentAccess 返回指定具名子代理所属插件向它开放的能力集合；
-// 默认子代理（def == nil）不授予任何插件能力。
+// subagentAccess 返回指定具名子代理可访问的 MCP 服务器集合；
+// 默认子代理（def == nil）不授予任何插件 MCP 能力。
 func (a *Agent) subagentAccess(def *SubagentDef) SubagentAccess {
 	if a.subagents == nil || def == nil {
 		return SubagentAccess{}
@@ -45,12 +20,9 @@ func (a *Agent) subagentAccess(def *SubagentDef) SubagentAccess {
 	return a.subagents.SubagentAccess(def)
 }
 
-// toolAllowed 判断工具是否在具名子代理的 tools 白名单内：
-// 空列表表示不额外限制；支持精确名与以 * 结尾的前缀通配。
+// toolAllowed 判断工具是否在子代理允许范围内：仅在白名单内匹配（空列表表示不允许任何工具），
+// 支持精确名与以 * 结尾的前缀通配。
 func toolAllowed(allowList []string, name string) bool {
-	if len(allowList) == 0 {
-		return true
-	}
 	for _, pat := range allowList {
 		if pat == name {
 			return true
@@ -62,8 +34,17 @@ func toolAllowed(allowList []string, name string) bool {
 	return false
 }
 
+// subagentToolPolicy 返回子代理的工具白名单：未指定定义（默认路径）使用内置默认工具集。
+func subagentToolPolicy(def *SubagentDef) []string {
+	if def == nil {
+		return config.DefaultSubagentTools()
+	}
+	return def.Tools
+}
+
 // subagentRuntime 为一次子代理运行组装工具定义与分派表：
-// 内置于子代理工具 + 受限技能工具 + 访问策略允许的插件 MCP 工具；
+// 内置于子代理工具 + 技能工具 + 访问策略允许的 MCP 工具；
+// 技能目录对所有子代理统一可见（受全局技能启用开关与工具白名单限制）；
 // 具名子代理的 tools 白名单进一步过滤可见与可执行工具。
 func (a *Agent) subagentRuntime(def *SubagentDef) (
 	defs []openai.ChatCompletionToolUnionParam,
@@ -72,19 +53,14 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 ) {
 	reg = a.subTools.Clone()
 	access := a.subagentAccess(def)
-	allow := func(name string) bool { return access.AllSkills || access.Skills[name] }
 
 	if tree, ok := a.catalog.(SkillTreeCatalog); ok {
-		view := &subagentSkills{catalog: tree, allow: allow}
-		reg.Register(tools.NewLoadSkillTool(view))
-		reg.Register(tools.NewListSkillsTool(view))
-		reg.Register(tools.NewLoadSkillResourceTool(view))
+		reg.Register(tools.NewLoadSkillTool(tree))
+		reg.Register(tools.NewListSkillsTool(tree))
+		reg.Register(tools.NewLoadSkillResourceTool(tree))
 	}
 
-	var allowTools []string
-	if def != nil {
-		allowTools = def.Tools
-	}
+	allowTools := subagentToolPolicy(def)
 	reserved := map[string]bool{}
 	for _, name := range reg.Names() {
 		tool := reg.Get(name)
@@ -125,36 +101,51 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 	return defs, reg, mcpHandlers
 }
 
-// subagentSystemPromptFor 组装子代理系统提示：具名代理的提示前缀 + 固定身份 +
-// 可选时间说明 + 访问策略过滤后的技能目录说明。
+// defPrompt 返回子代理定义中的自定义提示文本；def 为 nil 时返回空串。
+func defPrompt(def *SubagentDef) string {
+	if def == nil {
+		return ""
+	}
+	return def.Prompt
+}
+
+// subagentSystemPromptFor 组装子代理系统提示：基础身份/自定义提示 +
+// 可选时间说明 + 全局技能目录说明。
 func (a *Agent) subagentSystemPromptFor(def *SubagentDef) string {
-	base := fmt.Sprintf(
-		"You are a coding agent at %s. "+
-			"Complete the task you were given, then return a concise summary. "+
-			"Do not delegate further.",
-		a.currentWorkDir(),
-	)
-	if def != nil && strings.TrimSpace(def.Prompt) != "" {
-		base = strings.TrimSpace(def.Prompt) + "\n\n" + base
+	dir := a.currentWorkDir()
+	var base string
+	if def == nil || def.Type == config.DefaultSubagentName {
+		// 默认子代理：配置中的系统提示就是基础提示本身（未配置时回退内置通用提示），
+		// 工作目录作为运行时上下文补充在其后；其余动态片段仍由下方按可用工具追加。
+		base = strings.TrimSpace(defPrompt(def))
+		if base == "" {
+			base = config.DefaultSubagentPrompt
+		}
+		if dir != "" {
+			base += "\n\nWorking directory: " + dir
+		}
+	} else {
+		base = fmt.Sprintf(
+			"You are a capable AI assistant working in %s. "+
+				"Complete the task you were given, then return a concise summary. "+
+				"Do not delegate further.",
+			dir,
+		)
+		if strings.TrimSpace(def.Prompt) != "" {
+			base = strings.TrimSpace(def.Prompt) + "\n\n" + base
+		}
 	}
 	if soul := a.soulText(); soul != "" {
 		base += "\n\n" + renderSoulSection(soul)
 	}
 	// 时间与技能说明仅在对应工具对本次子代理可用时注入（具名子代理 tools 白名单
 	// 可能排除 get_current_time / load_skill，不能向模型下达无法执行的工具指令）。
-	allowTools := []string(nil)
-	if def != nil {
-		allowTools = def.Tools
-	}
+	allowTools := subagentToolPolicy(def)
 	if a.subagentHasTimeTool() && toolAllowed(allowTools, "get_current_time") {
 		base += "\n\n" + timeSection
 	}
-	access := a.subagentAccess(def)
 	if tree, ok := a.catalog.(SkillTreeCatalog); ok && toolAllowed(allowTools, "load_skill") {
-		xml := tree.ListXMLFiltered(func(name string) bool {
-			return access.AllSkills || access.Skills[name]
-		})
-		if xml != "" {
+		if xml := tree.ListXML(); xml != "" {
 			base += "\n\n" + skillSection + "\n\n" + xml
 		}
 	}

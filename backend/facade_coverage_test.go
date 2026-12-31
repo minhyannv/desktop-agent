@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/artifact"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/hooks"
@@ -32,6 +33,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
 	soulStore := soul.NewStore(dataDir)
+	artifactSvc := artifact.NewService(filepath.Join(dataDir, "artifacts"))
 	todoStore := plan.NewStore()
 	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg})
 	cronScheduler := setupCron(dataDir, toolReg)
@@ -53,6 +55,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		Soul:      soulStore,
 		Workspace: ws,
 		DataDir:   dataDir,
+		Artifacts: artifactSvc,
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
@@ -70,7 +73,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	cronRunner := cron.NewRunner(
 		newAgentCronExecutor(agent.Params{
 			Cfg: cfg, Tools: toolReg, Catalog: catalog, Memory: memSys, Soul: soulStore,
-			Workspace: ws, DataDir: dataDir, MCP: mcpManager, Sessions: cronSessions,
+			Workspace: ws, DataDir: dataDir, Artifacts: artifactSvc, MCP: mcpManager, Sessions: cronSessions,
 		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
@@ -84,7 +87,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	sys := &System{
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
-		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys, soul: soulStore,
+		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys, artifacts: artifactSvc, soul: soulStore,
 		cronR: cronRunner, sw: swSvc, usage: usageStore,
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
@@ -249,8 +252,17 @@ func TestFacadeMemorySkillsAndMCP(t *testing.T) {
 	if sk, ok := sys.GetSkill("demo"); !ok || sk.Name != "demo" {
 		t.Errorf("GetSkill = %+v, %v", sk, ok)
 	}
-	if entries := sys.ListSkills(); len(entries) != 1 || entries[0].Name != "demo" {
-		t.Errorf("ListSkills = %+v", entries)
+	var demoFound bool
+	for _, e := range sys.ListSkills() {
+		if e.Name == "demo" {
+			demoFound = true
+			if e.Source != "" || e.ReadOnly {
+				t.Errorf("用户技能条目不应只读: %+v", e)
+			}
+		}
+	}
+	if !demoFound {
+		t.Errorf("ListSkills 缺少 demo: %+v", sys.ListSkills())
 	}
 	if err := sys.DeleteSkill("demo"); err != nil {
 		t.Errorf("DeleteSkill: %v", err)

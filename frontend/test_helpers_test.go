@@ -50,32 +50,34 @@ type fakeBackend struct {
 	skillCalls     []string                  // WriteSkill/DeleteSkill 调用顺序
 	writeSkillErr  error                     // WriteSkill 固定错误
 
-	plugins          []backend.PluginInfo                // ListPlugins 背景数据
-	pluginListCalls  int                                 // ListPlugins 调用计数（页面裁剪测试用）
-	userCommands     map[string]backend.UserCommand      // GetUserCommand 背景数据
-	userCommandInfos []backend.UserCommandInfo           // ListUserCommands 快照
-	userCommandSaves []string                            // SaveUserCommand 调用记录
-	pluginInstallDir string                              // InstallPluginDir 最近一次路径
-	pluginImportZip  string                              // ImportPluginZip 最近一次路径
-	pluginSet        []fakePluginSet                     // SetPluginEnabled 调用记录
-	pluginRemoved    []string                            // RemovePlugin 调用记录
-	pluginErr        error                               // 插件安装/启停/移除固定错误
-	slashCommands    []backend.SlashCommandInfo          // ListSlashCommands 快照
-	pluginConfigs    map[string]backend.PluginConfigInfo // GetPluginConfig 背景数据
-	pluginConfigSet  []fakePluginConfigSet               // SetPluginConfig 调用记录
-	pluginConfigErr  error                               // GetPluginConfig/SetPluginConfig 固定错误
-	marketplaces     []backend.MarketplaceInfo           // ListMarketplaces 快照
-	marketAdded      []string                            // AddMarketplace 调用记录
-	marketRemoved    []string                            // RemoveMarketplace 调用记录
-	marketRefreshed  []string                            // RefreshMarketplace 调用记录
-	marketInstalled  [][2]string                         // InstallMarketplacePlugin 调用记录（market, plugin）
-	marketUpdated    [][2]string                         // UpdateMarketplacePlugin 调用记录（market, plugin）
-	marketErr        error                               // 市场操作固定错误
-	subagents        []backend.SubagentDef               // ListSubagents 背景数据
-	subagentListCall int                                 // ListSubagents 调用计数
-	subagentSaves    []backend.SubagentDef               // SaveSubagent 调用记录
-	subagentDeletes  []string                            // DeleteSubagent 调用记录
-	subagentErr      error                               // 子代理保存/删除固定错误
+	plugins              []backend.PluginInfo                // ListPlugins 背景数据
+	pluginListCalls      int                                 // ListPlugins 调用计数（页面裁剪测试用）
+	userCommands         map[string]backend.UserCommand      // GetUserCommand 背景数据
+	userCommandInfos     []backend.UserCommandInfo           // ListUserCommands 快照
+	userCommandSaves     []string                            // SaveUserCommand 调用记录
+	pluginInstallDir     string                              // InstallPluginDir 最近一次路径
+	pluginImportZip      string                              // ImportPluginZip 最近一次路径
+	pluginSet            []fakePluginSet                     // SetPluginEnabled 调用记录
+	pluginRemoved        []string                            // RemovePlugin 调用记录
+	pluginErr            error                               // 插件安装/启停/移除固定错误
+	slashCommands        []backend.SlashCommandInfo          // ListSlashCommands 快照
+	pluginConfigs        map[string]backend.PluginConfigInfo // GetPluginConfig 背景数据
+	pluginConfigSet      []fakePluginConfigSet               // SetPluginConfig 调用记录
+	pluginConfigErr      error                               // GetPluginConfig/SetPluginConfig 固定错误
+	marketplaces         []backend.MarketplaceInfo           // ListMarketplaces 快照
+	marketAdded          []string                            // AddMarketplace 调用记录
+	marketRemoved        []string                            // RemoveMarketplace 调用记录
+	marketRefreshed      []string                            // RefreshMarketplace 调用记录
+	marketInstalled      [][2]string                         // InstallMarketplacePlugin 调用记录（market, plugin）
+	marketUpdated        [][2]string                         // UpdateMarketplacePlugin 调用记录（market, plugin）
+	marketErr            error                               // 市场操作固定错误
+	subagents            []backend.SubagentDef               // ListSubagents 背景数据
+	subagentListCall     int                                 // ListSubagents 调用计数
+	subagentSaves        []backend.SubagentDef               // SaveSubagent 调用记录
+	defaultSubagent      backend.SubagentDef                 // DefaultSubagent 背景数据
+	defaultSubagentSaves []backend.SubagentDef               // SaveDefaultSubagent 调用记录
+	subagentDeletes      []string                            // DeleteSubagent 调用记录
+	subagentErr          error                               // 子代理保存/删除固定错误
 
 	perm      backend.PermissionSettings // 工具审批配置快照
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
@@ -612,17 +614,41 @@ func (f *fakeBackend) ListSubagents() []backend.SubagentDef {
 	for i, d := range f.subagents {
 		d.Tools = append([]string(nil), d.Tools...)
 		d.MCPServers = append([]string(nil), d.MCPServers...)
-		d.Skills = append([]string(nil), d.Skills...)
 		out[i] = d
 	}
 	return out
+}
+
+func (f *fakeBackend) DefaultSubagent() backend.SubagentDef {
+	if f.defaultSubagent.Name != "" {
+		return f.defaultSubagent
+	}
+	return backend.SubagentDef{
+		Name:        backend.DefaultSubagentName,
+		Description: backend.DefaultSubagentDescription,
+		Prompt:      backend.DefaultSubagentPrompt,
+		Model:       f.cfg.SubagentModel,
+		Tools:       backend.DefaultSubagentTools(),
+	}
+}
+
+func (f *fakeBackend) SaveDefaultSubagent(def backend.SubagentDef) error {
+	copied := def
+	copied.Name = backend.DefaultSubagentName
+	copied.Tools = append([]string(nil), def.Tools...)
+	f.defaultSubagentSaves = append(f.defaultSubagentSaves, copied)
+	if f.subagentErr != nil {
+		return f.subagentErr
+	}
+	f.defaultSubagent = copied
+	f.cfg.SubagentModel = copied.Model
+	return nil
 }
 
 func (f *fakeBackend) SaveSubagent(def backend.SubagentDef) error {
 	copied := def
 	copied.Tools = append([]string(nil), def.Tools...)
 	copied.MCPServers = append([]string(nil), def.MCPServers...)
-	copied.Skills = append([]string(nil), def.Skills...)
 	f.subagentSaves = append(f.subagentSaves, copied)
 	if f.subagentErr != nil {
 		return f.subagentErr
@@ -866,6 +892,7 @@ func (f *fakeBackend) SetModelRouting(utility, subagent string, fallbacks []stri
 	f.modelRoutingSet = [3]any{utility, subagent, fallbacks}
 	return nil
 }
+
 func (f *fakeBackend) ExportUsage(path string) error {
 	f.usageExportPath = path
 	return nil

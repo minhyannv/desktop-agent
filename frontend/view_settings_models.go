@@ -257,7 +257,8 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 
-		// 高级路由（可选）：默认收起；辅助/子代理/回退链都从现有模型里选，不手打名称。
+		// 高级路由（可选）：默认收起；辅助模型/回退链都从现有模型里选，不手打名称。
+		// 默认子代理模型在子代理页的内置默认子代理卡片上配置。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, trText("高级路由（可选）：")+a.routingSummary()).
 				FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0)
@@ -271,17 +272,12 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 		})
 		if a.settings.routingOpen {
 			routingOpts := a.routingModelOptions()
-			components.Text(c, trText("辅助模型用于上下文压缩与摘要；子代理模型作为子代理的默认模型；回退链在当前模型调用失败时按顺序依次尝试。")).
+			components.Text(c, trText("辅助模型用于上下文压缩与摘要；回退链在当前模型调用失败时按顺序依次尝试；默认子代理模型在「子代理」页的默认子代理卡片中配置。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 			ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				components.Text(c, trText("辅助模型")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
 				sel := components.NativeSelect(c, &a.settings.draft.utilityRow, routingOpts)
 				sel.Trigger.Label(trText("辅助模型")).Width(220)
-			})
-			ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-				components.Text(c, trText("子代理模型")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-				sel := components.NativeSelect(c, &a.settings.draft.subagentRow, routingOpts)
-				sel.Trigger.Label(trText("子代理模型")).Width(220)
 			})
 			ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 				components.Text(c, trText("回退链")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
@@ -462,7 +458,12 @@ func (a *chatApp) saveConfig() {
 	}
 	wantActive := a.currentDraftName()
 	utility := a.routingRowName(a.settings.draft.utilityRow)
-	subagent := a.routingRowName(a.settings.draft.subagentRow)
+	// 默认子代理模型改在子代理页配置；保存模型/路由时原样保留已保存值，
+	// 若本次删掉了该模型则清空，避免后端校验失败。
+	subagent := strings.TrimSpace(a.model.subagentModel)
+	if subagent != "" && !modelUsable(models, subagent) {
+		subagent = ""
+	}
 	fallbacks := a.fallbackRowNames()
 
 	a.settings.modelSaving = true

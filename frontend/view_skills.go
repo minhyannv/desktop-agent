@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -53,6 +54,13 @@ func (a *chatApp) skillsView(c *ui.Context) {
 						return a.backend.SetSkillEnabled(s.Name, on)
 					}, trText("技能开关保存失败"))
 				})
+				// 只读来源（内置 / 插件）不提供编辑、删除入口。
+				if s.ReadOnly {
+					if s.Source == "builtin" {
+						components.Badge(c, trText("内置"), components.BadgeOptions{Tone: components.BadgeNeutral})
+					}
+					return
+				}
 				cardMenuButton(c, func(m *ui.Menu) {
 					if m.Item(trText("编辑")).Chosen() {
 						a.openSkillEdit(false, s.Name)
@@ -79,7 +87,8 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	if a.rejectOtherOrdinaryDialog(dialogSkill) {
 		return
 	}
-	if keep := !a.skillEdit.loadFailed && (a.skillEdit.loading || (a.skillEdit.body != "" && a.skillEdit.body != skillTemplate && a.skillEdit.body != trText(skillTemplate))); keep &&
+	// 正文非空或正在加载中的草稿才恢复；新建空草稿（占位模板未落正文）按正常新建重新初始化。
+	if keep := !a.skillEdit.loadFailed && (a.skillEdit.loading || a.skillEdit.body != ""); keep &&
 		a.skillEdit.isNew == isNew && a.skillEdit.name == name {
 		if a.skillEdit.saving {
 			// 保存仍在进行时重新打开：作废旧回调，避免其完成时清空新输入的草稿。
@@ -98,7 +107,8 @@ func (a *chatApp) openSkillEdit(isNew bool, name string) {
 	a.skillEdit.loadFailed = false
 	a.skillEdit.saving = false
 	if isNew {
-		a.skillEdit.body = trText(skillTemplate)
+		// 新建不预填正文：模板只作为灰色占位提示，用户开始输入后即替换（与人格/记忆一致）。
+		a.skillEdit.body = ""
 	} else {
 		// GetSkill 读磁盘，不能阻塞 UI 主线程；加载期间展示加载态并禁用保存。
 		a.skillEdit.loading = true
@@ -140,6 +150,10 @@ func (a *chatApp) saveSkill() {
 		srcName = a.skillEdit.name
 	}
 	body := a.skillEdit.body
+	if strings.TrimSpace(body) == "" {
+		a.skillEdit.err = trText("请填写 SKILL.md 内容：需要包含 name 与 description 的 frontmatter")
+		return
+	}
 	gen := a.skillEdit.gen.value()
 	a.skillEdit.saving = true
 	var err error
@@ -214,7 +228,10 @@ func (a *chatApp) skillDialog(c *ui.Context) {
 	if !a.skillEdit.isNew {
 		title = trText("编辑技能")
 	}
-	bodyPlaceholder := trText("---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）")
+	bodyPlaceholder := trText(skillTemplate)
+	if !a.skillEdit.isNew {
+		bodyPlaceholder = trText("---\nname: my-skill\ndescription: ...\n---\n\n正文（markdown）")
+	}
 	if a.skillEdit.loading {
 		bodyPlaceholder = trText("正在加载技能内容…")
 	}

@@ -12,20 +12,19 @@ import (
 
 // pluginSubagentCatalog 把启用插件的 agents 与 subagentAccess 适配成
 // Agent 的具名子代理目录与按所属插件隔离的访问策略：停用插件不参与，
-// 通配仅展开该插件自身组件，默认子代理不授予任何插件能力。
+// 通配仅展开该插件自身 MCP 组件，默认子代理不授予任何插件能力。
 func TestPluginSubagentCatalogResolveAndAccess(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
 	plugins := plugin.NewManager(dataDir, cfg)
-	catalog := &pluginSubagentCatalog{m: plugins}
+	catalog := &pluginSubagentCatalog{m: plugins, cfg: cfg}
 
 	alphaSrc := t.TempDir()
 	writePluginFixtureFile(t, alphaSrc, "plugin.json", `{
 		"name": "alpha",
 		"version": "1.0.0",
 		"subagentAccess": {
-			"mcpServers": ["fetch"],
-			"skills": ["hello"]
+			"mcpServers": ["fetch"]
 		},
 		"mcpServers": {
 			"fetch": {"type": "http", "url": "https://alpha.example/mcp"}
@@ -46,7 +45,7 @@ max_turns: 15
 	writePluginFixtureFile(t, betaSrc, "plugin.json", `{
 		"name": "beta",
 		"version": "1.0.0",
-		"subagentAccess": {"mcpServers": "*", "skills": true},
+		"subagentAccess": {"mcpServers": "*"},
 		"mcpServers": {
 			"search": {"type": "http", "url": "https://beta.example/mcp"}
 		}
@@ -78,7 +77,7 @@ description: Beta 计划者
 		t.Error("停用插件不应解析出具名子代理")
 	}
 	for _, def := range []*agent.SubagentDef{nil, {Type: "alpha:reviewer"}} {
-		if acc := catalog.SubagentAccess(def); len(acc.MCPServers) != 0 || len(acc.Skills) != 0 || acc.AllMCPServers || acc.AllSkills {
+		if acc := catalog.SubagentAccess(def); len(acc.MCPServers) != 0 || acc.AllMCPServers {
 			t.Errorf("停用插件不应授予访问权限: def=%+v acc=%+v", def, acc)
 		}
 	}
@@ -111,22 +110,37 @@ description: Beta 计划者
 	if _, ok := catalog.ResolveSubagent("  "); ok {
 		t.Error("空名称不应解析")
 	}
+	defDefault, ok := catalog.ResolveSubagent(config.DefaultSubagentName)
+	if !ok || defDefault.Type != config.DefaultSubagentName {
+		t.Errorf("默认子代理应可按固定名称解析: %+v ok=%v", defDefault, ok)
+	}
+	if acc := catalog.SubagentAccess(&defDefault); len(acc.MCPServers) != 0 || acc.AllMCPServers {
+		t.Errorf("默认子代理不应获得插件能力: %+v", acc)
+	}
 
 	acc := catalog.SubagentAccess(&def)
-	if acc.AllMCPServers || acc.AllSkills {
+	if acc.AllMCPServers {
 		t.Errorf("显式声明不应置 All 标记: %+v", acc)
 	}
 	if len(acc.MCPServers) != 1 || !acc.MCPServers["alpha__fetch"] {
 		t.Errorf("MCPServers 应仅含 alpha__fetch: %v", acc.MCPServers)
 	}
-	if len(acc.Skills) != 1 || !acc.Skills["alpha:hello"] {
-		t.Errorf("Skills 应仅含 alpha:hello: %v", acc.Skills)
+	// 配置过权限的默认子代理按其自身配置放行 MCP。
+	if err := cfg.SaveDefaultSubagent(config.SubagentDef{
+		Name:       config.DefaultSubagentName,
+		MCPServers: []string{"alpha__fetch"},
+	}); err != nil {
+		t.Fatalf("SaveDefaultSubagent: %v", err)
 	}
-	// 默认子代理与其他插件定义不得获得 alpha 的权限。
-	if acc := catalog.SubagentAccess(nil); len(acc.MCPServers) != 0 || len(acc.Skills) != 0 || acc.AllMCPServers || acc.AllSkills {
+	defAcc := catalog.SubagentAccess(&agent.SubagentDef{Type: config.DefaultSubagentName})
+	if len(defAcc.MCPServers) != 1 || !defAcc.MCPServers["alpha__fetch"] || defAcc.AllMCPServers {
+		t.Errorf("默认子代理应按自身配置获得 MCP 权限: %+v", defAcc)
+	}
+	// 未配置权限的默认子代理（nil 定义）与其他插件定义不得获得 alpha 的权限。
+	if acc := catalog.SubagentAccess(nil); len(acc.MCPServers) != 0 || acc.AllMCPServers {
 		t.Errorf("默认子代理不应获得插件能力: %+v", acc)
 	}
-	if acc := catalog.SubagentAccess(&agent.SubagentDef{Type: "beta:reviewer"}); len(acc.MCPServers) != 0 || len(acc.Skills) != 0 {
+	if acc := catalog.SubagentAccess(&agent.SubagentDef{Type: "beta:reviewer"}); len(acc.MCPServers) != 0 {
 		t.Errorf("未启用/其他插件定义不应获得 alpha 权限: %+v", acc)
 	}
 
@@ -142,8 +156,9 @@ description: Beta 计划者
 		t.Errorf("beta:reviewer 解析不符: %+v ok=%v", betaReviewer, ok)
 	}
 	betaPlanner, ok := catalog.ResolveSubagent("planner")
-	if !ok || betaPlanner.Type != "beta:planner" || betaPlanner.Description != "Beta 计划者" {
-		t.Errorf("唯一短名 planner 解析不符: %+v ok=%v", betaPlanner, ok)
+	if !ok || betaPlanner.Type != "beta:planner" || betaPlanner.Description != "Beta 计划者" ||
+		strings.Join(betaPlanner.Tools, ",") != strings.Join(config.DefaultSubagentTools(), ",") {
+		t.Errorf("唯一短名 planner 解析不符（未声明 tools 应使用默认工具集）: %+v ok=%v", betaPlanner, ok)
 	}
 	enabled := catalog.ListSubagents()
 	if len(enabled) != 3 {
@@ -156,24 +171,21 @@ description: Beta 计划者
 	}
 	// beta 通配只展开自身声明的组件，不跨插件、不置 All。
 	betaAcc := catalog.SubagentAccess(&betaReviewer)
-	if betaAcc.AllMCPServers || betaAcc.AllSkills {
+	if betaAcc.AllMCPServers {
 		t.Errorf("通配应展开为自身集合而非 All: %+v", betaAcc)
 	}
 	if len(betaAcc.MCPServers) != 1 || !betaAcc.MCPServers["beta__search"] {
 		t.Errorf("beta MCPServers 应仅含 beta__search: %v", betaAcc.MCPServers)
 	}
-	if len(betaAcc.Skills) != 1 || !betaAcc.Skills["beta:beta-skill"] {
-		t.Errorf("beta Skills 应仅含 beta:beta-skill: %v", betaAcc.Skills)
-	}
-	if betaAcc.MCPServers["alpha__fetch"] || betaAcc.Skills["alpha:hello"] {
+	if betaAcc.MCPServers["alpha__fetch"] {
 		t.Errorf("beta 通配不应包含 alpha 组件: %+v", betaAcc)
 	}
 	// alpha 仍只拿到自己的显式声明。
 	alphaAcc := catalog.SubagentAccess(&def)
-	if alphaAcc.MCPServers["beta__search"] || alphaAcc.Skills["beta:beta-skill"] {
+	if alphaAcc.MCPServers["beta__search"] {
 		t.Errorf("alpha 不应拿到 beta 组件: %+v", alphaAcc)
 	}
-	if len(alphaAcc.MCPServers) != 1 || len(alphaAcc.Skills) != 1 {
+	if len(alphaAcc.MCPServers) != 1 {
 		t.Errorf("alpha 权限在启用 beta 后应保持不变: %+v", alphaAcc)
 	}
 
@@ -187,12 +199,11 @@ description: Beta 计划者
 	if got := catalog.ListSubagents(); len(got) != 2 || got[0].Type != "beta:planner" || got[1].Type != "beta:reviewer" {
 		t.Errorf("停用 alpha 后 ListSubagents 应只剩 beta: %+v", got)
 	}
-	if acc := catalog.SubagentAccess(&def); len(acc.MCPServers) != 0 || len(acc.Skills) != 0 {
+	if acc := catalog.SubagentAccess(&def); len(acc.MCPServers) != 0 {
 		t.Errorf("停用后 alpha 定义不应保留权限: %+v", acc)
 	}
 	betaAcc = catalog.SubagentAccess(&betaReviewer)
-	if len(betaAcc.MCPServers) != 1 || !betaAcc.MCPServers["beta__search"] ||
-		len(betaAcc.Skills) != 1 || !betaAcc.Skills["beta:beta-skill"] {
+	if len(betaAcc.MCPServers) != 1 || !betaAcc.MCPServers["beta__search"] {
 		t.Errorf("beta 通配权限应保持: %+v", betaAcc)
 	}
 }
@@ -205,16 +216,16 @@ func TestNilPluginSubagentCatalog(t *testing.T) {
 	if got := c.ListSubagents(); len(got) != 0 {
 		t.Errorf("nil 目录不应列出子代理: %+v", got)
 	}
-	if acc := c.SubagentAccess(nil); len(acc.MCPServers) != 0 || len(acc.Skills) != 0 {
+	if acc := c.SubagentAccess(nil); len(acc.MCPServers) != 0 {
 		t.Errorf("nil 目录应返回空访问策略: %+v", acc)
 	}
-	if acc := c.SubagentAccess(&agent.SubagentDef{Type: "alpha:reviewer"}); len(acc.MCPServers) != 0 || len(acc.Skills) != 0 {
+	if acc := c.SubagentAccess(&agent.SubagentDef{Type: "alpha:reviewer"}); len(acc.MCPServers) != 0 {
 		t.Errorf("nil 目录对具名定义也应返回空访问策略: %+v", acc)
 	}
 }
 
 // 用户自定义子代理：同名时优先于插件短名，插件限定名仍可解析；
-// 其 MCP/技能权限来自自身配置，不沿用插件 subagentAccess 隔离规则。
+// 其 MCP 权限来自自身配置，不沿用插件 subagentAccess 隔离规则。
 func TestSubagentCatalogUserDefinedPriorityAndAccess(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
@@ -225,7 +236,7 @@ func TestSubagentCatalogUserDefinedPriorityAndAccess(t *testing.T) {
 	writePluginFixtureFile(t, src, "plugin.json", `{
 		"name": "alpha",
 		"version": "1.0.0",
-		"subagentAccess": {"mcpServers": ["fetch"], "skills": ["hello"]},
+		"subagentAccess": {"mcpServers": ["fetch"]},
 		"mcpServers": {"fetch": {"type": "http", "url": "https://alpha.example/mcp"}}
 	}`)
 	writePluginFixtureFile(t, src, "skills/hello/SKILL.md", pluginTestSkillMD)
@@ -251,7 +262,6 @@ tools: read_file
 		Tools:       []string{"read_file", "mcp__alpha__*"},
 		Prompt:      "用户提示",
 		MCPServers:  []string{"alpha__fetch", "user-fs"},
-		Skills:      []string{"alpha:hello"},
 	}); err != nil {
 		t.Fatalf("SaveSubagent: %v", err)
 	}
@@ -270,7 +280,7 @@ tools: read_file
 		t.Errorf("用户子代理解析不符: %+v ok=%v", def, ok)
 	}
 	acc := catalog.SubagentAccess(&def)
-	if acc.AllMCPServers || acc.AllSkills {
+	if acc.AllMCPServers {
 		t.Errorf("显式权限不应置 All: %+v", acc)
 	}
 	for _, key := range []string{"alpha__fetch", "user-fs"} {
@@ -278,17 +288,13 @@ tools: read_file
 			t.Errorf("用户子代理 MCPServers 缺少 %q: %v", key, acc.MCPServers)
 		}
 	}
-	if !acc.Skills["alpha:hello"] || len(acc.Skills) != 1 {
-		t.Errorf("用户子代理 Skills 不符: %v", acc.Skills)
-	}
 
 	pluginDef, ok := catalog.ResolveSubagent("alpha:reviewer")
 	if !ok || pluginDef.Type != "alpha:reviewer" || pluginDef.Description != "插件审查者" {
 		t.Errorf("插件限定名应仍解析插件定义: %+v ok=%v", pluginDef, ok)
 	}
 	pluginAcc := catalog.SubagentAccess(&pluginDef)
-	if len(pluginAcc.MCPServers) != 1 || !pluginAcc.MCPServers["alpha__fetch"] ||
-		len(pluginAcc.Skills) != 1 || !pluginAcc.Skills["alpha:hello"] {
+	if len(pluginAcc.MCPServers) != 1 || !pluginAcc.MCPServers["alpha__fetch"] {
 		t.Errorf("插件子代理隔离权限不应变化: %+v", pluginAcc)
 	}
 
@@ -299,23 +305,14 @@ tools: read_file
 	if got, ok := catalog.ResolveSubagent("reviewer"); !ok || got.Type != "alpha:reviewer" {
 		t.Errorf("删除后短名应回落到插件子代理: %+v ok=%v", got, ok)
 	}
-	if acc := catalog.SubagentAccess(&agent.SubagentDef{Type: "missing-user"}); len(acc.MCPServers) != 0 ||
-		len(acc.Skills) != 0 || acc.AllMCPServers || acc.AllSkills {
+	if acc := catalog.SubagentAccess(&agent.SubagentDef{Type: "missing-user"}); len(acc.MCPServers) != 0 || acc.AllMCPServers {
 		t.Errorf("不存在的用户子代理应返回空权限: %+v", acc)
 	}
 
-	// 用户显式通配权限转换为 All 标记。
+	// 用户子代理不再允许「全部 MCP 服务器」通配。
 	if err := cfg.SaveSubagent(config.SubagentDef{
-		Name: "all-access", MCPServers: []string{"*"}, Skills: []string{"*"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	allDef, ok := catalog.ResolveSubagent("all-access")
-	if !ok {
-		t.Fatal("all-access 应解析")
-	}
-	allAcc := catalog.SubagentAccess(&allDef)
-	if !allAcc.AllMCPServers || !allAcc.AllSkills {
-		t.Errorf("通配权限应转 All: %+v", allAcc)
+		Name: "all-access", MCPServers: []string{"*"},
+	}); err == nil || !strings.Contains(err.Error(), "通配符") {
+		t.Errorf("用户子代理 MCP 通配应被拒绝: %v", err)
 	}
 }

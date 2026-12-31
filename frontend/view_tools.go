@@ -66,7 +66,7 @@ func (a *chatApp) toolsView(c *ui.Context) {
 }
 
 // builtinToolGroupOrder 是内置工具分组的展示顺序。
-var builtinToolGroupOrder = []string{"文件与执行", "网络", "定时任务", "技能与记忆", "协作与上下文", "其他"}
+var builtinToolGroupOrder = []string{"文件与执行", "产物", "网络", "定时任务", "技能与记忆", "协作与上下文", "其他"}
 
 // builtinToolGroup 把内置工具映射到面向用户的分组；未知工具归「其他」，
 // 后端新增工具时无需改前端也不会丢失。
@@ -74,6 +74,8 @@ func builtinToolGroup(name string) string {
 	switch name {
 	case "bash", "read_file", "write_file", "edit_file", "glob", "grep":
 		return "文件与执行"
+	case "save_artifact", "load_artifact", "list_artifacts", "list_artifact_versions", "delete_artifact":
+		return "产物"
 	case "web_fetch", "web_search", "send_email":
 		return "网络"
 	case "create_schedule_task", "list_schedule_tasks", "delete_schedule_task":

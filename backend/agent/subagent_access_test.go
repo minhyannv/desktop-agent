@@ -162,42 +162,39 @@ func newSubagentAccessFixture(t *testing.T, access SubagentAccess) (*Agent, *fak
 	return ag, mcpFake, catalog
 }
 
-func TestSubagentPromptFiltersSkillsByAccess(t *testing.T) {
+func TestSubagentPromptIncludesAllSkills(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{},
-		Skills:     map[string]bool{"demo:hello": true},
 	})
-	def := &SubagentDef{Type: "demo:reviewer", Prompt: "你是审查者。"}
+	def := &SubagentDef{Type: "demo:reviewer", Prompt: "你是审查者。", Tools: config.DefaultSubagentTools()}
 	prompt := ag.subagentSystemPromptFor(def)
 	if !strings.HasPrefix(prompt, "你是审查者。") {
 		t.Errorf("具名提示应位于最前:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, "mine") || !strings.Contains(prompt, "demo:hello") {
-		t.Errorf("可见技能应包含用户技能与已开放插件技能:\n%s", prompt)
-	}
-	if strings.Contains(prompt, "demo:other") {
-		t.Errorf("未开放插件技能不应出现在提示中:\n%s", prompt)
+	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
+		if !strings.Contains(prompt, skillName) {
+			t.Errorf("全部已启用技能都应出现在提示中，缺少 %q:\n%s", skillName, prompt)
+		}
 	}
 	if !strings.Contains(prompt, timeSection) {
 		t.Errorf("提示应包含时间说明:\n%s", prompt)
 	}
 
-	// 默认子代理（nil 定义）即使目录声明了访问策略，也不可见任何插件技能；
-	// 非所属插件的 def 同样拿不到权限。
+	// 默认子代理与其他插件子代理同样能看到全部技能；MCP 仍按访问策略隔离。
 	strictAg, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{"demo__fetch": true},
-		Skills:     map[string]bool{"demo:hello": true},
 	})
 	strict := strictAg.subagentSystemPromptFor(nil)
-	if !strings.Contains(strict, "mine") {
-		t.Errorf("用户技能应始终可见:\n%s", strict)
+	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
+		if !strings.Contains(strict, skillName) {
+			t.Errorf("默认子代理应可见全部技能，缺少 %q:\n%s", skillName, strict)
+		}
 	}
-	if strings.Contains(strict, "demo:hello") || strings.Contains(strict, "demo:other") {
-		t.Errorf("默认子代理不应可见插件技能:\n%s", strict)
-	}
-	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他插件"})
-	if strings.Contains(other, "demo:hello") {
-		t.Errorf("其他插件子代理不应拿到 demo 权限:\n%s", other)
+	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他插件", Tools: config.DefaultSubagentTools()})
+	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
+		if !strings.Contains(other, skillName) {
+			t.Errorf("其他插件子代理应可见全部技能，缺少 %q:\n%s", skillName, other)
+		}
 	}
 	_, _, defaultMCP := strictAg.subagentRuntime(nil)
 	if len(defaultMCP) != 0 {
@@ -208,7 +205,6 @@ func TestSubagentPromptFiltersSkillsByAccess(t *testing.T) {
 func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
 	ag, mcpFake, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{"demo__fetch": true},
-		Skills:     map[string]bool{"demo:hello": true},
 	})
 	def := &SubagentDef{
 		Type:   "demo:reviewer",
@@ -275,18 +271,17 @@ func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
 		t.Errorf("MCP handler 调用记录 = %v", mcpFake.calls)
 	}
 
-	// load_skill 经受限技能视图：允许的技能可加载，未允许的插件技能报 not found。
+	// 技能工具不按插件维度限制：用户技能与各插件技能都可加载。
 	allowOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"demo:hello"}`), reg, handlers, def.Tools)
 	if !strings.Contains(allowOut, "Do hello thing.") {
-		t.Errorf("允许的插件技能应可加载: %q", allowOut)
+		t.Errorf("插件技能应可加载: %q", allowOut)
 	}
-	denyOut := ag.runSubagentToolCall(ctx, "run-1",
+	otherOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"demo:other"}`), reg, handlers, def.Tools)
-	if !strings.Contains(denyOut, "skill not found") {
-		t.Errorf("未开放插件技能应拒绝加载: %q", denyOut)
+	if !strings.Contains(otherOut, "Do secret thing.") {
+		t.Errorf("其他插件技能也应可加载: %q", otherOut)
 	}
-	// 用户技能不受限制。
 	userOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"mine"}`), reg, handlers, def.Tools)
 	if !strings.Contains(userOut, "Do user thing.") {
@@ -294,45 +289,9 @@ func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
 	}
 }
 
-func TestSubagentSkillsRestrictedView(t *testing.T) {
-	_, _, catalog := newSubagentAccessFixture(t, SubagentAccess{})
-	view := &subagentSkills{
-		catalog: catalog,
-		allow:   func(name string) bool { return name == "demo:hello" },
-	}
-	xml := view.ListXML()
-	if !strings.Contains(xml, "demo:hello") || !strings.Contains(xml, "mine") || strings.Contains(xml, "demo:other") {
-		t.Errorf("受限视图 XML 不符:\n%s", xml)
-	}
-	if fm, body, err := view.LoadSkill("demo:hello"); err != nil || fm.Name != "demo:hello" || !strings.Contains(body, "Do hello thing.") {
-		t.Errorf("允许技能加载失败: fm=%+v body=%q err=%v", fm, body, err)
-	}
-	if _, _, err := view.LoadSkill("demo:other"); err == nil || !strings.Contains(err.Error(), "skill not found") {
-		t.Errorf("未允许技能应报 not found: %v", err)
-	}
-	if _, err := view.LoadResource("demo:other", "references/a.txt"); err == nil || !strings.Contains(err.Error(), "skill not found") {
-		t.Errorf("未允许技能资源应报 not found: %v", err)
-	}
-	if data, err := view.LoadResource("demo:hello", "references/a.txt"); err != nil || string(data) != "ext ref" {
-		t.Errorf("允许技能资源读取失败: %q err=%v", data, err)
-	}
-	if _, _, err := view.LoadSkill("mine"); err != nil {
-		t.Errorf("用户技能应始终可加载: %v", err)
-	}
-
-	// 不允许任何插件技能。
-	none := &subagentSkills{catalog: catalog, allow: func(string) bool { return false }}
-	if strings.Contains(none.ListXML(), "demo:") {
-		t.Errorf("不允许时 XML 不应含插件技能:\n%s", none.ListXML())
-	}
-	if _, _, err := none.LoadSkill("demo:hello"); err == nil {
-		t.Error("不允许时插件技能加载应失败")
-	}
-}
-
 func TestToolAllowedPatterns(t *testing.T) {
-	if !toolAllowed(nil, "anything") || !toolAllowed([]string{}, "anything") {
-		t.Error("空白名单应允许全部工具")
+	if toolAllowed(nil, "anything") || toolAllowed([]string{}, "anything") {
+		t.Error("空白名单应不允许任何工具")
 	}
 	if !toolAllowed([]string{"read_file"}, "read_file") {
 		t.Error("精确匹配应允许")
@@ -361,5 +320,21 @@ func TestSpawnNamedSubagentUnknownType(t *testing.T) {
 	bare := &Agent{}
 	if got := bare.SpawnNamedSubagent(context.Background(), "x", "y"); !strings.Contains(got, "unknown subagent_type") {
 		t.Errorf("无目录时也应返回未知类型错误: %q", got)
+	}
+}
+
+// 零工具子代理不暴露任何工具定义，也不注入时间/技能说明。
+func TestSubagentRuntimeZeroTools(t *testing.T) {
+	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
+		MCPServers: map[string]bool{"demo__fetch": true},
+	})
+	def := &SubagentDef{Type: "chat-only", Prompt: "纯对话"}
+	defs, _, handlers := ag.subagentRuntime(def)
+	if len(defs) != 0 || len(handlers) != 0 {
+		t.Errorf("零工具子代理不应有工具定义或 MCP handler: defs=%d handlers=%v", len(defs), handlers)
+	}
+	prompt := ag.subagentSystemPromptFor(def)
+	if strings.Contains(prompt, timeSection) || strings.Contains(prompt, skillSection) || strings.Contains(prompt, "demo:hello") {
+		t.Errorf("零工具子代理不应注入时间/技能说明:\n%s", prompt)
 	}
 }

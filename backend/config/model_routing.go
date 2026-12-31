@@ -39,6 +39,28 @@ func (c *Config) SetModelRouting(utility, subagent string, fallbacks []string) e
 	return c.saveOrRestore(snap)
 }
 
+// SetSubagentModel 仅更新默认子代理模型（空表示沿用当前模型），保留辅助模型与回退链。
+func (c *Config) SetSubagentModel(name string) error {
+	c.mu.Lock()
+	snap := c.snapshotLocked()
+	defer c.mu.Unlock()
+	name = strings.TrimSpace(name)
+	if name != "" {
+		usable := false
+		for _, m := range c.models {
+			if m.Name == name && !m.Disabled {
+				usable = true
+				break
+			}
+		}
+		if !usable {
+			return fmt.Errorf("默认子代理模型 %q 不存在或已停用", name)
+		}
+	}
+	c.subagentModel = name
+	return c.saveOrRestore(snap)
+}
+
 // validateModelRouting 纯函数校验路由配置相对目标模型列表可用（不依赖 Config 锁或全局状态）。
 func validateModelRouting(models []ModelConfig, active, utility, subagent string, fallbacks []string) (string, string, []string, error) {
 	utility = strings.TrimSpace(utility)

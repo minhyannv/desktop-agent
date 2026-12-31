@@ -31,6 +31,14 @@ func pageLayoutWidth(c *ui.Context, width float32, body func()) {
 	})
 }
 
+// scrollView 是应用标准的滚动容器：在 MyGo/OneVra ScrollView 之上统一在右侧
+// 预留悬浮滚动条的 gutter（主题 ScrollbarWidth=8 + 6 间隙），避免全宽输入框、
+// 卡片、勾选列表的右边缘被覆盖式滚动条压住。所有内部滚动区域都应通过它创建，
+// 而不是直接调用 components.ScrollView（见 TestScrollViewsUseStandardGutter）。
+func scrollView(c *ui.Context, options components.ScrollViewOptions) ui.Element {
+	return components.ScrollView(c, options).Padding(0, scrollViewGutter, 0, 0)
+}
+
 // pageHeader 渲染页头：标题 + 可选副标题，右侧放页面级操作。
 func pageHeader(c *ui.Context, title, subtitle string, actions func()) {
 	t := c.Theme()

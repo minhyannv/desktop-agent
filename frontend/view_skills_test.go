@@ -57,3 +57,24 @@ func TestSaveSkillRenameNonDestructive(t *testing.T) {
 		t.Fatalf("校验失败应保留对话框并展示错误, err=%q", app.skillEdit.err)
 	}
 }
+
+// 新建技能与人格/记忆一致：模板仅作为灰色占位提示，不预填正文；空内容保存本地拦截并提示。
+func TestNewSkillUsesTemplateAsPlaceholder(t *testing.T) {
+	app, fake := newTestApp("skills")
+	app.openSkillEdit(true, "")
+	if app.skillEdit.body != "" {
+		t.Errorf("新建技能不应预填正文，模板应只作占位: %q", app.skillEdit.body)
+	}
+	app.saveSkill()
+	if len(fake.skillCalls) != 0 || !app.skillEdit.open || app.skillEdit.err == "" {
+		t.Fatalf("空内容保存应本地拦截并保留弹窗, calls=%v err=%q", fake.skillCalls, app.skillEdit.err)
+	}
+	// 输入草稿后取消再重开，仍保留未保存草稿。
+	draft := "---\nname: demo\ndescription: d\n---\n\n# 指令"
+	app.skillEdit.body = draft
+	app.skillEdit.open = false
+	app.openSkillEdit(true, "")
+	if app.skillEdit.body != draft {
+		t.Errorf("重开应恢复草稿: got %q", app.skillEdit.body)
+	}
+}

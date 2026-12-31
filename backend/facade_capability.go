@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/config"
 )
 
 func (s *System) ListTools() []ToolInfo {
@@ -52,6 +53,36 @@ func (s *System) ListSubagents() []SubagentDef {
 		return []SubagentDef{}
 	}
 	return out
+}
+
+// DefaultSubagent 返回内置默认子代理配置（含默认模型与可编辑的描述/提示/工具/轮次上限）。
+func (s *System) DefaultSubagent() SubagentDef {
+	if s.cfg == nil {
+		return SubagentDef{
+			Name:        config.DefaultSubagentName,
+			Description: config.DefaultSubagentDescription,
+			Prompt:      config.DefaultSubagentPrompt,
+		}
+	}
+	return s.cfg.DefaultSubagent()
+}
+
+// SaveDefaultSubagent 保存内置默认子代理配置（名称固定 default，不可删除）。
+func (s *System) SaveDefaultSubagent(def SubagentDef) error {
+	defer s.bumpStateVersion()
+
+	if s.cfg == nil {
+		return fmt.Errorf("配置未初始化")
+	}
+	if err := s.cfg.SaveDefaultSubagent(def); err != nil {
+		return err
+	}
+	if s.agent != nil {
+		s.agent.RefreshContext()
+		s.agent.ApplyConfig()
+	}
+	s.logConfigUpdated("saveDefaultSubagent", "subagent", config.DefaultSubagentName)
+	return nil
 }
 
 // SaveSubagent 新增或按名称覆盖一条用户自定义子代理定义并落盘。

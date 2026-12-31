@@ -13,13 +13,13 @@ func TestFacadeListsMainOnlyTools(t *testing.T) {
 	for _, info := range sys.ListTools() {
 		byName[info.Name] = info
 	}
-	for _, name := range []string{"memory_write", "memory_read", "ask_user"} {
+	for _, name := range []string{"memory_write", "memory_read", "ask_user", "save_artifact", "load_artifact", "list_artifacts", "list_artifact_versions", "delete_artifact"} {
 		if _, ok := byName[name]; !ok {
-			t.Errorf("ListTools 缺少主 Agent 专属工具 %q", name)
+			t.Errorf("ListTools 缺少主 Agent 专属或按会话绑定的工具 %q", name)
 		}
 	}
-	if len(byName) != 22 {
-		t.Errorf("ListTools 工具数 = %d, want 22（新增工具需同步断言）", len(byName))
+	if len(byName) != 27 {
+		t.Errorf("ListTools 工具数 = %d, want 27（新增工具需同步断言）", len(byName))
 	}
 
 	permNames := make(map[string]bool)

@@ -59,8 +59,12 @@ func (noopBackend) DisconnectMCPServer(string)                  {}
 func (noopBackend) SetURLOpener(func(string))                   {}
 func (noopBackend) ListSubagents() []backend.SubagentDef        { return nil }
 func (noopBackend) SaveSubagent(backend.SubagentDef) error      { return nil }
-func (noopBackend) DeleteSubagent(string) error                 { return nil }
-func (noopBackend) ListUserCommands() []backend.UserCommandInfo { return nil }
+func (noopBackend) DefaultSubagent() backend.SubagentDef {
+	return backend.SubagentDef{Name: backend.DefaultSubagentName, Description: backend.DefaultSubagentDescription, Prompt: backend.DefaultSubagentPrompt}
+}
+func (noopBackend) SaveDefaultSubagent(backend.SubagentDef) error { return nil }
+func (noopBackend) DeleteSubagent(string) error                   { return nil }
+func (noopBackend) ListUserCommands() []backend.UserCommandInfo   { return nil }
 func (noopBackend) GetUserCommand(string) (backend.UserCommand, bool) {
 	return backend.UserCommand{}, false
 }

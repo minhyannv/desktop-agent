@@ -178,7 +178,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
 				a.tr("模型"), a.tr("工具与服务"), a.tr("安全与隐私"), a.tr("界面与偏好"), a.tr("系统与维护"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
 				switch a.settings.tab {
 				case 0: // 模型

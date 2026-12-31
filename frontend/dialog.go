@@ -218,6 +218,41 @@ func dialogBodyMaxHeight(c *ui.Context) float32 {
 	return max(160, min(420, h*0.55))
 }
 
+// formDialogCard 渲染表单弹窗内的分组卡片：统一表面、边框与内边距，
+// 让不同配置分组在视觉上清晰分层（子代理配置、插件配置共用）。
+func formDialogCard(c *ui.Context, title, caption string, body func()) {
+	t := c.Theme()
+	ui.Box(c).FillWidth().Padding(space14, space16).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(func() {
+		if title != "" || caption != "" {
+			ui.Column(c).FillWidth().Gap(space2).Children(func() {
+				if title != "" {
+					components.Text(c, title).FontSize(fontBody).Bold().TextColor(t.Text)
+				}
+				if caption != "" {
+					components.Text(c, caption).FontSize(fontCaption).TextColor(t.TextMuted)
+				}
+			})
+		}
+		body()
+	})
+}
+
+// formFieldColumn 渲染纵向字段列：上方字段名、中间输入控件、下方说明提示。
+func formFieldColumn(c *ui.Context, label, hint string, field func()) {
+	ui.Column(c).Gap(space4).Grow(1).MinWidth(180).Children(func() {
+		components.Text(c, label).FontSize(fontSmall).TextColor(c.Theme().TextMuted)
+		field()
+		if hint != "" {
+			components.Text(c, hint).FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+		}
+	})
+}
+
+// formDialogDivider 渲染表单分组内的细分隔线。
+func formDialogDivider(c *ui.Context) {
+	ui.Box(c).FillWidth().Height(1).Background(c.Theme().Border)
+}
+
 // dialogHeader 渲染统一弹窗标题栏：标题统一字号 + 右上角关闭按钮。
 // onClose 为 nil 时不渲染关闭按钮（极少数只需要正文的弹窗）。
 func dialogHeader(c *ui.Context, title string, onClose func()) {
@@ -284,7 +319,7 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 				a.resolveConfirm(false)
 			})
 			// 正文限高滚动，底部操作按钮固定在弹窗外层不随正文推出屏幕。
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Children(func() {
 				components.Text(c, req.body).FillWidth().FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
 			})
@@ -320,7 +355,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				a.resolvePermission(backend.PermissionDeny)
 			})
 			// 限高滚动正文：长 bash 脚本/长路径在内部滚动查看，底部按钮始终可见。
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
 				components.Text(c, trText("工具 ")+req.Tool+trText("：")+req.Reason).
 					FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
@@ -368,7 +403,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 			})
 			// 问题与选项放限高滚动区；输入框与发送按钮固定在底部不被推出可视区。
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
 				components.Text(c, q.Question).FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
 				if len(q.Options) > 0 {
@@ -469,7 +504,7 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 			dialogHeader(c, opts.title, close)
 			// 正文（字段 + 编辑框 + 报错）放进限高滚动区，底部按钮固定在滚动区外：
 			// 小窗口或超长报错文本都不会把「取消/保存」挤出可视区域。
-			components.ScrollView(c, components.ScrollViewOptions{}).
+			scrollView(c, components.ScrollViewOptions{}).
 				MaxHeight(dialogBodyMaxHeight(c)).Gap(sectionGap).Children(func() {
 				if opts.renderFields != nil {
 					opts.renderFields(c)

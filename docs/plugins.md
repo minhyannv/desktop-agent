@@ -31,19 +31,19 @@
     "apiKey": { "type": "string", "title": "API Key", "required": true, "sensitive": true },
     "workdir": { "type": "directory", "title": "工作目录" }
   },
-  "subagentAccess": { "mcpServers": ["fetch"], "skills": "*" }
+  "subagentAccess": { "mcpServers": ["fetch"] }
 }
 ```
 
 - **name**：kebab-case（小写字母/数字/连字符，长度 1–64，禁止连续连字符）；安装目录名必须与 manifest `name` 一致。MCP 服务器名不能包含连续下划线 `__`（保留作插件命名空间分隔符）。
-- **技能**：默认扫描 `skills/`（每个含 `SKILL.md` 的子目录）与根目录 `SKILL.md`，`skills` 字段可追加文件/目录路径。SKILL.md 按 agentskills.io 规则校验，插件内技能重名或与用户技能撞名时报错。
+- **技能**：默认扫描 `skills/`（每个含 `SKILL.md` 的子目录）与根目录 `SKILL.md`，`skills` 字段可追加文件/目录路径。SKILL.md 按 agentskills.io 规则校验，插件内技能重名或与用户/内置技能撞名时报错。
 - **MCP 服务器**：默认读取 `.mcp.json` 与 `mcp.json`（后者覆盖同名），`mcpServers` 可为配置文件路径/路径数组或内联映射。传输类型取 `type`（`stdio` / `sse` / `http`，也接受 Agent Plugins 的 `"streamable-http"` 与 Codex 的 `"streamable_http"` 并统一映射为内部 `http`；缺省按 `command`/`url` 推断），`env` 为字符串值的对象映射；stdio 自动补 `CLAUDE_PLUGIN_ROOT` 与 `CLAUDE_PLUGIN_DATA` 环境变量。版本号须为字符串。
   - **单服务器容错 vs 安全边界**：单个 MCP 服务器语义非法（`type` 不支持、`stdio` 缺 `command`、远程缺 `url` 或 URL 非 http(s)/缺主机、`env` 值非字符串、服务器名非法含 `__`、单服务器字段 JSON 类型不符）只**跳过该服务器并写入插件 `Warnings`**（不含敏感展开值），其余合法 MCP 服务器与技能、命令、子代理、hooks 照常加载；而链接/越界路径（`..`/绝对路径/符号链接）、引用文件不存在或超 1MB、MCP JSON 文件语法损坏、`mcpServers` 顶层容器结构非映射/路径等安全或结构错误仍拒绝整包加载。
 - **hooks**：磁盘 JSON 文件（默认 `hooks/hooks.json` 与根 `hooks.json`）必须以顶层 `"hooks"` 字段包裹事件映射；内联 manifest `hooks` 同时支持 Claude 无包裹事件映射 `{...}` 与 Codex 带包裹写法 `{"hooks": {...}}`（数组内联项同理）。默认发现 `hooks/hooks.json` 与根 `hooks.json`（按事件与命令参数自动去重），另支持 manifest `hooks` 与 `extensions.com.openai.hooks`（始终额外合并）。布局合并/覆盖规则：`.claude-plugin/plugin.json`（Claude 布局）将默认 hooks 文件与 manifest `hooks` 追加合并；根 `plugin.json`（Codex / Agent Plugins 布局）在 manifest 显式声明**非空 `hooks`** 时以 manifest `hooks` 为准覆盖默认文件（未声明或值为 `null`/`""`/`[]`/`{}` 时仍加载默认文件）。支持 `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop` / `SessionStart` / `SessionEnd` / `PreCompact` / `SubagentStop`；不支持的 Claude 事件（如 Notification）跳过并计入告警。每条命令可选 `matcher`（规则与配置页 hooks 一致：简单工具名列表经共享别名表映射为原生工具名后精确匹配，复杂表达式按正则匹配）、`timeout`（秒，默认 10，上限 300）、`args`、`shell`（默认 `true`；false 时直接 exec 不经过 shell）、`onFailure`（`block` 默认 / `allow`）。插件 hooks 与配置页脚本 hooks 共用同一套规范化、别名表与平台 shell 参数校验（Windows 下含 `%`/换行的 shell 参数在加载期即拒绝）。
 - **斜杠命令**：默认扫描 `commands/*.md`，`commands` 字段追加路径；frontmatter 可选 `name`（缺省取文件名，非法或重复报错）、`description`、`argument-hint`；正文支持 `$ARGUMENTS` / `${ARGUMENTS}` / `$1..$N` 与 `${CLAUDE_PLUGIN_ROOT}` / `${PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}` / `${PLUGIN_DATA}` / `${user_config.KEY}`。占位符按单次扫描展开，用户参数与配置值不会被二次展开；模板无占位符时参数追加到末尾。
 - **具名子代理**：默认扫描 `agents/*.md`，`agents` 字段追加路径；frontmatter 支持 `name`（缺省文件名）、`description`（上限 500 字符）、`tools`（逗号/空白分隔，支持 Claude 工具名别名如 `Read`→`read_file`、`Bash`→`bash`、`Grep`→`grep`（与 hooks `matcher` 共用同一张别名表），支持 `*` 后缀通配）、`model`、`max_turns`（1-100，缺省 30）；正文为系统提示前缀。
 - **userConfig 字段类型**：`string` / `number` / `boolean` / `directory` / `file`；支持 `title`、`description`、`default`、`required`、`sensitive`、`multiple`、`options`（`enum` 也接受）。敏感值不向界面回显，留空保存表示保持原值；敏感多选全部取消不提交（保持原值）。展开后的敏感值不会出现在错误信息或插件快照展示的 hooks/MCP 命令中（统一替换为 `[REDACTED]`）。
-- **subagentAccess**：`mcpServers` / `skills` 可为 `true`、`false`、`"*"`、单个名称或名称数组；只能引用本插件的原始名称（禁止 `__` 与 `:` 跨插件限定名），未声明或 false 表示不向插件子代理开放。
+- **subagentAccess**：`mcpServers` 可为 `true`、`false`、`"*"`、单个名称或名称数组；只能引用本插件的原始 MCP 服务器名称（禁止 `__` 与 `:` 跨插件限定名），未声明或 false 表示不向插件子代理开放。技能不属于子代理权限配置：全部已启用技能对子代理统一可见。
 
 ### 变量展开
 
@@ -99,12 +99,13 @@
 
 - `spawn_subagent` 参数 `subagent_type` 可填用户自定义子代理名称、插件限定名 `插件名:子代理名`，或跨插件唯一的插件短名。解析优先级：用户自定义同名 > 插件限定名；插件短名仅在无同名用户子代理且跨插件唯一时接受。
 - 主 Agent 系统提示在 `spawn_subagent` 工具可用时动态列出全部可选名称与描述（插件停用/启用、用户配置增删后下一次上下文刷新生效），模型据此选择 `subagent_type`。插件页与子代理页展示描述以供用户确认。
-- 工具白名单：子代理定义 `tools` 为空表示不额外限制；否则仅列出/执行白名单内工具，支持 `*` 后缀通配（如 `mcp__server__*`）。子代理默认始终不含 `spawn_subagent` / `todo_write` / 记忆 / 日程 / `ask_user`，不可递归。
+- 工具白名单与默认工具集：用户自定义与默认子代理显式保存 `tools` 列表（空列表 = 不允许任何工具），支持 `*` 后缀通配；不再提供「允许全部工具」开关。默认工具集为全部可开内置工具：`bash` / `read_file` / `write_file` / `edit_file` / `glob` / `grep` / `get_current_time` / `send_email` / `list_skills` / `load_skill` / `load_skill_resource` / `save_artifact` / `load_artifact` / `list_artifacts` / `list_artifact_versions` / `delete_artifact`；默认子代理未配置、新建自定义子代理、以及 frontmatter 省略 `tools` 的插件子代理都使用该默认工具集，用户可逐项取消勾选。MCP 工具由 MCP 服务器权限（`mcpServers` 或插件 `subagentAccess`）单独控制，不在工具白名单中配置 `mcp__server__*`；子代理不支持「允许全部 MCP 服务器」，`mcpServers` 必须显式列出具体服务器（不允许 `*`）。子代理默认始终不含 `spawn_subagent` / `todo_write` / 记忆 / 日程 / `ask_user`，不可递归。
 - 访问策略：
-  - 默认子代理（未指定类型）：不获得任何插件 MCP 服务器或插件技能，仅工作区工具、`get_current_time`、`send_email` 与用户技能。
-  - 用户自定义子代理：`mcpServers` / `skills`（`*` 转 All）控制可见的插件 MCP 与插件技能；用户技能始终可见。
-  - 插件子代理：仅按其所属插件 manifest `subagentAccess` 开放该插件自身组件，不跨插件继承，插件停用后权限消失。
-- 模型覆盖：`model` 为空沿用当前主模型；非空时按名称在设置页模型列表中查找，使用该模型独立的 BaseURL / API Key 与采样参数（配置了思考强度时按其执行，否则保持子代理默认抑制思考）。找不到名称时子代理返回明确错误而不是把名称硬发给当前端点。
+  - 默认子代理（未指定类型或传 `default`，固定名称 `default` 为内置保留名称）：可在「子代理」页编辑描述、轮次上限、模型、工具白名单、MCP 服务器与系统提示（名称不可改、不可删除）；未勾选 MCP 服务器时不获得任何插件 MCP 能力；默认工具白名单全选全部可开内置工具，可按需取消勾选（产物工具 `save_artifact` / `load_artifact` / `list_artifacts` / `list_artifact_versions` / `delete_artifact`，其中 `save_artifact` 可按 `path` 读取工作区文件，产物文件只存放在配置目录下）。
+  - 用户自定义子代理：`mcpServers` 显式列出可见的 MCP 服务器（空 = 不允许任何 MCP；不再支持 `*` 通配与「允许全部」），按当前服务器列表逐项勾选；子代理不允许配置插件，也不提供子代理级技能白名单。
+  - 插件子代理：仅按其所属插件 manifest `subagentAccess.mcpServers` 开放该插件自身 MCP 服务器，不跨插件继承，插件停用后权限消失。
+  - 技能：全部已启用技能（用户、内置与已启用插件提供的技能）对所有子代理统一可见，不按插件或子代理单独筛选；仅受全局技能启用开关与工具白名单（`list_skills` / `load_skill` / `load_skill_resource`）限制。
+- 模型覆盖：`model` 为空跟随设置中的默认模型（默认与自定义子代理一致，不随会话级模型覆盖变化，也不继承默认子代理模型；界面下拉选择「跟随默认模型」）；非空时按名称在设置页模型列表中查找，使用该模型独立的 BaseURL / API Key 与采样参数（配置了思考强度时按其执行，否则保持子代理默认抑制思考）。找不到名称时子代理返回明确错误而不是把名称硬发给当前端点。
 - 子代理默认最多 30 轮，具名子代理可通过插件 frontmatter `max_turns` 或用户配置 `maxTurns` 覆盖（范围 1-100）；工具调用同样经过 `PreToolUse` / `PostToolUse` hooks 与权限审批；定时任务及其派生的子代理无人值守，需审批即拒绝，主对话派生的子代理仍走主界面确认。工具白名单在 hook 执行前先判定，白名单外调用不会触发审批或脚本。
 
 ## config.json 相关字段
@@ -122,13 +123,12 @@
       "description": "代码审查子代理",
       "model": "gpt-4o",
       "maxTurns": 20,
-      "tools": ["read_file", "glob", "mcp__my-plugin__*"],
-      "mcpServers": ["my-plugin__fetch"],
-      "skills": ["my-plugin:review"]
+      "tools": ["read_file", "glob"],
+      "mcpServers": ["my-plugin__fetch"]
     }
   ]
 }
 ```
 
-- `subagents[].name`：小写字母/数字/连字符，1–64 字符；同名保存覆盖，删除不存在名称报错；`allMcpServers` / `allSkills` 为通配标记；`maxTurns` 为轮次上限（1-100，省略或 0 使用默认 30 轮）；`prompt` 上限 64KB，`description` 上限 500 字符。
+- `subagents[].name`：小写字母/数字/连字符，1–64 字符；同名保存覆盖，删除不存在名称报错；`tools` 为工具白名单（空列表表示无工具；MCP 权限由 `mcpServers` 显式控制）；`mcpServers` 为允许的 MCP 服务器名列表（空 = 不允许任何 MCP；不支持 `*` 通配）；`maxTurns` 为轮次上限（1-100，省略或 0 使用默认 30 轮）；`prompt` 上限 64KB，`description` 上限 500 字符。
 - `pluginUserConfig` 含敏感值，随 `config.json` 以 0600 落盘；移除插件时自动清理对应条目。

@@ -111,9 +111,15 @@ const (
 )
 
 const (
-	DefaultSubagentMaxTurns = config.DefaultSubagentMaxTurns
-	MaxSubagentMaxTurns     = config.MaxSubagentMaxTurns
+	DefaultSubagentName        = config.DefaultSubagentName
+	DefaultSubagentDescription = config.DefaultSubagentDescription
+	DefaultSubagentPrompt      = config.DefaultSubagentPrompt
+	DefaultSubagentMaxTurns    = config.DefaultSubagentMaxTurns
+	MaxSubagentMaxTurns        = config.MaxSubagentMaxTurns
 )
+
+// DefaultSubagentTools 返回内置默认子代理的默认工具集副本（全部可开内置工具）。
+func DefaultSubagentTools() []string { return config.DefaultSubagentTools() }
 
 // SMTPConfig 是 send_email 工具使用的 SMTP 发信配置（设置页编辑用）。
 type SMTPConfig = config.SMTPConfig

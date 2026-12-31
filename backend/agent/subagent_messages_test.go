@@ -58,7 +58,7 @@ func TestSpawnSubagentToolMessageBackfill(t *testing.T) {
 		subTools: tools.NewToolRegistry(),
 	}
 
-	if got := ag.spawnSubagent(context.Background(), "做点事"); got != "done" {
+	if got := ag.spawnSubagentWithDef(context.Background(), &SubagentDef{Type: "test", Tools: []string{"noop"}}, "做点事"); got != "done" {
 		t.Fatalf("最终摘要 = %q, want done", got)
 	}
 

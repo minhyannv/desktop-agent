@@ -77,6 +77,7 @@ func decodeFileConfigSections(data []byte, defaults fileConfig) (fileConfig, []l
 	record(decodeSection(raw, "enabledPlugins", false, &f.EnabledPlugins))
 	record(decodeSection(raw, "marketplaces", false, &f.Marketplaces))
 	record(decodeSection(raw, "subagents", false, &f.Subagents))
+	record(decodeSection(raw, "defaultSubagent", false, &f.DefaultSubagent))
 	record(decodeSection(raw, "theme", false, &f.Theme))
 	record(decodeSection(raw, "language", false, &f.Language))
 	record(decodeSection(raw, "updateSource", false, &f.UpdateSource))

@@ -19,7 +19,7 @@ const (
 	// FileName 是人格设定文件名，存放于用户级数据根。
 	FileName = "SOUL.md"
 	// MaxBytes 是人格设定的字节上限：SOUL 每轮都会注入系统提示，保持简短。
-	MaxBytes = 8 * 1024
+	MaxBytes = 4 * 1024
 )
 
 // Store 管理用户级 SOUL.md 人格文件的读写。

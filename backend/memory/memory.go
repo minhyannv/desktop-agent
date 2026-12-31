@@ -19,7 +19,7 @@ const (
 	// FileName 是记忆文件名，存放于用户数据根的 .memory 目录。
 	FileName = "MEMORY.md"
 	// MaxBytes 是记忆的字节上限：记忆每轮都会注入系统提示，保持精简。
-	MaxBytes = 32 * 1024
+	MaxBytes = 8 * 1024
 )
 
 // 降级与总开关错误。

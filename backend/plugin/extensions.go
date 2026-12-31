@@ -315,8 +315,8 @@ func collectUserConfig(raw json.RawMessage) ([]UserConfigField, error) {
 	return out, nil
 }
 
-// validateSubagentAccessName 拒绝跨插件限定名（plugin__server / plugin:skill）：
-// subagentAccess 只能引用本插件自己的原始 MCP 服务器名或技能名。
+// validateSubagentAccessName 拒绝跨插件限定名（plugin__server）：
+// subagentAccess 只能引用本插件自己的原始 MCP 服务器名。
 func validateSubagentAccessName(label, name string) error {
 	if strings.Contains(name, "__") || strings.Contains(name, ":") {
 		return fmt.Errorf("subagentAccess.%s 只能引用本插件的原始名称，不能包含跨插件限定符：%q", label, name)
@@ -325,7 +325,7 @@ func validateSubagentAccessName(label, name string) error {
 }
 
 // parseSubagentAccess 解析 manifest.subagentAccess：
-//   - mcpServers / skills 可为 true、false、"*"、字符串数组或单个字符串。
+//   - mcpServers 可为 true、false、"*"、字符串数组或单个字符串。
 //   - 条目只能是本插件的原始名称（拒绝跨插件限定名 __ / :）。
 //   - 未声明或 false 表示不对子代理开放。
 func parseSubagentAccess(raw json.RawMessage) (SubagentAccess, error) {
@@ -335,7 +335,6 @@ func parseSubagentAccess(raw json.RawMessage) (SubagentAccess, error) {
 	}
 	var obj struct {
 		MCPServers json.RawMessage `json:"mcpServers"`
-		Skills     json.RawMessage `json:"skills"`
 	}
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return out, fmt.Errorf("subagentAccess 必须是对象: %w", err)
@@ -390,10 +389,6 @@ func parseSubagentAccess(raw json.RawMessage) (SubagentAccess, error) {
 	}
 	var err error
 	out.MCPServers, out.AllMCPServers, err = parseList("mcpServers", obj.MCPServers)
-	if err != nil {
-		return out, err
-	}
-	out.Skills, out.AllSkills, err = parseList("skills", obj.Skills)
 	if err != nil {
 		return out, err
 	}

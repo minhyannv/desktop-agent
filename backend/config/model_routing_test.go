@@ -33,6 +33,24 @@ func TestModelIDAndRoutingConfig(t *testing.T) {
 	if err := c.SetModelRouting("missing", "", nil); err == nil {
 		t.Error("unknown utility model should fail")
 	}
+	// 仅更新默认子代理模型：保留辅助模型与回退链，未知模型拒绝。
+	if err := c.SetSubagentModel("backup"); err != nil {
+		t.Fatal(err)
+	}
+	routing = c.ModelRoutingInfo()
+	if routing.SubagentModel != "backup" || routing.UtilityModel != "backup" ||
+		len(routing.FallbackModels) != 1 || routing.FallbackModels[0] != "backup" {
+		t.Errorf("SetSubagentModel should preserve other routing: %+v", routing)
+	}
+	if err := c.SetSubagentModel("missing"); err == nil {
+		t.Error("unknown subagent model should fail")
+	}
+	if err := c.SetSubagentModel(""); err != nil || c.ModelRoutingInfo().SubagentModel != "" {
+		t.Errorf("clearing subagent model failed: err=%v routing=%+v", err, c.ModelRoutingInfo())
+	}
+	if err := c.SetSubagentModel("primary"); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.SetSessionModel("s1", "backup"); err != nil {
 		t.Fatal(err)
 	}

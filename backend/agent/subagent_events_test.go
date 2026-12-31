@@ -127,7 +127,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 		}
 	})
 
-	ag.spawnSubagent(context.Background(), "制造失败")
+	ag.spawnSubagentWithDef(context.Background(), &SubagentDef{Type: "test", Tools: []string{"write_file", "no_such_tool"}}, "制造失败")
 
 	if failed != 2 {
 		t.Errorf("应有 2 次 sub_tool_end status=error（工具失败 + Unknown），got %d", failed)
@@ -168,7 +168,7 @@ func TestSpawnSubagentCancellationCheckpoints(t *testing.T) {
 		return ""
 	})
 
-	result := ag.spawnSubagent(ctx, "做点事")
+	result := ag.spawnSubagentWithDef(ctx, &SubagentDef{Type: "test", Tools: []string{"noop"}}, "做点事")
 	if !strings.Contains(result, "cancelled") {
 		t.Errorf("取消后结果 = %q，应含 cancelled", result)
 	}

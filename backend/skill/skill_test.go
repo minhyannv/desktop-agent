@@ -215,7 +215,8 @@ func TestLoadSkill(t *testing.T) {
 	}
 }
 
-// LoadResource 只放行 references/、assets/、scripts/ 三个子目录，防穿越。
+// LoadResource 只放行技能目录的子目录（兼容 references/、assets/、scripts/ 与第三方技能自带目录），
+// 拒绝根目录文件、隐藏目录与穿越路径。
 func TestLoadResource(t *testing.T) {
 	dir := t.TempDir()
 	c := NewSkillCatalog(dir)
@@ -224,13 +225,20 @@ func TestLoadResource(t *testing.T) {
 	skillDir := filepath.Join(dir, "demo")
 	_ = os.MkdirAll(filepath.Join(skillDir, "references"), 0o755)
 	_ = os.WriteFile(filepath.Join(skillDir, "references", "guide.md"), []byte("指南"), 0o644)
+	_ = os.MkdirAll(filepath.Join(skillDir, "agents"), 0o755)
+	_ = os.WriteFile(filepath.Join(skillDir, "agents", "grader.md"), []byte("判分"), 0o644)
+	_ = os.MkdirAll(filepath.Join(skillDir, ".hidden"), 0o755)
+	_ = os.WriteFile(filepath.Join(skillDir, ".hidden", "secret.txt"), []byte("不应读取"), 0o644)
 	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md.bak"), []byte("备份"), 0o644)
 
 	data, err := c.LoadResource("demo", "references/guide.md")
 	if err != nil || string(data) != "指南" {
 		t.Fatalf("读取合法资源失败: %v %q", err, data)
 	}
-	for _, p := range []string{"SKILL.md", "../demo/SKILL.md", "SKILL.md.bak", "references/../../demo/SKILL.md"} {
+	if data, err := c.LoadResource("demo", "agents/grader.md"); err != nil || string(data) != "判分" {
+		t.Fatalf("读取第三方技能子目录资源失败: %v %q", err, data)
+	}
+	for _, p := range []string{"SKILL.md", "../demo/SKILL.md", "SKILL.md.bak", "references/../../demo/SKILL.md", ".hidden/secret.txt", "/etc/passwd"} {
 		if _, err := c.LoadResource("demo", p); err == nil {
 			t.Errorf("路径 %q 应被拒绝", p)
 		}
