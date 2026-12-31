@@ -38,7 +38,7 @@ type SkillCatalog struct {
 	skillsDir string                   // 用户 skills/ 目录路径
 	registry  map[string]Skill         // 用户技能注册表（按名称索引，名称即目录名）
 	builtin   map[string]readOnlySkill // 内置技能：技能名 → 技能与落盘目录
-	external  map[string]readOnlySkill // 外部（插件）技能：目录层别名 → 技能与所在目录
+	external  map[string]readOnlySkill // 外部（插件）技能：技能名 → 技能与所在目录
 	enabledFn func(string) bool        // 启用判定（nil 表示全部启用）
 
 	// mu 保护 registry/builtin/external/enabledFn，UI 写技能与回合、cron 并发读取会触发 map 并发读写 fatal panic（Go map 非并发安全）。
@@ -62,7 +62,7 @@ const (
 )
 
 // ExternalSkill 是外部（插件）注册一个技能的输入。
-// Name 是目录层唯一键（插件命名空间别名，如 plugin-name:skill-name），Dir 是技能目录。
+// Name 是技能自身名称，Dir 是技能目录。
 type ExternalSkill struct {
 	Name  string
 	Dir   string
@@ -70,28 +70,23 @@ type ExternalSkill struct {
 }
 
 // SetExternalSkills 整体替换全部外部技能（按 owner 分组）。
-// 任一别名与用户技能或其他外部技能重名时整体失败并保留原状态；
-// 外部技能在 UI 中只读：不可经 WriteSkill / DeleteSkill 修改。
+// 技能沿用自身名称，不加命名空间：用户技能 > 内置技能 > 插件技能；
+// 多个插件提供同名技能时按 owner 排序后写覆盖先写。外部技能在 UI 中只读。
 func (c *SkillCatalog) SetExternalSkills(groups map[string][]ExternalSkill) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	next := make(map[string]readOnlySkill)
-	for owner, list := range groups {
-		for _, es := range list {
+	owners := make([]string, 0, len(groups))
+	for owner := range groups {
+		owners = append(owners, owner)
+	}
+	sort.Strings(owners)
+	for _, owner := range owners {
+		for _, es := range groups[owner] {
 			if es.Name == "" {
 				return fmt.Errorf("外部技能名不能为空")
 			}
-			if _, dup := next[es.Name]; dup {
-				return fmt.Errorf("插件技能重名：%s", es.Name)
-			}
-			if _, dup := c.registry[es.Name]; dup {
-				return fmt.Errorf("插件技能 %q 与现有技能重名", es.Name)
-			}
-			if _, dup := c.builtin[es.Name]; dup {
-				return fmt.Errorf("插件技能 %q 与内置技能重名", es.Name)
-			}
 			s := es.Skill
-			// 目录层别名是模型看到的技能名；frontmatter 原始内容保留在 Content 中供查看。
 			s.Frontmatter.Name = es.Name
 			next[es.Name] = readOnlySkill{owner: owner, dir: es.Dir, skill: s}
 		}
@@ -266,10 +261,16 @@ func (c *SkillCatalog) ListXML() string {
 	return c.ListXMLFiltered(nil)
 }
 
-// IsExternal 报告技能名是否为外部（插件）注册的技能。
+// IsExternal 报告技能名当前生效来源是否为外部（插件）技能；用户名下有同名技能时不算外部。
 func (c *SkillCatalog) IsExternal(name string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if _, ok := c.registry[name]; ok {
+		return false
+	}
+	if _, ok := c.builtin[name]; ok {
+		return false
+	}
 	_, ok := c.external[name]
 	return ok
 }
@@ -277,15 +278,27 @@ func (c *SkillCatalog) IsExternal(name string) bool {
 // ListXMLFiltered 同 ListXML，但外部技能仅当 allowExternal(name) 为 true 时出现；
 // 用户技能不受限制。allowExternal 为 nil 表示外部技能全部可用。
 func (c *SkillCatalog) ListXMLFiltered(allowExternal func(string) bool) string {
+	return c.listXMLWhere(func(n string, src skillSource) bool {
+		return src != sourceExternal || allowExternal == nil || allowExternal(n)
+	})
+}
+
+// ListXMLFor 返回按名称过滤后的技能目录；allow 为 nil 表示全部启用中技能。
+// 被禁用的技能与不在允许范围内的技能都不会出现。
+func (c *SkillCatalog) ListXMLFor(allow func(string) bool) string {
+	if allow == nil {
+		return c.ListXML()
+	}
+	return c.listXMLWhere(func(n string, _ skillSource) bool { return allow(n) })
+}
+
+func (c *SkillCatalog) listXMLWhere(keep func(name string, src skillSource) bool) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	effective := c.effectiveNamesLocked()
 	names := make([]string, 0, len(effective))
 	for n, src := range effective {
-		if c.isDisabled(n) {
-			continue
-		}
-		if src == sourceExternal && allowExternal != nil && !allowExternal(n) {
+		if c.isDisabled(n) || !keep(n, src) {
 			continue
 		}
 		names = append(names, n)
@@ -345,13 +358,13 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	}
 
 	// 反斜杠在 Windows 上也是分隔符：先统一为 '/' 再清洗，
-	// 否则 "references/..\SKILL.md" 会保留白名单前缀却在 Join 时跳到技能根。
+	// 否则 "references/..\SKILL.md" 会保留允许前缀却在 Join 时跳到技能根。
 	cleanPath := path.Clean(strings.ReplaceAll(resourcePath, "\\", "/"))
 	if !isAllowedResourcePath(cleanPath) {
 		return nil, fmt.Errorf("resource path %q must be within a subdirectory of the skill directory", resourcePath)
 	}
 
-	// 词法前缀检查挡不住链接，技能目录内的符号链接或 junction 可把白名单子目录下的路径指到技能目录外。
+	// 词法前缀检查挡不住链接，技能目录内的符号链接或 junction 可把允许子目录下的路径指到技能目录外。
 	// 逐段检查链接（不依赖对 junction 不可靠的 EvalSymlinks），
 	// 再用 SafePath 在技能目录根上做词法与物理校验兜底，根按真实路径解析，技能目录本身是链接时仍可用。
 	relPath := filepath.FromSlash(cleanPath)
@@ -421,11 +434,7 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 			return fmt.Errorf("待编辑技能不存在：%s", srcName)
 		}
 	}
-	// 插件技能名不可被用户技能覆盖；内置技能名允许被用户同名技能遮蔽。
-	if _, isExt := c.external[target]; isExt {
-		return fmt.Errorf("技能名 %q 已被插件占用，请换一个名称", target)
-	}
-	// 新建撞名，或改名撞上另一个技能，拒绝覆盖。
+	// 新建撞名，或改名撞上另一个用户技能，拒绝覆盖；用户技能可同名遮蔽插件/内置技能。
 	if _, exists := c.registry[target]; exists && srcName != target {
 		return fmt.Errorf("已存在同名技能：%s", target)
 	}
@@ -491,7 +500,7 @@ type SkillEntry struct {
 	Description string
 	Enabled     bool
 	Source      string // 来源：空=用户技能；"builtin"=内置技能；"plugin:<插件名>"=插件提供
-	ReadOnly    bool   // 插件提供的技能只读（不可编辑/删除）
+	ReadOnly    bool   // 只读来源（内置或插件），不可编辑/删除
 }
 
 // Entries 返回全部生效技能（用户 + 内置 + 插件，同名按优先级遮蔽）的名称、描述、来源与启用状态（按名称排序）。

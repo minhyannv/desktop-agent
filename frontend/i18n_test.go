@@ -97,7 +97,8 @@ func frontendStringLiterals(t *testing.T) map[string][]string {
 	}
 	out := map[string][]string{}
 	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") || name == "i18n.go" || name == "i18n_en.go" {
+		if strings.HasSuffix(name, "_test.go") || name == "i18n.go" || name == "i18n_en.go" ||
+			name == "i18n_errors.go" || name == "i18n_errors_en.go" {
 			continue
 		}
 		raw, err := os.ReadFile(name)

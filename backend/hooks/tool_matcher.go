@@ -7,7 +7,7 @@ import (
 )
 
 // ToolAliases 把 Claude 风格的工具名映射到本应用的原生工具名。
-// 插件子代理 tools 白名单与脚本 hooks matcher 共用这份唯一映射，避免两处维护漂移。
+// 子代理 tools 可用工具列表与脚本 hooks matcher 共用这份唯一映射，避免两处维护漂移。
 var ToolAliases = map[string]string{
 	"Read":              "read_file",
 	"Write":             "write_file",

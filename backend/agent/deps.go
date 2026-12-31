@@ -77,6 +77,7 @@ type SkillCatalog interface {
 // SkillTreeCatalog 是技能目录的可选扩展面：子代理用它注册技能工具并读取技能目录。
 type SkillTreeCatalog interface {
 	SkillCatalog
+	ListXMLFor(allow func(name string) bool) string
 	LoadSkill(name string) (*skill.Frontmatter, string, error)
 	LoadResource(name, resourcePath string) ([]byte, error)
 }
@@ -90,23 +91,24 @@ type SubagentMCPToolbox interface {
 	) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string)
 }
 
-// SubagentDef 是具名子代理定义（插件 agents/*.md 或用户自定义配置）。
+// SubagentDef 是具名子代理定义（用户自定义配置或内置默认子代理）。
 type SubagentDef struct {
-	Type        string // 限定名 plugin:agent
+	Type        string // 子代理类型名（自定义子代理名称或 default）
 	Description string
-	Tools       []string // 工具白名单（支持 * 后缀通配）；空 = 不允许任何工具，未配置定义时使用默认工具集
+	Tools       []string // 可用工具（支持 * 后缀通配）；空 = 不允许任何工具，未配置定义时使用默认工具集
 	Model       string   // 模型覆盖；为空时跟随设置中的默认模型（见 resolveSubagentLLM）
 	Prompt      string
-	MaxTurns    int // 轮次上限；0 表示使用默认值
+	MaxTurns    int      // 轮次上限；0 表示使用默认值
+	Skills      []string // 可用技能；nil = 全部已启用技能，非 nil 空列表 = 不允许任何技能
 }
 
 // SubagentAccess 是子代理可访问的 MCP 服务器集合。
 type SubagentAccess struct {
-	MCPServers    map[string]bool // 允许访问的 MCP 服务器限定名（plugin__server）
+	MCPServers    map[string]bool // 允许访问的 MCP 服务器名
 	AllMCPServers bool
 }
 
-// SubagentCatalog 是具名子代理与 MCP 访问策略的来源（由插件适配器实现）。
+// SubagentCatalog 是具名子代理与 MCP 访问策略的来源（由用户配置适配器实现）。
 // SubagentAccess 按具名子代理返回可用的 MCP 服务器；技能对所有子代理统一可见。
 type SubagentCatalog interface {
 	ResolveSubagent(name string) (SubagentDef, bool)

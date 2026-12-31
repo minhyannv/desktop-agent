@@ -77,11 +77,14 @@ func TestGitURLRejectsUnproxiedProtocols(t *testing.T) {
 		"https://token@github.com/owner/repo.git",
 		"file:///tmp/repo",
 	} {
-		if _, err := githubRepoURL(raw); err == nil {
-			t.Errorf("githubRepoURL(%q) 应被拒绝", raw)
+		if _, _, err := resolveInputSource(raw); err == nil {
+			t.Errorf("resolveInputSource(%q) 应被拒绝", raw)
 		}
 	}
-	if got, err := githubRepoURL("https://github.com/owner/repo.git"); err != nil || got != "https://github.com/owner/repo.git" {
+	if got, _, err := resolveInputSource("https://github.com/owner/repo.git"); err != nil || got != "https://github.com/owner/repo.git" {
 		t.Errorf("合法 https Git 地址应保留: %q err=%v", got, err)
+	}
+	if got, _, err := resolveInputSource("owner/repo"); err != nil || got != "https://github.com/owner/repo.git" {
+		t.Errorf("owner/repo 应展开为 GitHub 地址: %q err=%v", got, err)
 	}
 }

@@ -121,7 +121,7 @@ func NormalizeScriptEvent(event string) string {
 	}
 }
 
-// NormalizeScriptHookConfig 校验并规范化单条脚本 hook 配置（配置保存/加载与插件 hooks 共用）：
+// NormalizeScriptHookConfig 校验并规范化单条脚本 hook 配置（配置保存/加载共用）：
 // 事件名归一、命令非空、matcher 语法合法（纯工具名列表或正则）、失败策略合法、超时取默认/上限；
 // Shell=true 时额外执行平台相关的命令/参数安全校验（Windows cmd.exe 转义边界）。
 func NormalizeScriptHookConfig(cfg ScriptHookConfig) (ScriptHookConfig, error) {

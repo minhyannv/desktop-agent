@@ -107,7 +107,7 @@ func (a *chatApp) usagePanel(c *ui.Context) {
 	t := c.Theme()
 	u := a.snapshots.usage
 	settingsCard(c, func() {
-		components.Text(c, a.tr("用量统计")).FontSize(fontBody).Bold()
+		components.Text(c, trText("用量统计")).FontSize(fontBody).Bold()
 		row := func(label string, b backend.UsageBucket) {
 			settingsRow(c, label, fmt.Sprintf(trText("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens"),
 				b.Calls, b.PromptTokens, b.CompletionTokens, b.CachedTokens))
@@ -187,7 +187,7 @@ func (a *chatApp) exportUsage() {
 	}, func(path string, err error) {
 		if err != nil {
 			a.settings.usageExporting = false
-			a.settings.usageExportErr = trText("打开保存对话框失败：") + err.Error()
+			a.settings.usageExportErr = trText("打开保存对话框失败：") + trErr(err)
 			return
 		}
 		if path == "" {
@@ -200,7 +200,7 @@ func (a *chatApp) exportUsage() {
 		}, func() {
 			a.settings.usageExporting = false
 			if exportErr != nil {
-				a.settings.usageExportErr = trText("导出失败：") + exportErr.Error()
+				a.settings.usageExportErr = trText("导出失败：") + trErr(exportErr)
 				a.settings.usageExportPath = ""
 				return
 			}
@@ -222,23 +222,23 @@ func sortStrings(s []string) {
 func (a *chatApp) updatePanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, a.tr("检查更新")).FontSize(fontBody).Bold()
-		settingsField(c, a.tr("更新源"), &a.settings.updateSourceDraft,
+		components.Text(c, trText("检查更新")).FontSize(fontBody).Bold()
+		settingsField(c, trText("更新源"), &a.settings.updateSourceDraft,
 			trText("GitHub Release API 或返回 {version,url,notes,sha256} 的 JSON 地址"), false, "")
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, a.tr("保存更新源"), components.ButtonOutline); btn.Clicked() {
+			if btn := components.Button(c, trText("保存更新源"), components.ButtonOutline); btn.Clicked() {
 				url := strings.TrimSpace(a.settings.updateSourceDraft)
 				if err := a.backend.SetUpdateSource(url); err != nil {
-					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("保存失败：")+err.Error(), false)
+					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("保存失败：")+trErr(err), false)
 				} else {
 					a.settings.cfg = nil
 					a.setSettingsBaseline("updateSource")
 					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("已保存更新源"), true)
 				}
 			}
-			label := a.tr("检查更新")
+			label := trText("检查更新")
 			if a.settings.updateChecking {
-				label = a.tr("检查中…")
+				label = trText("检查中…")
 			}
 			if btn := components.Button(c, label, components.ButtonPrimary).Disabled(a.settings.updateChecking); btn.Clicked() {
 				a.settings.updateChecking = true
@@ -251,7 +251,7 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					a.settings.updateChecking = false
 					a.settings.updateInfo = &info
 					if checkErr != nil {
-						a.settings.updateStatus, a.settings.updateStatusOK = trText("检查失败：")+checkErr.Error(), false
+						a.settings.updateStatus, a.settings.updateStatusOK = trText("检查失败：")+trErr(checkErr), false
 					} else {
 						a.settings.updateStatus, a.settings.updateStatusOK = trText("已检查更新"), true
 					}
@@ -268,10 +268,10 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 				if info.URL != "" {
 					// 更新源未给 SHA256 时明确警示：下载后无法校验完整性。
 					if info.SHA256 == "" {
-						components.Text(c, a.tr("该更新源未提供 SHA256，下载的更新包无法校验完整性，请确认来源可信后再使用。")).
+						components.Text(c, trText("该更新源未提供 SHA256，下载的更新包无法校验完整性，请确认来源可信后再使用。")).
 							FontSize(fontCaption).TextColor(t.Danger)
 					}
-					if btn := components.Button(c, a.tr("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading); btn.Clicked() {
+					if btn := components.Button(c, trText("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading); btn.Clicked() {
 						a.downloadUpdate(info)
 					}
 				}
@@ -290,7 +290,7 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 		ButtonLabel: trText("下载"),
 	}, func(path string, err error) {
 		if err != nil {
-			a.showNotice(trText("打开保存对话框失败：")+err.Error(), false)
+			a.showNotice(trText("打开保存对话框失败：")+trErr(err), false)
 			return
 		}
 		if path == "" {
@@ -303,7 +303,7 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 		}, func() {
 			a.settings.updateDownloading = false
 			if downloadErr != nil {
-				a.showNotice(trText("下载失败：")+downloadErr.Error(), false)
+				a.showNotice(trText("下载失败：")+trErr(downloadErr), false)
 				return
 			}
 			if info.SHA256 == "" {
@@ -319,14 +319,14 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 func (a *chatApp) backupPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
-		components.Text(c, a.tr("配置与数据备份")).FontSize(fontBody).Bold()
+		components.Text(c, trText("配置与数据备份")).FontSize(fontBody).Bold()
 		components.Text(c, trText("备份包含配置（自动剔除 API Key、SMTP 密码与联网搜索 Key）、技能、自定义指令、记忆与定时任务。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, a.tr("导出备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
+			if btn := components.Button(c, trText("导出备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
 				a.exportBackup()
 			}
-			if btn := components.Button(c, a.tr("导入备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
+			if btn := components.Button(c, trText("导入备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
 				a.importBackup()
 			}
 			statusLine(c, a.settings.backupStatus, a.settings.backupStatusOK, false)
@@ -342,7 +342,7 @@ func (a *chatApp) exportBackup() {
 		Filters:     []mygo.FileFilter{{Name: trText("ZIP 压缩包"), Extensions: []string{"zip"}}},
 	}, func(path string, err error) {
 		if err != nil {
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("打开保存对话框失败：")+err.Error(), false)
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("打开保存对话框失败：")+trErr(err), false)
 			return
 		}
 		if path == "" {
@@ -355,7 +355,7 @@ func (a *chatApp) exportBackup() {
 		}, func() {
 			a.settings.backupBusy = false
 			if exportErr != nil {
-				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("导出失败：")+exportErr.Error(), false)
+				setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("导出失败：")+trErr(exportErr), false)
 				return
 			}
 			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("已导出备份：")+path, true)
@@ -409,7 +409,7 @@ func (a *chatApp) runImportBackup(path string) {
 	}, func() {
 		a.settings.backupBusy = false
 		if importErr != nil {
-			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("导入失败：")+importErr.Error(), false)
+			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK, trText("导入失败：")+trErr(importErr), false)
 			return
 		}
 		a.afterBackupImported()
@@ -417,36 +417,5 @@ func (a *chatApp) runImportBackup(path string) {
 			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK,
 				trText("备份已导入，但部分项目未成功：")+strings.Join(summary.Warnings, trText("；")), false)
 		}
-		if summary != nil && len(summary.PendingPlugins) > 0 {
-			a.askConfirmImportPlugins(summary.PendingPlugins)
-		}
-	})
-}
-
-// askConfirmImportPlugins 对备份建议恢复的插件逐项展示名称与其外部命令说明并请求用户确认：
-// 未经明确确认绝不把插件置为启用；确认后逐个走完整启用流程（SetPluginEnabled）。
-func (a *chatApp) askConfirmImportPlugins(names []string) {
-	if len(names) == 0 {
-		return
-	}
-	lines := make([]string, 0, len(names))
-	for _, n := range names {
-		lines = append(lines, "- "+n)
-	}
-	body := trText("以下插件在备份中处于启用状态，本机已安装但当前未启用。\n\n恢复启用后其脚本 Hooks、MCP 服务器与指令将接入当前环境，是否逐个启用？\n\n") + strings.Join(lines, "\n")
-	a.askConfirm(trText("启用备份中的插件"), body, trText("启用这些插件"), func() {
-		a.enableImportedPluginsSequentially(append([]string(nil), names...), 0)
-	})
-}
-
-// enableImportedPluginsSequentially 串行链式启用待确认插件（每次 SetPluginEnabled 自带插件 busy 单飞，串行调用避免互相拒绝）。
-func (a *chatApp) enableImportedPluginsSequentially(names []string, idx int) {
-	if idx >= len(names) {
-		a.pollSnapshotsAsync()
-		return
-	}
-	name := names[idx]
-	_ = a.setPluginEnabledCallback(name, true, false, func() {
-		a.enableImportedPluginsSequentially(names, idx+1)
 	})
 }

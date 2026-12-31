@@ -54,10 +54,12 @@ func (a *chatApp) skillsView(c *ui.Context) {
 						return a.backend.SetSkillEnabled(s.Name, on)
 					}, trText("技能开关保存失败"))
 				})
-				// 只读来源（内置 / 插件）不提供编辑、删除入口。
+				// 只读来源（内置 / 插件）不提供编辑、删除入口，并标明来源。
 				if s.ReadOnly {
 					if s.Source == "builtin" {
 						components.Badge(c, trText("内置"), components.BadgeOptions{Tone: components.BadgeNeutral})
+					} else if owner, ok := strings.CutPrefix(s.Source, "plugin:"); ok && owner != "" {
+						components.Badge(c, trText("插件 · ")+owner, components.BadgeOptions{Tone: components.BadgeNeutral})
 					}
 					return
 				}
@@ -68,7 +70,7 @@ func (a *chatApp) skillsView(c *ui.Context) {
 					if it := m.Item(trText("删除")).Danger(); it.Chosen() {
 						a.askConfirm(trText("删除技能"), trText("将永久删除「")+s.Name+trText("」及其 SKILL.md，此操作不可撤销。"), trText("删除"), func() {
 							if err := a.backend.DeleteSkill(s.Name); err != nil {
-								a.showNotice(trText("删除失败：")+err.Error(), false)
+								a.showNotice(trText("删除失败：")+trErr(err), false)
 								return
 							}
 							a.pollSnapshotsAsync()
@@ -166,9 +168,9 @@ func (a *chatApp) saveSkill() {
 		}
 		if err != nil {
 			if sameGen && a.skillEdit.open {
-				a.skillEdit.err = err.Error()
+				a.skillEdit.err = trErr(err)
 			} else {
-				a.showNotice(trText("保存技能失败：")+err.Error(), false)
+				a.showNotice(trText("保存技能失败：")+trErr(err), false)
 			}
 			return
 		}
@@ -195,7 +197,7 @@ func (a *chatApp) importSkill() {
 	}, func(path string, err error) {
 		if err != nil {
 			a.importing = false
-			a.showNotice(trText("打开文件选择框失败：")+err.Error(), false)
+			a.showNotice(trText("打开文件选择框失败：")+trErr(err), false)
 			return
 		}
 		if path == "" {
@@ -209,7 +211,7 @@ func (a *chatApp) importSkill() {
 		}, func() {
 			a.importing = false
 			if importErr != nil {
-				a.showNotice(trText("导入失败：")+importErr.Error(), false)
+				a.showNotice(trText("导入失败：")+trErr(importErr), false)
 				return
 			}
 			a.showNotice(trText("已导入技能：")+name, true)

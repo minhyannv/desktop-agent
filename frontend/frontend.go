@@ -22,11 +22,20 @@ type convEntry struct {
 	system string      // 非 turn 时的系统提示文案
 }
 
+// subStepKind 是子代理进度步骤的稳定类型标识：状态收敛等逻辑一律比较 kind，
+// 不比较翻译后的展示文案（英文界面下文案会变）。
+const (
+	subStepKindSub  = "sub"  // 子代理开始/汇总行
+	subStepKindTurn = "turn" // 模型轮次
+	subStepKindTool = "tool" // 子工具调用
+)
+
 // subStep 是子代理在 task 工具行内的一条进度（轮次/工具调用）。
 // 事件即时追加，展开 task 行即可看到完整层级。
 type subStep struct {
 	id     string
-	action string // 轮次/工具名
+	kind   string // 稳定类型标识（subStepKind*）
+	action string // 展示文案（创建时按界面语言翻译）
 	detail string // 头部单行预览
 	output string // 结果摘要/汇总输出
 	status chat.Status
@@ -306,28 +315,13 @@ type soulState struct {
 	saving  bool   // 后台保存进行中（防重复提交）
 }
 
-// pluginConfigState：插件 userConfig 编辑对话框状态。
-type pluginConfigState struct {
-	open       bool
-	plugin     string
-	fields     []backend.PluginConfigField
-	values     map[string]*string          // 非布尔字段输入值（sensitive 初始为空 = 保持原值）
-	bools      map[string]*bool            // 布尔字段开关指针
-	multi      map[string]map[string]*bool // multiple+options 字段：选项 → 勾选指针
-	err        string
-	loading    bool // 读取配置声明与当前值中
-	loadFailed bool // 读取配置失败：禁止保存空表单覆盖原配置
-	saving     bool
-	gen        requestSeq // 对话框会话代际：过期异步加载/保存回调不得改写新打开的配置窗口
-	saveSeq    requestSeq // 当前保存请求代际：同一窗口内也只采信最后一次保存的回包
-}
-
 // subagentChoice 是子代理对话框中的一个可勾选项（工具 / MCP 服务器）。
 // Configured 为 false 表示保存过的引用已失效（对应资源已删除或未配置），界面标注「未配置」。
 type subagentChoice struct {
 	Name       string
 	On         bool
 	Configured bool
+	Disabled   bool // 全局已停用但子代理仍选中：只读展示，不能重新勾选
 }
 
 // subagentEditState：自定义子代理新建/编辑对话框状态。
@@ -340,8 +334,9 @@ type subagentEditState struct {
 	description  string
 	model        string
 	maxTurns     string           // 轮次上限（文本输入，留空使用默认值）
-	tools        []subagentChoice // 工具白名单候选项（内置工具）
+	tools        []subagentChoice // 可用工具候选项（内置工具）
 	mcpServers   []subagentChoice // MCP 服务器候选项
+	skills       []subagentChoice // 可用技能候选项
 	choiceSig    string           // 构建候选项时的快照签名，快照变化时重建并保留勾选
 	prompt       string
 	err          string
@@ -426,7 +421,7 @@ type snapshotsState struct {
 	memoryEnabled   bool                       // 记忆功能总开关状态（记忆页停用提示）
 	plugins         []backend.PluginInfo       // 已安装插件快照（插件页）
 	marketplaces    []backend.MarketplaceInfo  // 插件市场快照（插件页）
-	slashCommands   []backend.SlashCommandInfo // 插件斜杠命令（对话页提示与插件页展示）
+	slashCommands   []backend.SlashCommandInfo // 用户自定义斜杠命令（对话页提示）
 	subagents       []backend.SubagentDef      // 用户自定义具名子代理定义（子代理页）
 	defaultSubagent backend.SubagentDef        // 内置默认子代理配置快照（子代理页）
 }
@@ -453,7 +448,8 @@ type listStates struct {
 	skillSearch    string               // 技能页搜索词（按名称/描述过滤）
 	toolSearch     string               // 工具页内置工具搜索词（按名称/描述过滤）
 	mcpSearch      string               // 工具页 MCP 服务器搜索词（按名称/地址/工具过滤）
-	pluginSearch   string               // 插件页搜索词（按名称/描述/组件过滤）
+	pluginSearch   string               // 插件页搜索词（按名称/市场/版本/描述/技能过滤）
+	marketSearch   string               // 插件市场页搜索词（按市场/插件名称/描述过滤）
 	pluginTab      string               // 插件页子标签："installed"（已安装）| "market"（插件市场）
 }
 
@@ -483,7 +479,8 @@ type chatApp struct {
 	ctxUsage     backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
 	todoExpanded bool                   // 对话页内嵌待办条是否展开（默认收起）
 	importing    bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
-	pluginBusy   bool                   // 插件安装/移除进行中（防重复提交）
+	pluginBusy   bool                   // 插件/市场操作进行中（防重复提交）
+	pluginErrors map[string]string      // 插件/市场条目操作失败信息（按条目 key 展示在卡片内）
 
 	entries     []convEntry // 对话流：回合与系统提示
 	draft       string      // 输入框内容
@@ -509,7 +506,6 @@ type chatApp struct {
 	skillEdit    skillEditState
 	memory       memoryState
 	subagentEdit subagentEditState
-	pluginConfig pluginConfigState
 	marketAdd    marketAddState
 	subagentBusy bool
 	// 各领域乐观变更的服务端版本水印（主线程读写）：版本不足的快照不覆盖本地乐观态。
@@ -523,8 +519,9 @@ type chatApp struct {
 // 渲染与事件路径无需 nil 检查；生产 Run 与测试共用该构造路径。
 func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 	app := &chatApp{
-		backend: bk,
-		nav:     "chat",
+		backend:      bk,
+		nav:          "chat",
+		pluginErrors: map[string]string{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
@@ -553,7 +550,6 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			skillOn:   newToggleSet(map[string]*bool{}),
 			mcpOn:     newToggleSet(map[string]*bool{}),
 			mcpToolOn: newToggleSet(map[string]*bool{}),
-			pluginOn:  newToggleSet(map[string]*bool{}),
 		},
 		// 默认按开启展示，首次快照回来前不闪「记忆已关闭」提示。
 		snapshots: snapshotsState{memoryEnabled: true},

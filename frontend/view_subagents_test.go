@@ -23,11 +23,11 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 				MCPServers: []string{"demo__fetch"},
 			},
 		},
-		mcps: []backend.MCPServerStatus{{Name: "demo__fetch"}, {Name: "user-fs"}},
+		mcps: []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}, {Name: "user-fs", Enabled: true}},
 		skills: []backend.SkillEntry{
-			{Name: "alpha:hello", Source: "plugin:alpha"},
-			{Name: "mine"},
-			{Name: "skill-creator", Source: "builtin"},
+			{Name: "hello", Source: "plugin:alpha", Enabled: true},
+			{Name: "mine", Enabled: true},
+			{Name: "skill-creator", Source: "builtin", Enabled: true},
 		},
 	})
 
@@ -37,8 +37,8 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 		// 默认内置子代理以固定名称 default 展示，配置明细收进「编辑配置」弹窗。
 		"default", "内置", "编辑配置", "模型：跟随默认模型",
 		"通用子任务子代理；spawn_subagent 未指定 subagent_type（或传 default）时使用。",
-		"reviewer", "代码审查", "模型：gpt-4.1", "轮次上限", "20 轮",
-		"工具：read_file", "MCP：demo__fetch",
+		"reviewer", "代码审查", "模型：gpt-4.1", "20 轮",
+		"工具 1", "技能 全部", "MCP 1",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("子代理页缺少文本 %q; texts=%v", want, tt.Texts())
@@ -79,9 +79,10 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	}
 	dialog := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
-		"新建子代理", "基本信息", "名称", "描述", "执行", "模型", "轮次上限", "权限", "工具白名单",
-		"工具白名单默认全选，取消勾选即可移除；仍受设置页「工具」全局开关限制。MCP 工具由下方 MCP 服务器选择控制。",
+		"新建子代理", "基本信息", "名称", "描述", "执行", "模型", "轮次上限", "权限", "可用工具",
+		"默认不勾选，按需开启；仍受设置页「工具」「技能」全局开关限制。MCP 工具由下方服务器选择控制。",
 		"bash", "read_file",
+		"可用技能", "hello", "mine", "skill-creator",
 		"demo__fetch", "user-fs",
 		"跟随默认模型", "留空跟随默认模型；选择具体模型时使用该模型的独立端点与参数。",
 		"系统提示", "必填：请明确描述该子代理的职责与输出要求。", "保存",
@@ -95,10 +96,10 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 			t.Errorf("子代理对话框不应再提供 %q 开关; texts=%v", unwanted, dialog.Texts())
 		}
 	}
-	// 新建子代理默认勾选全部可开内置工具；MCP 工具由服务器选择控制，不列通配候选项。
+	// 新建子代理默认不勾选任何权限；MCP 工具由服务器选择控制，不列通配候选项。
 	for _, ch := range app.subagentEdit.tools {
-		if !ch.On {
-			t.Errorf("新建子代理默认应勾选全部可开工具: %+v", ch)
+		if ch.On {
+			t.Errorf("新建子代理默认不应勾选工具: %+v", ch)
 		}
 		if strings.HasPrefix(ch.Name, "mcp__") {
 			t.Errorf("工具候选项不应包含 MCP 通配项: %+v", ch)
@@ -107,14 +108,34 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	if len(app.subagentEdit.tools) != len(subagentBuiltinTools) {
 		t.Errorf("新建子代理工具候选项数不符: %+v", app.subagentEdit.tools)
 	}
+	for _, ch := range app.subagentEdit.skills {
+		if ch.On {
+			t.Errorf("新建子代理默认不应勾选技能: %+v", ch)
+		}
+	}
+	for _, ch := range app.subagentEdit.mcpServers {
+		if ch.On {
+			t.Errorf("新建子代理默认不应勾选 MCP 服务器: %+v", ch)
+		}
+	}
+	if len(app.subagentEdit.skills) != 3 {
+		t.Errorf("新建子代理技能候选项数不符: %+v", app.subagentEdit.skills)
+	}
 	// 自定义子代理不再提供“沿用默认子代理配置”的选项/提示。
 	if strings.Contains(strings.Join(dialog.Texts(), "\n"), "沿用默认子代理") {
 		t.Errorf("自定义子代理对话框不应出现沿用默认子代理配置文案: %v", dialog.Texts())
 	}
-	// 子代理配置不再提供插件/技能权限选择，技能对全部子代理统一可用。
-	for _, unwanted := range []string{"插件技能", "允许全部插件技能", "alpha:hello"} {
+	for _, unwanted := range []string{"插件技能", "允许全部插件技能", "允许全部技能"} {
 		if dialog.HasText(unwanted) {
-			t.Errorf("子代理对话框不应出现插件技能配置 %q: %v", unwanted, dialog.Texts())
+			t.Errorf("子代理对话框不应出现插件/技能开关 %q: %v", unwanted, dialog.Texts())
+		}
+	}
+	// 技能工具由可用技能自动控制，不再出现在普通工具候选项中。
+	for _, tool := range []string{"list_skills", "load_skill", "load_skill_resource"} {
+		for _, ch := range app.subagentEdit.tools {
+			if ch.Name == tool {
+				t.Errorf("工具候选项不应包含由可用技能控制的 %q: %+v", tool, app.subagentEdit.tools)
+			}
 		}
 	}
 
@@ -125,6 +146,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 		st.model != "gpt-4.1" || st.maxTurns != "20" ||
 		strings.Join(subagentChoiceValues(st.tools), ",") != "read_file" ||
 		strings.Join(subagentChoiceValues(st.mcpServers), ",") != "demo__fetch" ||
+		strings.Join(subagentChoiceValues(st.skills), ",") != "hello,mine,skill-creator" ||
 		st.prompt != "你是审查者。" {
 		t.Errorf("编辑对话框回填不符: %+v", st)
 	}
@@ -177,8 +199,8 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 	st.description = "  自定义  "
 	st.model = " model-x "
 	st.maxTurns = " 12 "
-	st.tools = buildSubagentChoices([]string{"read_file"}, []string{"read_file"})
-	st.mcpServers = buildSubagentChoices([]string{"demo__fetch", "user-fs"}, []string{"demo__fetch", "user-fs"})
+	st.tools = buildSubagentChoices([]string{"read_file"}, map[string]bool{"read_file": true}, []string{"read_file"})
+	st.mcpServers = buildSubagentChoices([]string{"demo__fetch", "user-fs"}, map[string]bool{"demo__fetch": true, "user-fs": true}, []string{"demo__fetch", "user-fs"})
 	st.prompt = "  提示正文  "
 	app.saveSubagent()
 	if len(fake.subagentSaves) != 1 {
@@ -272,7 +294,7 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 func TestSubagentSnapshotsScoped(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.subagents = []backend.SubagentDef{{Name: "reviewer"}}
-	fake.mcps = []backend.MCPServerStatus{{Name: "demo__fetch"}}
+	fake.mcps = []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}}
 	if sn := app.fetchStateSnapshots("chat"); sn.subagents != nil || fake.subagentListCall != 0 {
 		t.Fatalf("非子代理页不应拉取子代理: %+v calls=%d", sn.subagents, fake.subagentListCall)
 	}
@@ -293,7 +315,7 @@ func TestSubagentDuplicateNameAndChoiceSelection(t *testing.T) {
 	app.applyStateSnapshots(stateSnapshots{
 		version:   1,
 		subagents: []backend.SubagentDef{{Name: "reviewer"}},
-		mcps:      []backend.MCPServerStatus{{Name: "my server"}, {Name: "other"}},
+		mcps:      []backend.MCPServerStatus{{Name: "my server", Enabled: true}, {Name: "other", Enabled: true}},
 	})
 	app.openSubagentEdit(true, "")
 	app.subagentEdit.name = "reviewer"
@@ -319,7 +341,7 @@ func TestSubagentDuplicateNameAndChoiceSelection(t *testing.T) {
 	}
 	def := fake.subagentSaves[0]
 	if len(def.Tools) != 1 || def.Tools[0] != "read_file" {
-		t.Errorf("工具白名单勾选结果不符: %+v", def.Tools)
+		t.Errorf("可用工具勾选结果不符: %+v", def.Tools)
 	}
 	if len(def.MCPServers) != 1 || def.MCPServers[0] != "my server" {
 		t.Errorf("MCP 服务器名中的空格不应被拆分: %+v", def.MCPServers)
@@ -336,22 +358,23 @@ func TestSubagentDuplicateNameAndChoiceSelection(t *testing.T) {
 	}
 }
 
-// 新建自定义子代理默认全选可开工具；用户全部取消后可保存为零工具/纯提示词子代理。
-func TestCustomSubagentDefaultAllToolsAndZeroToolsSave(t *testing.T) {
+// 新建自定义子代理权限默认不勾选；可直接保存为零工具/零技能/零 MCP 子代理。
+func TestCustomSubagentDefaultEmptyPermissionsAndZeroSave(t *testing.T) {
 	app, fake := newTestApp("subagents")
 	app.model.models = []backend.ModelEntry{{Name: "m1"}}
+	app.snapshots.mcps = []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}}
+	app.snapshots.skills = []backend.SkillEntry{{Name: "mine", Enabled: true}}
 	app.openSubagentEdit(true, "")
 	st := &app.subagentEdit
 	if len(st.tools) == 0 {
 		t.Fatal("新建子代理应有工具候选项")
 	}
-	for _, ch := range st.tools {
-		if !ch.On {
-			t.Fatalf("新建子代理默认应勾选全部工具: %+v", ch)
+	for _, list := range [][]subagentChoice{st.tools, st.mcpServers, st.skills} {
+		for _, ch := range list {
+			if ch.On {
+				t.Fatalf("新建子代理默认不应勾选任何权限: %+v", ch)
+			}
 		}
-	}
-	for i := range st.tools {
-		st.tools[i].On = false
 	}
 	st.name = "chat-only"
 	st.model = "m1"
@@ -361,12 +384,12 @@ func TestCustomSubagentDefaultAllToolsAndZeroToolsSave(t *testing.T) {
 		t.Fatalf("保存调用数 = %d", len(fake.subagentSaves))
 	}
 	saved := fake.subagentSaves[0]
-	if len(saved.Tools) != 0 {
-		t.Errorf("零工具子代理应保存空工具列表: %+v", saved)
+	if len(saved.Tools) != 0 || len(saved.MCPServers) != 0 || saved.Skills == nil || len(saved.Skills) != 0 {
+		t.Errorf("零权限子代理应保存空权限列表（技能为非 nil 空列表）: %+v", saved)
 	}
 	tt := ui.NewTester(app.view, 1000, 800)
-	if !tt.HasText("chat-only") || !tt.HasText("工具：无") {
-		t.Errorf("零工具子代理卡片应展示工具：无; texts=%v", tt.Texts())
+	if !tt.HasText("chat-only") || !tt.HasText("工具 未选") || !tt.HasText("MCP 未选") || !tt.HasText("技能 未选") {
+		t.Errorf("零权限子代理卡片应展示未选摘要; texts=%v", tt.Texts())
 	}
 	app.openSubagentEdit(false, "chat-only")
 	for _, ch := range app.subagentEdit.tools {
@@ -387,15 +410,16 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 			Name: "reviewer", Model: "gone-model", Prompt: "审查提示",
 			Tools:      []string{"read_file", "gone_tool"},
 			MCPServers: []string{"gone-server", "demo__fetch"},
+			Skills:     []string{"gone-skill", "mine"},
 		}},
-		mcps: []backend.MCPServerStatus{{Name: "demo__fetch"}},
+		mcps:   []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}},
+		skills: []backend.SkillEntry{{Name: "mine", Enabled: true}},
 	})
 
 	tt := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
 		"模型：gone-model（未配置）",
-		"工具：read_file、gone_tool（未配置）",
-		"MCP：gone-server（未配置）、demo__fetch",
+		"工具 2", "技能 2", "MCP 2", "3 项未配置",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("卡片缺少失效标注 %q; texts=%v", want, tt.Texts())
@@ -420,12 +444,16 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 	assertChoice(st.tools, "read_file", true, true)
 	assertChoice(st.mcpServers, "gone-server", true, false)
 	assertChoice(st.mcpServers, "demo__fetch", true, true)
+	assertChoice(st.skills, "gone-skill", true, false)
+	assertChoice(st.skills, "mine", true, true)
 
 	dialog := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
 		"gone_tool（未配置）",
 		"gone-server（未配置）",
+		"gone-skill（未配置）",
 		"标有「未配置」的工具已失效，取消勾选即可移除。",
+		"标有「未配置」的技能已失效，取消勾选即可移除。",
 		"标有「未配置」的 MCP 服务器已失效，取消勾选即可移除。",
 	} {
 		if !dialog.HasText(want) {
@@ -445,13 +473,19 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 			st.mcpServers[i].On = false
 		}
 	}
+	for i := range st.skills {
+		if !st.skills[i].Configured {
+			st.skills[i].On = false
+		}
+	}
 	app.saveSubagent()
 	if len(fake.subagentSaves) != 1 {
 		t.Fatalf("保存调用数 = %d", len(fake.subagentSaves))
 	}
 	saved := fake.subagentSaves[0]
 	if strings.Join(saved.Tools, ",") != "read_file" ||
-		strings.Join(saved.MCPServers, ",") != "demo__fetch" {
+		strings.Join(saved.MCPServers, ",") != "demo__fetch" ||
+		strings.Join(saved.Skills, ",") != "mine" {
 		t.Errorf("取消勾选失效项后保存结果不符: %+v", saved)
 	}
 }
@@ -546,7 +580,8 @@ func TestDefaultSubagentCardModelStates(t *testing.T) {
 func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 	app, _ := newTestApp("subagents")
 	app.model.models = []backend.ModelEntry{{Name: "m1"}}
-	app.snapshots.mcps = []backend.MCPServerStatus{{Name: "demo__fetch"}, {Name: "user-fs"}}
+	app.snapshots.mcps = []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}, {Name: "user-fs", Enabled: true}}
+	app.snapshots.skills = []backend.SkillEntry{{Name: "mine", Enabled: true}, {Name: "skill-creator", Enabled: true}}
 	app.snapshots.defaultSubagent = backend.SubagentDef{
 		Name:        backend.DefaultSubagentName,
 		Description: "内置描述",
@@ -558,7 +593,7 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 	}
 
 	tt := ui.NewTester(app.view, 1000, 800)
-	if tt.HasText("工具白名单") || tt.HasText("内置子代理的固定名称") {
+	if tt.HasText("可用工具") || tt.HasText("内置子代理的固定名称") {
 		t.Errorf("列表页不应展开默认子代理配置明细; texts=%v", tt.Texts())
 	}
 	if err := tt.Click("编辑配置"); err != nil {
@@ -594,16 +629,19 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 	if strings.Join(subagentChoiceValues(st.mcpServers), ",") != "user-fs" {
 		t.Errorf("MCP 服务器勾选项不符: %+v", st.mcpServers)
 	}
+	if len(subagentChoiceValues(st.skills)) != 0 {
+		t.Errorf("默认子代理权限未配置时应默认不勾选技能: %+v", st.skills)
+	}
 
 	dialog := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
 		"默认子代理 · default", "基本信息", "名称", "内置子代理的固定名称", "描述",
 		"执行", "轮次上限", "模型", "默认子代理模型",
 		"默认子代理使用的模型；留空跟随默认模型。",
-		"权限", "工具白名单",
-		"工具白名单默认全选，取消勾选即可移除；仍受设置页「工具」全局开关限制。MCP 工具由下方 MCP 服务器选择控制。",
-		"demo__fetch", "user-fs",
-		"系统提示", "已填入内置通用子代理提示，可直接修改；清空保存将恢复内置提示，运行时会补充工作目录、人格设定与工具/技能说明。",
+		"权限", "可用工具", "可用技能",
+		"默认不勾选，按需开启；仍受设置页「工具」「技能」全局开关限制。MCP 工具由下方服务器选择控制。",
+		"mine", "skill-creator", "demo__fetch", "user-fs",
+		"系统提示", "已填入内置通用子代理提示，可直接修改；清空保存将恢复内置提示，运行时会补充工作目录与可用技能说明。",
 		"跟随默认模型", "取消", "保存",
 	} {
 		if !dialog.HasText(want) {
@@ -615,7 +653,7 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 			t.Errorf("默认子代理弹窗缺少工具 %q; texts=%v", tool, dialog.Texts())
 		}
 	}
-	for _, unwanted := range []string{"删除", "skill-creator", "插件技能", "允许全部插件技能", "允许全部工具", "允许全部 MCP 服务器"} {
+	for _, unwanted := range []string{"删除", "插件技能", "允许全部插件技能", "允许全部工具", "允许全部 MCP 服务器", "允许全部技能"} {
 		if dialog.HasText(unwanted) {
 			t.Errorf("默认子代理弹窗不应出现 %q; texts=%v", unwanted, dialog.Texts())
 		}
@@ -633,7 +671,7 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 func TestDefaultSubagentSaveFlow(t *testing.T) {
 	app, fake := newTestApp("subagents")
 	app.model.models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2"}}
-	app.snapshots.mcps = []backend.MCPServerStatus{{Name: "demo__fetch"}, {Name: "user-fs"}}
+	app.snapshots.mcps = []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}, {Name: "user-fs", Enabled: true}}
 	app.snapshots.defaultSubagent = backend.SubagentDef{
 		Name:        backend.DefaultSubagentName,
 		Description: "旧描述",
@@ -732,8 +770,8 @@ func TestDefaultSubagentCardUsesSnapshotDescription(t *testing.T) {
 	if app.subagentEdit.prompt != backend.DefaultSubagentPrompt {
 		t.Errorf("默认子代理弹窗应预填内置通用系统提示: %q", app.subagentEdit.prompt)
 	}
-	if got, want := subagentChoiceValues(app.subagentEdit.tools), subagentToolCandidates(app.snapshots.mcps); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("默认子代理弹窗应默认全选可开工具: got=%v want=%v", got, want)
+	if got := subagentChoiceValues(app.subagentEdit.tools); len(got) != 0 {
+		t.Errorf("默认子代理弹窗应默认不勾选工具: got=%v", got)
 	}
 	app.subagentEdit.open = false
 	app.snapshots.defaultSubagent = backend.SubagentDef{
@@ -743,5 +781,89 @@ func TestDefaultSubagentCardUsesSnapshotDescription(t *testing.T) {
 	custom := ui.NewTester(app.view, 1000, 800)
 	if !custom.HasText("团队约定的默认子代理") || custom.HasText("spawn_subagent 未指定 subagent_type") {
 		t.Errorf("卡片应展示快照描述; texts=%v", custom.Texts())
+	}
+}
+
+// 全局停用的工具/MCP/技能不能新选；已选后全局停用的项在弹窗里只读展示「已停用」，
+// 保存时保留引用，运行时由全局开关拦截不会加载。
+func TestSubagentChoicesFilterGloballyDisabled(t *testing.T) {
+	app, _ := newTestApp("subagents")
+	app.snapshots.tools = []backend.ToolInfo{
+		{Name: "bash", Enabled: true},
+		{Name: "read_file", Enabled: true},
+		{Name: "write_file", Enabled: false},
+	}
+	app.snapshots.mcps = []backend.MCPServerStatus{
+		{Name: "on", Enabled: true},
+		{Name: "off", Enabled: false},
+	}
+	app.snapshots.skills = []backend.SkillEntry{
+		{Name: "mine", Enabled: true},
+		{Name: "off", Enabled: false},
+	}
+	app.snapshots.subagents = []backend.SubagentDef{{
+		Name: "r", Prompt: "审查",
+		Tools: []string{"bash", "write_file"}, MCPServers: []string{"off"}, Skills: []string{"off"},
+	}}
+
+	app.openSubagentEdit(false, "r")
+	find := func(list []subagentChoice, name string) (subagentChoice, bool) {
+		for _, ch := range list {
+			if ch.Name == name {
+				return ch, true
+			}
+		}
+		return subagentChoice{}, false
+	}
+	if ch, ok := find(app.subagentEdit.tools, "read_file"); !ok || ch.On || ch.Disabled {
+		t.Errorf("未选且全局停用的工具不可选: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.tools, "bash"); !ok || !ch.On || ch.Disabled {
+		t.Errorf("已选且启用的工具应可正常勾选: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.tools, "write_file"); !ok || !ch.On || !ch.Disabled {
+		t.Errorf("已选后全局停用的工具应只读展示为已停用: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.mcpServers, "on"); !ok || ch.On || ch.Disabled {
+		t.Errorf("未选且启用的 MCP 应可选但不勾选: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.mcpServers, "off"); !ok || !ch.On || !ch.Disabled {
+		t.Errorf("已选后全局停用的 MCP 应只读展示为已停用: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.skills, "mine"); !ok || ch.On || ch.Disabled {
+		t.Errorf("未选且启用的技能应可选但不勾选: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.skills, "off"); !ok || !ch.On || !ch.Disabled {
+		t.Errorf("已选后全局停用的技能应只读展示为已停用: %+v ok=%v", ch, ok)
+	}
+	tt := ui.NewTester(app.view, 1000, 800)
+	if !tt.HasText("write_file（已停用）") || !tt.HasText("off（已停用）") {
+		t.Errorf("弹窗应展示已停用标注; texts=%v", tt.Texts())
+	}
+
+	// 新建子代理时全局停用项不出现在候选中。
+	app.openSubagentEdit(true, "")
+	for _, list := range [][]subagentChoice{app.subagentEdit.tools, app.subagentEdit.mcpServers, app.subagentEdit.skills} {
+		for _, ch := range list {
+			if ch.Disabled || ch.Name == "write_file" || ch.Name == "off" {
+				t.Errorf("新建弹窗不应出现全局停用候选: %+v", ch)
+			}
+		}
+	}
+
+	// 全局重新启用后，已保留的引用恢复为可选项并保持勾选。
+	app.openSubagentEdit(false, "r")
+	app.snapshots.tools[2].Enabled = true
+	app.snapshots.mcps[1].Enabled = true
+	app.snapshots.skills[1].Enabled = true
+	app.syncSubagentChoices()
+	if ch, ok := find(app.subagentEdit.tools, "write_file"); !ok || !ch.On || ch.Disabled {
+		t.Errorf("重新启用后工具应恢复可选并保持勾选: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.mcpServers, "off"); !ok || !ch.On || ch.Disabled {
+		t.Errorf("重新启用后 MCP 应恢复可选并保持勾选: %+v ok=%v", ch, ok)
+	}
+	if ch, ok := find(app.subagentEdit.skills, "off"); !ok || !ch.On || ch.Disabled {
+		t.Errorf("重新启用后技能应恢复可选并保持勾选: %+v ok=%v", ch, ok)
 	}
 }

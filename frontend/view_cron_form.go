@@ -200,11 +200,11 @@ func (a *chatApp) cronCreatePanel(c *ui.Context) {
 func (a *chatApp) createCronJob() {
 	spec, err := a.cron.draftOpts.toJobSpec(a.cron.draftExpr, a.cron.draftPrompt)
 	if err != nil {
-		a.cron.err = err.Error()
+		a.cron.err = trErr(err)
 		return
 	}
 	if _, err := a.backend.CreateCronJob(spec); err != nil {
-		a.cron.err = err.Error()
+		a.cron.err = trErr(err)
 		return
 	}
 	a.cron.err = ""
@@ -258,11 +258,11 @@ func (a *chatApp) saveCronEdit(j backend.CronJob) {
 	}
 	spec, err := d.opts.toJobSpec(d.expr, d.prompt)
 	if err != nil {
-		a.cron.editErr[j.ID] = err.Error()
+		a.cron.editErr[j.ID] = trErr(err)
 		return
 	}
 	if err := a.backend.UpdateCronJob(j.ID, spec); err != nil {
-		a.cron.editErr[j.ID] = err.Error()
+		a.cron.editErr[j.ID] = trErr(err)
 		return
 	}
 	delete(a.cron.editErr, j.ID)

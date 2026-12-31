@@ -12,21 +12,21 @@ import (
 )
 
 // commandsView 渲染用户自定义指令面板（「指令」页）：支持新建/编辑/删除，
-// 输入框以 / 开头时与插件指令一起展示建议。列表虚拟化并按指令名绑定稳定 Key。
+// 输入框以 / 开头时展示自定义斜杠指令建议。列表虚拟化并按指令名绑定稳定 Key。
 func (a *chatApp) commandsView(c *ui.Context) {
 	t := c.Theme()
 	cmds := a.snapshots.userCommands
 	widePageLayout(c, func() {
-		pageHeader(c, a.tr("指令"), fmt.Sprintf(trText("%d 条自定义指令"), len(cmds)), func() {
-			if btn := components.Button(c, a.tr("新建指令"), components.ButtonPrimary); btn.Clicked() {
+		pageHeader(c, trText("指令"), fmt.Sprintf(trText("%d 条自定义指令"), len(cmds)), func() {
+			if btn := components.Button(c, trText("新建指令"), components.ButtonPrimary); btn.Clicked() {
 				a.openCommandEdit(true, "")
 			}
 		})
 		components.Text(c, trText("在输入框输入 /指令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		if len(cmds) == 0 {
-			emptyState(c, lucide.Command(), a.tr("暂无自定义指令"), trText("新建一条 /指令，把常用提示词固定下来。"),
-				a.tr("新建指令"), func() { a.openCommandEdit(true, "") })
+			emptyState(c, lucide.Command(), trText("暂无自定义指令"), trText("新建一条 /指令，把常用提示词固定下来。"),
+				trText("新建指令"), func() { a.openCommandEdit(true, "") })
 			return
 		}
 		a.lists.commandList.Key = func(i int) any { return cmds[i].Name }
@@ -47,7 +47,7 @@ func (a *chatApp) commandsView(c *ui.Context) {
 					if it := m.Item(trText("删除")).Danger(); it.Chosen() {
 						a.askConfirm(trText("删除指令"), trText("将永久删除 /")+cmd.Name+trText("，此操作不可撤销。"), trText("删除"), func() {
 							if err := a.backend.DeleteUserCommand(cmd.Name); err != nil {
-								a.showNotice(trText("删除失败：")+err.Error(), false)
+								a.showNotice(trText("删除失败：")+trErr(err), false)
 								return
 							}
 							a.pollSnapshotsAsync()
@@ -123,9 +123,9 @@ func (a *chatApp) saveCommand() {
 		}
 		if err != nil {
 			if sameGen && a.commandEdit.open {
-				a.commandEdit.err = trText("保存失败：") + err.Error()
+				a.commandEdit.err = trText("保存失败：") + trErr(err)
 			} else {
-				a.showNotice(trText("保存指令失败：")+err.Error(), false)
+				a.showNotice(trText("保存指令失败：")+trErr(err), false)
 			}
 			return
 		}
@@ -143,9 +143,9 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 	if !a.commandEdit.open {
 		return
 	}
-	title := a.tr("新建指令")
+	title := trText("新建指令")
 	if !a.commandEdit.isNew {
-		title = a.tr("编辑指令")
+		title = trText("编辑指令")
 	}
 	bodyPlaceholder := trText("---\nname: my-command\ndescription: ...\n---\n\n提示词正文")
 	if a.commandEdit.loading {
@@ -155,7 +155,7 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 		open:            &a.commandEdit.open,
 		title:           title,
 		body:            &a.commandEdit.body,
-		bodyLabel:       a.tr("指令文件（Markdown + frontmatter）"),
+		bodyLabel:       trText("指令文件（Markdown + frontmatter）"),
 		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.commandEdit.err,
 		saving:          a.commandEdit.saving,

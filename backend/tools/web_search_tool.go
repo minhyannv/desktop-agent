@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/textutil"
 
 	"github.com/openai/openai-go/v3"
@@ -26,9 +27,9 @@ import (
 const webSearchToolDescription = "Search the public web and return the top results as title, URL and snippet. Use it to find current information or pages when you have no URL yet."
 
 const (
-	webSearchDefaultResults = 5   // 未指定时返回的结果数
-	webSearchMaxResults     = 10  // 单次返回结果数上限（同时约束请求与参数）
-	webSearchMaxSnippet     = 400 // 单条摘要保留的字符上限
+	webSearchDefaultResults = config.DefaultWebSearchResults // 未指定时返回的结果数
+	webSearchMaxResults     = config.MaxWebSearchResults     // 单次返回结果数上限（同时约束请求与参数）
+	webSearchMaxSnippet     = 400                            // 单条摘要保留的字符上限
 )
 
 // 三个后端的默认端点。拆成字段挂在工具上，测试可用本地服务器替换。

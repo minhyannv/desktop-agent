@@ -32,14 +32,13 @@ func newSubagentTimeTestAgent(t *testing.T) (*Agent, *config.Config) {
 	return ag, cfg
 }
 
-func TestSubagentHasTimeToolAndPromptSection(t *testing.T) {
+func TestSubagentTimeToolWithoutPromptSection(t *testing.T) {
 	ag, cfg := newSubagentTimeTestAgent(t)
-	if !ag.subagentHasTimeTool() {
+	if ag.subTools == nil || ag.subTools.Get("get_current_time") == nil {
 		t.Fatal("子代理应注册 get_current_time")
 	}
-	prompt := ag.subagentSystemPrompt()
-	if !strings.Contains(prompt, timeSection) {
-		t.Errorf("子代理系统提示缺少时间使用说明:\n%s", prompt)
+	if prompt := ag.subagentSystemPrompt(); strings.Contains(prompt, "get_current_time") {
+		t.Errorf("子代理系统提示不应重复时间工具使用说明:\n%s", prompt)
 	}
 
 	// 子代理工具定义应包含时间工具，且仍不含递归/计划工具。
@@ -56,15 +55,9 @@ func TestSubagentHasTimeToolAndPromptSection(t *testing.T) {
 		t.Errorf("子代理不应拥有递归/计划工具: %v", names)
 	}
 
-	// 设置页禁用后：工具定义与提示说明同步消失。
+	// 设置页禁用后：工具定义消失。
 	if err := cfg.SetToolEnabled("get_current_time", false); err != nil {
 		t.Fatal(err)
-	}
-	if ag.subagentHasTimeTool() {
-		t.Error("禁用后 subagentHasTimeTool 应为 false")
-	}
-	if strings.Contains(ag.subagentSystemPrompt(), timeSection) {
-		t.Error("禁用后子代理提示不应再注入时间说明")
 	}
 	for _, def := range ag.subToolDefinitions() {
 		if def.OfFunction != nil && def.OfFunction.Function.Name == "get_current_time" {

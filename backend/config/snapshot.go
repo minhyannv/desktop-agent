@@ -17,9 +17,6 @@ type configSnapshot struct {
 	webSearch       WebSearchConfig
 	timezone        string
 	scriptHooks     []hooks.ScriptHookConfig
-	enabledPlugins  map[string]bool
-	marketplaces    map[string]string
-	pluginConfigs   map[string]map[string]any
 	subagents       map[string]SubagentDef
 	defaultSubagent DefaultSubagentConfig
 	theme           string
@@ -50,10 +47,6 @@ func (c *Config) snapshotLocked() configSnapshot {
 	for name, def := range c.subagents {
 		subagents[name] = cloneSubagentDef(def)
 	}
-	pluginConfigs := make(map[string]map[string]any, len(c.pluginConfigs))
-	for name, vals := range c.pluginConfigs {
-		pluginConfigs[name] = copyAnyMap(vals)
-	}
 	return configSnapshot{
 		models:          models,
 		active:          c.active,
@@ -66,9 +59,6 @@ func (c *Config) snapshotLocked() configSnapshot {
 		webSearch:       c.webSearch,
 		timezone:        c.timezone,
 		scriptHooks:     copyScriptHooks(c.scriptHooks),
-		enabledPlugins:  copyBoolMap(c.enabledPlugins),
-		marketplaces:    copyStringMap(c.marketplaces),
-		pluginConfigs:   pluginConfigs,
 		subagents:       subagents,
 		defaultSubagent: cloneDefaultSubagentConfig(c.defaultSubagent),
 		theme:           c.theme,
@@ -95,9 +85,6 @@ func (c *Config) restoreLocked(s configSnapshot) {
 	c.webSearch = s.webSearch
 	c.timezone = s.timezone
 	c.scriptHooks = s.scriptHooks
-	c.enabledPlugins = s.enabledPlugins
-	c.marketplaces = s.marketplaces
-	c.pluginConfigs = s.pluginConfigs
 	c.subagents = s.subagents
 	c.defaultSubagent = s.defaultSubagent
 	c.theme = s.theme

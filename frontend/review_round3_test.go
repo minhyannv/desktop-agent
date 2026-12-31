@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -115,18 +114,4 @@ func TestBackupImportKeepsSuccessStatus(t *testing.T) {
 	}
 	tt := renderChatView(app, 1000, 760)
 	expectLabel(t, tt, "备份已导入", true)
-}
-
-// 读取插件配置失败时展示错误且禁止保存，不得把空表单写回后端覆盖原配置。
-func TestPluginConfigLoadFailureBlocksSave(t *testing.T) {
-	app, fake := newTestApp("plugins")
-	fake.pluginConfigErr = errors.New("插件不存在")
-	app.openPluginConfig("missing")
-	if app.pluginConfig.loading || !app.pluginConfig.loadFailed || app.pluginConfig.err == "" {
-		t.Fatalf("读取失败状态不符: %+v", app.pluginConfig)
-	}
-	app.savePluginConfig()
-	if len(fake.pluginConfigSet) != 0 {
-		t.Errorf("读取失败时不应保存空配置: %+v", fake.pluginConfigSet)
-	}
 }

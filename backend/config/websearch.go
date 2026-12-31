@@ -11,8 +11,8 @@ const (
 
 // 联网搜索的结果数默认值与上限（webSearch 段的 maxResults）。
 const (
-	defaultWebSearchResults = 5
-	maxWebSearchResults     = 10
+	DefaultWebSearchResults = 5
+	MaxWebSearchResults     = 10
 )
 
 // WebSearchConfig 是 web_search 工具的配置（持久化于 config.json 的 webSearch 段）。
@@ -26,11 +26,11 @@ type WebSearchConfig struct {
 
 // defaultWebSearchConfig 返回联网搜索的默认配置：DuckDuckGo 零配置可用。
 func defaultWebSearchConfig() WebSearchConfig {
-	return WebSearchConfig{Provider: WebSearchProviderDuckDuckGo, MaxResults: defaultWebSearchResults}
+	return WebSearchConfig{Provider: WebSearchProviderDuckDuckGo, MaxResults: DefaultWebSearchResults}
 }
 
 // normalizeWebSearch 规范化联网搜索配置：未知 provider 回退 DuckDuckGo，
-// Key 去首尾空白，结果数落在 [1, maxWebSearchResults] 区间。
+// Key 去首尾空白，结果数落在 [1, MaxWebSearchResults] 区间。
 func normalizeWebSearch(c WebSearchConfig) WebSearchConfig {
 	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
 	switch c.Provider {
@@ -41,10 +41,10 @@ func normalizeWebSearch(c WebSearchConfig) WebSearchConfig {
 	c.BraveAPIKey = strings.TrimSpace(c.BraveAPIKey)
 	c.TavilyAPIKey = strings.TrimSpace(c.TavilyAPIKey)
 	if c.MaxResults <= 0 {
-		c.MaxResults = defaultWebSearchResults
+		c.MaxResults = DefaultWebSearchResults
 	}
-	if c.MaxResults > maxWebSearchResults {
-		c.MaxResults = maxWebSearchResults
+	if c.MaxResults > MaxWebSearchResults {
+		c.MaxResults = MaxWebSearchResults
 	}
 	return c
 }

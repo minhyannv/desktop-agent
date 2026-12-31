@@ -94,6 +94,36 @@ func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
 	}
 }
 
+// 英文界面下子代理步骤同样按稳定 kind 收敛：状态匹配不得依赖翻译后的展示文案。
+func TestSubagentProgressSettlesInEnglishUI(t *testing.T) {
+	t.Cleanup(func() { setUILang("zh") })
+	setUILang("en")
+	app, _ := newTestApp("chat")
+	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "并行处理"}}, status: chat.Running,
+	}})
+	app.currentTurn = app.entries[0].turn
+
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "做个事"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-1", Text: "做个事"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "spawn_subagent", RunID: "sub-1", Detail: "read_file a.go"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolEnd, Tool: "spawn_subagent", RunID: "sub-1", Text: "文件内容"})
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "spawn_subagent", RunID: "sub-1", Status: "completed", Text: "已完成"})
+
+	subs := app.entries[0].turn.tools[0].subs
+	if len(subs) != 2 {
+		t.Fatalf("子步骤数 = %d, want 2", len(subs))
+	}
+	for i, ss := range subs {
+		if ss.status == chat.Running {
+			t.Errorf("英文界面下子步骤 %d 未收敛: %+v", i, ss)
+		}
+	}
+	if subs[0].action != "Subagent" || subs[1].action != "Tool call" {
+		t.Errorf("英文步骤文案 = %q / %q, want Subagent / Tool call", subs[0].action, subs[1].action)
+	}
+}
+
 // 渲染冒烟：含子步骤的 task 卡能渲染，不 panic。
 func TestSubagentProgressRenders(t *testing.T) {
 	app, _ := newTestApp("chat")

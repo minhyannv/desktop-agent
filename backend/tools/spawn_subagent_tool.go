@@ -15,7 +15,7 @@ type SubagentSpawner interface {
 	SpawnSubagent(ctx context.Context, description string) string
 }
 
-// NamedSubagentSpawner 是可选扩展：按具名子代理类型启动（插件 agents/*.md 或用户配置）。
+// NamedSubagentSpawner 是可选扩展：按具名子代理类型启动（用户自定义子代理）。
 type NamedSubagentSpawner interface {
 	SpawnNamedSubagent(ctx context.Context, agentType, description string) string
 }
@@ -36,7 +36,7 @@ func (t *SpawnSubagentTool) Name() string {
 }
 
 // spawnSubagentDescription 是 spawn_subagent 工具的人类可读描述，Definition 与 Description 共用。
-const spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset and runs for at most 30 turns by default (a named subagent may configure a different limit). Set subagent_type to use a named subagent supplied by an enabled plugin or configured in the app."
+var spawnSubagentDescription = "Launch a subagent to handle a complex subtask. Returns only the final conclusion. The subagent has a limited toolset. Set subagent_type to use a named subagent configured in the app; omit it for the default subagent."
 
 // Description 返回工具的人类可读描述。
 func (t *SpawnSubagentTool) Description() string {
@@ -54,7 +54,7 @@ func (t *SpawnSubagentTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"subagent_type": map[string]any{
 				"type":        "string",
-				"description": "Optional named subagent type: a plugin-qualified name (for example \"plugin-name:agent-name\") or the name of a subagent configured in the app. Omit for the default general-purpose subagent.",
+				"description": "Optional named subagent type configured in the app. Omit for the default general-purpose subagent.",
 			},
 		},
 		"required": []string{"description"},

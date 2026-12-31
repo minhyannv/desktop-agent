@@ -9,8 +9,8 @@ import (
 )
 
 // loadSectionFailure 记录配置文件中某一个顶层段 JSON 类型解析失败的信息。
-// secret 为 true 表示该段含密钥/凭据（模型 Key、SMTP 密码、MCP env/headers、联网搜索 Key、
-// 插件 userConfig），解析失败时必须禁止本进程写盘，避免用空默认值覆盖磁盘上的密钥。
+// secret 为 true 表示该段含密钥/凭据（模型 Key、SMTP 密码、MCP env/headers、联网搜索 Key），
+// 解析失败时必须禁止本进程写盘，避免用空默认值覆盖磁盘上的密钥。
 type loadSectionFailure struct {
 	section string
 	err     error
@@ -56,7 +56,6 @@ func decodeFileConfigSections(data []byte, defaults fileConfig) (fileConfig, []l
 	record(decodeSection(raw, "smtp", true, &f.SMTP))
 	record(decodeSection(raw, "mcpServers", true, &f.MCPServers))
 	record(decodeSection(raw, "webSearch", true, &f.WebSearch))
-	record(decodeSection(raw, "pluginUserConfig", true, &f.PluginUserConfig))
 
 	// 权限段：字段值非法按最严格收敛，整段类型错误或缺失也回退最严格 ask（不用宽松默认表）。
 	var perm PermissionsConfig
@@ -74,8 +73,6 @@ func decodeFileConfigSections(data []byte, defaults fileConfig) (fileConfig, []l
 	record(decodeSection(raw, "sensitiveWord", false, &f.SensitiveWord))
 	record(decodeSection(raw, "timezone", false, &f.Timezone))
 	record(decodeSection(raw, "hooks", false, &f.Hooks))
-	record(decodeSection(raw, "enabledPlugins", false, &f.EnabledPlugins))
-	record(decodeSection(raw, "marketplaces", false, &f.Marketplaces))
 	record(decodeSection(raw, "subagents", false, &f.Subagents))
 	record(decodeSection(raw, "defaultSubagent", false, &f.DefaultSubagent))
 	record(decodeSection(raw, "theme", false, &f.Theme))

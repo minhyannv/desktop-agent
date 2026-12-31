@@ -46,8 +46,9 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 			components.Text(c, trText("DuckDuckGo 无需 API Key。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
-		settingsField(c, trText("结果数"), &a.settings.webSearchResultsDraft, trText("默认 5，范围 1-10"), false,
-			trText("单次返回的结果条数（上限 10）"))
+		settingsField(c, trText("结果数"), &a.settings.webSearchResultsDraft,
+			fmt.Sprintf(trText("默认 %d，范围 1-%d"), backend.DefaultWebSearchResults, backend.MaxWebSearchResults), false,
+			fmt.Sprintf(trText("单次返回的结果条数（上限 %d）"), backend.MaxWebSearchResults))
 		settingsActionRow(c, a.settings.wsStatus, a.settings.wsStatusOK, func() {
 			if btn := components.Button(c, trText("保存"), components.ButtonPrimary); btn.Clicked() {
 				a.saveWebSearch()
@@ -61,11 +62,11 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 func (a *chatApp) webSearchResults() (int, error) {
 	s := strings.TrimSpace(a.settings.webSearchResultsDraft)
 	if s == "" {
-		return 5, nil
+		return backend.DefaultWebSearchResults, nil
 	}
 	n, err := strconv.Atoi(s)
-	if err != nil || n < 1 || n > 10 {
-		return 0, fmt.Errorf(trText("结果数必须是 1-10 的数字，当前为 %q"), a.settings.webSearchResultsDraft)
+	if err != nil || n < 1 || n > backend.MaxWebSearchResults {
+		return 0, fmt.Errorf(trText("结果数必须是 1-%d 的数字，当前为 %q"), backend.MaxWebSearchResults, a.settings.webSearchResultsDraft)
 	}
 	return n, nil
 }
@@ -76,7 +77,7 @@ func (a *chatApp) saveWebSearch() {
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	results, err := a.webSearchResults()
 	if err != nil {
-		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存失败：")+err.Error(), false)
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存失败：")+trErr(err), false)
 		return
 	}
 	cfg := a.settings.webSearchDraft
@@ -84,7 +85,7 @@ func (a *chatApp) saveWebSearch() {
 	cfg.TavilyAPIKey = strings.TrimSpace(cfg.TavilyAPIKey) // 同上
 	cfg.MaxResults = results
 	if err := a.backend.SetWebSearch(cfg); err != nil {
-		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存失败：")+err.Error()+trText("（本进程内已生效，重启会丢失）"), false)
+		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存失败：")+trErr(err)+trText("（本进程内已生效，重启会丢失）"), false)
 		return
 	}
 	// backend.WebSearchConfig 全字段可比较：整结构比对，新增字段不会漏比较。

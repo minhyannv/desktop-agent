@@ -556,7 +556,8 @@ func TestComposerAttachmentIconsAndAttachmentOnlySend(t *testing.T) {
 	if !tt.HasText("example.png") {
 		t.Fatalf("pending attachment not rendered: %v", tt.Texts())
 	}
-	if err := tt.Click("发送"); err != nil {
+	// 仅附件无文本时不再依赖零宽占位符让「发送」可用，而是显示明确的「发送图片」按钮。
+	if err := tt.Click("发送图片"); err != nil {
 		t.Fatalf("attachment-only send click: %v", err)
 	}
 	if len(fake.submitted) != 1 || !strings.Contains(fake.submitted[0], "example.png") {

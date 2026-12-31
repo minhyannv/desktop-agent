@@ -6,16 +6,15 @@ import "github.com/egoist/mygo/ui"
 type ordinaryDialogID string
 
 const (
-	dialogSettings     ordinaryDialogID = "settings"
-	dialogSkill        ordinaryDialogID = "skill"
-	dialogCommand      ordinaryDialogID = "command"
-	dialogSubagent     ordinaryDialogID = "subagent"
-	dialogMCPAdd       ordinaryDialogID = "mcpAdd"
-	dialogMCPEdit      ordinaryDialogID = "mcpEdit"
-	dialogMarketAdd    ordinaryDialogID = "marketAdd"
-	dialogPluginConfig ordinaryDialogID = "pluginConfig"
-	dialogWorkspace    ordinaryDialogID = "workspace"
-	dialogRename       ordinaryDialogID = "rename"
+	dialogSettings  ordinaryDialogID = "settings"
+	dialogSkill     ordinaryDialogID = "skill"
+	dialogCommand   ordinaryDialogID = "command"
+	dialogSubagent  ordinaryDialogID = "subagent"
+	dialogMCPAdd    ordinaryDialogID = "mcpAdd"
+	dialogMCPEdit   ordinaryDialogID = "mcpEdit"
+	dialogMarketAdd ordinaryDialogID = "marketAdd"
+	dialogWorkspace ordinaryDialogID = "workspace"
+	dialogRename    ordinaryDialogID = "rename"
 )
 
 // ordinaryDialogEntry 把弹窗的开关指针与渲染函数绑定在一张表中：
@@ -36,7 +35,6 @@ func (a *chatApp) ordinaryDialogs() []ordinaryDialogEntry {
 		{dialogMCPAdd, &a.toolPanel.addOpen, (*chatApp).mcpAddDialog},
 		{dialogMCPEdit, &a.toolPanel.editOpen, (*chatApp).mcpEditDialog},
 		{dialogMarketAdd, &a.marketAdd.open, (*chatApp).marketAddDialog},
-		{dialogPluginConfig, &a.pluginConfig.open, (*chatApp).pluginConfigDialog},
 		{dialogWorkspace, &a.workspace.open, (*chatApp).workspaceDialog},
 		{dialogSettings, &a.settings.open, (*chatApp).settingsDialog},
 	}

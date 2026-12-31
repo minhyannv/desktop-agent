@@ -155,8 +155,8 @@ func (a *chatApp) exportLogs() {
 		a.settings.exporting = false
 		if err != nil {
 			a.settings.diagPath = ""
-			a.settings.diagErr = trText("打开保存对话框失败：") + err.Error()
-			a.showNotice(trText("打开保存对话框失败：")+err.Error(), false)
+			a.settings.diagErr = trText("打开保存对话框失败：") + trErr(err)
+			a.showNotice(trText("打开保存对话框失败：")+trErr(err), false)
 			return
 		}
 		if path == "" {
@@ -180,8 +180,8 @@ func (a *chatApp) writeLogsExport(path string) {
 		a.settings.exporting = false
 		if err != nil {
 			a.settings.diagPath = ""
-			a.settings.diagErr = trText("导出失败：") + err.Error()
-			a.showNotice(trText("导出日志失败：")+err.Error(), false)
+			a.settings.diagErr = trText("导出失败：") + trErr(err)
+			a.showNotice(trText("导出日志失败：")+trErr(err), false)
 			return
 		}
 		a.settings.diagPath = path

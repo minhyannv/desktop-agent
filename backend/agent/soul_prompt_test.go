@@ -22,6 +22,7 @@ func TestAssembleSystemPromptInjectsSoulAfterIdentity(t *testing.T) {
 	prompt := assembleSystemPrompt(map[string]any{
 		"enabled_tools": []string{"bash"},
 		"soul":          "  语气简洁直接，有明确观点。  ",
+		"workspace":     "/w",
 	})
 	soul := renderSoulSection("语气简洁直接，有明确观点。")
 	if !strings.Contains(prompt, soul) {
@@ -29,10 +30,10 @@ func TestAssembleSystemPromptInjectsSoulAfterIdentity(t *testing.T) {
 	}
 	identityIdx := strings.Index(prompt, identitySection)
 	soulIdx := strings.Index(prompt, soul)
-	toolsIdx := strings.Index(prompt, "Available tools:")
-	if identityIdx < 0 || soulIdx < identityIdx || toolsIdx < soulIdx {
-		t.Errorf("人格段应位于身份段之后、工具说明之前: identity=%d soul=%d tools=%d\n%s",
-			identityIdx, soulIdx, toolsIdx, prompt)
+	workspaceIdx := strings.Index(prompt, "Working directory: /w")
+	if identityIdx < 0 || soulIdx < identityIdx || workspaceIdx < soulIdx {
+		t.Errorf("人格段应位于身份段之后、工作目录之前: identity=%d soul=%d workspace=%d\n%s",
+			identityIdx, soulIdx, workspaceIdx, prompt)
 	}
 	// 空白人格不注入。
 	empty := assembleSystemPrompt(map[string]any{
@@ -44,7 +45,7 @@ func TestAssembleSystemPromptInjectsSoulAfterIdentity(t *testing.T) {
 	}
 }
 
-func TestAgentSoulInjectedIntoMainAndSubagentPrompts(t *testing.T) {
+func TestAgentSoulInjectedIntoMainPromptButNotSubagent(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
 	soul := &fakeSoulReader{text: "保持温和，回答先给结论。"}
@@ -63,8 +64,8 @@ func TestAgentSoulInjectedIntoMainAndSubagentPrompts(t *testing.T) {
 	if got := ag.systemPrompt(); !strings.Contains(got, soul.text) {
 		t.Errorf("主系统提示未注入 SOUL:\n%s", got)
 	}
-	if got := ag.subagentSystemPrompt(); !strings.Contains(got, soul.text) {
-		t.Errorf("子代理系统提示未注入 SOUL:\n%s", got)
+	if got := ag.subagentSystemPrompt(); strings.Contains(got, soul.text) {
+		t.Errorf("子代理系统提示不应注入 SOUL:\n%s", got)
 	}
 	// 外部更新 SOUL 后，下一次刷新上下文即生效。
 	soul.text = "新的语气设定。"

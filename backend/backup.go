@@ -29,7 +29,7 @@ type backupManifest struct {
 }
 
 // sanitizedConfigBytes 读取当前 config.json 并剔除密钥字段（模型 Key、SMTP 密码、
-// 联网搜索 Key、插件 userConfig 与 MCP headers/env 值）。
+// 联网搜索 Key 与 MCP headers/env 值）。
 func (s *System) sanitizedConfigBytes() ([]byte, error) {
 	raw, err := os.ReadFile(s.cfg.Path())
 	if err != nil {
@@ -64,7 +64,6 @@ func (s *System) sanitizedConfigBytes() ([]byte, error) {
 		ws["braveApiKey"] = ""
 		ws["tavilyApiKey"] = ""
 	}
-	delete(root, "pluginUserConfig")
 	if servers, ok := root["mcpServers"].(map[string]any); ok {
 		for _, item := range servers {
 			sc, ok := item.(map[string]any)
@@ -258,15 +257,12 @@ func readBackupZip(path string) (map[string][]byte, error) {
 }
 
 // BackupImportSummary 备份导入结果摘要：
-//   - PendingPlugins：备份建议启用、但本机尚未启用的插件名。出于安全考虑后端绝不自动启用，
-//     由 UI 展示 hooks/MCP 命令清单征得用户确认后再逐个走 SetPluginEnabled。
 //   - Warnings：非致命但未成功写入的项目说明（如某条记忆/技能写入失败），必须展示给用户而非只记日志。
 type BackupImportSummary struct {
-	PendingPlugins []string
-	Warnings       []string
+	Warnings []string
 }
 
-// ImportBackup 导入备份：合并配置（保留本机密钥与本地插件启停态）、导入记忆/命令/技能并原子替换定时任务。
+// ImportBackup 导入备份：合并配置（保留本机密钥）、导入记忆/命令/技能并原子替换定时任务。
 // 写任何文件之前先完整校验所有 JSON 段，配置层失败也会回滚内存，绝不留下半导入磁盘状态。
 func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	defer s.bumpStateVersion()
@@ -297,11 +293,9 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	}
 
 	// ---- 预校验阶段：任何文件被写入前，把需要完整解析的 JSON 段全部验完 ----
-	var backupCfg struct {
-		EnabledPlugins []string `json:"enabledPlugins"`
-	}
 	if cfgRaw, ok := files["config.json"]; ok {
-		if err := json.Unmarshal(cfgRaw, &backupCfg); err != nil {
+		var probe map[string]any
+		if err := json.Unmarshal(cfgRaw, &probe); err != nil {
 			return nil, fmt.Errorf("备份配置不是合法 JSON：%w", err)
 		}
 	}
@@ -316,42 +310,13 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	summary := &BackupImportSummary{}
 
 	// ---- 应用阶段 ----
-	// 1. 配置（ApplyBackup 内部带内存快照，写盘失败回滚且不改动本地插件启停集合）。
+	// 1. 配置（ApplyBackup 内部带内存快照，写盘失败回滚）。
 	if cfgRaw, ok := files["config.json"]; ok {
 		if err := s.cfg.ApplyBackup(cfgRaw); err != nil {
 			return nil, err
 		}
 		if s.agent != nil {
 			s.agent.ApplyConfig()
-		}
-	}
-
-	// 计算需要用户确认后才启用的插件名单（本机已安装、加载正常、当前未启用、必填配置已齐）。
-	if len(backupCfg.EnabledPlugins) > 0 && s.plugins != nil {
-		sort.Strings(backupCfg.EnabledPlugins)
-		seenP := make(map[string]bool, len(backupCfg.EnabledPlugins))
-		for _, name := range backupCfg.EnabledPlugins {
-			name = strings.TrimSpace(name)
-			if name == "" || seenP[name] {
-				continue
-			}
-			seenP[name] = true
-			if s.cfg.PluginEnabled(name) {
-				continue // 本地已经启用，保持启用且无需再问
-			}
-			info, ok := s.plugins.Get(name)
-			if !ok {
-				continue // 本机未安装：不恢复启用位
-			}
-			if info.Error != "" {
-				summary.Warnings = append(summary.Warnings, "插件「"+name+"」当前加载异常，未列入恢复启用")
-				continue
-			}
-			if cfgInfo, cfgErr := s.plugins.UserConfig(name); cfgErr == nil && len(cfgInfo.Missing) > 0 {
-				summary.Warnings = append(summary.Warnings, "插件「"+name+"」缺少必填配置（"+strings.Join(cfgInfo.Missing, "、")+"），未自动启用")
-				continue
-			}
-			summary.PendingPlugins = append(summary.PendingPlugins, name)
 		}
 	}
 
@@ -467,6 +432,6 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	if s.agent != nil {
 		s.agent.RefreshContext()
 	}
-	s.logger().Info("backup imported", "path", path, "pendingPlugins", len(summary.PendingPlugins), "warnings", len(summary.Warnings))
+	s.logger().Info("backup imported", "path", path, "warnings", len(summary.Warnings))
 	return summary, nil
 }

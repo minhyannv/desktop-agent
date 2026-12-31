@@ -71,7 +71,7 @@ func (a *chatApp) saveSMTP() {
 	a.settings.cfg = nil // 保存必然改配置：快照缓存失效
 	cfg, err := a.smtpDraftConfig()
 	if err != nil {
-		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("保存失败：")+err.Error(), false)
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("保存失败：")+trErr(err), false)
 		return
 	}
 	// 填写了部分字段时必须补全服务器/账号/密码；全部留空表示清除配置。
@@ -84,7 +84,7 @@ func (a *chatApp) saveSMTP() {
 		}
 	}
 	if err := a.backend.SetSMTP(cfg); err != nil {
-		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("保存失败：")+err.Error()+trText("（本进程内已生效，重启会丢失）"), false)
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("保存失败：")+trErr(err)+trText("（本进程内已生效，重启会丢失）"), false)
 		return
 	}
 	// Config 全部字段可比较：整结构比对，backend.SMTPConfig 新增字段不会漏比较。
@@ -99,7 +99,7 @@ func (a *chatApp) saveSMTP() {
 // smtpTestResult 记录测试发信结果回执（主线程）。
 func (a *chatApp) smtpTestResult(err error, to string) {
 	if err != nil {
-		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("测试失败：")+err.Error(), false)
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("测试失败：")+trErr(err), false)
 		return
 	}
 	setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("测试邮件已发送：")+to, true)
@@ -116,7 +116,7 @@ func (a *chatApp) testSMTP() {
 	}
 	cfg, err := a.smtpDraftConfig()
 	if err != nil {
-		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("测试失败：")+err.Error(), false)
+		setStatus(&a.settings.smtpStatus, &a.settings.smtpStatusOK, trText("测试失败：")+trErr(err), false)
 		return
 	}
 	if a.settings.smtpTesting {

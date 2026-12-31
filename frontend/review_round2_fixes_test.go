@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"strings"
 	"testing"
 
 	"desktop-agent/backend"
@@ -45,43 +44,5 @@ func TestEventTextCommitKeepsFinalConsistentWithPersisted(t *testing.T) {
 	// 收尾后 TurnEnd 不得把最终答复丢掉或重复追加。
 	if app.entries[0].turn == nil || app.entries[0].turn.final != "最终答复" {
 		t.Fatalf("收尾后 final 应仍为最终答复，got %+v", app.entries[0])
-	}
-}
-
-// 备份待确认插件：确认后逐个异步启用（串行链全部执行完），取消则一个都不启用。
-type importSummaryBackend struct {
-	Backend
-	summary *backend.BackupImportSummary
-}
-
-func (b *importSummaryBackend) ImportBackup(string) (*backend.BackupImportSummary, error) {
-	return b.summary, nil
-}
-
-func TestImportBackupPendingPluginsRequireUserConfirm(t *testing.T) {
-	app, fake := newTestApp("plugins")
-	fake.plugins = []backend.PluginInfo{{Name: "p1"}, {Name: "p2"}}
-	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: append([]backend.PluginInfo(nil), fake.plugins...)})
-	app.backend = &importSummaryBackend{Backend: app.backend, summary: &backend.BackupImportSummary{PendingPlugins: []string{"p1", "p2"}}}
-
-	// 直接调待确认弹窗流程：取消不启用任何一个。
-	app.askConfirmImportPlugins([]string{"p1", "p2"})
-	if !app.confirm.open || app.confirm.pending == nil {
-		t.Fatal("备份含待恢复插件应弹确认框")
-	}
-	if !strings.Contains(app.confirm.pending.body, "p1") || !strings.Contains(app.confirm.pending.body, "p2") {
-		t.Fatalf("确认框应列出待启用插件名，got %q", app.confirm.pending.body)
-	}
-	app.resolveConfirm(false)
-	if len(fake.pluginSet) != 0 {
-		t.Fatalf("取消确认后不得调用 SetPluginEnabled，got %+v", fake.pluginSet)
-	}
-
-	// 再次打开并确认：p1、p2 都按顺序走完整启用。
-	app.askConfirmImportPlugins([]string{"p1", "p2"})
-	app.resolveConfirm(true)
-	if len(fake.pluginSet) != 2 || fake.pluginSet[0] != (fakePluginSet{name: "p1", enabled: true}) ||
-		fake.pluginSet[1] != (fakePluginSet{name: "p2", enabled: true}) {
-		t.Fatalf("确认后应依次启用 p1 与 p2，got %+v", fake.pluginSet)
 	}
 }

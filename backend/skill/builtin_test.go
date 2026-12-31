@@ -191,10 +191,10 @@ func TestBuiltinSkillReadOnlyAndUserShadowing(t *testing.T) {
 	}
 }
 
-// 插件技能与内置技能重名时应整体失败并保留原外部技能集合。
-func TestExternalSkillCollidingWithBuiltinRejected(t *testing.T) {
+// 插件技能与内置技能重名时注册不失败，内置技能保持优先生效。
+func TestExternalSkillCollidingWithBuiltinKeepsBuiltin(t *testing.T) {
 	c := builtinFixture(t)
-	err := c.SetExternalSkills(map[string][]ExternalSkill{
+	if err := c.SetExternalSkills(map[string][]ExternalSkill{
 		"plugin:demo": {{
 			Name: "alpha",
 			Dir:  t.TempDir(),
@@ -203,12 +203,17 @@ func TestExternalSkillCollidingWithBuiltinRejected(t *testing.T) {
 				Instructions: "x",
 			},
 		}},
-	})
-	if err == nil {
-		t.Fatal("插件技能与内置技能重名应被拒绝")
+	}); err != nil {
+		t.Fatalf("注册同名插件技能不应失败: %v", err)
 	}
-	if _, _, err := c.LoadSkill("alpha"); err != nil {
-		t.Errorf("拒绝后内置技能应保持可用: %v", err)
+	if fm, _, err := c.LoadSkill("alpha"); err != nil || fm.Description != "内置技能" {
+		t.Fatalf("内置技能应保持优先: fm=%+v err=%v", fm, err)
+	}
+	if c.IsExternal("alpha") {
+		t.Error("被内置技能遮蔽的 alpha 不应标记为外部")
+	}
+	if entries := c.Entries(); len(entries) != 1 || entries[0].Source != "builtin" {
+		t.Errorf("同名时应只列内置技能: %+v", entries)
 	}
 }
 

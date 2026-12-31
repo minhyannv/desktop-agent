@@ -136,8 +136,8 @@ func TestDefaultSubagentConfigPersistenceAndValidation(t *testing.T) {
 	got := c.DefaultSubagent()
 	if got.Name != DefaultSubagentName || got.Description != DefaultSubagentDescription ||
 		got.Model != "" || got.Prompt != DefaultSubagentPrompt || got.MaxTurns != 0 ||
-		!reflect.DeepEqual(got.Tools, DefaultSubagentTools()) {
-		t.Fatalf("初始默认子代理应为内置默认值（含内置通用提示与默认全选工具）: %+v", got)
+		len(got.Tools) != 0 || len(got.MCPServers) != 0 || got.Skills == nil || len(got.Skills) != 0 {
+		t.Fatalf("初始默认子代理应为内置默认值（内置通用提示，权限默认不勾选）: %+v", got)
 	}
 
 	in := SubagentDef{
@@ -207,8 +207,7 @@ func TestDefaultSubagentConfigPersistenceAndValidation(t *testing.T) {
 	cleared := LoadConfigFrom(path).DefaultSubagent()
 	if cleared.Name != DefaultSubagentName || cleared.Description != DefaultSubagentDescription ||
 		cleared.Model != "" || cleared.Prompt != DefaultSubagentPrompt || cleared.MaxTurns != 0 ||
-		!reflect.DeepEqual(cleared.Tools, DefaultSubagentTools()) ||
-		len(cleared.MCPServers) != 0 {
+		len(cleared.Tools) != 0 || len(cleared.MCPServers) != 0 || cleared.Skills == nil || len(cleared.Skills) != 0 {
 		t.Errorf("清空后应回到内置默认: %+v", cleared)
 	}
 	if c.ModelRoutingInfo().SubagentModel != "" {
@@ -216,11 +215,12 @@ func TestDefaultSubagentConfigPersistenceAndValidation(t *testing.T) {
 	}
 }
 
-// 工具白名单显式持久化：默认工具集覆盖全部子代理内置工具；空列表保留零工具。
+// 可用工具显式持久化：列表原样保留；未配置与空列表都表示零工具。
 func TestSubagentToolsPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	c := LoadConfigFrom(path)
-	if err := c.SaveSubagent(SubagentDef{Name: "all", Tools: DefaultSubagentTools()}); err != nil {
+	wantTools := []string{"read_file", "grep"}
+	if err := c.SaveSubagent(SubagentDef{Name: "all", Tools: wantTools}); err != nil {
 		t.Fatalf("SaveSubagent all: %v", err)
 	}
 	if err := c.SaveSubagent(SubagentDef{Name: "chat-only", Prompt: "纯对话"}); err != nil {
@@ -230,13 +230,41 @@ func TestSubagentToolsPersistence(t *testing.T) {
 		t.Fatalf("SaveDefaultSubagent: %v", err)
 	}
 	reloaded := LoadConfigFrom(path)
-	if all, ok := reloaded.Subagent("all"); !ok || !reflect.DeepEqual(all.Tools, DefaultSubagentTools()) {
-		t.Errorf("默认工具集应完整持久化: %+v ok=%v", all, ok)
+	if all, ok := reloaded.Subagent("all"); !ok || !reflect.DeepEqual(all.Tools, wantTools) {
+		t.Errorf("可用工具应完整持久化: %+v ok=%v", all, ok)
 	}
 	if zero, ok := reloaded.Subagent("chat-only"); !ok || len(zero.Tools) != 0 || zero.Prompt != "纯对话" {
 		t.Errorf("零工具子代理应回读为空工具列表: %+v ok=%v", zero, ok)
 	}
 	if def := reloaded.DefaultSubagent(); len(def.Tools) != 0 || def.Prompt != "默认" {
 		t.Errorf("零工具默认子代理应回读为空工具列表: %+v", def)
+	}
+}
+
+// 可用技能显式持久化：nil 表示全部已启用技能，非 nil 空列表表示不允许任何技能。
+func TestSubagentSkillsPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := LoadConfigFrom(path)
+	if err := c.SaveSubagent(SubagentDef{Name: "all-skills", Prompt: "全部技能"}); err != nil {
+		t.Fatalf("SaveSubagent all: %v", err)
+	}
+	if err := c.SaveSubagent(SubagentDef{Name: "no-skills", Prompt: "无技能", Skills: []string{}}); err != nil {
+		t.Fatalf("SaveSubagent none: %v", err)
+	}
+	if err := c.SaveSubagent(SubagentDef{Name: "some-skills", Prompt: "部分技能", Skills: []string{"mine", " demo:hello ", "mine"}}); err != nil {
+		t.Fatalf("SaveSubagent some: %v", err)
+	}
+	reloaded := LoadConfigFrom(path)
+	if all, ok := reloaded.Subagent("all-skills"); !ok || all.Skills != nil {
+		t.Errorf("未配置技能应保持 nil（全部技能）: %+v ok=%v", all, ok)
+	}
+	if none, ok := reloaded.Subagent("no-skills"); !ok || none.Skills == nil || len(none.Skills) != 0 {
+		t.Errorf("显式空技能列表应保持非 nil 空切片: %+v ok=%v", none, ok)
+	}
+	if some, ok := reloaded.Subagent("some-skills"); !ok || !reflect.DeepEqual(some.Skills, []string{"mine", "demo:hello"}) {
+		t.Errorf("可用技能未规整/持久化: %+v ok=%v", some, ok)
+	}
+	if err := c.SaveSubagent(SubagentDef{Name: "bad", Skills: []string{"*"}}); err == nil || !strings.Contains(err.Error(), "技能") {
+		t.Errorf("可用技能通配符应拒绝: %v", err)
 	}
 }

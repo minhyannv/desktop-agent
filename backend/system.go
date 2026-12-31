@@ -200,11 +200,10 @@ func Setup(rootCtx context.Context) *System {
 	log.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
 
 	catalog := setupSkills(dataDir, cfg, log)
-	// 插件管理器先于依赖它的子系统装配：启动时重扫已安装插件并挂载已启用插件的外部技能。
-	pluginMgr := plugin.NewManager(dataDir, cfg, log)
-	pluginMgr.CleanTempDirs()
-	pluginSubagents := &pluginSubagentCatalog{m: pluginMgr, cfg: cfg}
-	if err := syncPluginSkills(catalog, pluginMgr); err != nil {
+	// 插件管理器先于依赖它的子系统装配：启动时加载已安装技能插件并挂载其技能。
+	pluginMgr := plugin.NewManager(dataDir, log)
+	userSubagents := &userSubagentCatalog{cfg: cfg}
+	if err := catalog.SetExternalSkills(pluginMgr.ExternalSkills()); err != nil {
 		log.Warn("plugin: sync skills on startup failed", "error", err)
 	}
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"), log)
@@ -217,12 +216,10 @@ func Setup(rootCtx context.Context) *System {
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
 	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
-	// MCP 服务器视图 = 用户配置 + 已启用插件声明的服务器（插件服务器带命名空间）。
-	mcpCatalog := &pluginMCPCatalog{cfg: cfg, plugins: pluginMgr}
-	mcpManager := mcp.NewMCPManager(mcpCatalog, rootCtx, log)
+	mcpManager := mcp.NewMCPManager(cfg, rootCtx, log)
 	mcpManager.SetSecretStore(secrets) // OAuth 令牌与模型 API Key 共用本机密钥存储
 	swSvc := setupSensitiveWord(dataDir, cfg, log)
-	hookSys := setupHooks(cfg, swSvc, ws, pluginHooksProvider(pluginMgr), log)
+	hookSys := setupHooks(cfg, swSvc, ws, log)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
 	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"), log)
@@ -243,7 +240,7 @@ func Setup(rootCtx context.Context) *System {
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
-		Subagents: pluginSubagents,
+		Subagents: userSubagents,
 		Usage:     usageStore,
 		Health:    modelHealth,
 		Log:       log,
@@ -275,11 +272,11 @@ func Setup(rootCtx context.Context) *System {
 			Artifacts: artifactStore,
 			MCP:       mcpManager,
 			Sessions:  cronSessions,
-			Subagents: pluginSubagents,
+			Subagents: userSubagents,
 			Usage:     usageStore,
 			Health:    modelHealth,
 			Log:       log,
-		}, swSvc, pluginHooksProvider(pluginMgr)),
+		}, swSvc),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithLogger(log),
 		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
@@ -433,18 +430,18 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry, loggers ...*slog.Log
 }
 
 // setupHooks 创建主 Hook 系统并注册全部 hook：
-// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook + 已启用插件 hooks。
+// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook。
 // sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
-func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
-	hookSys := buildHooks(cfg, sw, ws, pluginHooks, loggers...)
+func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
+	hookSys := buildHooks(cfg, sw, ws, loggers...)
 	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, logkit.Or(loggers...)))
 	return hookSys
 }
 
 // buildHooks 装配主代理与 cron 子代理共用的 hook 链：
 // 工具审批（同一实例兼作脚本 hook 的 validator）、调用日志、大输出观察、
-// 敏感词拦截与脚本 hooks（用户 hooks + 插件 hooks 追加）。
-func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, pluginHooks func() []hooks.ScriptHookConfig, loggers ...*slog.Logger) *hooks.HookSystem {
+// 敏感词拦截与用户脚本 hooks。
+func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
 	log := logkit.Or(loggers...)
 	hookSys := hooks.NewHookSystem(log)
 	permissionHook := hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log)
@@ -454,22 +451,17 @@ func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Prov
 	if sw != nil {
 		hookSys.RegisterUserPromptSubmit(hooks.NewSensitiveWordPromptHook(sw, log))
 	}
-	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg, pluginHooks), ws, permissionHook)
+	hooks.RegisterScriptHooks(hookSys, scriptHookProvider(cfg), ws, permissionHook)
 	return hookSys
 }
 
-// scriptHookProvider 返回实时读取用户配置与插件 hooks 的脚本 hook 提供者；
-// 任一为 nil 时保持空列表。
-func scriptHookProvider(cfg *config.Config, pluginHooks func() []hooks.ScriptHookConfig) hooks.ScriptHookProvider {
+// scriptHookProvider 返回实时读取用户自定义 hooks 的脚本 hook 提供者。
+func scriptHookProvider(cfg *config.Config) hooks.ScriptHookProvider {
 	return func() []hooks.ScriptHookConfig {
-		var out []hooks.ScriptHookConfig
-		if cfg != nil {
-			out = append(out, cfg.ScriptHooksInfo()...)
+		if cfg == nil {
+			return nil
 		}
-		if pluginHooks != nil {
-			out = append(out, pluginHooks()...)
-		}
-		return out
+		return cfg.ScriptHooksInfo()
 	}
 }
 
@@ -500,20 +492,22 @@ func userDataDir(workDir string) string {
 // 或工作区落在数据根内都视为重叠）；工作区是 home 的子目录时数据根
 // 本就在外面，原样返回，不搬迁用户数据。
 func dataDirOutsideWorkspace(dataDir, workDir string) string {
-	dataDir = workspace.CanonicalOrClean(dataDir)
-	workDir = workspace.CanonicalOrClean(workDir)
+	// 规范化只用于重叠判定；无冲突时原样返回调用方给的路径，避免把
+	// 用户数据目录换成另一份等价写法（如 macOS /var → /private/var）。
+	canonData := workspace.CanonicalOrClean(dataDir)
+	canonWork := workspace.CanonicalOrClean(workDir)
 	overlap := func(dir string) bool {
-		if _, inside := workspace.WorkspaceRel(workDir, dir); inside {
+		if _, inside := workspace.WorkspaceRel(canonWork, dir); inside {
 			return true
 		}
-		_, contained := workspace.WorkspaceRel(dir, workDir)
+		_, contained := workspace.WorkspaceRel(dir, canonWork)
 		return contained
 	}
-	if !overlap(dataDir) {
+	if !overlap(canonData) {
 		return dataDir
 	}
-	fallback := workspace.CanonicalOrClean(filepath.Join(os.TempDir(), "desktop-agent"))
-	if overlap(fallback) {
+	fallback := filepath.Join(os.TempDir(), "desktop-agent")
+	if overlap(workspace.CanonicalOrClean(fallback)) {
 		// workDir 是磁盘根或包含回退目录时没有可隔离的位置；保持回退目录
 		// 并告警，让运维至少知道数据根已偏离 home。
 		slog.Warn("startup: data dir cannot be isolated from workspace",

@@ -47,6 +47,3 @@ func trText(s string) string {
 func trTextf(format string, args ...any) string {
 	return fmt.Sprintf(trText(format), args...)
 }
-
-// tr 按当前界面语言翻译静态文案（保留既有调用点形态）。
-func (a *chatApp) tr(s string) string { return trText(s) }

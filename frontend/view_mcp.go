@@ -18,7 +18,7 @@ import (
 func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	mcpSearch := a.lists.mcpSearch
 	mcps := filterByKey(a.snapshots.mcps, mcpSearch, func(s backend.MCPServerStatus) string {
-		return s.Name + " " + s.Transport + " " + s.Endpoint + " " + s.Plugin + " " + strings.Join(s.ToolNames, " ")
+		return s.Name + " " + s.Transport + " " + s.Endpoint + " " + strings.Join(s.ToolNames, " ")
 	})
 	if len(a.snapshots.mcps) > 0 {
 		ui.Row(c).FillWidth().Gap(controlGap).AlignItems(ui.Center).Children(func() {
@@ -75,19 +75,17 @@ func (a *chatApp) mcpConnBadge(c *ui.Context, s backend.MCPServerStatus) {
 
 // mcpServerCard 渲染单个 MCP 服务器卡：头部拆为标题/状态操作行与端点/连接行，
 // 窄窗口自动换行；包含连接状态徽标、服务器级开关、删除按钮、连接提示行与逐工具开关。
-// 由插件提供的服务器（Plugin 非空）在卡片上只读展示配置，启停与配置修改引导到插件页。
 func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 	t := c.Theme()
 	connecting := a.toolPanel.mcpConnecting(s.Name)
 	togglePending := a.toolPanel.mcpTogglePending(s.Name)
-	pluginProvided := s.Plugin != ""
 	// 传输协议始终展示（stdio 也要显示，避免只看到名称不知道类型）。
 	transport := s.Transport
 	if transport == "" {
 		transport = "stdio"
 	}
 	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space4).Children(func() {
-		// 第一行：名称、传输/来源徽标与状态徽标；尾部是启用开关和删除（插件服务器隐藏）。
+		// 第一行：名称、传输徽标与状态徽标；尾部是启用开关和菜单。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Plug()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, s.Name).Bold()
@@ -96,35 +94,30 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 				tone = components.BadgeAccent
 			}
 			components.Badge(c, mcpTransportLabel(transport), components.BadgeOptions{Tone: tone})
-			if pluginProvided {
-				components.Badge(c, trText("插件 · ")+s.Plugin, components.BadgeOptions{Tone: components.BadgeNeutral})
-			}
 			ui.Box(c).Grow(1)
 			a.mcpConnBadge(c, s)
-			if !pluginProvided {
-				appSwitch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), trText("启用 ")+s.Name, togglePending, func(on bool) {
-					a.toggleMCPServerAsync(s.Name, on)
-				})
-				cardMenuButton(c, func(m *ui.Menu) {
-					if m.Item(trText("编辑")).Chosen() {
-						if a.toolPanel.mcpTogglePending(s.Name) {
-							a.showNotice(trText("MCP 服务器操作进行中，请稍候"), false)
-							return
-						}
-						cfg, ok := a.backend.GetMCPServerConfig(s.Name)
-						if !ok {
-							a.showNotice(trText("读取 MCP 配置失败：服务器不存在"), false)
-							return
-						}
-						a.openMCPEdit(s.Name, cfg)
+			appSwitch(c, a.toggles.mcpOn.ptr(s.Name, s.Enabled), trText("启用 ")+s.Name, togglePending, func(on bool) {
+				a.toggleMCPServerAsync(s.Name, on)
+			})
+			cardMenuButton(c, func(m *ui.Menu) {
+				if m.Item(trText("编辑")).Chosen() {
+					if a.toolPanel.mcpTogglePending(s.Name) {
+						a.showNotice(trText("MCP 服务器操作进行中，请稍候"), false)
+						return
 					}
-					if it := m.Item(trText("删除")).Danger(); it.Chosen() {
-						a.askConfirm(trText("删除 MCP 服务器"),
-							trText("移除「")+s.Name+trText("」及其连接配置？相关 MCP 工具将失效，且不可撤销。"),
-							trText("删除"), func() { a.deleteMCPServerAsync(s.Name) })
+					cfg, ok := a.backend.GetMCPServerConfig(s.Name)
+					if !ok {
+						a.showNotice(trText("读取 MCP 配置失败：服务器不存在"), false)
+						return
 					}
-				})
-			}
+					a.openMCPEdit(s.Name, cfg)
+				}
+				if it := m.Item(trText("删除")).Danger(); it.Chosen() {
+					a.askConfirm(trText("删除 MCP 服务器"),
+						trText("移除「")+s.Name+trText("」及其连接配置？相关 MCP 工具将失效，且不可撤销。"),
+						trText("删除"), func() { a.deleteMCPServerAsync(s.Name) })
+				}
+			})
 		})
 		// 第二行：端点与连接/断开操作；窄窗口自动换行。
 		canConnect := s.Connected || (s.Enabled && !connecting)
@@ -177,28 +170,17 @@ func (a *chatApp) mcpServerCard(c *ui.Context, s backend.MCPServerStatus) {
 			components.Text(c, trText("连接失败：")+s.LastError).
 				FontSize(fontCaption).Selectable().TextColor(t.TextMuted)
 		}
-		if pluginProvided {
-			components.Text(c, trText("由插件提供：启用/停用与配置修改请在「插件」页操作。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
-		}
-		// 逐工具开关：仅已连接且发现过工具的服务器展示；插件服务器只读展示工具名。
-		if pluginProvided {
-			if len(s.ToolNames) > 0 {
-				components.Text(c, trText("工具：")+strings.Join(s.ToolNames, trText("、"))).
-					FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
-			}
-		} else {
-			for _, tool := range s.ToolNames {
-				key := s.Name + "|" + tool
-				ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
-					components.Text(c, tool).FontSize(fontCaption).Grow(1)
-					appSwitch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), trText("启用 ")+tool, a.toggles.mcpToolOn.isPending(key), func(on bool) {
-						a.saveBoolToggle(&a.toggles.mcpToolOn, key, on, &a.domains.mcp, func() error {
-							return a.backend.SetMCPToolEnabled(s.Name, tool, on)
-						}, trText("MCP 工具开关保存失败"))
-					})
+		// 逐工具开关：仅已连接且发现过工具的服务器展示。
+		for _, tool := range s.ToolNames {
+			key := s.Name + "|" + tool
+			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
+				components.Text(c, tool).FontSize(fontCaption).Grow(1)
+				appSwitch(c, a.toggles.mcpToolOn.ptr(key, !s.ToolDis[tool]), trText("启用 ")+tool, a.toggles.mcpToolOn.isPending(key), func(on bool) {
+					a.saveBoolToggle(&a.toggles.mcpToolOn, key, on, &a.domains.mcp, func() error {
+						return a.backend.SetMCPToolEnabled(s.Name, tool, on)
+					}, trText("MCP 工具开关保存失败"))
 				})
-			}
+			})
 		}
 	})
 }
@@ -401,7 +383,7 @@ func (a *chatApp) saveMCPServer(name string, draft mcpServerDraft) error {
 // submitMCPAdd 提交新增弹窗：失败就地报错保留草稿与弹窗，成功后关闭并清空草稿。
 func (a *chatApp) submitMCPAdd() {
 	if err := a.saveMCPServer(a.toolPanel.draft.name, a.toolPanel.draft); err != nil {
-		a.toolPanel.draftErr = err.Error()
+		a.toolPanel.draftErr = trErr(err)
 		return
 	}
 	a.toolPanel.addOpen = false
@@ -426,7 +408,7 @@ func (a *chatApp) deleteMCPServerAsync(name string) {
 		removeErr = a.backend.RemoveMCPServer(name)
 	}, func() {
 		if removeErr != nil {
-			a.showNotice(trText("删除失败：")+removeErr.Error(), false)
+			a.showNotice(trText("删除失败：")+trErr(removeErr), false)
 			return
 		}
 		a.invalidateMCPConnect(name)
@@ -463,7 +445,7 @@ func (a *chatApp) toggleMCPServerAsync(name string, on bool) {
 		rt.watermark.settle(a.backend.StateVersion())
 		if toggleErr != nil {
 			a.toggles.mcpOn.rollback(name, !on)
-			a.showNotice(trText("MCP 开关保存失败：")+toggleErr.Error(), false)
+			a.showNotice(trText("MCP 开关保存失败：")+trErr(toggleErr), false)
 			return
 		}
 		a.toggles.mcpOn.markSent(name, on)
@@ -519,7 +501,7 @@ func (a *chatApp) submitMCPEdit() {
 		return
 	}
 	if err := a.saveMCPServer(name, a.toolPanel.editDraft); err != nil {
-		a.toolPanel.editErr = err.Error()
+		a.toolPanel.editErr = trErr(err)
 		return
 	}
 	reconnect := a.toolPanel.mcpConnecting(name)

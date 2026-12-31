@@ -86,7 +86,7 @@ func (a *chatApp) saveSoul() {
 	}, func() {
 		a.soul.saving = false
 		if err != nil {
-			a.showNotice(trText("保存人格设定失败：")+err.Error(), false)
+			a.showNotice(trText("保存人格设定失败：")+trErr(err), false)
 			return
 		}
 		a.soul.loaded = true

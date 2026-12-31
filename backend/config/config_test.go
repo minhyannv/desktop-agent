@@ -241,8 +241,8 @@ func TestSetWebSearchPersists(t *testing.T) {
 	if got.BraveAPIKey != "brave-secret" || got.TavilyAPIKey != "tavily-secret" {
 		t.Errorf("Key 未 strip: %+v", got)
 	}
-	if got.MaxResults != defaultWebSearchResults {
-		t.Errorf("非法结果数应回退 %d，= %d", defaultWebSearchResults, got.MaxResults)
+	if got.MaxResults != DefaultWebSearchResults {
+		t.Errorf("非法结果数应回退 %d，= %d", DefaultWebSearchResults, got.MaxResults)
 	}
 
 	reloaded := LoadConfigFrom(c.path)
@@ -254,12 +254,12 @@ func TestSetWebSearchPersists(t *testing.T) {
 	if err := c.SetWebSearch(WebSearchConfig{Provider: "bogus", MaxResults: 999}); err != nil {
 		t.Fatal(err)
 	}
-	if r := c.WebSearchInfo(); r.Provider != WebSearchProviderDuckDuckGo || r.MaxResults != maxWebSearchResults {
+	if r := c.WebSearchInfo(); r.Provider != WebSearchProviderDuckDuckGo || r.MaxResults != MaxWebSearchResults {
 		t.Errorf("非法取值未收敛: %+v", r)
 	}
 
 	// 首次运行的默认配置应零配置可用（DuckDuckGo + 默认结果数）。
-	if d := LoadConfigFrom(filepath.Join(t.TempDir(), "fresh.json")).WebSearchInfo(); d.Provider != WebSearchProviderDuckDuckGo || d.MaxResults != defaultWebSearchResults {
+	if d := LoadConfigFrom(filepath.Join(t.TempDir(), "fresh.json")).WebSearchInfo(); d.Provider != WebSearchProviderDuckDuckGo || d.MaxResults != DefaultWebSearchResults {
 		t.Errorf("默认联网搜索配置不符: %+v", d)
 	}
 }

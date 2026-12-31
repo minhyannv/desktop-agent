@@ -93,24 +93,27 @@ func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
 	}
 }
 
-// 具名子代理 tools 白名单排除 get_current_time / load_skill 时，
-// 系统提示不得注入对应工具说明（否则模型被要求调用不可用工具）。
-func TestSubagentPromptHonorsToolWhitelist(t *testing.T) {
+// 子代理技能目录由 Skills 可用技能列表控制（不再看可用工具列表）；时间始终只靠工具调用。
+func TestSubagentPromptHonorsSkillSelection(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{},
 	})
-	def := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}}
-	prompt := ag.subagentSystemPromptFor(def)
-	if strings.Contains(prompt, timeSection) {
-		t.Errorf("白名单未包含 get_current_time 时不应注入时间说明:\n%s", prompt)
+	// Tools 只有 read_file，但 Skills 未配置(nil) => 全部技能可见。
+	all := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}}
+	prompt := ag.subagentSystemPromptFor(all)
+	if !strings.Contains(prompt, "demo:hello") || !strings.Contains(prompt, "mine") {
+		t.Errorf("Skills 未配置时应注入全部技能目录:\n%s", prompt)
 	}
-	if strings.Contains(prompt, "load_skill") || strings.Contains(prompt, "demo:hello") {
-		t.Errorf("白名单未包含 load_skill 时不应注入技能说明/目录:\n%s", prompt)
+	// 显式空技能列表 => 不注入技能说明。
+	none := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}, Skills: []string{}}
+	prompt = ag.subagentSystemPromptFor(none)
+	if strings.Contains(prompt, "<available_skills>") || strings.Contains(prompt, "demo:hello") {
+		t.Errorf("Skills 为空时不应注入技能说明/目录:\n%s", prompt)
 	}
-	// 白名单包含时仍正常注入。
-	full := &SubagentDef{Type: "demo:reviewer", Tools: []string{"read_file", "get_current_time", "load_skill"}}
+	// 只选部分技能 => 只注入选中的技能。
+	full := &SubagentDef{Type: "demo:reviewer", Tools: []string{"read_file"}, Skills: []string{"demo:hello"}}
 	prompt = ag.subagentSystemPromptFor(full)
-	if !strings.Contains(prompt, timeSection) || !strings.Contains(prompt, "demo:hello") {
-		t.Errorf("白名单允许时应注入时间与技能说明:\n%s", prompt)
+	if !strings.Contains(prompt, "demo:hello") || strings.Contains(prompt, "<name>\nmine") {
+		t.Errorf("应只注入选中技能:\n%s", prompt)
 	}
 }

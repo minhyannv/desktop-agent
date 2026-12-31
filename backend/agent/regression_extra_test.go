@@ -137,8 +137,8 @@ func TestSubagentLengthEscalatesAndContinues(t *testing.T) {
 	}
 }
 
-// 子代理工具白名单在 PreToolUse hook 之前生效：白名单外工具不触发任何 hook。
-func TestSubagentWhitelistRejectedBeforeHooks(t *testing.T) {
+// 子代理可用工具在 PreToolUse hook 之前生效：不在可用工具内的工具不触发任何 hook。
+func TestSubagentToolPolicyRejectedBeforeHooks(t *testing.T) {
 	h := hooks.NewHookSystem()
 	called := 0
 	h.RegisterPreToolUse(func(*hooks.ToolCallCtx) string {
@@ -149,10 +149,10 @@ func TestSubagentWhitelistRejectedBeforeHooks(t *testing.T) {
 	out := ag.runSubagentToolCall(context.Background(), "sub-1",
 		fakeToolCall("write_file", `{"path":"a.txt","content":"x"}`), ag.subTools, nil, []string{"read_file"})
 	if !strings.Contains(out, "not available to this subagent") {
-		t.Fatalf("白名单外工具应被拒绝: %q", out)
+		t.Fatalf("不在可用工具内的工具应被拒绝: %q", out)
 	}
 	if called != 0 {
-		t.Errorf("白名单外工具不应触发 PreToolUse hook，called=%d", called)
+		t.Errorf("不在可用工具内的工具不应触发 PreToolUse hook，called=%d", called)
 	}
 }
 

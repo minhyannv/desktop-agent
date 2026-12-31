@@ -119,19 +119,12 @@ func (noopBackend) FetchModelList(backend.ModelEntry) ([]string, error) {
 	return nil, nil
 }
 func (noopBackend) ListPlugins() []backend.PluginInfo             { return nil }
-func (noopBackend) InstallPluginDir(string) (string, error)       { return "", nil }
-func (noopBackend) ImportPluginZip(string) (string, error)        { return "", nil }
-func (noopBackend) SetPluginEnabled(string, bool) error           { return nil }
 func (noopBackend) RemovePlugin(string) error                     { return nil }
 func (noopBackend) ListSlashCommands() []backend.SlashCommandInfo { return nil }
-func (noopBackend) GetPluginConfig(string) (backend.PluginConfigInfo, error) {
-	return backend.PluginConfigInfo{}, nil
-}
-func (noopBackend) SetPluginConfig(string, map[string]any) error { return nil }
-func (noopBackend) ListMarketplaces() []backend.MarketplaceInfo  { return nil }
-func (noopBackend) AddMarketplace(string) (string, error)        { return "", nil }
-func (noopBackend) RemoveMarketplace(string) error               { return nil }
-func (noopBackend) RefreshMarketplace(string) error              { return nil }
+func (noopBackend) ListMarketplaces() []backend.MarketplaceInfo   { return nil }
+func (noopBackend) AddMarketplace(string) (string, error)         { return "", nil }
+func (noopBackend) RemoveMarketplace(string) error                { return nil }
+func (noopBackend) RefreshMarketplace(string) error               { return nil }
 func (noopBackend) InstallMarketplacePlugin(string, string) (string, error) {
 	return "", nil
 }

@@ -37,7 +37,7 @@ func (a *Agent) SpawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagent(ctx, description)
 }
 
-// defaultSubagentDef 把配置中的默认子代理可编辑项（描述、提示、工具白名单、轮次上限）
+// defaultSubagentDef 把配置中的默认子代理可编辑项（描述、提示、可用工具、轮次上限）
 // 转成运行时定义；未配置配置中心时返回 nil，由运行时按默认工具集回退。
 func (a *Agent) defaultSubagentDef() *SubagentDef {
 	if a.cfg == nil {
@@ -50,10 +50,11 @@ func (a *Agent) defaultSubagentDef() *SubagentDef {
 		Tools:       append([]string(nil), d.Tools...),
 		Prompt:      d.Prompt,
 		MaxTurns:    d.MaxTurns,
+		Skills:      cloneOptionalSkills(d.Skills),
 	}
 }
 
-// SpawnNamedSubagent 按具名子代理类型启动子任务（插件 agents/*.md 定义）。
+// SpawnNamedSubagent 按具名子代理类型启动子任务（用户自定义具名子代理）。
 // 类型未知时返回错误文本而不启动子代理。
 func (a *Agent) SpawnNamedSubagent(ctx context.Context, agentType, description string) string {
 	if ctx == nil {
@@ -72,16 +73,9 @@ func (a *Agent) SpawnNamedSubagent(ctx context.Context, agentType, description s
 	return a.spawnSubagentWithDef(ctx, &def, description)
 }
 
-// subagentSystemPrompt 组装默认子代理系统提示：固定身份 +
-// 时间工具使用说明（仅在工具可用时注入，避免下达无法执行的指令）。
+// subagentSystemPrompt 组装默认子代理系统提示（基础身份 + 工作目录 + 技能说明）。
 func (a *Agent) subagentSystemPrompt() string {
 	return a.subagentSystemPromptFor(a.defaultSubagentDef())
-}
-
-// subagentHasTimeTool 判断子代理当前是否可调用 get_current_time：
-// 工具已注册且未被设置页禁用。
-func (a *Agent) subagentHasTimeTool() bool {
-	return a.subTools != nil && a.subTools.Get("get_current_time") != nil && a.toolEnabled("get_current_time")
 }
 
 // resolveSubagentLLM 返回一轮子代理调用的 LLM 客户端、模型名与模型配置：
@@ -131,7 +125,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 
 // spawnSubagent 启动子代理处理子任务，返回最终摘要文本。
 // 子代理拥有独立的对话历史和工具集（不含 spawn_subagent/todo_write），默认最多 30 轮，
-// 具名子代理可通过 SubagentDef.MaxTurns 覆盖。
+// 默认与具名子代理均可通过 SubagentDef.MaxTurns 覆盖。
 // 每一步经 sub_* 事件上报：前端在父 spawn_subagent 卡下展开子步骤，运行中即时可见。
 func (a *Agent) spawnSubagent(ctx context.Context, description string) string {
 	return a.spawnSubagentWithDef(ctx, a.defaultSubagentDef(), description)
@@ -214,7 +208,7 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 		return "Subagent cancelled by user."
 	}
 
-	// 默认最多 30 轮（具名子代理可配置）；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
+	// 默认最多 30 轮（默认与具名子代理均可配置）；每轮取 LLM 客户端/模型快照（配置热切换下一轮生效）
 	maxTurns := effectiveSubagentMaxTurns(def)
 	reachedLimit := true
 	escalated := false
@@ -475,8 +469,11 @@ func (a *Agent) runSubagentToolCall(
 	a.Emit(AgentEvent{Kind: EventSubToolStart, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 		Detail: fmt.Sprintf("%s %s", tcc.Name,
 			textutil.TruncateStr(textutil.RedactSecrets(tc.Function.Arguments), 160))})
-	// 工具白名单先于任何 hook 判定：白名单外调用直接拒绝，不弹审批、不执行脚本。
-	if !toolAllowed(allowTools, tcc.Name) {
+	// 可用工具先于任何 hook 判定：不在可用工具内的调用直接拒绝，不弹审批、不执行脚本。
+	// 技能工具由可用技能自动控制，MCP 工具由 可用 MCP 服务器控制，均不受可用工具列表限制。
+	if !toolAllowed(allowTools, tcc.Name) &&
+		!(isSubagentSkillTool(tcc.Name) && toolReg.Get(tcc.Name) != nil) &&
+		mcpHandlers[tcc.Name] == nil {
 		msg := fmt.Sprintf("Error: tool %q is not available to this subagent", tcc.Name)
 		a.Emit(AgentEvent{Kind: EventSubToolEnd, Tool: "spawn_subagent", RunID: runID, CallID: parentCallID,
 			Status: toolEndDenied, Text: msg})

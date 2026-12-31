@@ -84,7 +84,7 @@ func (a *chatApp) saveMemory() {
 	}, func() {
 		a.memory.saving = false
 		if err != nil {
-			a.showNotice(trText("保存记忆设定失败：")+err.Error(), false)
+			a.showNotice(trText("保存记忆设定失败：")+trErr(err), false)
 			return
 		}
 		a.memory.content = saved

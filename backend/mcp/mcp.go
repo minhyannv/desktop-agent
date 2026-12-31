@@ -159,18 +159,11 @@ func extractText(contents []mcp.Content) string {
 }
 
 // ServerCatalog 是 MCP 管理器读取的服务器配置视图。
-// 由组装根适配：用户配置的 mcpServers + 已启用插件声明的服务器（命名空间隔离）合并而成；
-// *config.Config 本身实现该接口（只关心用户配置的服务器）。
+// *config.Config 实现该接口，提供用户配置的 MCP 服务器。
 type ServerCatalog interface {
 	MCPServerConfigs() map[string]*config.MCPServerConfig
 	MCPServerEnabled(name string) bool
 	MCPServerDisabledTools(name string) map[string]bool
-}
-
-// serverOrigin 是可选能力：返回服务器由哪个插件提供（用户配置的服务器返回空串）。
-// 仅用于状态快照展示，不要求所有 ServerCatalog 实现。
-type serverOrigin interface {
-	MCPServerOrigin(name string) string
 }
 
 // connectAttempt 是一次在飞 Connect 的代际令牌：Disconnect/新连接可取消它，
@@ -181,7 +174,7 @@ type connectAttempt struct {
 }
 
 // MCPManager 管理所有已连接的 MCP 客户端。
-// 服务器配置来自 ServerCatalog（用户配置 + 插件提供的服务器，可热更新）。
+// 服务器配置来自 ServerCatalog（用户配置的服务器，可热更新）。
 type MCPManager struct {
 	cfg        ServerCatalog
 	clients    map[string]*mcpClient
@@ -542,7 +535,6 @@ type MCPServerStatus struct {
 	AuthType  string // 认证方式：none / oauth
 	Enabled   bool   // 是否启用
 	Connected bool
-	Plugin    string // 提供该服务器的插件名；用户自行配置的服务器为空
 	ToolCount int
 	ToolNames []string        // 已发现的工具名（连接后填充）
 	ToolDis   map[string]bool // 该服务器内被禁用的工具名集合
@@ -567,9 +559,6 @@ func (m *MCPManager) ServerStatuses() []MCPServerStatus {
 			st.Endpoint = cfg.URL
 		}
 		st.ToolDis = m.cfg.MCPServerDisabledTools(name)
-		if origin, ok := m.cfg.(serverOrigin); ok {
-			st.Plugin = origin.MCPServerOrigin(name)
-		}
 		if client, ok := m.clients[name]; ok {
 			st.Connected = true
 			st.ToolCount = len(client.Tools)

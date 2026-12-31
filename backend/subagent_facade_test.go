@@ -8,8 +8,8 @@ import (
 
 // 门面自定义子代理 CRUD：校验、落盘、重启恢复与删除。
 func TestSubagentFacadeCRUD(t *testing.T) {
-	dataDir := t.TempDir()
-	sys, cfg, _ := newPluginFacadeSys(t, dataDir)
+	sys := newFacadeTestSystem(t, nil)
+	cfg := sys.cfg
 	if got := sys.ListSubagents(); len(got) != 0 {
 		t.Fatalf("初始应无自定义子代理: %+v", got)
 	}

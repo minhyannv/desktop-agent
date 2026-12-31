@@ -227,20 +227,3 @@ func TestToolTogglePersistsOnSwitchClickNotRender(t *testing.T) {
 		t.Fatalf("工具开关 sent 应同步为 false，got %v", app.toggles.toolOn.sent["bash"])
 	}
 }
-
-// 插件卡片里的 MCP 入口点击后跳到工具页 MCP 分组并按插件名过滤。
-func TestPluginMCPJumpToStatusTab(t *testing.T) {
-	app, fake := newTestApp("plugins")
-	p := backend.PluginInfo{Name: "alpha", MCPServers: []string{"fetch"}, MCPServerCommands: []string{"fetch: npx -y fetch"}}
-	fake.plugins = []backend.PluginInfo{p}
-	app.applyStateSnapshots(stateSnapshots{version: 1, plugins: []backend.PluginInfo{p}})
-	_ = renderChatView(app, 1200, 800)
-
-	tt := ui.NewTester(app.view, 1200, 800)
-	if err := tt.Click("查看连接状态"); err != nil {
-		t.Fatalf("点击「查看连接状态」失败: %v", err)
-	}
-	if app.nav != "tools" || app.toolPanel.tab != "mcp" || app.lists.mcpSearch != "alpha" {
-		t.Fatalf("跳转状态不符: nav=%q tab=%q search=%q", app.nav, app.toolPanel.tab, app.lists.mcpSearch)
-	}
-}

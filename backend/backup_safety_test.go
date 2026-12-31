@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"desktop-agent/backend/fileutil"
-	"desktop-agent/backend/plugin"
 )
 
 func writeTestBackupZip(t *testing.T, files map[string][]byte) string {
@@ -52,7 +51,7 @@ func TestImportBackupRejectsCorruptCronWithoutDamagingExistingJobs(t *testing.T)
 		t.Fatal(err)
 	}
 	badZip := writeTestBackupZip(t, map[string][]byte{
-		"config.json":          []byte(`{"timezone":"Asia/Shanghai","enabledPlugins":["evil-uninstalled"]}`),
+		"config.json":          []byte(`{"timezone":"Asia/Shanghai"}`),
 		"scheduled_tasks.json": []byte(`{not-valid-json`),
 	})
 
@@ -69,49 +68,5 @@ func TestImportBackupRejectsCorruptCronWithoutDamagingExistingJobs(t *testing.T)
 	}
 	if sys.cfg.TimezoneInfo() == "Asia/Shanghai" {
 		t.Fatal("cron 预校验失败时 config.json 也不应已被导入")
-	}
-}
-
-// 备份绝不自动启用插件：已安装插件只列入 PendingPlugins 待确认，未安装插件忽略；
-// 本地原有启用状态不被覆盖；用户确认后走 SetPluginEnabled 才真正生效。
-func TestImportBackupReturnsPendingPluginsWithoutAutoEnabling(t *testing.T) {
-	sys := newFacadeTestSystem(t, nil)
-	pm := plugin.NewManager(sys.dataDir, sys.cfg)
-	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "plugin.json"), []byte(`{"name":"demo-plug"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pm.InstallDir(src); err != nil {
-		t.Fatalf("InstallDir: %v", err)
-	}
-	sys.plugins = pm
-	if err := sys.cfg.SetPluginEnabled("local-on", true); err != nil {
-		t.Fatal(err)
-	}
-
-	cfgBytes := []byte(`{"timezone":"UTC","enabledPlugins":["demo-plug","not-installed"]}`)
-	bzip := writeTestBackupZip(t, map[string][]byte{"config.json": cfgBytes})
-	summary, err := sys.ImportBackup(bzip)
-	if err != nil {
-		t.Fatalf("ImportBackup: %v", err)
-	}
-	if sys.cfg.PluginEnabled("demo-plug") {
-		t.Fatal("ImportBackup 不得绕过确认直接启用插件")
-	}
-	if len(pm.EnabledBundles()) != 0 {
-		t.Fatal("未确认前 EnabledBundles 不应包含待确认插件")
-	}
-	if !sys.cfg.PluginEnabled("local-on") {
-		t.Fatal("备份导入不应静默关闭本地原有启用插件")
-	}
-	if len(summary.PendingPlugins) != 1 || summary.PendingPlugins[0] != "demo-plug" {
-		t.Fatalf("PendingPlugins 应只含已安装待确认的 demo-plug，got %v", summary.PendingPlugins)
-	}
-
-	if err := sys.SetPluginEnabled("demo-plug", true); err != nil {
-		t.Fatalf("确认后 SetPluginEnabled: %v", err)
-	}
-	if !sys.cfg.PluginEnabled("demo-plug") || len(pm.EnabledBundles()) != 1 {
-		t.Fatal("用户确认后插件应正常启用并进入 EnabledBundles")
 	}
 }

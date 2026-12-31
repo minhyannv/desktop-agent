@@ -10,7 +10,7 @@ import (
 )
 
 // loadSkillToolDescription 是 load_skill 工具的人类可读描述，Definition 与 Description 共用。
-const loadSkillToolDescription = "Loads the SKILL.md instructions for a given skill, including its frontmatter."
+const loadSkillToolDescription = "Loads the SKILL.md instructions for a given skill, including its frontmatter. Use it when a task matches an available skill; follow the loaded instructions before proceeding."
 
 // loadSkillParams 是 load_skill 的参数。
 type loadSkillParams struct {

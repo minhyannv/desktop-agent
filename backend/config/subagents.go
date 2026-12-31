@@ -8,15 +8,15 @@ import (
 )
 
 // SubagentDef 是用户在前端配置的自定义具名子代理定义。
-// 与插件提供的 agents/*.md 分离持久化；同名时用户定义优先于插件短名。
 type SubagentDef struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Model       string   `json:"model,omitempty"` // 模型覆盖；空 = 跟随设置中的默认模型（不继承默认子代理模型）
-	Tools       []string `json:"tools"`           // 工具白名单；空 = 不允许任何工具，支持 * 后缀通配
+	Tools       []string `json:"tools"`           // 可用工具；空 = 不允许任何工具，支持 * 后缀通配
 	Prompt      string   `json:"prompt,omitempty"`
 	MaxTurns    int      `json:"maxTurns,omitempty"`   // 轮次上限；0 = 使用默认值 DefaultSubagentMaxTurns
-	MCPServers  []string `json:"mcpServers,omitempty"` // 允许访问的 MCP 服务器名（含插件命名空间键）；空 = 不允许任何 MCP
+	MCPServers  []string `json:"mcpServers,omitempty"` // 允许访问的 MCP 服务器名；空 = 不允许任何 MCP
+	Skills      []string `json:"skills"`               // 可用技能；nil（未配置）= 全部已启用技能，非 nil 空列表 = 不允许任何技能
 }
 
 // 子代理轮次上限：未单独配置时使用默认值，具名子代理可覆盖，但限制在 1-100 轮。
@@ -26,40 +26,35 @@ const (
 	DefaultSubagentName        = "default"
 	DefaultSubagentDescription = "通用子任务子代理；spawn_subagent 未指定 subagent_type（或传 default）时使用。"
 	// DefaultSubagentPrompt 是默认子代理的内置通用系统提示（可编辑的基础提示；
-	// 运行时还会补充当前工作目录、人格设定与可用工具/技能说明）。
+	// 运行时还会补充当前工作目录与可用技能说明）。
 	DefaultSubagentPrompt   = "You are a capable AI assistant. Complete the task you were given, then return a concise summary. Do not delegate further."
 	DefaultSubagentMaxTurns = 30
 	MaxSubagentMaxTurns     = 100
 )
 
-// defaultSubagentTools 是子代理的内置默认工具集：与后端注册到子代理工具表的全部内置工具对齐。
-// MCP 工具不在此列表中，由各子代理的 MCP 服务器权限单独控制。
-var defaultSubagentTools = []string{
-	"bash", "read_file", "write_file", "edit_file", "glob", "grep",
-	"get_current_time", "send_email",
-	"list_skills", "load_skill", "load_skill_resource",
-	"save_artifact", "load_artifact", "list_artifacts", "list_artifact_versions", "delete_artifact",
-}
-
-// DefaultSubagentTools 返回内置默认子代理工具集副本（用于未配置工具的子代理与新建表单默认值）。
-func DefaultSubagentTools() []string {
-	return append([]string(nil), defaultSubagentTools...)
-}
-
 // DefaultSubagentConfig 是内置默认子代理的可编辑配置（模型单独存放在 SubagentModel 路由字段）。
-// 零值表示全部沿用内置默认：空描述回退默认描述、空提示使用内置提示、0 轮次上限=DefaultSubagentMaxTurns、
-// 未配置工具时默认选中全部默认子代理工具；显式保存零工具时 tools 为 null/空且保留空列表。
+// 零值表示全部沿用内置默认：空描述回退默认描述、空提示使用内置提示、0 轮次上限=DefaultSubagentMaxTurns；
+// 权限项一律默认不勾选（零工具、零 MCP、零技能），需要用户显式配置。
 type DefaultSubagentConfig struct {
 	Description string   `json:"description,omitempty"`
 	Prompt      string   `json:"prompt,omitempty"`
 	Tools       []string `json:"tools"`
 	MaxTurns    int      `json:"maxTurns,omitempty"`
 	MCPServers  []string `json:"mcpServers,omitempty"`
+	Skills      []string `json:"skills"` // 可用技能；nil = 全部已启用技能，非 nil 空列表 = 不允许任何技能
+}
+
+func cloneOptionalStrings(items []string) []string {
+	if items == nil {
+		return nil
+	}
+	return append([]string{}, items...)
 }
 
 func cloneDefaultSubagentConfig(d DefaultSubagentConfig) DefaultSubagentConfig {
 	d.Tools = append([]string(nil), d.Tools...)
 	d.MCPServers = append([]string(nil), d.MCPServers...)
+	d.Skills = cloneOptionalStrings(d.Skills)
 	return d
 }
 
@@ -78,6 +73,7 @@ const (
 func cloneSubagentDef(d SubagentDef) SubagentDef {
 	d.Tools = append([]string(nil), d.Tools...)
 	d.MCPServers = append([]string(nil), d.MCPServers...)
+	d.Skills = cloneOptionalStrings(d.Skills)
 	return d
 }
 
@@ -97,6 +93,25 @@ func normalizeSubagentList(items []string) []string {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// normalizeOptionalSubagentList 与 normalizeSubagentList 相同，但保留非 nil 空切片，
+// 用于区分「未配置（nil）」与「显式不允许任何项（[]）」。
+func normalizeOptionalSubagentList(items []string) []string {
+	if items == nil {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, raw := range items {
+		item := strings.TrimSpace(raw)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
 	}
 	return out
 }
@@ -136,13 +151,21 @@ func normalizeSubagentBody(def SubagentDef) (SubagentDef, error) {
 	for _, tool := range def.Tools {
 		if strings.ContainsAny(tool, " \t\r\n") || strings.Count(tool, "*") > 1 ||
 			(strings.Contains(tool, "*") && !strings.HasSuffix(tool, "*")) {
-			return SubagentDef{}, fmt.Errorf("子代理 %q 的工具白名单项 %q 非法", name, tool)
+			return SubagentDef{}, fmt.Errorf("子代理 %q 的可用工具项 %q 非法", name, tool)
 		}
 	}
 	def.MCPServers = normalizeSubagentList(def.MCPServers)
 	for _, srv := range def.MCPServers {
 		if srv == "*" {
 			return SubagentDef{}, fmt.Errorf("子代理 %q 的 MCP 服务器不支持通配符 *，请显式选择具体服务器", name)
+		}
+	}
+	if def.Skills != nil {
+		def.Skills = normalizeOptionalSubagentList(def.Skills)
+		for _, skillName := range def.Skills {
+			if strings.ContainsAny(skillName, " \t\r\n*") {
+				return SubagentDef{}, fmt.Errorf("子代理 %q 的可用技能项 %q 非法", name, skillName)
+			}
 		}
 	}
 	return def, nil
@@ -173,10 +196,10 @@ func (c *Config) DefaultSubagent() SubagentDef {
 		prompt = DefaultSubagentPrompt
 	}
 	tools := append([]string(nil), c.defaultSubagent.Tools...)
-	if c.defaultSubagent.Description == "" && c.defaultSubagent.Prompt == "" && len(c.defaultSubagent.Tools) == 0 &&
-		c.defaultSubagent.MaxTurns == 0 && len(c.defaultSubagent.MCPServers) == 0 {
-		// 零值配置表示未自定义默认子代理：默认选中全部默认子代理工具。
-		tools = DefaultSubagentTools()
+	skills := cloneOptionalStrings(c.defaultSubagent.Skills)
+	if skills == nil {
+		// 默认子代理权限默认不勾选；显式保存后按用户列表生效。
+		skills = []string{}
 	}
 	return SubagentDef{
 		Name:        DefaultSubagentName,
@@ -186,10 +209,11 @@ func (c *Config) DefaultSubagent() SubagentDef {
 		Prompt:      prompt,
 		MaxTurns:    c.defaultSubagent.MaxTurns,
 		MCPServers:  append([]string(nil), c.defaultSubagent.MCPServers...),
+		Skills:      skills,
 	}
 }
 
-// SaveDefaultSubagent 保存内置默认子代理配置（描述、模型、轮次上限、工具白名单、系统提示）。
+// SaveDefaultSubagent 保存内置默认子代理配置（描述、模型、轮次上限、可用工具、系统提示）。
 // 名称固定为 default，不可修改或删除；模型为空表示跟随设置中的默认模型。
 func (c *Config) SaveDefaultSubagent(def SubagentDef) error {
 	name := strings.TrimSpace(def.Name)
@@ -223,6 +247,7 @@ func (c *Config) SaveDefaultSubagent(def SubagentDef) error {
 		Tools:       append([]string(nil), norm.Tools...),
 		MaxTurns:    norm.MaxTurns,
 		MCPServers:  append([]string(nil), norm.MCPServers...),
+		Skills:      cloneOptionalStrings(norm.Skills),
 	}
 	return c.saveOrRestore(snap)
 }
@@ -284,6 +309,7 @@ func normalizeLoadedDefaultSubagent(in *DefaultSubagentConfig) DefaultSubagentCo
 		Tools:       in.Tools,
 		MaxTurns:    in.MaxTurns,
 		MCPServers:  in.MCPServers,
+		Skills:      in.Skills,
 	}
 	norm, err := normalizeSubagentBody(def)
 	if err != nil {
@@ -295,5 +321,6 @@ func normalizeLoadedDefaultSubagent(in *DefaultSubagentConfig) DefaultSubagentCo
 		Tools:       norm.Tools,
 		MaxTurns:    norm.MaxTurns,
 		MCPServers:  norm.MCPServers,
+		Skills:      norm.Skills,
 	}
 }

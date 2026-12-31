@@ -176,7 +176,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			// 分组按「配置作用对象」划分：模型 / 工具与服务 / 安全与隐私 / 界面与偏好 / 系统与维护。
 			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				a.tr("模型"), a.tr("工具与服务"), a.tr("安全与隐私"), a.tr("界面与偏好"), a.tr("系统与维护"))
+				trText("模型"), trText("工具与服务"), trText("安全与隐私"), trText("界面与偏好"), trText("系统与维护"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			scrollView(c, components.ScrollViewOptions{}).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {

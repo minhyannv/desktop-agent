@@ -66,7 +66,7 @@ func (a *chatApp) submitQuick() {
 	}
 	if a.runningNow() {
 		if err := a.steerTurn(text); err != nil {
-			a.quick.err = trText("插入当前回合失败：") + err.Error()
+			a.quick.err = trText("插入当前回合失败：") + trErr(err)
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""
@@ -74,7 +74,7 @@ func (a *chatApp) submitQuick() {
 	} else {
 		// 快速提问只提交输入框文本，不触碰主窗口待发送的附件（submitTextOnly 不带附件）。
 		if err := a.submitTextOnly(text); err != nil {
-			a.quick.err = trText("提交失败：") + err.Error()
+			a.quick.err = trText("提交失败：") + trErr(err)
 			return
 		}
 		a.quick.draft, a.quick.err = "", ""

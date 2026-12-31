@@ -829,7 +829,7 @@ func buildModelEntryFromRow(r modelDraftRow, p providerDraft) (backend.ModelEntr
 	}
 	normalized, err := backend.NormalizeModelConfig(entry)
 	if err != nil {
-		return backend.ModelEntry{}, err.Error()
+		return backend.ModelEntry{}, trErr(err)
 	}
 	return normalized, ""
 }

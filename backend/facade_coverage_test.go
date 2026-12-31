@@ -14,6 +14,7 @@ import (
 	"desktop-agent/backend/mcp"
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
+	"desktop-agent/backend/plugin"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/soul"
 	"desktop-agent/backend/usage"
@@ -39,7 +40,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, context.Background())
 	swSvc := setupSensitiveWord(dataDir, cfg)
-	hookSys := setupHooks(cfg, swSvc, ws, nil)
+	hookSys := setupHooks(cfg, swSvc, ws)
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
 	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"))
 	if seed != nil {
@@ -88,7 +89,7 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
 		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
 		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys, artifacts: artifactSvc, soul: soulStore,
-		cronR: cronRunner, sw: swSvc, usage: usageStore,
+		cronR: cronRunner, sw: swSvc, usage: usageStore, plugins: plugin.NewManager(dataDir),
 	}
 	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	t.Cleanup(func() {

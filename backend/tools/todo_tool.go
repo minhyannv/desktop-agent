@@ -38,8 +38,11 @@ func NewTodoWriteToolWithStore(store *plan.Store, loggers ...*slog.Logger) *Todo
 func (t *TodoWriteTool) SetOnWrite(fn func()) { t.onWrite = fn }
 
 // todoWriteToolDescription 是 todo_write 工具的人类可读描述，Definition 与 Description 共用。
-// 必须讲清整表替换语义：模型常在下一轮只传未完成的项，导致已完成项被静默删除。
-const todoWriteToolDescription = "Create and manage a task list for your current coding session. " +
+// 讲清使用时机、回合内完成约束与整表替换语义：模型常在下一轮只传未完成的项，
+// 导致已完成项被静默删除。
+const todoWriteToolDescription = "Create and manage a task list for multi-step work within the current turn. " +
+	"Create the list before starting, mark one item in_progress while working on it, and mark it completed as soon as it is done; " +
+	"do not end your turn with pending or in_progress items. " +
 	"Each call REPLACES the entire list: always pass ALL tasks, including ones already marked completed. " +
 	"Omitting a task deletes it permanently."
 

@@ -8,11 +8,12 @@ import (
 	"github.com/openai/openai-go/v3"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 )
 
 // subagentAccess 返回指定具名子代理可访问的 MCP 服务器集合；
-// 默认子代理（def == nil）不授予任何插件 MCP 能力。
+// 默认子代理（def == nil）不授予任何 MCP 访问能力。
 func (a *Agent) subagentAccess(def *SubagentDef) SubagentAccess {
 	if a.subagents == nil || def == nil {
 		return SubagentAccess{}
@@ -20,7 +21,7 @@ func (a *Agent) subagentAccess(def *SubagentDef) SubagentAccess {
 	return a.subagents.SubagentAccess(def)
 }
 
-// toolAllowed 判断工具是否在子代理允许范围内：仅在白名单内匹配（空列表表示不允许任何工具），
+// toolAllowed 判断工具是否在子代理允许范围内：仅在允许范围内匹配（空列表表示不允许任何工具），
 // 支持精确名与以 * 结尾的前缀通配。
 func toolAllowed(allowList []string, name string) bool {
 	for _, pat := range allowList {
@@ -34,18 +35,80 @@ func toolAllowed(allowList []string, name string) bool {
 	return false
 }
 
-// subagentToolPolicy 返回子代理的工具白名单：未指定定义（默认路径）使用内置默认工具集。
+// subagentToolPolicy 返回子代理的可用工具：默认不开放任何工具，需显式配置。
 func subagentToolPolicy(def *SubagentDef) []string {
 	if def == nil {
-		return config.DefaultSubagentTools()
+		return nil
 	}
 	return def.Tools
 }
 
+// cloneOptionalSkills 保留 nil（全部技能）与非 nil 空切片（不允许任何技能）的区别。
+func cloneOptionalSkills(skills []string) []string {
+	if skills == nil {
+		return nil
+	}
+	return append([]string{}, skills...)
+}
+
+// isSubagentSkillTool 报告工具是否由子代理可用技能自动控制（不再通过可用工具列表勾选）。
+func isSubagentSkillTool(name string) bool {
+	switch name {
+	case "list_skills", "load_skill", "load_skill_resource":
+		return true
+	}
+	return false
+}
+
+// subagentSkillCatalog 把技能目录限制到指定子代理的可用技能；
+// allow 为 nil 表示全部已启用技能，非 nil 空 map 表示不允许任何技能。
+type subagentSkillCatalog struct {
+	tree  SkillTreeCatalog
+	allow map[string]bool
+}
+
+func newSubagentSkillCatalog(tree SkillTreeCatalog, skills []string) subagentSkillCatalog {
+	if skills == nil {
+		return subagentSkillCatalog{tree: tree}
+	}
+	allow := make(map[string]bool, len(skills))
+	for _, name := range skills {
+		if name = strings.TrimSpace(name); name != "" {
+			allow[name] = true
+		}
+	}
+	return subagentSkillCatalog{tree: tree, allow: allow}
+}
+
+func (c subagentSkillCatalog) allows(name string) bool {
+	return c.allow == nil || c.allow[name]
+}
+
+func (c subagentSkillCatalog) ListXML() string {
+	if c.allow == nil {
+		return c.tree.ListXML()
+	}
+	return c.tree.ListXMLFor(func(name string) bool { return c.allow[name] })
+}
+
+func (c subagentSkillCatalog) LoadSkill(name string) (*skill.Frontmatter, string, error) {
+	if !c.allows(name) {
+		return nil, "", fmt.Errorf("skill not found: %s", name)
+	}
+	return c.tree.LoadSkill(name)
+}
+
+func (c subagentSkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
+	if !c.allows(name) {
+		return nil, fmt.Errorf("skill not found: %s", name)
+	}
+	return c.tree.LoadResource(name, resourcePath)
+}
+
 // subagentRuntime 为一次子代理运行组装工具定义与分派表：
-// 内置于子代理工具 + 技能工具 + 访问策略允许的 MCP 工具；
-// 技能目录对所有子代理统一可见（受全局技能启用开关与工具白名单限制）；
-// 具名子代理的 tools 白名单进一步过滤可见与可执行工具。
+// 内置于子代理工具 + 按子代理可用技能过滤的技能工具 + 访问策略允许的 MCP 工具；
+// 技能目录与技能工具由该子代理的 skills 可用技能列表控制（nil = 全部已启用技能，[] = 无技能），
+// 不再依赖可用工具列表；具名子代理的 tools 可用工具列表过滤其余内置工具。
 func (a *Agent) subagentRuntime(def *SubagentDef) (
 	defs []openai.ChatCompletionToolUnionParam,
 	reg *tools.ToolRegistry,
@@ -54,10 +117,20 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 	reg = a.subTools.Clone()
 	access := a.subagentAccess(def)
 
+	var skillScope subagentSkillCatalog
+	hasSkills := false
 	if tree, ok := a.catalog.(SkillTreeCatalog); ok {
-		reg.Register(tools.NewLoadSkillTool(tree))
-		reg.Register(tools.NewListSkillsTool(tree))
-		reg.Register(tools.NewLoadSkillResourceTool(tree))
+		var selected []string
+		if def != nil {
+			selected = def.Skills
+		}
+		skillScope = newSubagentSkillCatalog(tree, selected)
+		if skillScope.ListXML() != "" {
+			hasSkills = true
+			reg.Register(tools.NewLoadSkillTool(skillScope))
+			reg.Register(tools.NewListSkillsTool(skillScope))
+			reg.Register(tools.NewLoadSkillResourceTool(skillScope))
+		}
 	}
 
 	allowTools := subagentToolPolicy(def)
@@ -68,7 +141,16 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 			continue
 		}
 		reserved[name] = true
-		if !a.toolEnabled(name) || !toolAllowed(allowTools, name) {
+		if !a.toolEnabled(name) {
+			continue
+		}
+		if isSubagentSkillTool(name) {
+			if hasSkills {
+				defs = append(defs, tool.Definition())
+			}
+			continue
+		}
+		if !toolAllowed(allowTools, name) {
 			continue
 		}
 		defs = append(defs, tool.Definition())
@@ -88,7 +170,7 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 			continue
 		}
 		name := d.OfFunction.Function.Name
-		if !a.toolEnabled(name) || !toolAllowed(allowTools, name) {
+		if !a.toolEnabled(name) {
 			continue
 		}
 		h, ok := handlers[name]
@@ -110,7 +192,7 @@ func defPrompt(def *SubagentDef) string {
 }
 
 // subagentSystemPromptFor 组装子代理系统提示：基础身份/自定义提示 +
-// 可选时间说明 + 全局技能目录说明。
+// 可选技能目录说明（不注入人格、记忆与主 Agent 的工具/子代理目录）。
 func (a *Agent) subagentSystemPromptFor(def *SubagentDef) string {
 	dir := a.currentWorkDir()
 	var base string
@@ -135,18 +217,16 @@ func (a *Agent) subagentSystemPromptFor(def *SubagentDef) string {
 			base = strings.TrimSpace(def.Prompt) + "\n\n" + base
 		}
 	}
-	if soul := a.soulText(); soul != "" {
-		base += "\n\n" + renderSoulSection(soul)
-	}
-	// 时间与技能说明仅在对应工具对本次子代理可用时注入（具名子代理 tools 白名单
-	// 可能排除 get_current_time / load_skill，不能向模型下达无法执行的工具指令）。
-	allowTools := subagentToolPolicy(def)
-	if a.subagentHasTimeTool() && toolAllowed(allowTools, "get_current_time") {
-		base += "\n\n" + timeSection
-	}
-	if tree, ok := a.catalog.(SkillTreeCatalog); ok && toolAllowed(allowTools, "load_skill") {
-		if xml := tree.ListXML(); xml != "" {
-			base += "\n\n" + skillSection + "\n\n" + xml
+	// 子代理不注入全局人格；时间通过 get_current_time 工具调用获取，不写额外提示。
+	// 技能说明仅在 load_skill 全局可用且该子代理的可用技能非空时注入。
+	if tree, ok := a.catalog.(SkillTreeCatalog); ok && a.toolEnabled("load_skill") {
+		var selected []string
+		if def != nil {
+			selected = def.Skills
+		}
+		scope := newSubagentSkillCatalog(tree, selected)
+		if xml := scope.ListXML(); xml != "" {
+			base += "\n\n" + xml
 		}
 	}
 	return base

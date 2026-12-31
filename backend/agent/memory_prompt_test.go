@@ -3,32 +3,30 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/tools"
 )
 
-// TestMemoryWriteSectionOnlyWhenToolAvailable 断言记忆写入规范只在 memory_write 工具注册时注入。
-// cron Agent 与子代理不注册该工具，不应看到写入指令；通用记忆说明始终保留。
-func TestMemoryWriteSectionOnlyWhenToolAvailable(t *testing.T) {
-	withTool := assembleSystemPrompt(map[string]any{
-		"enabled_tools": []string{"bash", "memory_write"},
-	})
-	for _, want := range []string{"FULL updated document", "already", "injected into your system prompt", "empty document to clear"} {
-		if !strings.Contains(withTool, want) {
-			t.Errorf("工具可用时系统提示缺少 %q", want)
+// TestMemoryWriteGuidanceInToolDescription 断言记忆写入规范由工具描述承载，不再重复注入系统提示。
+func TestMemoryWriteGuidanceInToolDescription(t *testing.T) {
+	desc := tools.NewMemoryWriteTool(nil).Description()
+	for _, want := range []string{
+		"FULL updated document",
+		"injected into every future conversation",
+		"empty string to clear",
+		"never include credentials",
+		"Do not call it on every turn",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("memory_write 描述缺少 %q", want)
 		}
 	}
-	if strings.Contains(withTool, "read the current memory") {
-		t.Error("完整记忆已在系统提示中，不应再要求写前先读")
-	}
-
-	withoutTool := assembleSystemPrompt(map[string]any{
-		"enabled_tools": []string{"bash", "read_file"},
-	})
-	if strings.Contains(withoutTool, "call memory_write") ||
-		strings.Contains(withoutTool, "FULL updated document") {
-		t.Error("工具不可用（cron / 子代理 / 设置页禁用）时不应出现悬空的记忆写入指令")
-	}
-	if !strings.Contains(withoutTool, "Respect user preferences from memory") {
-		t.Error("通用记忆说明应始终保留")
+	for _, toolsEnabled := range [][]string{{"bash", "memory_write"}, {"bash", "read_file"}} {
+		prompt := assembleSystemPrompt(map[string]any{"enabled_tools": toolsEnabled})
+		if strings.Contains(prompt, "memory_write") || strings.Contains(prompt, "FULL updated document") ||
+			strings.Contains(prompt, "Cross-session memory") {
+			t.Errorf("系统提示不应重复记忆写入规范或空记忆说明:\n%s", prompt)
+		}
 	}
 }
 

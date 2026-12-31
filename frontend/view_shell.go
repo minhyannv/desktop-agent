@@ -90,7 +90,8 @@ func (a *chatApp) noticeToast(c *ui.Context) {
 	})
 }
 
-// leftNav 渲染左侧导航：上部为协作（对话 / 定时任务）与能力（工具 / 技能 / 记忆）两组，
+// leftNav 渲染左侧导航：上部按职责分三组——协作（对话 / 定时任务）、
+// 能力（工具 / 技能 / 插件 / 子代理）、助手（人格 / 记忆 / 指令）；
 // 设置作为独立顶层入口固定在侧栏底部。选中项强调色加粗，仅带快捷键的入口悬停显示提示。
 // 徽标只展示有意义的数字：定时任务数、已启用的工具数/技能数；记忆无启用态不占徽标。
 func (a *chatApp) leftNav(c *ui.Context) {
@@ -122,7 +123,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 	}
 	// item 构建并绑定导航项：点击切换到对应导航页。
 	item := func(id, label, tip string, icon *ui.SVG, count int) {
-		el := build(a.tr(label), a.nav == id, icon, count)
+		el := build(trText(label), a.nav == id, icon, count)
 		if tip != "" {
 			el = el.Tooltip(tip)
 		}
@@ -149,15 +150,17 @@ func (a *chatApp) leftNav(c *ui.Context) {
 				// 当前工作区入口：点击打开切换弹窗（仅改变工作区，会话/记忆共享）。
 				a.workspaceSwitcher(c)
 				components.Sidebar(c).Children(func() {
-					a.navSection(c, a.tr("协作"), func() {
+					a.navSection(c, trText("协作"), func() {
 						item("chat", trText("对话"), acceleratorLabel("CmdOrCtrl+N")+trText(" 新建对话"), lucide.MessageCircle(), 0)
 						item("cron", trText("定时任务"), "", lucide.AlarmClock(), runningCron)
 					})
-					a.navSection(c, a.tr("能力"), func() {
+					a.navSection(c, trText("能力"), func() {
 						item("tools", trText("工具"), "", lucide.Wrench(), mcpFailed)
 						item("skills", trText("技能"), "", lucide.BookOpen(), 0)
-						item("subagents", trText("子代理"), "", lucide.Bot(), 0)
 						item("plugins", trText("插件"), "", lucide.Plug(), 0)
+						item("subagents", trText("子代理"), "", lucide.Bot(), 0)
+					})
+					a.navSection(c, trText("助手"), func() {
 						item("soul", trText("人格"), "", lucide.Sparkles(), 0)
 						item("memory", trText("记忆"), "", lucide.Brain(), 0)
 						item("commands", trText("指令"), "", lucide.Command(), 0)
@@ -166,7 +169,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 			})
 			// 底部：设置作为独立顶层入口，点击打开设置弹窗（不切换导航页）。
 			components.Sidebar(c).Children(func() {
-				el := build(a.tr("设置"), a.settings.open, lucide.Settings(), 0)
+				el := build(trText("设置"), a.settings.open, lucide.Settings(), 0)
 				el = el.Tooltip(acceleratorLabel("CmdOrCtrl+,") + trText(" 打开设置"))
 				el.OnClick(func() { a.openSettings() })
 			})

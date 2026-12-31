@@ -8,7 +8,7 @@ import (
 	logkit "desktop-agent/backend/logger"
 )
 
-// normalizeScriptHook 校验并规范化单条用户脚本 hook 配置（实现委托 hooks 包，与插件 hooks 共用口径）。
+// normalizeScriptHook 校验并规范化单条用户脚本 hook 配置（实现委托 hooks 包）。
 func normalizeScriptHook(cfg hooks.ScriptHookConfig) (hooks.ScriptHookConfig, error) {
 	return hooks.NormalizeScriptHookConfig(cfg)
 }

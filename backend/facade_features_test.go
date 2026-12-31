@@ -235,7 +235,7 @@ func TestModelRoutingSessionModelAndCronModel(t *testing.T) {
 	}
 }
 
-func TestBackupSanitizesModelKeychainMCPAndPluginConfig(t *testing.T) {
+func TestBackupSanitizesModelKeychainAndMCPConfig(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
 	if err := sys.cfg.SetModels([]config.ModelConfig{{
 		Name: "m1", BaseURL: "https://example.com/v1", APIKey: "sk-secret", Keychain: true,
@@ -246,15 +246,12 @@ func TestBackupSanitizesModelKeychainMCPAndPluginConfig(t *testing.T) {
 		[]string{"API_KEY=env-secret", "PLAIN=value"}, map[string]string{"Authorization": "Bearer hdr-secret"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := sys.cfg.SetPluginUserConfig("demo", map[string]any{"token": "plugin-secret"}); err != nil {
-		t.Fatal(err)
-	}
 	raw, err := sys.sanitizedConfigBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, secret := range []string{"sk-secret", "env-secret", "hdr-secret", "plugin-secret"} {
+	for _, secret := range []string{"sk-secret", "env-secret", "hdr-secret"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("导出配置泄露密钥 %q: %s", secret, text)
 		}
@@ -264,9 +261,6 @@ func TestBackupSanitizesModelKeychainMCPAndPluginConfig(t *testing.T) {
 	}
 	if !strings.Contains(text, "API_KEY=") {
 		t.Errorf("env 键名丢失: %s", text)
-	}
-	if strings.Contains(text, "pluginUserConfig") {
-		t.Errorf("导出配置不应包含 pluginUserConfig: %s", text)
 	}
 }
 

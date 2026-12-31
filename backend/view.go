@@ -83,14 +83,8 @@ type Skill = skill.Skill
 // PluginInfo 是一个已安装插件（含加载错误）的只读快照（插件页展示用）。
 type PluginInfo = plugin.Info
 
-// PluginConfigInfo 是插件 userConfig 表单快照（字段声明 + 当前值 + 缺失必填项）。
-type PluginConfigInfo = plugin.ConfigInfo
-
-// PluginConfigField 是插件 userConfig 的一项字段声明。
-type PluginConfigField = plugin.UserConfigField
-
-// SlashCommandInfo 是插件提供的斜杠命令快照。
-type SlashCommandInfo = plugin.SlashCommandInfo
+// SlashCommandInfo 是用户自定义斜杠命令快照。
+type SlashCommandInfo = usercommand.Info
 
 // SubagentDef 是用户自定义具名子代理定义（前端配置页读写）。
 type SubagentDef = config.SubagentDef
@@ -118,14 +112,17 @@ const (
 	MaxSubagentMaxTurns        = config.MaxSubagentMaxTurns
 )
 
-// DefaultSubagentTools 返回内置默认子代理的默认工具集副本（全部可开内置工具）。
-func DefaultSubagentTools() []string { return config.DefaultSubagentTools() }
-
 // SMTPConfig 是 send_email 工具使用的 SMTP 发信配置（设置页编辑用）。
 type SMTPConfig = config.SMTPConfig
 
 // WebSearchConfig 是联网搜索配置（设置页编辑用）。
 type WebSearchConfig = config.WebSearchConfig
+
+// 联网搜索结果数默认值与上限从配置域派生，供前端校验与提示复用。
+const (
+	DefaultWebSearchResults = config.DefaultWebSearchResults
+	MaxWebSearchResults     = config.MaxWebSearchResults
+)
 
 // ModelEntry 是设置页展示 / 编辑的一条模型配置。
 // BaseURL / APIKey 必填：每个模型独占自己的连接参数。

@@ -7,7 +7,7 @@ import (
 
 // loadSkillResourceToolDescription 是 load_skill_resource 工具的人类可读描述，
 // Definition 与 Description 共用。
-const loadSkillResourceToolDescription = "Loads a resource file within a skill directory (e.g. references/, assets/, scripts/, or other bundled subdirectories)."
+const loadSkillResourceToolDescription = "Loads a resource file within a skill directory (e.g. references/, assets/, scripts/, or other bundled subdirectories). Use it to read files bundled with a skill instead of general file tools."
 
 // loadSkillResourceParams 是 load_skill_resource 的参数。
 type loadSkillResourceParams struct {

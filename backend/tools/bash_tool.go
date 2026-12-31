@@ -19,6 +19,9 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
+// defaultBashTimeout 是 bash 工具单次命令默认超时；描述与执行共用。
+const defaultBashTimeout = 120 * time.Second
+
 // maxCombinedOutput 是单次命令输出的内存上限（字节）：
 // 产出型命令（yes、cat 大文件、失控循环 echo）在超时窗口内可产出数 GB
 // 输出，全量缓冲会触发 OOM。超限只保留末尾（错误信息通常在末尾）。
@@ -40,13 +43,13 @@ type bashParams struct {
 // NewBashTool 创建默认配置的 BashTool。
 func NewBashTool(workDir workspace.Provider) *BashTool {
 	return &BashTool{
-		timeout: 120 * time.Second,
+		timeout: defaultBashTimeout,
 		workDir: workDir,
 	}
 }
 
 // bashToolDescription 是 bash 工具的人类可读描述，Definition 与 Description 共用。
-const bashToolDescription = "Run a shell command in the workspace. Commands time out after 120 seconds; for very large output only the tail is kept."
+var bashToolDescription = fmt.Sprintf("Run a shell command in the workspace. Commands time out after %d seconds; for very large output only the tail is kept.", int(defaultBashTimeout/time.Second))
 
 // Name 返回工具名称。
 func (b *BashTool) Name() string {

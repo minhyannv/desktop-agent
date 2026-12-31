@@ -51,8 +51,11 @@ func resolvePath(workDir, p string, allowOutside bool) (string, error) {
 	// 返回、穿过时报错），只靠物理检查会让 workspace/lnk -> 外部目录 的
 	// 写新文件落到工作区外且不触发越界审批。这里用 Readlink 逐段解析链接
 	// 目标，工作区内部链接照常放行，逃逸的一律按软链接逃逸拒绝。
+	// 逐段解析从 realBase 起步：工作区根自身可能穿过系统链接（如 macOS
+	// /var → /private/var），从词法 base 起步得到的路径与 realBase 不同源，
+	// 会把工作区内部链接误判成逃逸。
 	if !allowOutside && HasLinkComponent(base, abs) {
-		linked, ok := resolveLinkSegments(base, abs)
+		linked, ok := resolveLinkSegments(realBase, abs, base)
 		if !ok || !withinWorkspace(realBase, linked) {
 			return "", fmt.Errorf("path escapes workspace via symlink: %s", p)
 		}
@@ -103,16 +106,18 @@ func resolveExistingSymlinks(abs string) (string, error) {
 }
 
 // resolveLinkSegments 逐段用 Readlink 解析目标路径上的链接，返回真实路径。
-// 它对 junction 同样能读出目标，无法判定（词法越界、循环、超过 16 段链接）时 ok=false，由调用方按越界处理。
-func resolveLinkSegments(root, target string) (string, bool) {
-	rel, ok := WorkspaceRel(root, target)
+// 相对路径从 lexicalRoot 求得，逐段链接解析从 realRoot（已解析系统链接的
+// 工作区根）起步，避免根路径本身穿过系统链接时结果与 realRoot 不同源。
+// 对 junction 同样能读出目标，无法判定（词法越界、循环、超过 16 段链接）时 ok=false，由调用方按越界处理。
+func resolveLinkSegments(realRoot, target, lexicalRoot string) (string, bool) {
+	rel, ok := WorkspaceRel(lexicalRoot, target)
 	if !ok {
 		return "", false
 	}
 	if rel == "." {
-		return root, true
+		return realRoot, true
 	}
-	dir := root
+	dir := realRoot
 	redirects := 0
 	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
 		dir = filepath.Join(dir, seg)
@@ -128,6 +133,11 @@ func resolveLinkSegments(root, target string) (string, bool) {
 			dest = filepath.Join(filepath.Dir(dir), dest)
 		}
 		dir = filepath.Clean(dest)
+	}
+	// 链接目标可能是穿过系统链接的词法路径（如 macOS 下链接到 /var/...），
+	// 比较前统一解析到真实路径。
+	if resolved, err := resolveExistingSymlinks(dir); err == nil {
+		dir = resolved
 	}
 	return dir, true
 }

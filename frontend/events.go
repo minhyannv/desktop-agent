@@ -266,7 +266,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		bind := func(tc *toolCall) {
 			tc.runID = ev.RunID
 			tc.subs = append(tc.subs, subStep{
-				id: ev.RunID + "-start", action: trText("子代理"),
+				id: ev.RunID + "-start", kind: subStepKindSub, action: trText("子代理任务"),
 				detail: ev.Text, status: chat.Running,
 			})
 			tc.state.Expanded = true
@@ -290,6 +290,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		if tc := card(); tc != nil {
 			tc.subs = append(tc.subs, subStep{
 				id:     fmt.Sprintf("%s-turn-%d", ev.RunID, len(tc.subs)),
+				kind:   subStepKindTurn,
 				action: trText("轮次"), detail: ev.Detail + " " + ev.Text,
 				status: chat.Completed,
 			})
@@ -298,14 +299,15 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		if tc := card(); tc != nil {
 			tc.subs = append(tc.subs, subStep{
 				id:     fmt.Sprintf("%s-tool-%d", ev.RunID, len(tc.subs)),
-				action: trText("工具"), detail: ev.Detail, status: chat.Running,
+				kind:   subStepKindTool,
+				action: trText("工具调用"), detail: ev.Detail, status: chat.Running,
 			})
 		}
 	case backend.EventSubToolEnd:
 		if tc := card(); tc != nil {
 			// 子代理工具串行执行：从后往前找最近一条仍在运行的工具行收敛。
 			for i := len(tc.subs) - 1; i >= 0; i-- {
-				if tc.subs[i].action == "工具" && tc.subs[i].status == chat.Running {
+				if tc.subs[i].kind == subStepKindTool && tc.subs[i].status == chat.Running {
 					tc.subs[i].status = subEndStatus(ev.Status)
 					tc.subs[i].output = ev.Text
 					break
@@ -316,7 +318,7 @@ func (a *chatApp) handleSubEvent(ev backend.AgentEvent) {
 		if tc := card(); tc != nil {
 			// 收敛起始行：子代理整体状态即 task 卡下的汇总状态。
 			for i := range tc.subs {
-				if tc.subs[i].action == "子代理" {
+				if tc.subs[i].kind == subStepKindSub {
 					tc.subs[i].status = subEndStatus(ev.Status)
 					tc.subs[i].output = ev.Text
 					break

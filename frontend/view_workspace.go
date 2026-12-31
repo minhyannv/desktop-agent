@@ -85,8 +85,8 @@ func (a *chatApp) switchWorkspace(dir string) {
 	}, func() {
 		a.workspace.busy = false
 		if err != nil {
-			a.workspace.err = err.Error()
-			a.showNotice(trText("切换工作区失败：")+err.Error(), false)
+			a.workspace.err = trErr(err)
+			a.showNotice(trText("切换工作区失败：")+trErr(err), false)
 			return
 		}
 		a.workspace.open = false
@@ -113,8 +113,8 @@ func (a *chatApp) pickWorkspace() {
 		Directory:   true,
 	}, func(path string, err error) {
 		if err != nil {
-			a.workspace.err = trText("打开文件夹选择框失败：") + err.Error()
-			a.showNotice(trText("打开文件夹选择框失败：")+err.Error(), false)
+			a.workspace.err = trText("打开文件夹选择框失败：") + trErr(err)
+			a.showNotice(trText("打开文件夹选择框失败：")+trErr(err), false)
 			return
 		}
 		if path == "" {

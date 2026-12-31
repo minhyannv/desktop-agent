@@ -263,8 +263,9 @@ func TestSupportsToolsFalseOmitsToolsAndPrompt(t *testing.T) {
 	if defs, _ := ag.assembleToolPool(); len(defs) != 0 {
 		t.Errorf("tool defs should be empty, got %d", len(defs))
 	}
-	if strings.Contains(ag.systemPrompt(), "Available tools:") {
-		t.Errorf("system prompt should not list tools:\n%s", ag.systemPrompt())
+	prompt := ag.systemPrompt()
+	if strings.Contains(prompt, "todo_write") || strings.Contains(prompt, "get_current_time") {
+		t.Errorf("no-tools model prompt should omit tool-specific instructions:\n%s", prompt)
 	}
 }
 
@@ -483,8 +484,8 @@ func TestSubagentRawProtocolSystemPromptNotDuplicated(t *testing.T) {
 	}
 }
 
-// 默认子代理配置在运行时生效：自定义提示拼在内置身份说明之前，工具白名单与轮次上限生效，
-// 模型为空时回退路由 SubagentModel，未配置时使用默认工具集与默认提示。
+// 默认子代理配置在运行时生效：自定义提示拼在内置身份说明之前，可用工具与轮次上限生效，
+// 模型为空时回退路由 SubagentModel，未配置时使用默认提示且权限默认不开放。
 func TestDefaultSubagentConfigRuntime(t *testing.T) {
 	cfg := config.LoadConfigFrom(t.TempDir() + "/config.json")
 	if err := cfg.SetModelsAndRouting([]config.ModelConfig{
@@ -495,13 +496,8 @@ func TestDefaultSubagentConfigRuntime(t *testing.T) {
 	}
 	ag := NewAgent(Params{Cfg: cfg})
 	base := ag.defaultSubagentDef()
-	if base == nil || len(base.Tools) != len(config.DefaultSubagentTools()) {
-		t.Fatalf("未配置时默认子代理应使用默认工具集: %+v", base)
-	}
-	for i, want := range config.DefaultSubagentTools() {
-		if base.Tools[i] != want {
-			t.Fatalf("默认工具集不符: %+v", base.Tools)
-		}
+	if base == nil || len(base.Tools) != 0 || len(base.Skills) != 0 {
+		t.Fatalf("未配置时默认子代理应默认不开放工具与技能: %+v", base)
 	}
 	if err := cfg.SaveDefaultSubagent(config.SubagentDef{
 		Name:        config.DefaultSubagentName,

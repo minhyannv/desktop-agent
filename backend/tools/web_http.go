@@ -45,7 +45,7 @@ func webDialContext(ctx context.Context, network, addr string) (net.Conn, error)
 	return conn, nil
 }
 
-// newWebFetchClient 构造带外发约束的 HTTP 客户端（与插件市场共用 netguard 实现，
+// newWebFetchClient 构造带外发约束的 HTTP 客户端（与插件市场 Git 代理共用 netguard 实现，
 // 禁止代理与连接复用，重定向逐跳校验）；保留原 web_fetch 错误前缀。
 func newWebFetchClient() *http.Client {
 	client := netguard.NewClient(webFetchTimeout, webFetchMaxRedirects)

@@ -166,7 +166,7 @@ func TestSubagentPromptIncludesAllSkills(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{},
 	})
-	def := &SubagentDef{Type: "demo:reviewer", Prompt: "你是审查者。", Tools: config.DefaultSubagentTools()}
+	def := &SubagentDef{Type: "demo:reviewer", Prompt: "你是审查者。", Tools: []string{"read_file", "grep"}}
 	prompt := ag.subagentSystemPromptFor(def)
 	if !strings.HasPrefix(prompt, "你是审查者。") {
 		t.Errorf("具名提示应位于最前:\n%s", prompt)
@@ -175,9 +175,6 @@ func TestSubagentPromptIncludesAllSkills(t *testing.T) {
 		if !strings.Contains(prompt, skillName) {
 			t.Errorf("全部已启用技能都应出现在提示中，缺少 %q:\n%s", skillName, prompt)
 		}
-	}
-	if !strings.Contains(prompt, timeSection) {
-		t.Errorf("提示应包含时间说明:\n%s", prompt)
 	}
 
 	// 默认子代理与其他插件子代理同样能看到全部技能；MCP 仍按访问策略隔离。
@@ -190,7 +187,7 @@ func TestSubagentPromptIncludesAllSkills(t *testing.T) {
 			t.Errorf("默认子代理应可见全部技能，缺少 %q:\n%s", skillName, strict)
 		}
 	}
-	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他插件", Tools: config.DefaultSubagentTools()})
+	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他插件", Tools: []string{"read_file", "grep"}})
 	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
 		if !strings.Contains(other, skillName) {
 			t.Errorf("其他插件子代理应可见全部技能，缺少 %q:\n%s", skillName, other)
@@ -202,13 +199,15 @@ func TestSubagentPromptIncludesAllSkills(t *testing.T) {
 	}
 }
 
-func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
+func TestSubagentRuntimeToolPermissionsAndMCPAccess(t *testing.T) {
 	ag, mcpFake, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{"demo__fetch": true},
 	})
+	// MCP 工具由 可用 MCP 服务器单独控制，不需要出现在可用工具列表中。
 	def := &SubagentDef{
 		Type:   "demo:reviewer",
-		Tools:  []string{"read_file", "load_skill", "mcp__demo__fetch", "get_current_time", "mystery"},
+		Tools:  []string{"read_file", "get_current_time", "mystery"},
+		Skills: []string{"demo:hello"},
 		Prompt: "你是审查者。",
 	}
 	defs, reg, handlers := ag.subagentRuntime(def)
@@ -219,12 +218,12 @@ func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
 			visible[d.OfFunction.Function.Name] = true
 		}
 	}
-	for _, want := range []string{"read_file", "load_skill", "get_current_time", "mcp__demo__fetch"} {
+	for _, want := range []string{"read_file", "load_skill", "list_skills", "load_skill_resource", "get_current_time", "mcp__demo__fetch"} {
 		if !visible[want] {
 			t.Errorf("子代理工具定义缺少 %q: %v", want, visible)
 		}
 	}
-	for _, unwanted := range []string{"bash", "write_file", "list_skills", "mcp__demo__secret"} {
+	for _, unwanted := range []string{"bash", "write_file", "mcp__demo__secret"} {
 		if visible[unwanted] {
 			t.Errorf("子代理工具定义不应包含 %q: %v", unwanted, visible)
 		}
@@ -243,19 +242,19 @@ func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	// 白名单内工具可执行。
+	// 可用工具内的调用可执行。
 	out := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("get_current_time", `{}`), reg, handlers, def.Tools)
 	if strings.Contains(out, "not available") || strings.Contains(out, "Unknown:") {
-		t.Errorf("白名单内 get_current_time 应可执行: %q", out)
+		t.Errorf("允许范围内 get_current_time 应可执行: %q", out)
 	}
-	// 白名单外内置工具被拒绝。
+	// 允许范围外内置工具被拒绝。
 	out = ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("bash", `{"command":"echo hi"}`), reg, handlers, def.Tools)
 	if !strings.Contains(out, `tool "bash" is not available to this subagent`) {
-		t.Errorf("白名单外工具应拒绝: %q", out)
+		t.Errorf("不在可用工具内的工具应拒绝: %q", out)
 	}
-	// 白名单内但未注册的工具返回 Unknown。
+	// 可用工具内但未注册的工具返回 Unknown。
 	out = ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("mystery", `{}`), reg, handlers, def.Tools)
 	if !strings.Contains(out, "Unknown: mystery") {
@@ -271,27 +270,27 @@ func TestSubagentRuntimeToolAllowlistAndMCPAccess(t *testing.T) {
 		t.Errorf("MCP handler 调用记录 = %v", mcpFake.calls)
 	}
 
-	// 技能工具不按插件维度限制：用户技能与各插件技能都可加载。
+	// 技能工具由 def.Skills 可用技能列表控制：选中的可加载，未选中的拒绝，且不依赖可用工具列表。
 	allowOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"demo:hello"}`), reg, handlers, def.Tools)
 	if !strings.Contains(allowOut, "Do hello thing.") {
-		t.Errorf("插件技能应可加载: %q", allowOut)
+		t.Errorf("选中技能应可加载: %q", allowOut)
 	}
 	otherOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"demo:other"}`), reg, handlers, def.Tools)
-	if !strings.Contains(otherOut, "Do secret thing.") {
-		t.Errorf("其他插件技能也应可加载: %q", otherOut)
+	if !strings.Contains(otherOut, "not found") {
+		t.Errorf("未选中技能应拒绝加载: %q", otherOut)
 	}
 	userOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"mine"}`), reg, handlers, def.Tools)
-	if !strings.Contains(userOut, "Do user thing.") {
-		t.Errorf("用户技能应可加载: %q", userOut)
+	if !strings.Contains(userOut, "not found") {
+		t.Errorf("未选中的用户技能应拒绝加载: %q", userOut)
 	}
 }
 
 func TestToolAllowedPatterns(t *testing.T) {
 	if toolAllowed(nil, "anything") || toolAllowed([]string{}, "anything") {
-		t.Error("空白名单应不允许任何工具")
+		t.Error("空工具列表应不允许任何工具")
 	}
 	if !toolAllowed([]string{"read_file"}, "read_file") {
 		t.Error("精确匹配应允许")
@@ -306,7 +305,7 @@ func TestToolAllowedPatterns(t *testing.T) {
 		t.Error("通配不应匹配其他前缀")
 	}
 	if !toolAllowed([]string{"a*", "b"}, "abc") || !toolAllowed([]string{"a*", "b"}, "b") {
-		t.Error("多项白名单任一匹配即允许")
+		t.Error("多项可用工具任一匹配即允许")
 	}
 }
 
@@ -323,18 +322,66 @@ func TestSpawnNamedSubagentUnknownType(t *testing.T) {
 	}
 }
 
-// 零工具子代理不暴露任何工具定义，也不注入时间/技能说明。
+// 零工具子代理不暴露任何工具定义，也不注入技能说明。
 func TestSubagentRuntimeZeroTools(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{"demo__fetch": true},
 	})
-	def := &SubagentDef{Type: "chat-only", Prompt: "纯对话"}
+	def := &SubagentDef{Type: "chat-only", Prompt: "纯对话", Skills: []string{}}
 	defs, _, handlers := ag.subagentRuntime(def)
 	if len(defs) != 0 || len(handlers) != 0 {
 		t.Errorf("零工具子代理不应有工具定义或 MCP handler: defs=%d handlers=%v", len(defs), handlers)
 	}
 	prompt := ag.subagentSystemPromptFor(def)
-	if strings.Contains(prompt, timeSection) || strings.Contains(prompt, skillSection) || strings.Contains(prompt, "demo:hello") {
-		t.Errorf("零工具子代理不应注入时间/技能说明:\n%s", prompt)
+	if strings.Contains(prompt, "<available_skills>") || strings.Contains(prompt, "demo:hello") {
+		t.Errorf("零工具子代理不应注入技能说明:\n%s", prompt)
+	}
+}
+
+// 子代理可用技能只注入选中的技能，并拒绝 load_skill 加载未选中的技能。
+func TestSubagentSkillSelectionFiltersCatalogAndTools(t *testing.T) {
+	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{})
+	def := &SubagentDef{
+		Type:   "scoped",
+		Prompt: "只用一个技能",
+		Tools:  []string{"read_file"},
+		Skills: []string{"demo:hello"},
+	}
+	prompt := ag.subagentSystemPromptFor(def)
+	if !strings.Contains(prompt, "demo:hello") {
+		t.Fatalf("选中技能应出现在提示中:\n%s", prompt)
+	}
+	for _, unwanted := range []string{"mine", "demo:other"} {
+		if strings.Contains(prompt, "<name>\n"+unwanted) {
+			t.Errorf("未选中技能 %q 不应出现在提示中:\n%s", unwanted, prompt)
+		}
+	}
+	defs, reg, _ := ag.subagentRuntime(def)
+	visible := map[string]bool{}
+	for _, d := range defs {
+		if d.OfFunction != nil {
+			visible[d.OfFunction.Function.Name] = true
+		}
+	}
+	if !visible["load_skill"] || !visible["list_skills"] || visible["bash"] {
+		t.Errorf("技能工具应自动加入且普通工具仍按可用工具过滤: %v", visible)
+	}
+	tool := reg.Get("list_skills")
+	if tool == nil {
+		t.Fatal("工具表缺少 list_skills")
+	}
+	out, _ := tool.Execute("{}")
+	if !strings.Contains(out, "demo:hello") || strings.Contains(out, "mine") || strings.Contains(out, "demo:other") {
+		t.Errorf("list_skills 应只返回选中的技能:\n%s", out)
+	}
+	load := reg.Get("load_skill")
+	if load == nil {
+		t.Fatal("工具表缺少 load_skill")
+	}
+	if out, status := load.Execute(`{"name":"mine"}`); status == "success" && !strings.Contains(out, "not found") {
+		t.Errorf("未选中技能应被拒绝: %s", out)
+	}
+	if _, status := load.Execute(`{"name":"demo:hello"}`); status != "success" {
+		t.Errorf("选中技能应可加载: status=%s", status)
 	}
 }

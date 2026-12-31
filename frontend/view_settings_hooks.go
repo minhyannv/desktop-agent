@@ -325,13 +325,13 @@ func (a *chatApp) syncHooks(msg string, ok bool) {
 func (a *chatApp) submitHookAdd() {
 	cfg, err := parseHookDraft(a.settings.hookAdd)
 	if err != nil {
-		a.settings.hookAddErr = err.Error()
+		a.settings.hookAddErr = trErr(err)
 		a.settings.hooksStatus = ""
 		return
 	}
 	next := append(append([]backend.ScriptHookConfig(nil), a.settings.hooksDraft...), cfg)
 	if err := a.backend.SetScriptHooks(next); err != nil {
-		a.settings.hookAddErr = err.Error()
+		a.settings.hookAddErr = trErr(err)
 		a.settings.hooksStatus = ""
 		return
 	}
@@ -349,14 +349,14 @@ func (a *chatApp) submitHookEdit() {
 	}
 	cfg, err := parseHookDraft(a.settings.hookEdit)
 	if err != nil {
-		a.settings.hookEditErr = err.Error()
+		a.settings.hookEditErr = trErr(err)
 		a.settings.hooksStatus = ""
 		return
 	}
 	next := append([]backend.ScriptHookConfig(nil), a.settings.hooksDraft...)
 	next[i] = cfg
 	if err := a.backend.SetScriptHooks(next); err != nil {
-		a.settings.hookEditErr = err.Error()
+		a.settings.hookEditErr = trErr(err)
 		a.settings.hooksStatus = ""
 		return
 	}
@@ -372,7 +372,7 @@ func (a *chatApp) deleteHook(i int) {
 	next = append(next, a.settings.hooksDraft[:i]...)
 	next = append(next, a.settings.hooksDraft[i+1:]...)
 	if err := a.backend.SetScriptHooks(next); err != nil {
-		a.settings.hooksStatus, a.settings.hooksStatusOK = trText("删除失败：")+err.Error(), false
+		a.settings.hooksStatus, a.settings.hooksStatusOK = trText("删除失败：")+trErr(err), false
 		return
 	}
 	a.syncHooks(trText("已删除 hook"), true)

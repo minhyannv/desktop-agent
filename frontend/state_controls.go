@@ -2,14 +2,13 @@ package frontend
 
 import "github.com/egoist/mygo/ui"
 
-// toggleState：工具/技能/MCP/插件开关图（指针跨帧复用保持 Switch 绑定稳定；
+// toggleState：工具/技能/MCP 开关图（指针跨帧复用保持 Switch 绑定稳定；
 // 持久化副作用只由 appSwitch 的用户 Changed 事件驱动，不在渲染期做值 diff 写盘）。
 type toggleState struct {
 	toolOn    toggleSet // 内置工具开关
 	skillOn   toggleSet // 技能开关
 	mcpOn     toggleSet // MCP 服务器开关
 	mcpToolOn toggleSet // MCP 服务器内逐工具开关（key: 服务器|工具名）
-	pluginOn  toggleSet // 插件启用开关
 }
 
 // toggleSet 是一组「名字 → 开关指针」的绑定状态。
@@ -153,7 +152,7 @@ func (a *chatApp) saveBoolToggle(set *toggleSet, key string, next bool, domain *
 		domain.settle(a.backend.StateVersion())
 		if err != nil {
 			set.rollback(key, !next)
-			a.showNotice(failMsg+trText("：")+err.Error(), false)
+			a.showNotice(failMsg+trText("：")+trErr(err), false)
 		} else {
 			set.markSent(key, next)
 		}
@@ -177,7 +176,7 @@ func (a *chatApp) saveInstantPref(key string, apply func() error, rollback func(
 		a.settings.instantSaving[key] = false
 		if err != nil {
 			rollback()
-			setStatus(status, okFlag, trText("保存失败：")+err.Error(), false)
+			setStatus(status, okFlag, trText("保存失败：")+trErr(err), false)
 			return
 		}
 		if onOK != nil {

@@ -39,7 +39,7 @@ func (a *chatApp) contextBar(c *ui.Context) {
 		if u.Tokens >= 1000 {
 			tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)
 		}
-		text := trText("上下文 ~") + tokens + " tokens（" + fmt.Sprint(u.Percent) + "%）"
+		text := trTextf("上下文 ~%s tokens（%d%%）", tokens, u.Percent)
 		color := t.TextMuted
 		if u.Compacting || a.compactingNow {
 			// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间。
@@ -60,7 +60,7 @@ func (a *chatApp) contextBar(c *ui.Context) {
 func (a *chatApp) composerAccessory(c *ui.Context) {
 	disabled := a.runningNow()
 	ui.Row(c).AlignItems(ui.Center).Gap(space2).MinWidth(0).Children(func() {
-		if btn := components.IconButton(c, lucide.ImagePlus(), a.tr("添加图片"), components.IconButtonCompact).
+		if btn := components.IconButton(c, lucide.ImagePlus(), trText("添加图片"), components.IconButtonCompact).
 			Disabled(disabled); btn.Clicked() {
 			a.pickImages()
 		}
@@ -82,11 +82,18 @@ func (a *chatApp) composerAttachments(c *ui.Context) {
 			a.pendingFiles = append(a.pendingFiles[:i], a.pendingFiles[i+1:]...)
 		}
 	}
+	// Composer 自身只在文本非空时启用发送；仅带图片、没有文字时直接提供
+	// 「发送图片」按钮，交互意图明确，也不依赖往草稿里塞不可见字符。
+	if strings.TrimSpace(a.draft) == "" && !a.runningNow() {
+		if btn := components.Button(c, trText("发送图片"), components.ButtonPrimary); btn.Clicked() {
+			a.send()
+		}
+	}
 }
 
 // pickImages 只筛选支持的图片格式。
 func (a *chatApp) pickImages() {
-	a.pickFiles("ui.pickImages", a.tr("添加图片"), []mygo.FileFilter{{
+	a.pickFiles("ui.pickImages", trText("添加图片"), []mygo.FileFilter{{
 		Name:       trText("图片"),
 		Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "bmp"},
 	}})
@@ -110,7 +117,7 @@ func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 		Filters:  filters,
 	}, func(paths []string, err error) {
 		if err != nil {
-			a.showNotice(trText("打开文件选择框失败：")+err.Error(), false)
+			a.showNotice(trText("打开文件选择框失败：")+trErr(err), false)
 			return
 		}
 		if parts := a.addPendingFiles(paths); len(parts) > 0 {
@@ -249,7 +256,7 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 // selectModel 切换当前模型：失败给出明确原因，成功即时同步 UI 并回读确认。
 func (a *chatApp) selectModel(name string) {
 	if err := a.backend.SetSessionModel(name); err != nil {
-		a.showNotice(trText("切换模型失败：")+err.Error(), false)
+		a.showNotice(trText("切换模型失败：")+trErr(err), false)
 		return
 	}
 	a.syncConfigNow()
@@ -266,31 +273,22 @@ func (a *chatApp) selectModel(name string) {
 // Accessory 插槽放模型选择器（卡片底部左侧）；回合运行中显示 Stop，
 // 此时有草稿仍显示发送按钮（Enter 进入排队，等待当前回合下一步生效）。
 func (a *chatApp) composer(c *ui.Context) {
-	placeholder, sendLabel := a.tr("输入消息"), a.tr("发送")
+	placeholder, sendLabel := trText("输入消息"), trText("发送")
 	opts := chat.ComposerOptions{
 		Label:       trText("消息"),
 		Placeholder: placeholder,
 		SendLabel:   sendLabel,
-		StopLabel:   a.tr("停止"),
+		StopLabel:   trText("停止"),
 		Running:     a.runningNow(),
 		Accessory:   a.composerAccessory,
 	}
 	if len(a.pendingFiles) > 0 {
 		opts.Attachments = a.composerAttachments
 	}
-	// Composer 只按文本是否为空控制发送按钮；仅带附件时临时注入零宽占位符，
-	// 让发送按钮/Enter 可用，渲染后立即移除，不进入真实草稿与提交内容。
+	// 草稿原样交给 Composer；仅附件无文本时的发送入口由 composerAttachments
+	// 里的「发送图片」按钮提供（不再往草稿注入零宽占位符）。
 	draft := a.draft
-	const attachmentOnlySpacer = "\u200b"
-	injected := false
-	if strings.TrimSpace(draft) == "" && len(a.pendingFiles) > 0 && !a.runningNow() {
-		draft = attachmentOnlySpacer
-		injected = true
-	}
 	res := chat.Composer(c, &draft, opts)
-	if injected {
-		draft = strings.TrimPrefix(draft, attachmentOnlySpacer)
-	}
 	a.draft = draft
 	if res.Send {
 		a.send()
@@ -320,7 +318,7 @@ func (a *chatApp) sendQueuedTextNow(text string) {
 	}
 	taken, err := a.backend.SendQueuedNow([]string{text})
 	if err != nil {
-		a.showNotice(trText("立即发送失败：")+err.Error(), false)
+		a.showNotice(trText("立即发送失败：")+trErr(err), false)
 		return
 	}
 	if len(taken) == 0 {
@@ -333,10 +331,9 @@ func (a *chatApp) sendQueuedTextNow(text string) {
 	a.showNotice(trText("已中断当前回合，正在立即发送排队消息"), true)
 }
 
-// steerTurn 把用户补充消息作为引导插入当前回合（steering）并更新本地展示；
-// 斜杠指令展开由后端完成，展示与落盘保留用户原始输入。
-// 提交成功先进入排队态，等后端 EventTurnInput 在生效位置落成普通用户气泡。
-// 失败返回原因，由调用方保留草稿并提示。
+// steerTurn 把用户补充消息作为引导插入当前回合（steering）：斜杠指令展开由后端完成，
+// 展示与落盘保留用户原始输入；提交成功先进入排队态，等后端 EventTurnInput 在生效位置
+// 落成普通用户气泡；失败返回原因，由调用方保留草稿并提示。
 func (a *chatApp) steerTurn(text string) error {
 	if err := a.backend.Steer(text); err != nil {
 		return err
@@ -454,14 +451,11 @@ func (a *chatApp) send() {
 			return
 		}
 		if err := a.steerTurn(text); err != nil {
-			a.showNotice(trText("插入当前回合失败：")+err.Error(), false)
+			a.showNotice(trText("插入当前回合失败：")+trErr(err), false)
 			return
 		}
 		a.draft = ""
 		return
-	}
-	if a.submitting {
-		return // 上一笔带附件的提交仍在读图/编码中，避免连点重复提交
 	}
 	files := append([]string(nil), a.pendingFiles...)
 	draftBefore := a.draft
@@ -483,7 +477,7 @@ func (a *chatApp) send() {
 	if len(files) == 0 {
 		if err := submit(); err != nil {
 			a.rollbackTurn(tr)
-			a.showNotice(trText("提交失败：")+err.Error(), false)
+			a.showNotice(trText("提交失败：")+trErr(err), false)
 			return
 		}
 		a.draft = ""
@@ -516,7 +510,7 @@ func (a *chatApp) finishAttachmentSubmit(originSession, draftBefore string, file
 	}
 	if submitErr != nil {
 		a.rollbackTurn(tr)
-		a.showNotice(trText("提交失败：")+submitErr.Error(), false)
+		a.showNotice(trText("提交失败：")+trErr(submitErr), false)
 		return
 	}
 	// 后台读图期间用户可能继续编辑草稿或增删附件：仅在未被改动时清空，避免吞掉新输入。

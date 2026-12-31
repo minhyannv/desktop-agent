@@ -152,9 +152,6 @@ func (c *Config) ApplyBackup(data []byte) error {
 	if mergedMCP != nil {
 		c.mcpServers = mergedMCP
 	}
-	// 已启用插件（c.enabledPlugins）刻意不随备份覆盖：插件启用代表允许执行其 hooks 与外部进程，
-	// 必须经用户确认后走 System.SetPluginEnabled 完整流程（技能同步/MCP 连接/配置检查）。
-	// 由 System.ImportBackup 把备份建议启用的插件名单返回给 UI 弹确认。
 	c.cleanupModelRoutingLocked()
 	return c.saveOrRestore(snap)
 }

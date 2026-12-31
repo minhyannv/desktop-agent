@@ -60,12 +60,12 @@ func (a *chatApp) sessionBar(c *ui.Context) {
 	pageHeader(c, trText("对话"), subtitle, func() {
 		// 新建对话是对话页主操作：用 Primary 与历史对话（Ghost）拉开层级；
 		// 当前模型只在输入框选择器展示，避免页头重复。
-		if btn := components.Button(c, a.tr("新建对话"), components.ButtonPrimary).
+		if btn := components.Button(c, trText("新建对话"), components.ButtonPrimary).
 			Disabled(a.runningNow()); btn.Clicked() {
 			a.newSessionAction(false)
 		}
 		// 历史对话：全窗口遮罩 + 右侧全高抽屉（Esc / 遮罩点击收起）。
-		if histBtn := components.Button(c, a.tr("历史对话"), components.ButtonGhost); histBtn.Clicked() {
+		if histBtn := components.Button(c, trText("历史对话"), components.ButtonGhost); histBtn.Clicked() {
 			a.refreshSessions() // 打开时即时刷新，避免显示旧列表
 			a.session.historyExpanded = !a.session.historyExpanded
 		}
@@ -112,7 +112,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 	ui.Box(c).FillWidth().Padding(space18, space20, space14, space20).Children(func() {
 		ui.Row(c).FillWidth().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.MessagesSquare()).Size(20, 20).Shrink(0).TextColor(t.Accent)
-			components.Text(c, a.tr("历史对话")).FontSize(fontDialog).Bold().Grow(1).MinWidth(0)
+			components.Text(c, trText("历史对话")).FontSize(fontDialog).Bold().Grow(1).MinWidth(0)
 			if components.IconButton(c, lucide.X(), trText("关闭"), components.IconButtonPlain).Clicked() {
 				a.session.historyExpanded = false
 			}
@@ -127,7 +127,7 @@ func (a *chatApp) historyList(c *ui.Context) {
 	if len(a.session.sessions) > 0 {
 		ui.Box(c).FillWidth().Padding(0, space20, space14, space20).Children(func() {
 			components.TextBox(c, &a.session.search, components.TextBoxOptions{LeadingIcon: lucide.Search()}).
-				Placeholder(a.tr("搜索会话标题或消息内容")).Label(a.tr("搜索会话")).FillWidth().
+				Placeholder(trText("搜索会话标题或消息内容")).Label(trText("搜索会话")).FillWidth().
 				OnChange(func() { a.ensureSessionSearch(strings.TrimSpace(a.session.search)) })
 		})
 	}
@@ -240,7 +240,7 @@ func (a *chatApp) sessionRow(c *ui.Context, s backend.SessionMeta, current bool)
 					a.switchSessionAction(s.ID)
 				}
 				if current {
-					components.Badge(c, a.tr("当前"), components.BadgeOptions{Tone: components.BadgeAccent})
+					components.Badge(c, trText("当前"), components.BadgeOptions{Tone: components.BadgeAccent})
 				}
 			})
 			// ② 时间与操作：低频操作收进「⋯」菜单，行内只剩时间与菜单入口。
@@ -416,7 +416,7 @@ func (a *chatApp) exportSession(id, title string) {
 		Filters:     []mygo.FileFilter{{Name: "Markdown", Extensions: []string{"md"}}},
 	}, func(path string, err error) {
 		if err != nil {
-			a.showNotice(trText("打开保存对话框失败：")+err.Error(), false)
+			a.showNotice(trText("打开保存对话框失败：")+trErr(err), false)
 			return
 		}
 		if path == "" {
@@ -429,7 +429,7 @@ func (a *chatApp) exportSession(id, title string) {
 // writeSessionExport 把指定会话写到用户选定路径并提示成败（对话框确认后的落盘步骤）。
 func (a *chatApp) writeSessionExport(id, path string) {
 	if err := a.backend.ExportSession(id, path); err != nil {
-		a.showNotice(trText("导出会话失败：")+err.Error(), false)
+		a.showNotice(trText("导出会话失败：")+trErr(err), false)
 		return
 	}
 	a.showNotice(trText("会话已导出：")+path, true)

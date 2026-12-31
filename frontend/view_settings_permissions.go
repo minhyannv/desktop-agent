@@ -124,7 +124,7 @@ func (a *chatApp) savePermissionMode(target, mode string) {
 		a.domains.perm.settle(a.backend.StateVersion())
 		if err != nil {
 			a.settings.permSel.rollback(target, prev)
-			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, trText("保存失败：")+err.Error(), false)
+			setStatus(&a.settings.permStatus, &a.settings.permStatusOK, trText("保存失败：")+trErr(err), false)
 		} else {
 			a.settings.permSel.markSent(target, mode)
 			switch target {

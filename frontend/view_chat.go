@@ -25,7 +25,7 @@ func (a *chatApp) copyText(text, okMsg string) {
 	}
 	if a.win != nil {
 		if err := mygo.Clipboard.Write(transfer.TextData(text)); err != nil {
-			a.showNotice(trText("复制失败：")+err.Error(), false)
+			a.showNotice(trText("复制失败：")+trErr(err), false)
 			return
 		}
 	}
@@ -75,11 +75,11 @@ func (a *chatApp) welcome(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(space10).Children(func() {
 		components.Icon(c, lucide.Sparkles).Size(28, 28).TextColor(t.Accent)
-		components.Text(c, a.tr("有什么可以帮你？")).FontSize(fontPage).Bold()
+		components.Text(c, trText("有什么可以帮你？")).FontSize(fontPage).Bold()
 		if len(a.model.models) == 0 {
-			components.Text(c, a.tr("尚未配置模型")).FontSize(fontSmall).TextColor(t.TextMuted)
+			components.Text(c, trText("尚未配置模型")).FontSize(fontSmall).TextColor(t.TextMuted)
 			// 设置是全局弹窗，不占导航页：必须走 openSettings。
-			if btn := components.Button(c, a.tr("去设置"), components.ButtonPrimary); btn.Clicked() {
+			if btn := components.Button(c, trText("去设置"), components.ButtonPrimary); btn.Clicked() {
 				a.openSettings()
 			}
 			return
@@ -172,8 +172,7 @@ func (a *chatApp) renderUserBubble(c *ui.Context, text string, files []string) {
 	})
 }
 
-// renderQueuedPrompt 渲染已接受但模型尚未消费的补充输入（灰态排队中）。
-// renderQueuedPrompt 渲染排队中的用户输入（灰态）与「立即发送」操作：
+// renderQueuedPrompt 渲染排队中的用户输入（灰态，模型尚未消费）与「立即发送」操作：
 // 点击后中断当前回合，把这条消息作为新回合发送。
 func (a *chatApp) renderQueuedPrompt(c *ui.Context, text string) {
 	t := c.Theme()
@@ -400,11 +399,9 @@ func turnPromptText(tr *turnRecord) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// renderTurnPrompt 渲染用户气泡内容：附件文件名行与用户原始输入
-// （每条用户输入各自渲染，不单独标注）。
-// 空行分隔的段落逐段渲染并留出段间距，长输入更易读；复制/重试仍只操作纯输入。
-// 每条用户消息各自渲染，复制只复制本条输入。
-// 附件标签由结构化 files 路径派生（不拼进 prompt 文本）。
+// renderTurnPrompt 渲染一条用户气泡内容：附件文件名行与原始输入。
+// 附件标签由结构化 files 路径派生（不拼进 prompt 文本）；空行分隔的段落逐段渲染
+// 并留出段间距，长输入更易读，复制/重试仍只操作纯输入。
 func renderTurnPrompt(c *ui.Context, prompt string, files []string) {
 	t := c.Theme()
 	ui.Column(c).MinWidth(0).Gap(space6).Children(func() {
@@ -505,7 +502,7 @@ func (a *chatApp) retryButton(c *ui.Context, tr *turnRecord) {
 	if a.runningNow() {
 		return
 	}
-	if btn := components.Button(c, a.tr("重试"), components.ButtonGhost); btn.Clicked() {
+	if btn := components.Button(c, trText("重试"), components.ButtonGhost); btn.Clicked() {
 		if strings.TrimSpace(a.draft) != "" || len(a.pendingFiles) > 0 {
 			a.showNotice(trText("输入框还有未发送内容或附件，请先发送或清空后再重试"), false)
 			return

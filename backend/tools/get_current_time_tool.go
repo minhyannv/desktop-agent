@@ -13,6 +13,8 @@ import (
 // getCurrentTimeToolDescription 是工具的人类可读描述，Definition 与 Description 共用。
 // 描述保持静态：不写当前时间或默认时区，避免破坏提示词前缀缓存。
 const getCurrentTimeToolDescription = "Get the current date, time and weekday in the user's timezone. " +
+	"Call this whenever a request involves the current date, time, weekday, or relative time such as today, " +
+	"tomorrow or next week; do not guess the current date or time. " +
 	"Returns local time, ISO 8601 timestamp, weekday, timezone name, UTC time and Unix timestamp."
 
 // TimezoneProvider 是时区配置端口：返回 IANA 时区名，空串表示跟随系统。

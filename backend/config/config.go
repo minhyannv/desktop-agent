@@ -28,17 +28,12 @@ type fileConfig struct {
 	MCPServers     map[string]MCPServerConfig `json:"mcpServers"`
 	DisabledTools  []string                   `json:"disabledTools"`
 	DisabledSkills []string                   `json:"disabledSkills"`
-	Permissions    PermissionsConfig          `json:"permissions"`              // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
-	SMTP           SMTPConfig                 `json:"smtp"`                     // send_email 工具使用的 SMTP 配置（含明文密码，文件 0600）
-	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"`  // 敏感词检测配置
-	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`      // 联网搜索配置
-	Timezone       string                     `json:"timezone,omitempty"`       // 用户配置时区（空 = 跟随系统）
-	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`          // 用户脚本 hook 列表（内置安全 hook 不在此列）
-	EnabledPlugins []string                   `json:"enabledPlugins,omitempty"` // 已启用插件名（插件默认关闭，安装不等于启用）
-	// Marketplaces 已添加的插件市场记录（名称 → 来源；缓存目录在 dataDir/plugins/marketplaces/<name>）。
-	Marketplaces []MarketplaceRecord `json:"marketplaces,omitempty"`
-	// PluginUserConfig 插件 userConfig 的已保存值（插件名 → 键值映射）。
-	PluginUserConfig map[string]map[string]any `json:"pluginUserConfig,omitempty"`
+	Permissions    PermissionsConfig          `json:"permissions"`             // 工具审批配置（默认模式 / 按工具覆盖 / 越过工作区）
+	SMTP           SMTPConfig                 `json:"smtp"`                    // send_email 工具使用的 SMTP 配置（含明文密码，文件 0600）
+	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
+	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
+	Timezone       string                     `json:"timezone,omitempty"`      // 用户配置时区（空 = 跟随系统）
+	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`         // 用户脚本 hook 列表（内置安全 hook 不在此列）
 	// Subagents 用户自定义具名子代理定义（按名称唯一）。
 	Subagents []SubagentDef `json:"subagents,omitempty"`
 	// DefaultSubagent 内置默认子代理的可编辑配置（模型仍在 subagentModel 路由字段）。
@@ -54,12 +49,6 @@ type fileConfig struct {
 	SubagentModel  string            `json:"subagentModel,omitempty"`  // 默认子代理模型（空=当前模型）
 	FallbackModels []string          `json:"fallbackModels,omitempty"` // 失败回退模型链
 	SessionModels  map[string]string `json:"sessionModels,omitempty"`  // 会话级模型覆盖
-}
-
-// MarketplaceRecord 是一条已添加插件市场的持久化记录。
-type MarketplaceRecord struct {
-	Name   string `json:"name"`
-	Source string `json:"source"` // 原始来源（Git 仓库/owner-repo/npm:包名/本地目录）
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -92,9 +81,6 @@ type Config struct {
 	webSearch       WebSearchConfig             // 联网搜索配置（读写走锁）
 	timezone        string                      // 时区配置（空 = 跟随系统；读写走锁）
 	scriptHooks     []hooks.ScriptHookConfig    // 用户脚本 hook 列表（读写走锁）
-	enabledPlugins  map[string]bool             // 已启用插件名集合（读写走锁）
-	marketplaces    map[string]string           // 已添加插件市场（名称 → 来源）
-	pluginConfigs   map[string]map[string]any   // 插件 userConfig 持久化值（插件名 → 键值）
 	subagents       map[string]SubagentDef      // 用户自定义具名子代理（名称 → 定义）
 	defaultSubagent DefaultSubagentConfig       // 内置默认子代理的可编辑配置
 	theme           string                      // 界面主题：system/light/dark
@@ -171,7 +157,7 @@ func writeCorruptBackup(path string, data []byte, log *slog.Logger) error {
 // 生产入口传 ConfigPath(dataDir)，从而配置与其他用户数据同源、同隔离边界；
 // 测试/多实例可直接传临时路径。配置文件不存在时写入默认配置。
 // 容错分两级：
-//   - 整份非合法 JSON / 含密钥段（model/smtp/mcpServers/webSearch/pluginUserConfig）类型损坏 /
+//   - 整份非合法 JSON / 含密钥段（model/smtp/mcpServers/webSearch）类型损坏 /
 //     文件读取失败：备份原文为 config.json.corrupt 并置 loadDegraded，禁止本进程一切写盘，
 //     防止用默认值静默覆盖磁盘密钥；
 //   - 非敏感段类型损坏：只把该段重置为安全默认（权限段回最严格 ask）并告警，原文仍备份
@@ -260,9 +246,6 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		disabledTools:   make(map[string]bool, len(f.DisabledTools)),
 		disabledSkills:  make(map[string]bool, len(f.DisabledSkills)),
 		permissions:     copyPermissions(f.Permissions),
-		enabledPlugins:  make(map[string]bool, len(f.EnabledPlugins)),
-		marketplaces:    make(map[string]string, len(f.Marketplaces)),
-		pluginConfigs:   make(map[string]map[string]any, len(f.PluginUserConfig)),
 		subagents:       make(map[string]SubagentDef, len(f.Subagents)),
 		theme:           normalizeTheme(f.Theme),
 		language:        normalizeLanguage(f.Language),
@@ -290,22 +273,6 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	}
 	for _, n := range f.DisabledSkills {
 		cfg.disabledSkills[n] = true
-	}
-	for _, n := range f.EnabledPlugins {
-		if n != "" {
-			cfg.enabledPlugins[n] = true
-		}
-	}
-	for _, rec := range f.Marketplaces {
-		if rec.Name != "" && rec.Source != "" {
-			cfg.marketplaces[rec.Name] = rec.Source
-		}
-	}
-	for name, vals := range f.PluginUserConfig {
-		if name == "" || len(vals) == 0 {
-			continue
-		}
-		cfg.pluginConfigs[name] = copyAnyMap(vals)
 	}
 	for _, def := range f.Subagents {
 		norm, err := normalizeSubagentDef(def)
@@ -390,7 +357,7 @@ func (c *Config) save() error {
 	f.SubagentModel = c.subagentModel
 	if c.defaultSubagent.Description != "" || c.defaultSubagent.Prompt != "" ||
 		len(c.defaultSubagent.Tools) > 0 || c.defaultSubagent.MaxTurns > 0 ||
-		len(c.defaultSubagent.MCPServers) > 0 {
+		len(c.defaultSubagent.MCPServers) > 0 || c.defaultSubagent.Skills != nil {
 		d := cloneDefaultSubagentConfig(c.defaultSubagent)
 		f.DefaultSubagent = &d
 	}
@@ -399,22 +366,6 @@ func (c *Config) save() error {
 		f.SessionModels = make(map[string]string, len(c.sessionModels))
 		for sid, mname := range c.sessionModels {
 			f.SessionModels[sid] = mname
-		}
-	}
-	for n := range c.enabledPlugins {
-		f.EnabledPlugins = append(f.EnabledPlugins, n)
-	}
-	sort.Strings(f.EnabledPlugins)
-	for name, source := range c.marketplaces {
-		f.Marketplaces = append(f.Marketplaces, MarketplaceRecord{Name: name, Source: source})
-	}
-	sort.Slice(f.Marketplaces, func(i, j int) bool { return f.Marketplaces[i].Name < f.Marketplaces[j].Name })
-	if len(c.pluginConfigs) > 0 {
-		f.PluginUserConfig = make(map[string]map[string]any, len(c.pluginConfigs))
-		for name, vals := range c.pluginConfigs {
-			if len(vals) > 0 {
-				f.PluginUserConfig[name] = copyAnyMap(vals)
-			}
 		}
 	}
 	if len(c.subagents) > 0 {

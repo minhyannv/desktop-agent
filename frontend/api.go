@@ -119,17 +119,11 @@ type SettingsAPI interface {
 }
 
 type PluginAPI interface {
-	ListPlugins() []backend.PluginInfo                // 已安装插件快照（含加载失败条目）
-	InstallPluginDir(path string) (string, error)     // 安装本地插件目录（不自动启用）
-	ImportPluginZip(zipPath string) (string, error)   // 导入插件 zip（不自动启用）
-	SetPluginEnabled(name string, enabled bool) error // 启用/停用插件（技能/MCP/hooks 随之挂载或卸载）
-	RemovePlugin(name string) error                   // 移除插件（启用中的先停用）
-	// 斜杠命令：已启用插件/用户自定义命令列表（输入展开由后端提交链路完成）。
+	ListPlugins() []backend.PluginInfo // 已安装技能插件快照（含加载失败条目）
+	RemovePlugin(name string) error    // 卸载插件并移除其提供的技能
+	// 用户自定义斜杠命令列表（输入展开由后端提交链路完成）。
 	ListSlashCommands() []backend.SlashCommandInfo
-	// 插件 userConfig 配置表单读写。
-	GetPluginConfig(name string) (backend.PluginConfigInfo, error)
-	SetPluginConfig(name string, values map[string]any) error
-	// 插件市场：列表、添加、移除、刷新与从市场安装插件。
+	// 插件市场：列表、添加、移除、刷新与从市场安装/更新技能插件。
 	ListMarketplaces() []backend.MarketplaceInfo
 	AddMarketplace(source string) (string, error)
 	RemoveMarketplace(name string) error

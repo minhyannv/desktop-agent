@@ -77,7 +77,7 @@ func (g *GrepTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"max_results": map[string]any{
 				"type":        "integer",
-				"description": "Maximum matching lines to return (default 100, max 500). 0 uses the default.",
+				"description": fmt.Sprintf("Maximum matching lines to return (default %d, max %d). 0 uses the default.", grepDefaultMaxResults, grepMaxResultsLimit),
 			},
 		},
 		"required": []string{"pattern"},

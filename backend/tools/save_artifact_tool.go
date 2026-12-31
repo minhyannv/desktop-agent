@@ -59,11 +59,11 @@ func (t *SaveArtifactTool) Definition() openai.ChatCompletionToolUnionParam {
 			},
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Inline text content of the artifact (at most 10 MB). Provide either content or path, not both.",
+				"description": fmt.Sprintf("Inline text content of the artifact (at most %d MB). Provide either content or path, not both.", artifact.MaxArtifactBytes>>20),
 			},
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Workspace file path to read bytes from (supports binary files, at most 10 MB). Provide either content or path, not both.",
+				"description": fmt.Sprintf("Workspace file path to read bytes from (supports binary files, at most %d MB). Provide either content or path, not both.", artifact.MaxArtifactBytes>>20),
 			},
 			"name": map[string]any{
 				"type":        "string",

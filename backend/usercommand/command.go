@@ -41,7 +41,7 @@ type Info struct {
 	ArgumentHint string
 }
 
-// SlashCommandInfo 是与插件斜杠命令快照形状兼容的元信息。
+// SlashCommandInfo 是用户自定义斜杠命令快照元信息。
 type SlashCommandInfo struct {
 	Name        string
 	Description string

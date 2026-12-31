@@ -50,34 +50,28 @@ type fakeBackend struct {
 	skillCalls     []string                  // WriteSkill/DeleteSkill 调用顺序
 	writeSkillErr  error                     // WriteSkill 固定错误
 
-	plugins              []backend.PluginInfo                // ListPlugins 背景数据
-	pluginListCalls      int                                 // ListPlugins 调用计数（页面裁剪测试用）
-	userCommands         map[string]backend.UserCommand      // GetUserCommand 背景数据
-	userCommandInfos     []backend.UserCommandInfo           // ListUserCommands 快照
-	userCommandSaves     []string                            // SaveUserCommand 调用记录
-	pluginInstallDir     string                              // InstallPluginDir 最近一次路径
-	pluginImportZip      string                              // ImportPluginZip 最近一次路径
-	pluginSet            []fakePluginSet                     // SetPluginEnabled 调用记录
-	pluginRemoved        []string                            // RemovePlugin 调用记录
-	pluginErr            error                               // 插件安装/启停/移除固定错误
-	slashCommands        []backend.SlashCommandInfo          // ListSlashCommands 快照
-	pluginConfigs        map[string]backend.PluginConfigInfo // GetPluginConfig 背景数据
-	pluginConfigSet      []fakePluginConfigSet               // SetPluginConfig 调用记录
-	pluginConfigErr      error                               // GetPluginConfig/SetPluginConfig 固定错误
-	marketplaces         []backend.MarketplaceInfo           // ListMarketplaces 快照
-	marketAdded          []string                            // AddMarketplace 调用记录
-	marketRemoved        []string                            // RemoveMarketplace 调用记录
-	marketRefreshed      []string                            // RefreshMarketplace 调用记录
-	marketInstalled      [][2]string                         // InstallMarketplacePlugin 调用记录（market, plugin）
-	marketUpdated        [][2]string                         // UpdateMarketplacePlugin 调用记录（market, plugin）
-	marketErr            error                               // 市场操作固定错误
-	subagents            []backend.SubagentDef               // ListSubagents 背景数据
-	subagentListCall     int                                 // ListSubagents 调用计数
-	subagentSaves        []backend.SubagentDef               // SaveSubagent 调用记录
-	defaultSubagent      backend.SubagentDef                 // DefaultSubagent 背景数据
-	defaultSubagentSaves []backend.SubagentDef               // SaveDefaultSubagent 调用记录
-	subagentDeletes      []string                            // DeleteSubagent 调用记录
-	subagentErr          error                               // 子代理保存/删除固定错误
+	plugins              []backend.PluginInfo           // ListPlugins 背景数据
+	pluginListCalls      int                            // ListPlugins 调用计数（页面裁剪测试用）
+	userCommands         map[string]backend.UserCommand // GetUserCommand 背景数据
+	userCommandInfos     []backend.UserCommandInfo      // ListUserCommands 快照
+	userCommandSaves     []string                       // SaveUserCommand 调用记录
+	pluginRemoved        []string                       // RemovePlugin 调用记录
+	pluginErr            error                          // 插件移除固定错误
+	slashCommands        []backend.SlashCommandInfo     // ListSlashCommands 快照
+	marketplaces         []backend.MarketplaceInfo      // ListMarketplaces 快照
+	marketAdded          []string                       // AddMarketplace 调用记录
+	marketRemoved        []string                       // RemoveMarketplace 调用记录
+	marketRefreshed      []string                       // RefreshMarketplace 调用记录
+	marketInstalled      [][2]string                    // InstallMarketplacePlugin 调用记录（market, plugin）
+	marketUpdated        [][2]string                    // UpdateMarketplacePlugin 调用记录（market, plugin）
+	marketErr            error                          // 市场操作固定错误
+	subagents            []backend.SubagentDef          // ListSubagents 背景数据
+	subagentListCall     int                            // ListSubagents 调用计数
+	subagentSaves        []backend.SubagentDef          // SaveSubagent 调用记录
+	defaultSubagent      backend.SubagentDef            // DefaultSubagent 背景数据
+	defaultSubagentSaves []backend.SubagentDef          // SaveDefaultSubagent 调用记录
+	subagentDeletes      []string                       // DeleteSubagent 调用记录
+	subagentErr          error                          // 子代理保存/删除固定错误
 
 	perm      backend.PermissionSettings // 工具审批配置快照
 	permCalls [][2]string                // SetPermissionMode 调用记录（target, mode）
@@ -129,18 +123,6 @@ type fakeMCPSave struct {
 type fakeMCPToggle struct {
 	name    string
 	enabled bool
-}
-
-// fakePluginSet 记录一次 SetPluginEnabled 调用。
-type fakePluginSet struct {
-	name    string
-	enabled bool
-}
-
-// fakePluginConfigSet 记录一次 SetPluginConfig 调用。
-type fakePluginConfigSet struct {
-	name   string
-	values map[string]any
 }
 
 // cronJobFromSpec 把 JobSpec 映射为 fakeBackend 返回的 CronJob 快照。
@@ -532,35 +514,6 @@ func (f *fakeBackend) ListPlugins() []backend.PluginInfo {
 	return append([]backend.PluginInfo(nil), f.plugins...)
 }
 
-func (f *fakeBackend) InstallPluginDir(path string) (string, error) {
-	f.pluginInstallDir = path
-	if f.pluginErr != nil {
-		return "", f.pluginErr
-	}
-	return "demo-plugin", nil
-}
-
-func (f *fakeBackend) ImportPluginZip(zipPath string) (string, error) {
-	f.pluginImportZip = zipPath
-	if f.pluginErr != nil {
-		return "", f.pluginErr
-	}
-	return "zip-plugin", nil
-}
-
-func (f *fakeBackend) SetPluginEnabled(name string, enabled bool) error {
-	f.pluginSet = append(f.pluginSet, fakePluginSet{name: name, enabled: enabled})
-	if f.pluginErr != nil {
-		return f.pluginErr
-	}
-	for i := range f.plugins {
-		if f.plugins[i].Name == name {
-			f.plugins[i].Enabled = enabled
-		}
-	}
-	return nil
-}
-
 func (f *fakeBackend) RemovePlugin(name string) error {
 	f.pluginRemoved = append(f.pluginRemoved, name)
 	if f.pluginErr != nil {
@@ -585,29 +538,6 @@ func (f *fakeBackend) ListSlashCommands() []backend.SlashCommandInfo {
 	return append([]backend.SlashCommandInfo(nil), f.slashCommands...)
 }
 
-func (f *fakeBackend) GetPluginConfig(name string) (backend.PluginConfigInfo, error) {
-	if f.pluginConfigErr != nil {
-		return backend.PluginConfigInfo{}, f.pluginConfigErr
-	}
-	info, ok := f.pluginConfigs[name]
-	if !ok {
-		return backend.PluginConfigInfo{}, fmt.Errorf("插件 %q 不存在", name)
-	}
-	return info, nil
-}
-
-func (f *fakeBackend) SetPluginConfig(name string, values map[string]any) error {
-	copied := make(map[string]any, len(values))
-	for k, v := range values {
-		copied[k] = v
-	}
-	f.pluginConfigSet = append(f.pluginConfigSet, fakePluginConfigSet{name: name, values: copied})
-	if f.pluginConfigErr != nil {
-		return f.pluginConfigErr
-	}
-	return nil
-}
-
 func (f *fakeBackend) ListSubagents() []backend.SubagentDef {
 	f.subagentListCall++
 	out := make([]backend.SubagentDef, len(f.subagents))
@@ -628,7 +558,7 @@ func (f *fakeBackend) DefaultSubagent() backend.SubagentDef {
 		Description: backend.DefaultSubagentDescription,
 		Prompt:      backend.DefaultSubagentPrompt,
 		Model:       f.cfg.SubagentModel,
-		Tools:       backend.DefaultSubagentTools(),
+		Skills:      []string{},
 	}
 }
 

@@ -1,7 +1,10 @@
 package tools
 
 import (
+	"fmt"
 	"strings"
+
+	"desktop-agent/backend/memory"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -32,15 +35,15 @@ func NewMemoryWriteTool(mem MemoryWriter) *MemoryWriteTool {
 // memoryWriteToolDescription 与 Definition 共用，必须讲清「整份覆盖、原样保存」
 // 以及何时写、何时不写，否则模型会在每回合都写或覆盖掉已有内容。
 // 描述里不复述自身工具名，也不点名其他工具。
-const memoryWriteToolDescription = "Persist durable facts across sessions by writing the complete memory document. " +
-	"The memory is one plain Markdown document (at most 32 KB) injected into every future conversation; " +
-	"the full current content is already in your system prompt. " +
-	"Call it when the user says 'remember', 'forget', or corrects a previously stated preference; " +
-	"also use it for stable preferences, project constraints, and feedback the user confirms. " +
-	"Always pass the FULL updated document built from the current content so existing memories are preserved; " +
-	"pass an empty string to clear all memories. Content is saved verbatim, so never include credentials, " +
-	"API keys, tokens, or passwords. Do NOT store anything derivable from the code or git history, " +
-	"transient debugging state, or one-off task details. Do not call it on every turn."
+var memoryWriteToolDescription = fmt.Sprintf("Persist durable facts across sessions by writing the complete memory document. "+
+	"The memory is one plain Markdown document (at most %d KB) injected into every future conversation; "+
+	"the full current content is already in your system prompt. "+
+	"Call it when the user says 'remember', 'forget', or corrects a previously stated preference; "+
+	"also use it for stable preferences, project constraints, and feedback the user confirms. "+
+	"Always pass the FULL updated document built from the current content so existing memories are preserved; "+
+	"pass an empty string to clear all memories. Content is saved verbatim, so never include credentials, "+
+	"API keys, tokens, or passwords. Do NOT store anything derivable from the code or git history, "+
+	"transient debugging state, or one-off task details. Do not call it on every turn.", memory.MaxBytes/1024)
 
 // Name 返回工具名称。
 func (t *MemoryWriteTool) Name() string {
@@ -59,7 +62,7 @@ func (t *MemoryWriteTool) Definition() openai.ChatCompletionToolUnionParam {
 		"properties": map[string]any{
 			"content": map[string]any{
 				"type":        "string",
-				"description": "The complete memory document in markdown, at most 32 KB (larger writes are rejected). Include all existing memories you want to keep; pass an empty string to clear.",
+				"description": fmt.Sprintf("The complete memory document in markdown, at most %d KB (larger writes are rejected). Include all existing memories you want to keep; pass an empty string to clear.", memory.MaxBytes/1024),
 			},
 		},
 		"required": []string{"content"},

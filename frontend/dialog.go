@@ -219,7 +219,7 @@ func dialogBodyMaxHeight(c *ui.Context) float32 {
 }
 
 // formDialogCard 渲染表单弹窗内的分组卡片：统一表面、边框与内边距，
-// 让不同配置分组在视觉上清晰分层（子代理配置、插件配置共用）。
+// 让不同配置分组在视觉上清晰分层（子代理配置使用）。
 func formDialogCard(c *ui.Context, title, caption string, body func()) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(space14, space16).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(func() {

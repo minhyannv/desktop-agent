@@ -61,7 +61,6 @@ func TestSecretSectionTypeErrorBlocksSaves(t *testing.T) {
 		"smtp 类型错":           `"smtp": "bad", "model":{"models":[{"name":"m","apiKey":"sk"}]}`,
 		"mcpServers 类型错":     `"mcpServers": [], "model":{"models":[{"name":"m","apiKey":"sk"}]}`,
 		"webSearch 类型错":      `"webSearch": "bad"`,
-		"pluginUserConfig 错": `"pluginUserConfig": []`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
