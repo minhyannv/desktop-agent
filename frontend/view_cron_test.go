@@ -341,16 +341,17 @@ func TestCronModelOptions(t *testing.T) {
 	}
 }
 
-// 运行历史默认折叠：卡片上只显示「执行历史 · N」入口，不自动展示最近一次结果；
-// 点击后展开历史记录，再点「收起历史」收起。
+// 运行历史两级展开：点「执行历史」先展开紧凑列表（不直接铺开输出），
+// 再点某条记录才看到完整输出；再点收起，再点「收起历史」关闭整个列表。
 func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	app, _ := newTestApp("cron")
+	started := time.Now()
 	app.cron.jobs = []backend.CronJob{{
 		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
 		Prompt: "生成日报", State: backend.CronStateActive, RunCount: 3,
 	}}
 	app.cron.runs = map[string][]backend.CronRunRecord{
-		"j1": {{JobID: "j1", Status: "completed", StartedAt: time.Now(), Duration: 2 * time.Second, Output: "这是一次历史输出"}},
+		"j1": {{JobID: "j1", Status: "completed", StartedAt: started, Duration: 2 * time.Second, Output: "这是一次历史输出"}},
 	}
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "执行历史", true)
@@ -361,14 +362,65 @@ func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "收起历史", true)
+	expectLabel(t, tt, "最近 1 次执行", true)
+	expectLabel(t, tt, "点击查看输出", true)
+	expectLabel(t, tt, "这是一次历史输出", false)
+
+	rowLabel := "完成 · " + started.Format("01-02 15:04:05") + " · 2s"
+	if err := tt.Click(rowLabel); err != nil {
+		t.Fatalf("点击运行记录 %q: %v", rowLabel, err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "这是一次历史输出", true)
+
+	if err := tt.Click(rowLabel); err != nil {
+		t.Fatalf("再次点击运行记录收起: %v", err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "这是一次历史输出", false)
 
 	if err := tt.Click("收起历史"); err != nil {
 		t.Fatalf("点击收起历史: %v", err)
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "执行历史", true)
-	expectLabel(t, tt, "这是一次历史输出", false)
+	expectLabel(t, tt, "最近 1 次执行", false)
+}
+
+// 多条历史记录默认只展开被点击的那一条；失败记录可展示错误信息。
+func TestCronRunHistoryExpandsOnlyClickedRun(t *testing.T) {
+	app, _ := newTestApp("cron")
+	first := time.Now().Add(-2 * time.Minute)
+	app.cron.jobs = []backend.CronJob{{
+		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
+		Prompt: "生成日报", State: backend.CronStateActive, RunCount: 2,
+	}}
+	app.cron.runs = map[string][]backend.CronRunRecord{
+		"j1": {
+			{JobID: "j1", Status: "failed", StartedAt: first, Duration: time.Second, Error: "模型调用超时"},
+			{JobID: "j1", Status: "completed", StartedAt: first.Add(time.Minute), Duration: 3 * time.Second, Output: "第二次输出"},
+		},
+	}
+	app.cron.expanded["j1"] = true
+	tt := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "第二次输出", false)
+	expectLabel(t, tt, "模型调用超时", false)
+
+	secondRow := "完成 · " + first.Add(time.Minute).Format("01-02 15:04:05") + " · 3s"
+	if err := tt.Click(secondRow); err != nil {
+		t.Fatalf("点击第二条运行记录: %v", err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "第二次输出", true)
+	expectLabel(t, tt, "模型调用超时", false)
+
+	firstRow := "失败 · " + first.Format("01-02 15:04:05") + " · 1s"
+	if err := tt.Click(firstRow); err != nil {
+		t.Fatalf("点击失败记录: %v", err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "模型调用超时", true)
+	expectLabel(t, tt, "第二次输出", false)
 }
 
 // 定时任务卡片压缩为两行：标题与操作按钮同一行，调度/模型等元信息在下一行；
