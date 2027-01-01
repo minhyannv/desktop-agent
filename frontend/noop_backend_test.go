@@ -101,7 +101,6 @@ func (noopBackend) AddMCPServer(string, string, string, string, []string, []stri
 func (noopBackend) RemoveMCPServer(string) error { return nil }
 func (noopBackend) SetTheme(string) error        { return nil }
 func (noopBackend) SetLanguage(string) error     { return nil }
-func (noopBackend) SetUpdateSource(string) error { return nil }
 func (noopBackend) CheckUpdate() (backend.UpdateInfo, error) {
 	return backend.UpdateInfo{}, nil
 }

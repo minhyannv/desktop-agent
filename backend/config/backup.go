@@ -9,7 +9,7 @@ import (
 )
 
 // ApplyBackup 合并备份中的配置：恢复非敏感设置（工具/技能开关、审批策略、
-// 子代理、时区、hooks、主题/语言/更新源、模型列表结构等），同时保留当前进程
+// 子代理、时区、hooks、主题/语言、模型列表结构等），同时保留当前进程
 // 已有的模型 API Key、SMTP 密码与联网搜索 Key（备份中默认已剔除密钥）。
 func (c *Config) ApplyBackup(data []byte) error {
 	var b fileConfig
@@ -120,7 +120,6 @@ func (c *Config) ApplyBackup(data []byte) error {
 	c.scriptHooks = normalizeScriptHooks(b.Hooks, log)
 	c.theme = normalizeTheme(b.Theme)
 	c.language = normalizeLanguage(b.Language)
-	c.updateSource = strings.TrimSpace(b.UpdateSource)
 	c.utilityModel = strings.TrimSpace(b.UtilityModel)
 	c.subagentModel = strings.TrimSpace(b.SubagentModel)
 	c.fallbackModels = append([]string(nil), b.FallbackModels...)

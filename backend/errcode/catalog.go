@@ -287,7 +287,6 @@ const (
 	ErrNoLogFilesAvailableToExport                                                                                    Code = "no_log_files_available_to_export"
 	ErrNoLogFilesCouldBeExportedFoundAllReadsWritesFailedFirstError                                                   Code = "no_log_files_could_be_exported_found_all_reads_writes_failed_first_error"
 	ErrNoQueuedMessages                                                                                               Code = "no_queued_messages"
-	ErrNoUpdateSourceConfiguredSetOneInSettings                                                                       Code = "no_update_source_configured_set_one_in_settings"
 	ErrNotADirectory                                                                                                  Code = "not_a_directory"
 	ErrNotAValidDesktopAgentBackupManifestJsonIsMissing                                                               Code = "not_a_valid_desktop_agent_backup_manifest_json_is_missing"
 	ErrOauthAndACustomAuthorizationHeaderCannotBothBeConfigured                                                       Code = "oauth_and_a_custom_authorization_header_cannot_both_be_configured"
@@ -398,15 +397,12 @@ const (
 	ErrUnknownFailurePolicySupportedBlockAllow                                                                        Code = "unknown_failure_policy_supported_block_allow"
 	ErrUnknownRecordType                                                                                              Code = "unknown_record_type"
 	ErrUnknownTaskType                                                                                                Code = "unknown_task_type"
-	ErrUnrecognizedUpdateInfoMissingTagNameOrVersion                                                                  Code = "unrecognized_update_info_missing_tag_name_or_version"
 	ErrUnsupportedMcpAuthType                                                                                         Code = "unsupported_mcp_auth_type"
 	ErrUnsupportedMcpTransport                                                                                        Code = "unsupported_mcp_transport"
 	ErrUnsupportedPluginSourceType                                                                                    Code = "unsupported_plugin_source_type"
 	ErrUpdateInfoExceedsBytes                                                                                         Code = "update_info_exceeds_bytes"
-	ErrUpdateSourceMustBeAnHttpHttpsUrl                                                                               Code = "update_source_must_be_an_http_https_url"
 	ErrUpdateSourceRequestFailed                                                                                      Code = "update_source_request_failed"
 	ErrUpdateSourceReturnedStatus                                                                                     Code = "update_source_returned_status"
-	ErrUpdateSourceUrlIsEmpty                                                                                         Code = "update_source_url_is_empty"
 	ErrUrlIsEmpty                                                                                                     Code = "url_is_empty"
 	ErrUrlIsMissingAHost                                                                                              Code = "url_is_missing_a_host"
 	ErrUrlMustNotContainAUsernamePassword                                                                             Code = "url_must_not_contain_a_username_password"
@@ -1568,10 +1564,6 @@ var catalog = map[Code]message{
 		zh: "没有排队中的消息",
 		en: "No queued messages",
 	},
-	ErrNoUpdateSourceConfiguredSetOneInSettings: {
-		zh: "未配置更新源，请在设置中填写",
-		en: "No update source configured; set one in Settings",
-	},
 	ErrNotADirectory: {
 		zh: "不是目录：%s",
 		en: "Not a directory: %s",
@@ -2012,10 +2004,6 @@ var catalog = map[Code]message{
 		zh: "未知任务类型 %q",
 		en: "Unknown task type %q",
 	},
-	ErrUnrecognizedUpdateInfoMissingTagNameOrVersion: {
-		zh: "无法识别的更新信息格式：缺少 tag_name 或 version",
-		en: "Unrecognized update info: missing tag_name or version",
-	},
 	ErrUnsupportedMcpAuthType: {
 		zh: "不支持的 MCP 认证方式：%q",
 		en: "Unsupported MCP auth type: %q",
@@ -2032,21 +2020,13 @@ var catalog = map[Code]message{
 		zh: "更新信息超过 %d 字节上限",
 		en: "Update info exceeds %d bytes",
 	},
-	ErrUpdateSourceMustBeAnHttpHttpsUrl: {
-		zh: "更新源需为 http/https 地址",
-		en: "Update source must be an http/https URL",
-	},
 	ErrUpdateSourceRequestFailed: {
-		zh: "请求更新源失败: %w",
-		en: "Update source request failed: %w",
+		zh: "请求 GitHub Releases 失败: %w",
+		en: "GitHub Releases request failed: %w",
 	},
 	ErrUpdateSourceReturnedStatus: {
-		zh: "更新源返回状态码 %d",
-		en: "Update source returned status %d",
-	},
-	ErrUpdateSourceUrlIsEmpty: {
-		zh: "更新源地址为空",
-		en: "Update source URL is empty",
+		zh: "GitHub Releases 返回状态码 %d",
+		en: "GitHub Releases returned status %d",
 	},
 	ErrUrlIsEmpty: {
 		zh: "URL 为空",
@@ -2420,7 +2400,6 @@ var catalogCodes = []Code{
 	ErrNoLogFilesAvailableToExport,
 	ErrNoLogFilesCouldBeExportedFoundAllReadsWritesFailedFirstError,
 	ErrNoQueuedMessages,
-	ErrNoUpdateSourceConfiguredSetOneInSettings,
 	ErrNotADirectory,
 	ErrNotAValidDesktopAgentBackupManifestJsonIsMissing,
 	ErrOauthAndACustomAuthorizationHeaderCannotBothBeConfigured,
@@ -2531,15 +2510,12 @@ var catalogCodes = []Code{
 	ErrUnknownFailurePolicySupportedBlockAllow,
 	ErrUnknownRecordType,
 	ErrUnknownTaskType,
-	ErrUnrecognizedUpdateInfoMissingTagNameOrVersion,
 	ErrUnsupportedMcpAuthType,
 	ErrUnsupportedMcpTransport,
 	ErrUnsupportedPluginSourceType,
 	ErrUpdateInfoExceedsBytes,
-	ErrUpdateSourceMustBeAnHttpHttpsUrl,
 	ErrUpdateSourceRequestFailed,
 	ErrUpdateSourceReturnedStatus,
-	ErrUpdateSourceUrlIsEmpty,
 	ErrUrlIsEmpty,
 	ErrUrlIsMissingAHost,
 	ErrUrlMustNotContainAUsernamePassword,

@@ -39,10 +39,9 @@ type fileConfig struct {
 	Subagents []SubagentDef `json:"subagents,omitempty"`
 	// DefaultSubagent 内置默认子代理的可编辑配置（模型仍在 subagentModel 路由字段）。
 	DefaultSubagent *DefaultSubagentConfig `json:"defaultSubagent,omitempty"`
-	// Theme / Language / UpdateSource 界面偏好与更新源。
-	Theme        string `json:"theme,omitempty"`
-	Language     string `json:"language,omitempty"`
-	UpdateSource string `json:"updateSource,omitempty"`
+	// Theme / Language 界面偏好。
+	Theme    string `json:"theme,omitempty"`
+	Language string `json:"language,omitempty"`
 	// MemoryEnabled 记忆功能总开关（默认开启；关闭后记忆读写与自动注入全部停用）。
 	MemoryEnabled bool `json:"memoryEnabled"`
 	// 模型路由。
@@ -86,7 +85,6 @@ type Config struct {
 	defaultSubagent DefaultSubagentConfig       // 内置默认子代理的可编辑配置
 	theme           string                      // 界面主题：system/light/dark
 	language        string                      // 界面语言：zh/en
-	updateSource    string                      // 更新检查源地址
 	memoryEnabled   bool                        // 记忆功能总开关（默认开启）
 	utilityModel    string                      // 辅助/压缩模型
 	subagentModel   string                      // 默认子代理模型
@@ -250,7 +248,6 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		subagents:       make(map[string]SubagentDef, len(f.Subagents)),
 		theme:           normalizeTheme(f.Theme),
 		language:        normalizeLanguage(f.Language),
-		updateSource:    strings.TrimSpace(f.UpdateSource),
 		memoryEnabled:   f.MemoryEnabled,
 		utilityModel:    strings.TrimSpace(f.UtilityModel),
 		subagentModel:   strings.TrimSpace(f.SubagentModel),
@@ -352,7 +349,6 @@ func (c *Config) save() error {
 	f.Hooks = copyScriptHooks(c.scriptHooks)
 	f.Theme = c.theme
 	f.Language = c.language
-	f.UpdateSource = c.updateSource
 	f.MemoryEnabled = c.memoryEnabled
 	f.UtilityModel = c.utilityModel
 	f.SubagentModel = c.subagentModel

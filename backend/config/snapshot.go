@@ -21,7 +21,6 @@ type configSnapshot struct {
 	defaultSubagent DefaultSubagentConfig
 	theme           string
 	language        string
-	updateSource    string
 	memoryEnabled   bool
 	utilityModel    string
 	subagentModel   string
@@ -63,7 +62,6 @@ func (c *Config) snapshotLocked() configSnapshot {
 		defaultSubagent: cloneDefaultSubagentConfig(c.defaultSubagent),
 		theme:           c.theme,
 		language:        c.language,
-		updateSource:    c.updateSource,
 		memoryEnabled:   c.memoryEnabled,
 		utilityModel:    c.utilityModel,
 		subagentModel:   c.subagentModel,
@@ -89,7 +87,6 @@ func (c *Config) restoreLocked(s configSnapshot) {
 	c.defaultSubagent = s.defaultSubagent
 	c.theme = s.theme
 	c.language = s.language
-	c.updateSource = s.updateSource
 	c.memoryEnabled = s.memoryEnabled
 	c.utilityModel = s.utilityModel
 	c.subagentModel = s.subagentModel

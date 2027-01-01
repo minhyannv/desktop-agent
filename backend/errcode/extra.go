@@ -115,8 +115,8 @@ func init() {
 			en: "%w; rollback failed: %v",
 		},
 		ErrUpdateSourceMissingSha256: {
-			zh: "更新源未提供 SHA256，无法校验更新包完整性，已取消下载",
-			en: "The update source did not provide a SHA256 digest; the update package cannot be verified, so the download was cancelled",
+			zh: "GitHub Release 未提供当前平台的 SHA256，无法校验更新包完整性，已取消下载",
+			en: "The GitHub release provides no SHA256 for this platform; the update package cannot be verified, so the download was cancelled",
 		},
 	}
 	for code, msg := range extra {

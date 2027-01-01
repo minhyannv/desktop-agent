@@ -295,10 +295,6 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 		b.language = normalizeLang(a.settings.languageDraft)
 		b.recorded["uiPrefs"] = true
 	}
-	if touch("updateSource") {
-		b.updateSource = a.settings.updateSourceDraft
-		b.recorded["updateSource"] = true
-	}
 	if touch("hooks") {
 		b.hooks = cloneScriptHooks(a.settings.hooksDraft)
 		b.hookAdd = a.settings.hookAdd
@@ -321,9 +317,6 @@ func (a *chatApp) settingsDirty() bool {
 		return true
 	}
 	if changed("webSearch", a.settings.webSearchDraft != b.webSearch || a.settings.webSearchResultsDraft != b.webSearchMax) {
-		return true
-	}
-	if changed("updateSource", a.settings.updateSourceDraft != b.updateSource) {
 		return true
 	}
 	if changed("hooks", !reflect.DeepEqual(a.settings.hooksDraft, b.hooks) ||
@@ -387,7 +380,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	if want("uiPrefs") {
 		a.settings.themeDraft = cfg.Theme
 		a.settings.languageDraft = normalizeLang(cfg.Language)
-		a.settings.updateSourceDraft = cfg.UpdateSource
 	}
 	if want("hooks") {
 		a.settings.hooksDraft = a.backend.ScriptHooks()

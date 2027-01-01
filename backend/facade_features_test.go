@@ -161,11 +161,8 @@ func TestUIAndModelPreferences(t *testing.T) {
 	if err := sys.SetLanguage("en"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sys.SetUpdateSource("https://example.com/update.json"); err != nil {
-		t.Fatal(err)
-	}
 	cfg := sys.Config()
-	if cfg.Theme != "dark" || cfg.Language != "en" || cfg.UpdateSource != "https://example.com/update.json" {
+	if cfg.Theme != "dark" || cfg.Language != "en" {
 		t.Errorf("Config prefs = %+v", cfg)
 	}
 	// 模型能力字段持久化与回读。

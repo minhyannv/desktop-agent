@@ -108,7 +108,6 @@ type SettingsAPI interface {
 	RemoveMCPServer(name string) error                                                                                       // 删除 MCP 服务器
 	SetTheme(theme string) error
 	SetLanguage(lang string) error
-	SetUpdateSource(url string) error
 	CheckUpdate() (backend.UpdateInfo, error)
 	DownloadUpdate(url, destPath, sha string) error
 	ExportBackup(path string) error

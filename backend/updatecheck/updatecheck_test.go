@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/netguard"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -74,9 +76,9 @@ func TestCheckWithClientGitHubRelease(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	info, err := CheckWithClient(context.Background(), "0.1.0", srv.URL, srv.Client())
+	info, err := checkWithClient(context.Background(), "0.1.0", srv.URL, srv.Client())
 	if err != nil {
-		t.Fatalf("CheckWithClient: %v", err)
+		t.Fatalf("checkWithClient: %v", err)
 	}
 	if info.Current != "0.1.0" || info.Latest != "v0.2.0" {
 		t.Errorf("版本字段不对: %+v", info)
@@ -92,53 +94,39 @@ func TestCheckWithClientGitHubRelease(t *testing.T) {
 	}
 }
 
-func TestCheckWithClientGenericAndNoUpdate(t *testing.T) {
+func TestCheckWithClientNoUpdate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{
-			"version": "0.2.0",
-			"url": "https://example.com/download/app.bin",
-			"notes": "新版本",
-			"sha256": "ABCDEF"
-		}`)
+		io.WriteString(w, `{"tag_name": "v0.2.0", "html_url": "https://github.com/minhyannv/desktop-agent/releases/tag/v0.2.0"}`)
 	}))
 	defer srv.Close()
 
-	// 通用格式字段不完整也要正常解析；版本相同不提示更新。
-	info, err := CheckWithClient(context.Background(), "v0.2.0", srv.URL, srv.Client())
+	info, err := checkWithClient(context.Background(), "v0.2.0", srv.URL, srv.Client())
 	if err != nil {
-		t.Fatalf("CheckWithClient: %v", err)
+		t.Fatalf("checkWithClient: %v", err)
 	}
-	if info.Latest != "0.2.0" || info.URL != "https://example.com/download/app.bin" || info.Notes != "新版本" {
-		t.Errorf("解析结果不对: %+v", info)
+	if info.Latest != "v0.2.0" {
+		t.Errorf("Latest = %q, want v0.2.0", info.Latest)
 	}
 	if info.HasUpdate {
 		t.Error("版本相同 / 当前更新时 HasUpdate 应为 false")
-	}
-
-	info, err = CheckWithClient(context.Background(), "0.1.0", srv.URL, srv.Client())
-	if err != nil {
-		t.Fatalf("CheckWithClient: %v", err)
-	}
-	if !info.HasUpdate {
-		t.Error("0.1.0 -> 0.2.0 应提示更新")
 	}
 }
 
 func TestCheckWithClientDevNeverUpdates(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"version":"9.9.9","url":"https://example.com/app","notes":"","sha256":""}`)
+		io.WriteString(w, `{"tag_name":"v9.9.9"}`)
 	}))
 	defer srv.Close()
 
-	info, err := CheckWithClient(context.Background(), "dev", srv.URL, srv.Client())
+	info, err := checkWithClient(context.Background(), "dev", srv.URL, srv.Client())
 	if err != nil {
-		t.Fatalf("CheckWithClient: %v", err)
+		t.Fatalf("checkWithClient: %v", err)
 	}
 	if info.HasUpdate {
 		t.Error("dev 版本不应提示更新")
 	}
-	if info.Latest != "9.9.9" {
-		t.Errorf("Latest = %q, want 9.9.9", info.Latest)
+	if info.Latest != "v9.9.9" {
+		t.Errorf("Latest = %q, want v9.9.9", info.Latest)
 	}
 	if info.Current != "dev" {
 		t.Errorf("Current = %q, want dev", info.Current)
@@ -146,10 +134,7 @@ func TestCheckWithClientDevNeverUpdates(t *testing.T) {
 }
 
 func TestCheckWithClientErrors(t *testing.T) {
-	if _, err := CheckWithClient(context.Background(), "1.0.0", "", nil); err == nil || !strings.Contains(err.Error(), "更新源地址为空") {
-		t.Errorf("空地址错误 = %v, 期望中文错误", err)
-	}
-	if _, err := CheckWithClient(context.Background(), "1.0.0", "ftp://example.com/a", nil); err == nil {
+	if _, err := checkWithClient(context.Background(), "1.0.0", "ftp://example.com/a", nil); err == nil {
 		t.Error("非法协议应报错")
 	}
 
@@ -160,21 +145,21 @@ func TestCheckWithClientErrors(t *testing.T) {
 		case "/badjson":
 			io.WriteString(w, `{not-json`)
 		default:
-			io.WriteString(w, `{"foo":"bar"}`)
+			io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}))
 	defer srv.Close()
 
-	for _, path := range []string{"/500", "/badjson", "/unknown"} {
-		if _, err := CheckWithClient(context.Background(), "1.0.0", srv.URL+path, srv.Client()); err == nil {
+	for _, path := range []string{"/500", "/badjson", "/missing-tag"} {
+		if _, err := checkWithClient(context.Background(), "1.0.0", srv.URL+path, srv.Client()); err == nil {
 			t.Errorf("%s 应返回错误", path)
 		}
 	}
 }
 
 func TestCheckRejectsLoopbackViaNetguard(t *testing.T) {
-	_, err := Check(context.Background(), "1.0.0", "http://127.0.0.1/update.json")
-	if err == nil {
+	client := netguard.NewClient(checkTimeout, netguard.DefaultMaxRedirects)
+	if _, err := checkWithClient(context.Background(), "1.0.0", "http://127.0.0.1/update.json", client); err == nil {
 		t.Fatal("netguard 应拒绝回环地址")
 	}
 }
@@ -403,7 +388,7 @@ func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
 		}`)
 	}))
 	defer srv.Close()
-	info, err := CheckWithClient(context.Background(), "0.9.0", srv.URL, srv.Client())
+	info, err := checkWithClient(context.Background(), "0.9.0", srv.URL, srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +407,7 @@ func TestCheckGithubPrereleaseAndAssetURL(t *testing.T) {
 		}`)
 	}))
 	defer srv2.Close()
-	info, err = CheckWithClient(context.Background(), "0.9.0", srv2.URL, srv2.Client())
+	info, err = checkWithClient(context.Background(), "0.9.0", srv2.URL, srv2.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

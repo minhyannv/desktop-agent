@@ -1,6 +1,6 @@
-// Package updatecheck 负责应用更新检查与安装包下载。
+// Package updatecheck 负责从项目 GitHub Releases 检查更新并下载安装包。
 // 所有公网 HTTP 访问默认经 backend/netguard 的受约束客户端发出；
-// 为便于测试注入 httptest 客户端，同时提供 CheckWithClient / DownloadWithClient。
+// 为便于测试注入 httptest 客户端，同时提供 checkWithClient / DownloadWithClient。
 package updatecheck
 
 import (
@@ -26,7 +26,9 @@ import (
 )
 
 const (
-	// userAgent 是请求更新源时使用的标识。
+	// releaseAPIURL 固定为项目官方 GitHub Releases 最新版本接口，不开放自定义更新源。
+	releaseAPIURL = "https://api.github.com/repos/minhyannv/desktop-agent/releases/latest"
+	// userAgent 是请求 GitHub Releases 时使用的标识。
 	userAgent = "desktop-agent-updatecheck"
 	// maxMetadataBytes 限制更新元数据响应体大小，避免异常响应耗尽内存。
 	maxMetadataBytes = 1 << 20 // 1 MiB
@@ -57,46 +59,35 @@ type githubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// releasePayload 同时解析 GitHub release 与通用更新源两种 JSON 形态。
+// releasePayload 是 GitHub release API 返回的 JSON 结构。
 type releasePayload struct {
-	// GitHub release 字段
 	TagName    string        `json:"tag_name"`
 	HTMLURL    string        `json:"html_url"`
 	Body       string        `json:"body"`
 	Assets     []githubAsset `json:"assets"`
 	Prerelease bool          `json:"prerelease"`
 	Draft      bool          `json:"draft"`
-
-	// 通用更新源字段
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	Notes   string `json:"notes"`
-	SHA256  string `json:"sha256"`
 }
 
-// Check 使用 netguard 受约束客户端检查更新。
-func Check(ctx context.Context, currentVersion, sourceURL string) (Info, error) {
-	return CheckWithClient(ctx, currentVersion, sourceURL, netguard.NewClient(checkTimeout, netguard.DefaultMaxRedirects))
+// Check 从项目 GitHub Releases 检查最新版本。
+func Check(ctx context.Context, currentVersion string) (Info, error) {
+	return checkWithClient(ctx, currentVersion, releaseAPIURL, netguard.NewClient(checkTimeout, netguard.DefaultMaxRedirects))
 }
 
-// CheckWithClient 使用指定 HTTP 客户端检查更新。
-// sourceURL 可以是 GitHub release API 返回的 JSON，也可以是通用更新源 JSON。
-func CheckWithClient(ctx context.Context, currentVersion, sourceURL string, client *http.Client) (Info, error) {
-	if strings.TrimSpace(sourceURL) == "" {
-		return Info{}, errcode.Errorf(errcode.ErrUpdateSourceUrlIsEmpty)
-	}
-	if err := validateURL(sourceURL); err != nil {
+// checkWithClient 使用指定地址与 HTTP 客户端解析 GitHub release JSON（测试注入用）。
+func checkWithClient(ctx context.Context, currentVersion, apiURL string, client *http.Client) (Info, error) {
+	if err := validateURL(apiURL); err != nil {
 		return Info{}, err
 	}
 	if client == nil {
 		return Info{}, errcode.Errorf(errcode.ErrHttpClientIsNil)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return Info{}, errcode.Errorf(errcode.ErrFailedToBuildUpdateCheckRequest, err)
 	}
-	req.Header.Set("Accept", "application/json, application/vnd.github+json")
+	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
@@ -121,38 +112,19 @@ func CheckWithClient(ctx context.Context, currentVersion, sourceURL string, clie
 		return Info{}, errcode.Errorf(errcode.ErrFailedToParseUpdateInfo, err)
 	}
 
-	var (
-		latest string
-		link   string
-		notes  string
-		sum    string
-	)
-	prerelease := false
-	switch {
-	case payload.TagName != "" || payload.HTMLURL != "" || len(payload.Assets) > 0:
-		// GitHub release 形态
-		if strings.TrimSpace(payload.TagName) == "" {
-			return Info{}, errcode.Errorf(errcode.ErrGithubReleaseIsMissingTagName)
-		}
-		latest = strings.TrimSpace(payload.TagName)
-		link = strings.TrimSpace(payload.HTMLURL)
-		notes = payload.Body
-		prerelease = payload.Prerelease || payload.Draft
-		if asset, ok := selectGithubAsset(payload.Assets, runtime.GOOS, runtime.GOARCH); ok {
-			if asset.BrowserDownloadURL != "" {
-				link = strings.TrimSpace(asset.BrowserDownloadURL)
-			}
-		}
-		sum = extractGithubSHA256(payload.Assets)
-	case strings.TrimSpace(payload.Version) != "":
-		// 通用更新源形态
-		latest = strings.TrimSpace(payload.Version)
-		link = strings.TrimSpace(payload.URL)
-		notes = payload.Notes
-		sum = normalizeSHA256(payload.SHA256)
-	default:
-		return Info{}, errcode.Errorf(errcode.ErrUnrecognizedUpdateInfoMissingTagNameOrVersion)
+	if strings.TrimSpace(payload.TagName) == "" {
+		return Info{}, errcode.Errorf(errcode.ErrGithubReleaseIsMissingTagName)
 	}
+	latest := strings.TrimSpace(payload.TagName)
+	link := strings.TrimSpace(payload.HTMLURL)
+	notes := payload.Body
+	prerelease := payload.Prerelease || payload.Draft
+	if asset, ok := selectGithubAsset(payload.Assets, runtime.GOOS, runtime.GOARCH); ok {
+		if asset.BrowserDownloadURL != "" {
+			link = strings.TrimSpace(asset.BrowserDownloadURL)
+		}
+	}
+	sum := extractGithubSHA256(payload.Assets)
 
 	info := Info{
 		Current: currentVersion,

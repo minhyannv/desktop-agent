@@ -2,7 +2,6 @@ package backend
 
 import (
 	"sort"
-	"strings"
 
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/errcode"
@@ -77,24 +76,9 @@ func (s *System) SetLanguage(lang string) error {
 	return nil
 }
 
-// SetUpdateSource 设置更新检查源地址。
-func (s *System) SetUpdateSource(url string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.cfg.SetUpdateSource(url); err != nil {
-		return err
-	}
-	s.logConfigUpdated("setUpdateSource", "url", url)
-	return nil
-}
-
-// CheckUpdate 从配置的更新源检查新版本。
+// CheckUpdate 从 GitHub Releases 检查新版本。
 func (s *System) CheckUpdate() (updatecheck.Info, error) {
-	src := s.cfg.UIPreferencesInfo().UpdateSource
-	if strings.TrimSpace(src) == "" {
-		return updatecheck.Info{}, errcode.Errorf(errcode.ErrNoUpdateSourceConfiguredSetOneInSettings)
-	}
-	return updatecheck.Check(s.ctx, Version, src)
+	return updatecheck.Check(s.ctx, Version)
 }
 
 // DownloadUpdate 下载更新包到指定路径并校验可选 SHA256。

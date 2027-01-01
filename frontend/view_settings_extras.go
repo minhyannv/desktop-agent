@@ -223,19 +223,9 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, trText("检查更新")).FontSize(fontBody).Bold()
-		settingsField(c, trText("更新源"), &a.settings.updateSourceDraft,
-			trText("GitHub Release API 或返回 {version,url,notes,sha256} 的 JSON 地址"), false, "")
+		components.Text(c, trText("更新来自 GitHub Releases（minhyannv/desktop-agent）")).
+			FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if btn := components.Button(c, trText("保存更新源"), components.ButtonOutline); btn.Clicked() {
-				url := strings.TrimSpace(a.settings.updateSourceDraft)
-				if err := a.backend.SetUpdateSource(url); err != nil {
-					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("保存失败：")+trErr(err), false)
-				} else {
-					a.settings.cfg = nil
-					a.setSettingsBaseline("updateSource")
-					setStatus(&a.settings.updateStatus, &a.settings.updateStatusOK, trText("已保存更新源"), true)
-				}
-			}
 			label := trText("检查更新")
 			if a.settings.updateChecking {
 				label = trText("检查中…")
@@ -266,9 +256,9 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					components.Text(c, info.Notes).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 				}
 				if info.URL != "" {
-					// 下载必须带 SHA256 校验；更新源未提供摘要时给出警示并禁用下载。
+					// 下载必须带 SHA256 校验；GitHub Release 缺少当前平台资产摘要时给出警示并禁用下载。
 					if info.SHA256 == "" {
-						components.Text(c, trText("该更新源未提供 SHA256，无法校验更新包完整性，已禁止下载。")).
+						components.Text(c, trText("GitHub Release 未提供当前平台的 SHA256，无法校验更新包完整性，已禁止下载。")).
 							FontSize(fontCaption).TextColor(t.Danger)
 					}
 					if btn := components.Button(c, trText("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading || info.SHA256 == ""); btn.Clicked() {
@@ -285,7 +275,7 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 // downloadUpdate 选择保存路径并下载更新包（必须校验 SHA256）。
 func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 	if info.SHA256 == "" {
-		a.showNotice(trText("更新源未提供 SHA256，无法校验完整性，已取消下载"), false)
+		a.showNotice(trText("GitHub Release 未提供当前平台的 SHA256，已取消下载"), false)
 		return
 	}
 	chooseSavePathAsync(a, "ui.updateDownload", mygo.SaveDialogOptions{

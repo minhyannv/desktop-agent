@@ -200,7 +200,6 @@ type settingsBaseline struct {
 	timezone      string
 	theme         string
 	language      string
-	updateSource  string
 	hooks         []backend.ScriptHookConfig
 	hookAdd       hookDraft
 	hookEdit      hookDraft
@@ -225,7 +224,6 @@ type settingsState struct {
 	languageDraft         string // 界面语言草稿：zh/en
 	uiStatus              string
 	uiStatusOK            bool
-	updateSourceDraft     string
 	updateStatus          string
 	updateStatusOK        bool
 	updateInfo            *backend.UpdateInfo

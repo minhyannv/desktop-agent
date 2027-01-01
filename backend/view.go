@@ -295,7 +295,6 @@ type ConfigInfo struct {
 	DegradedReason string
 	Theme          string   // 界面主题：system/light/dark
 	Language       string   // 界面语言：zh/en
-	UpdateSource   string   // 更新检查源地址
 	KeychainKind   string   // 模型密钥存储类型：system / file
 	UtilityModel   string   // 辅助/压缩模型（空=当前模型）
 	SubagentModel  string   // 默认子代理模型（空=当前模型）

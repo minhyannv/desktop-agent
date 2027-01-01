@@ -30,7 +30,6 @@ func (s *System) Config() ConfigInfo {
 		DegradedReason:       degradeReason,
 		Theme:                uiPrefs.Theme,
 		Language:             uiPrefs.Language,
-		UpdateSource:         uiPrefs.UpdateSource,
 		KeychainKind:         s.keychainKind(),
 		UtilityModel:         routing.UtilityModel,
 		SubagentModel:        routing.SubagentModel,
