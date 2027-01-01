@@ -239,6 +239,9 @@ func (a *Agent) assembleToolPool() ([]openai.ChatCompletionToolUnionParam, map[s
 		reserved[name] = true
 	}
 
+	if a.mcp == nil {
+		return builtinDefs, map[string]func(ctx context.Context, args map[string]any) string{}
+	}
 	return a.mcp.AssembleToolPool(builtinDefs, reserved)
 }
 

@@ -91,6 +91,8 @@ func (a *Agent) RunWithDisplay(ctx context.Context, userInput, displayPrompt str
 	a.setSysCtx()
 	in := turnInputs{system: a.systemPrompt()}
 	in.toolDefs, in.mcpHandlers = a.assembleToolPool()
+	// 固定开销（system prompt + 工具定义）随本回合输入一并定格，供 ContextUsage 与压缩阈值共用。
+	a.setFixedContextOverhead(in.system, in.toolDefs)
 
 	a.runTurnLoop(ctx, st, in)
 }

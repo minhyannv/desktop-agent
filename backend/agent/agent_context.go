@@ -78,12 +78,15 @@ func (a *Agent) refreshLLMForSession() {
 func (a *Agent) ApplyConfig() {
 	info := a.currentLLMInfo()
 	a.llm.Switch(info, a.updateContext)
+	a.refreshFixedContextOverhead()
 	if !a.turnActive.Load() {
 		a.recoveryState.Reset()
 	}
 }
 
-// RefreshContext 重新派生系统提示上下文（工具/技能/MCP 开关变化后调用）。
+// RefreshContext 重新派生系统提示与工具池上下文（工具/技能/MCP/工作区变更后调用），
+// 固定开销随之重算，ContextUsage 与压缩阈值保持同口径。
 func (a *Agent) RefreshContext() {
 	a.llm.RefreshContext(a.updateContext)
+	a.refreshFixedContextOverhead()
 }

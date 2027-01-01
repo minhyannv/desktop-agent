@@ -117,6 +117,7 @@ func (a *Agent) Start() {
 		a.initSessions()
 	}
 	a.setSysCtx()
+	a.refreshFixedContextOverhead()
 	a.triggerSessionStart("startup")
 }
 

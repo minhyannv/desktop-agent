@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+
 	"desktop-agent/backend/compact"
 
 	"github.com/openai/openai-go/v3"
@@ -8,13 +10,42 @@ import (
 
 // ContextUsage 是一次上下文占用的只读快照。
 type ContextUsage struct {
-	Tokens     int  // 估算 token 数（JSON 序列化字节数 / 4）
+	Tokens     int  // 估算 token 数（历史消息 + 固定开销的 JSON 序列化字节数 / 4）
 	Percent    int  // 相对自动压缩阈值的百分比（0-100+）
 	NearLimit  bool // 是否接近压缩阈值（阈值 80% 以上）
 	Compacting bool // 是否正在执行上下文压缩
 }
 
-// contextLimitBytes 返回当前模型的自动压缩字节阈值：
+// contextOverheadBytes 估算每次请求固定携带、不属于对话历史的开销：
+// system prompt 与工具定义的 JSON 序列化字节数（与 compact.EstimateSize 同口径）。
+// 主流 Agent（Claude Code、Codex、OpenCode 等）都把 system + tools 计入上下文占用
+// 与压缩阈值；只算对话历史会出现「占用很低、实际请求已超窗」的假象。
+func contextOverheadBytes(system string, toolDefs []openai.ChatCompletionToolUnionParam) int {
+	n := 0
+	if data, err := json.Marshal(openai.SystemMessage(system)); err == nil {
+		n += len(data)
+	}
+	if len(toolDefs) > 0 {
+		if data, err := json.Marshal(toolDefs); err == nil {
+			n += len(data)
+		}
+	}
+	return n
+}
+
+// setFixedContextOverhead 记录本回合组装出的系统提示与工具定义开销。
+func (a *Agent) setFixedContextOverhead(system string, toolDefs []openai.ChatCompletionToolUnionParam) {
+	a.fixedContextBytes.Store(int64(contextOverheadBytes(system, toolDefs)))
+}
+
+// refreshFixedContextOverhead 按当前系统提示与工具池重算固定开销
+// （启动、模型/工具/技能/MCP/工作区等配置变化后调用）。
+func (a *Agent) refreshFixedContextOverhead() {
+	defs, _ := a.assembleToolPool()
+	a.setFixedContextOverhead(a.systemPrompt(), defs)
+}
+
+// contextLimitBytes 返回当前模型的自动压缩字节阈值（含固定开销的总预算）：
 // 模型声明了 contextWindow（tokens）时按 60% 窗口折算为 JSON 字节（4 字节/token），
 // 未声明时沿用 compact.ContextLimit。
 func (a *Agent) contextLimitBytes() int {
@@ -29,11 +60,23 @@ func (a *Agent) contextLimitBytes() int {
 	return compact.ContextLimit
 }
 
-// ContextUsage 返回当前对话历史的上下文占用快照。
+// messagesOverContextLimit 判断对话历史是否超出「阈值 − 固定开销」后的可用预算。
+// 固定开销本身已达到/超过阈值时返回 false：压缩只能缩减历史、动不了 system prompt
+// 与工具定义，触发 L4 只会白白丢弃对话，因此不做自动压缩。
+func (a *Agent) messagesOverContextLimit(msgs []openai.ChatCompletionMessageParamUnion) bool {
+	fixed := int(a.fixedContextBytes.Load())
+	limit := a.contextLimitBytes()
+	if fixed >= limit {
+		return false
+	}
+	return compact.EstimateSize(msgs) > limit-fixed
+}
+
+// ContextUsage 返回当前上下文占用快照：对话历史 + 固定开销（system prompt + 工具定义）。
 func (a *Agent) ContextUsage() ContextUsage {
-	// 与压缩触发条件同口径（EstimateSize > contextLimitBytes）：
-	// 口径偏差会让 Percent 在压缩触发前后出现不可解释的跳变
-	used := compact.EstimateSize(a.msgsSnapshot())
+	// 与压缩触发条件同口径（历史估算 + 固定开销 > 阈值）：
+	// 口径偏差会让 Percent 在压缩触发前后出现不可解释的跳变。
+	used := compact.EstimateSize(a.msgsSnapshot()) + int(a.fixedContextBytes.Load())
 	limit := a.contextLimitBytes()
 	usage := ContextUsage{
 		Tokens:     (used + 3) / 4,

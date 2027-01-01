@@ -38,7 +38,7 @@ func (a *Agent) compressPipeline(st *turnState, msgs []openai.ChatCompletionMess
 	msgs = compact.ToolResultBudget(a.toolResultsDir, msgs, compact.BudgetMaxBytes, a.logger())
 	msgs = compact.SnipWithArchive(msgs, compact.MaxMessages, a.transcriptDir, a.logger())
 	msgs = compact.MicroWithArchive(msgs, a.transcriptDir, a.logger())
-	if compact.EstimateSize(msgs) > a.contextLimitBytes() && !st.autoCompactPaused {
+	if a.messagesOverContextLimit(msgs) && !st.autoCompactPaused {
 		pre := a.triggerPreCompact("auto", "")
 		if pre.BlockReason != "" {
 			a.onPreCompactBlocked(st, "auto", pre.BlockReason)
