@@ -16,33 +16,29 @@ import (
 	"desktop-agent/backend"
 )
 
-// contextBar 渲染对话区底部状态行（输入框下方右侧）：上下文占用进度条 +
-// 估算 tokens 与百分比文字。接近阈值以警示色、压缩中以强调色提示。
-func (a *chatApp) contextBar(c *ui.Context) {
+// contextMeter 渲染 Composer 尾部、发送按钮左侧的紧凑上下文占用环。
+// 悬浮/点击可看精确估算 token 与百分比，不再占用输入框下方的整行高度。
+func (a *chatApp) contextMeter(c *ui.Context) {
 	u := a.ctxUsage
 	if u.Tokens <= 0 {
 		return
 	}
-	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
-		tokens := fmt.Sprintf("%d", u.Tokens)
-		if u.Tokens >= 1000 {
-			tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)
-		}
-		text := trTextf("上下文 ~%s tokens（%d%%）", tokens, u.Percent)
-		color := t.TextMuted
-		if u.Compacting || a.compactingNow {
-			// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间。
-			text = trText("正在压缩上下文… ") + text
-			color = t.Accent
-		} else if u.NearLimit {
-			color = t.Warning
-		}
-		// 占用进度条：组件库标准 Progress，颜色跟随主题强调色。
-		ui.Box(c).Width(80).Children(func() {
-			components.Progress(c, float64(u.Percent)/100)
-		})
-		components.Text(c, text).FontSize(fontCaption).TextColor(color)
+	tokens := fmt.Sprintf("%d", u.Tokens)
+	if u.Tokens >= 1000 {
+		tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)
+	}
+	value := trTextf("~%s tokens（%d%%）", tokens, u.Percent)
+	tooltip := trTextf("上下文 ~%s tokens（%d%%）", tokens, u.Percent)
+	if u.Compacting || a.compactingNow {
+		// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间。
+		tooltip = trText("正在压缩上下文… ") + tooltip
+	}
+	chat.ContextMeter(c.Key("context-meter"), &a.ctxMeter, chat.ContextMeterOptions{
+		Label:    tooltip,
+		Tooltip:  tooltip,
+		Title:    trText("上下文占用"),
+		Value:    value,
+		Fraction: float64(u.Percent) / 100,
 	})
 }
 
@@ -260,8 +256,9 @@ func (a *chatApp) selectModel(name string) {
 }
 
 // composer 渲染输入区：onevra Composer（Enter 发送 / Shift+Enter 换行）。
-// Accessory 插槽放模型选择器（卡片底部左侧）；回合运行中显示 Stop，
-// 此时有草稿仍显示发送按钮（Enter 进入排队，等待当前回合下一步生效）。
+// Accessory 插槽放模型选择器（卡片底部左侧）；上下文占用环放在 Trailing
+// 插槽（发送/停止按钮左侧）；回合运行中显示 Stop，此时有草稿仍显示发送按钮
+// （Enter 进入排队，等待当前回合下一步生效）。
 func (a *chatApp) composer(c *ui.Context) {
 	placeholder, sendLabel := trText("输入消息"), trText("发送")
 	opts := chat.ComposerOptions{
@@ -271,6 +268,9 @@ func (a *chatApp) composer(c *ui.Context) {
 		StopLabel:   trText("停止"),
 		Running:     a.runningNow(),
 		Accessory:   a.composerAccessory,
+	}
+	if a.ctxUsage.Tokens > 0 {
+		opts.Trailing = a.contextMeter
 	}
 	if len(a.pendingFiles) > 0 {
 		opts.Attachments = a.composerAttachments

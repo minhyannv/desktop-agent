@@ -471,6 +471,7 @@ type chatApp struct {
 	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
 	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
 	ctxUsage     backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
+	ctxMeter     chat.MeterState        // 上下文占用环弹层开关
 	todoExpanded bool                   // 对话页内嵌待办条是否展开（默认收起）
 	importing    bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
 	pluginBusy   bool                   // 插件/市场操作进行中（防重复提交）

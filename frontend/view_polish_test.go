@@ -115,6 +115,47 @@ func TestSidebarSeparatesSettingsActionFromNavigation(t *testing.T) {
 	}
 }
 
+// 上下文占用不再独占输入框下方一行，而是作为紧凑环塞进 Composer 尾槽、
+// 紧挨发送按钮左侧；精确 token 与百分比放到悬浮提示和点击弹层里。
+func TestContextMeterInlineBeforeSend(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.ctxUsage = backend.ContextUsage{Tokens: 12340, Percent: 25}
+	label := "上下文 ~12.3k tokens（25%）"
+	tt := ui.NewTester(app.view, 900, 700)
+	meter, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("应渲染上下文占用环，texts=%v", tt.Texts())
+	}
+	send, ok := tt.Find("发送")
+	if !ok {
+		t.Fatalf("应渲染发送按钮，texts=%v", tt.Texts())
+	}
+	if meter.W > 40 || meter.H > 24 {
+		t.Errorf("上下文占用应是紧凑控件而不是整行状态条: rect=%+v", meter)
+	}
+	if meter.X+meter.W > send.X {
+		t.Errorf("上下文占用应在发送按钮左侧: meter=%+v send=%+v", meter, send)
+	}
+	if gap := send.X - meter.X - meter.W; gap < 0 || gap > 12 {
+		t.Errorf("上下文占用与发送按钮间距异常: gap=%.1f", gap)
+	}
+	if dy := (meter.Y + meter.H/2) - (send.Y + send.H/2); dy < -1 || dy > 1 {
+		t.Errorf("上下文占用应与发送按钮同一行对齐: meter=%+v send=%+v", meter, send)
+	}
+
+	if err := tt.Click(label); err != nil {
+		t.Fatalf("点击上下文占用环: %v", err)
+	}
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "上下文占用", true)
+	expectLabel(t, tt, "~12.3k tokens（25%）", true)
+
+	app.ctxMeter.Open = false
+	app.compactingNow = true
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "正在压缩上下文… 上下文 ~12.3k tokens（25%）", true)
+}
+
 func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
 	app, _ := newTestApp("chat")
 	before := ui.NewTester(app.view, 1000, 700)

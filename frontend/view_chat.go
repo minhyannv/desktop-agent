@@ -40,8 +40,7 @@ var suggestions = []string{
 	"你能做什么",
 }
 
-// chatView 渲染对话面板：会话栏、回合流（或欢迎页）、待办条、
-// Composer 输入区与上下文状态行。
+// chatView 渲染对话面板：会话栏、回合流（或欢迎页）、待办条与 Composer 输入区。
 func (a *chatApp) chatView(c *ui.Context) {
 	pageLayout(c, func() {
 		a.sessionBar(c)
@@ -59,11 +58,10 @@ func (a *chatApp) chatView(c *ui.Context) {
 				}
 			})
 		}
-		// 待办条、输入区、上下文状态在所有分支都渲染（空会话也保持一致）。
+		// 待办条与输入区在所有分支都渲染（空会话也保持一致）。
 		a.todoSection(c)
 		a.slashHint(c)
 		a.composer(c)
-		a.contextBar(c)
 	})
 	// 历史抽屉是覆盖全窗口的浮层，与页面主体分离渲染，不塞进页头操作行。
 	a.historyDrawer(c)
