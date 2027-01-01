@@ -585,3 +585,27 @@ func TestInitModelDraftDefaultsEmptyAPIKind(t *testing.T) {
 		t.Error("空 apiKind 与 chat 应视为等价")
 	}
 }
+
+// 检查更新失败时不能保留或写入结果，否则界面会把空结果/旧结果渲染成“当前已是最新版本”。
+func TestUpdateCheckFailureClearsInfo(t *testing.T) {
+	app, _ := newTestApp("settings")
+	app.openSettings()
+	app.settings.tab = 4
+	_ = renderChatView(app, 1000, 760)
+	stale := backend.UpdateInfo{Current: "v0.1.0", Latest: "v0.1.0"}
+	app.settings.updateInfo = &stale
+	app.settings.updateChecking = true
+	app.finishUpdateCheck(backend.UpdateInfo{}, errors.New("GitHub Releases 返回状态码 403"))
+	if app.settings.updateChecking {
+		t.Error("失败后应结束检查中状态")
+	}
+	if app.settings.updateInfo != nil {
+		t.Errorf("检查失败不应保留更新结果: %+v", app.settings.updateInfo)
+	}
+	if app.settings.updateStatusOK || !strings.Contains(app.settings.updateStatus, "检查失败") {
+		t.Errorf("检查失败回执不对: status=%q ok=%v", app.settings.updateStatus, app.settings.updateStatusOK)
+	}
+	tt := renderChatView(app, 1000, 760)
+	expectLabel(t, tt, "检查失败：GitHub Releases 返回状态码 403", true)
+	expectLabel(t, tt, "当前已是最新版本", false)
+}

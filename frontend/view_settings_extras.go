@@ -233,18 +233,13 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 			if btn := components.Button(c, label, components.ButtonPrimary).Disabled(a.settings.updateChecking); btn.Clicked() {
 				a.settings.updateChecking = true
 				a.settings.updateStatus = ""
+				a.settings.updateInfo = nil
 				var info backend.UpdateInfo
 				var checkErr error
 				runAsync(a, "ui.checkUpdate", func() {
 					info, checkErr = a.backend.CheckUpdate()
 				}, func() {
-					a.settings.updateChecking = false
-					a.settings.updateInfo = &info
-					if checkErr != nil {
-						a.settings.updateStatus, a.settings.updateStatusOK = trText("检查失败：")+trErr(checkErr), false
-					} else {
-						a.settings.updateStatus, a.settings.updateStatusOK = trText("已检查更新"), true
-					}
+					a.finishUpdateCheck(info, checkErr)
 				})
 			}
 			statusLine(c, a.settings.updateStatus, a.settings.updateStatusOK, false)
@@ -270,6 +265,18 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 			}
 		}
 	})
+}
+
+// finishUpdateCheck 收口检查更新的异步结果：失败时清空结果，避免渲染成“已是最新版本”。
+func (a *chatApp) finishUpdateCheck(info backend.UpdateInfo, checkErr error) {
+	a.settings.updateChecking = false
+	if checkErr != nil {
+		a.settings.updateInfo = nil
+		a.settings.updateStatus, a.settings.updateStatusOK = trText("检查失败：")+trErr(checkErr), false
+		return
+	}
+	a.settings.updateInfo = &info
+	a.settings.updateStatus, a.settings.updateStatusOK = trText("已检查更新"), true
 }
 
 // downloadUpdate 选择保存路径并下载更新包（必须校验 SHA256）。
