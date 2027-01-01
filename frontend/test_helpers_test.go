@@ -66,6 +66,7 @@ type fakeBackend struct {
 	marketUpdated        [][2]string                    // UpdateMarketplacePlugin 调用记录（market, plugin）
 	marketErr            error                          // 市场操作固定错误
 	subagents            []backend.SubagentDef          // ListSubagents 背景数据
+	subagentTools        []string                       // ListSubagentTools 背景数据
 	subagentListCall     int                            // ListSubagents 调用计数
 	subagentSaves        []backend.SubagentDef          // SaveSubagent 调用记录
 	defaultSubagent      backend.SubagentDef            // DefaultSubagent 背景数据
@@ -544,9 +545,14 @@ func (f *fakeBackend) ListSubagents() []backend.SubagentDef {
 	for i, d := range f.subagents {
 		d.Tools = append([]string(nil), d.Tools...)
 		d.MCPServers = append([]string(nil), d.MCPServers...)
+		d.Skills = append([]string(nil), d.Skills...)
 		out[i] = d
 	}
 	return out
+}
+
+func (f *fakeBackend) ListSubagentTools() []string {
+	return append([]string(nil), f.subagentTools...)
 }
 
 func (f *fakeBackend) DefaultSubagent() backend.SubagentDef {
@@ -707,9 +713,17 @@ func (f *fakeBackend) RemoveMCPServer(name string) error {
 
 // newTestApp 构造测试用 chatApp：状态初始化统一走 newChatApp
 // （与生产 Run 同一构造路径，保证「全部 map 已初始化」的防御只此一处）。
+// testSubagentTools 模拟后端 ListSubagentTools 快照（子代理可用内置工具名）。
+var testSubagentTools = []string{
+	"bash", "read_file", "write_file", "edit_file", "glob", "grep",
+	"get_current_time", "send_email",
+	"save_artifact", "load_artifact", "list_artifacts", "list_artifact_versions", "delete_artifact",
+}
+
 func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	fake := &fakeBackend{
-		pausedJobs: map[string]bool{},
+		pausedJobs:    map[string]bool{},
+		subagentTools: append([]string(nil), testSubagentTools...),
 		cfg: backend.ConfigInfo{
 			Models:        []backend.ModelEntry{{Name: "m1"}},
 			ActiveModel:   "m1",
@@ -719,6 +733,7 @@ func newTestApp(nav string) (*chatApp, *fakeBackend) {
 	app := newChatApp(fake)
 	app.nav = nav
 	app.navForPoll.Store(nav)
+	app.snapshots.subagentTools = append([]string(nil), testSubagentTools...)
 	app.model.models = fake.cfg.Models
 	app.model.defaultModel = fake.cfg.ActiveModel
 	app.model.activeModel = fake.cfg.ActiveModel

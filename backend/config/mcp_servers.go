@@ -3,10 +3,11 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/url"
 	"sort"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // MCP 传输类型常量。
@@ -61,16 +62,16 @@ func ValidTransport(transport string) bool {
 // （名称由调用方校验）。SetMCPServer、加载与备份恢复共用同一套规则。
 func ValidateMCPServerConfig(sc MCPServerConfig) error {
 	if !ValidTransport(sc.Transport) {
-		return fmt.Errorf("不支持的 MCP 传输类型：%q", sc.Transport)
+		return errcode.Errorf(errcode.ErrUnsupportedMcpTransport, sc.Transport)
 	}
 	if sc.Transport == TransportStdio {
 		if strings.TrimSpace(sc.Command) == "" {
-			return fmt.Errorf("stdio 模式需要填写命令")
+			return errcode.Errorf(errcode.ErrStdioModeRequiresACommand)
 		}
 	} else {
 		u, err := url.Parse(strings.TrimSpace(sc.URL))
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("远程服务器 URL 非法（需 http/https 且含主机名）：%q", sc.URL)
+			return errcode.Errorf(errcode.ErrInvalidRemoteServerUrlMustBeHttpHttpsWithAHost, sc.URL)
 		}
 	}
 	for _, item := range sc.Env {
@@ -80,31 +81,31 @@ func ValidateMCPServerConfig(sc MCPServerConfig) error {
 		}
 		k, _, ok := strings.Cut(item, "=")
 		if !ok || strings.TrimSpace(k) == "" {
-			return fmt.Errorf("环境变量格式应为 KEY=VALUE，当前为 %q", item)
+			return errcode.Errorf(errcode.ErrEnvironmentVariableMustBeKeyValueGot, item)
 		}
 	}
 	for k, v := range sc.Headers {
 		k = strings.TrimSpace(k)
 		if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
-			return fmt.Errorf("请求头名称或内容非法：%q", k)
+			return errcode.Errorf(errcode.ErrInvalidHeaderNameOrValue, k)
 		}
 	}
 	authType := NormalizeMCPAuthType(sc.AuthType)
 	if authType != MCPAuthNone && authType != MCPAuthOAuth {
-		return fmt.Errorf("不支持的 MCP 认证方式：%q", sc.AuthType)
+		return errcode.Errorf(errcode.ErrUnsupportedMcpAuthType, sc.AuthType)
 	}
 	if authType == MCPAuthOAuth {
 		if sc.Transport == TransportStdio {
-			return fmt.Errorf("OAuth 认证仅支持远程 MCP 服务器（sse/http）")
+			return errcode.Errorf(errcode.ErrOauthIsOnlySupportedForRemoteMcpServersSseHttp)
 		}
 		for k := range sc.Headers {
 			if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
-				return fmt.Errorf("OAuth 认证与自定义 Authorization 请求头不能同时配置")
+				return errcode.Errorf(errcode.ErrOauthAndACustomAuthorizationHeaderCannotBothBeConfigured)
 			}
 		}
 	}
 	if len(sc.AuthKey) > 128 || strings.ContainsAny(sc.AuthKey, "\r\n") {
-		return fmt.Errorf("OAuth 密钥标识非法")
+		return errcode.Errorf(errcode.ErrInvalidOauthSecretId)
 	}
 	return nil
 }
@@ -153,7 +154,7 @@ func ParseMCPHeadersText(s string) (map[string]string, error) {
 		}
 		k, v, found := strings.Cut(line, ":")
 		if !found || strings.TrimSpace(k) == "" {
-			return nil, fmt.Errorf("HTTP 头格式应为 Key: Value，当前为 %q", line)
+			return nil, errcode.Errorf(errcode.ErrHttpHeaderMustBeKeyValueGot, line)
 		}
 		headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
 	}
@@ -172,7 +173,7 @@ func ParseMCPEnvText(s string) ([]string, error) {
 		}
 		k, v, found := strings.Cut(line, "=")
 		if !found || strings.TrimSpace(k) == "" {
-			return nil, fmt.Errorf("环境变量格式应为 KEY=VALUE，当前为 %q", line)
+			return nil, errcode.Errorf(errcode.ErrEnvironmentVariableMustBeKeyValueGot, line)
 		}
 		env = append(env, strings.TrimSpace(k)+"="+strings.TrimSpace(v))
 	}
@@ -236,7 +237,7 @@ func (c *Config) SetMCPServerEnabled(name string, enabled bool) error {
 	defer c.mu.Unlock()
 	sc, ok := c.mcpServers[name]
 	if !ok {
-		return fmt.Errorf("MCP 服务器不存在：%s", name)
+		return errcode.Errorf(errcode.ErrMcpServerDoesNotExist, name)
 	}
 	sc.Enabled = enabled
 	return c.saveOrRestore(snap)
@@ -250,10 +251,10 @@ func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 	defer c.mu.Unlock()
 	sc, ok := c.mcpServers[server]
 	if !ok {
-		return fmt.Errorf("MCP 服务器不存在：%s", server)
+		return errcode.Errorf(errcode.ErrMcpServerDoesNotExist, server)
 	}
 	if tool == "" {
-		return fmt.Errorf("工具名不能为空")
+		return errcode.Errorf(errcode.ErrToolNameIsRequired)
 	}
 	disabled := make(map[string]bool, len(sc.DisabledTools))
 	for _, t := range sc.DisabledTools {
@@ -282,7 +283,7 @@ func (c *Config) SetMCPToolEnabled(server, tool string, enabled bool) error {
 func (c *Config) SetMCPServer(name string, sc MCPServerConfig) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return fmt.Errorf("服务器名称不能为空")
+		return errcode.Errorf(errcode.ErrServerNameIsRequired)
 	}
 	var err error
 	sc, err = NormalizeMCPServerConfig(sc)
@@ -314,7 +315,7 @@ func (c *Config) RemoveMCPServer(name string) error {
 	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if _, ok := c.mcpServers[name]; !ok {
-		return fmt.Errorf("MCP 服务器不存在：%s", name)
+		return errcode.Errorf(errcode.ErrMcpServerDoesNotExist, name)
 	}
 	delete(c.mcpServers, name)
 	return c.saveOrRestore(snap)

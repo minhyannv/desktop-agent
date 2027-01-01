@@ -16,13 +16,6 @@ type userSubagentCatalog struct {
 	cfg *config.Config
 }
 
-func cloneOptionalSkills(skills []string) []string {
-	if skills == nil {
-		return nil
-	}
-	return append([]string{}, skills...)
-}
-
 // ResolveSubagent 查找具名子代理：默认子代理名称保留，其次匹配用户自定义子代理。
 func (c *userSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef, bool) {
 	if c == nil {
@@ -49,11 +42,11 @@ func (c *userSubagentCatalog) ResolveSubagent(name string) (agent.SubagentDef, b
 	return agent.SubagentDef{
 		Type:        d.Name,
 		Description: d.Description,
-		Tools:       append([]string(nil), d.Tools...),
+		Tools:       append([]string{}, d.Tools...),
 		Model:       d.Model,
 		Prompt:      d.Prompt,
 		MaxTurns:    d.MaxTurns,
-		Skills:      cloneOptionalSkills(d.Skills),
+		Skills:      append([]string{}, d.Skills...),
 	}, true
 }
 
@@ -67,11 +60,11 @@ func (c *userSubagentCatalog) ListSubagents() []agent.SubagentDef {
 		out = append(out, agent.SubagentDef{
 			Type:        d.Name,
 			Description: d.Description,
-			Tools:       append([]string(nil), d.Tools...),
+			Tools:       append([]string{}, d.Tools...),
 			Model:       d.Model,
 			Prompt:      d.Prompt,
 			MaxTurns:    d.MaxTurns,
-			Skills:      cloneOptionalSkills(d.Skills),
+			Skills:      append([]string{}, d.Skills...),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })

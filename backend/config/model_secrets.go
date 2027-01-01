@@ -1,8 +1,9 @@
 package config
 
 import (
-	"fmt"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // SecretStore 是配置域持有的模型密钥存储端口（由 keychain.Store 实现）。
@@ -105,7 +106,7 @@ func (c *Config) setModelsWithRouting(models []ModelConfig, active string, routi
 	c.mu.RUnlock()
 
 	if degraded {
-		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重启应用", reason)
+		return errcode.Errorf(errcode.ErrFailedToLoadConfigurationWritesAreBlockedToAvoidOverwritingItFixItAndRestart, reason)
 	}
 
 	type writtenSecret struct {
@@ -151,11 +152,11 @@ func (c *Config) setModelsWithRouting(models []ModelConfig, active string, routi
 		if prevErr != nil {
 			// 读不到原有密钥状态时拒绝覆盖写入：否则后续回滚无法判断该恢复还是该删除。
 			rollbackSecrets()
-			return fmt.Errorf("读取原有模型密钥失败，已中止保存：%w", prevErr)
+			return errcode.Errorf(errcode.ErrFailedToReadExistingModelKeysSaveAborted, prevErr)
 		}
 		if err := secrets.Set(account, key); err != nil {
 			rollbackSecrets()
-			return fmt.Errorf("保存模型密钥失败：%w", err)
+			return errcode.Errorf(errcode.ErrFailedToSaveModelKey, err)
 		}
 		written = append(written, writtenSecret{account: account, previous: previous, hasPrev: previous != ""})
 		clean[i].Keychain = true

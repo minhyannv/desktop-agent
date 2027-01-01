@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"desktop-agent/backend/errcode"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/skill"
 )
@@ -60,14 +60,14 @@ func (m *Manager) marketplaceRoot() string { return filepath.Join(m.root, "marke
 
 func (m *Manager) pluginDir(name string) (string, error) {
 	if err := ValidName(name); err != nil {
-		return "", fmt.Errorf("插件名 %q 非法: %w", name, err)
+		return "", errcode.Errorf(errcode.ErrInvalidPluginName, name, err)
 	}
 	return filepath.Join(m.root, name), nil
 }
 
 func (m *Manager) marketplaceDir(name string) (string, error) {
 	if err := ValidName(name); err != nil {
-		return "", fmt.Errorf("插件市场名 %q 非法: %w", name, err)
+		return "", errcode.Errorf(errcode.ErrInvalidMarketplaceName, name, err)
 	}
 	return filepath.Join(m.marketplaceRoot(), name), nil
 }

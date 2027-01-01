@@ -2,9 +2,9 @@ package tools
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -110,25 +110,25 @@ func (t *AskUserTool) ExecuteWithContext(ctx context.Context, args string) (stri
 func validateAskUserParams(p *askUserParams) error {
 	p.Question = strings.TrimSpace(p.Question)
 	if p.Question == "" {
-		return errors.New("ask_user: question 不能为空")
+		return errcode.New(errcode.ErrAskUserQuestionIsRequired)
 	}
 	if len([]rune(p.Question)) > askUserMaxQuestion {
-		return fmt.Errorf("ask_user: question 不能超过 %d 字符", askUserMaxQuestion)
+		return errcode.Errorf(errcode.ErrAskUserQuestionCannotExceedCharacters, askUserMaxQuestion)
 	}
 	if len(p.Options) > askUserMaxOptions {
-		return fmt.Errorf("ask_user: options 最多 %d 个", askUserMaxOptions)
+		return errcode.Errorf(errcode.ErrAskUserAtMostOptions, askUserMaxOptions)
 	}
 	seen := make(map[string]bool, len(p.Options))
 	for i, opt := range p.Options {
 		p.Options[i] = strings.TrimSpace(opt)
 		if p.Options[i] == "" {
-			return errors.New("ask_user: 选项不能为空")
+			return errcode.New(errcode.ErrAskUserOptionsCannotBeEmpty)
 		}
 		if len([]rune(p.Options[i])) > askUserMaxOptionLen {
-			return fmt.Errorf("ask_user: 选项 %q 超过 %d 字符", p.Options[i], askUserMaxOptionLen)
+			return errcode.Errorf(errcode.ErrAskUserOptionExceedsCharacters, p.Options[i], askUserMaxOptionLen)
 		}
 		if seen[p.Options[i]] {
-			return fmt.Errorf("ask_user: 选项 %q 重复", p.Options[i])
+			return errcode.Errorf(errcode.ErrAskUserDuplicateOption, p.Options[i])
 		}
 		seen[p.Options[i]] = true
 	}

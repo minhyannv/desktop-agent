@@ -100,6 +100,7 @@ func TestSubagentValidationAndNoise(t *testing.T) {
 		{"轮次上限为负", SubagentDef{Name: "ok", MaxTurns: -1}, "轮次上限"},
 		{"轮次上限超限", SubagentDef{Name: "ok", MaxTurns: MaxSubagentMaxTurns + 1}, "轮次上限"},
 		{"MCP 通配符", SubagentDef{Name: "ok", MCPServers: []string{"*"}}, "通配符"},
+		{"描述超限", SubagentDef{Name: "ok", Description: strings.Repeat("字", MaxSubagentDescRunes+1)}, "描述超过"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := c.SaveSubagent(tc.def); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -241,12 +242,12 @@ func TestSubagentToolsPersistence(t *testing.T) {
 	}
 }
 
-// 可用技能显式持久化：nil 表示全部已启用技能，非 nil 空列表表示不允许任何技能。
+// 可用技能显式持久化：未配置与空列表都表示不允许任何技能，缺失字段不会隐式放开全部技能。
 func TestSubagentSkillsPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	c := LoadConfigFrom(path)
-	if err := c.SaveSubagent(SubagentDef{Name: "all-skills", Prompt: "全部技能"}); err != nil {
-		t.Fatalf("SaveSubagent all: %v", err)
+	if err := c.SaveSubagent(SubagentDef{Name: "unset-skills", Prompt: "未配置技能"}); err != nil {
+		t.Fatalf("SaveSubagent unset: %v", err)
 	}
 	if err := c.SaveSubagent(SubagentDef{Name: "no-skills", Prompt: "无技能", Skills: []string{}}); err != nil {
 		t.Fatalf("SaveSubagent none: %v", err)
@@ -255,8 +256,8 @@ func TestSubagentSkillsPersistence(t *testing.T) {
 		t.Fatalf("SaveSubagent some: %v", err)
 	}
 	reloaded := LoadConfigFrom(path)
-	if all, ok := reloaded.Subagent("all-skills"); !ok || all.Skills != nil {
-		t.Errorf("未配置技能应保持 nil（全部技能）: %+v ok=%v", all, ok)
+	if unset, ok := reloaded.Subagent("unset-skills"); !ok || unset.Skills == nil || len(unset.Skills) != 0 {
+		t.Errorf("未配置技能应规整为非 nil 空切片（零技能）: %+v ok=%v", unset, ok)
 	}
 	if none, ok := reloaded.Subagent("no-skills"); !ok || none.Skills == nil || len(none.Skills) != 0 {
 		t.Errorf("显式空技能列表应保持非 nil 空切片: %+v ok=%v", none, ok)
@@ -266,5 +267,16 @@ func TestSubagentSkillsPersistence(t *testing.T) {
 	}
 	if err := c.SaveSubagent(SubagentDef{Name: "bad", Skills: []string{"*"}}); err == nil || !strings.Contains(err.Error(), "技能") {
 		t.Errorf("可用技能通配符应拒绝: %v", err)
+	}
+
+	// 手写/旧配置缺少 skills 字段时按零技能处理，不得隐式放大权限。
+	rawPath := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"subagents":[{"name":"legacy","prompt":"p"}]}`
+	if err := os.WriteFile(rawPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok := LoadConfigFrom(rawPath).Subagent("legacy")
+	if !ok || legacy.Skills == nil || len(legacy.Skills) != 0 {
+		t.Errorf("缺少 skills 字段的配置应回读为零技能: %+v ok=%v", legacy, ok)
 	}
 }

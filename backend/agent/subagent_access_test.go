@@ -162,7 +162,8 @@ func newSubagentAccessFixture(t *testing.T, access SubagentAccess) (*Agent, *fak
 	return ag, mcpFake, catalog
 }
 
-func TestSubagentPromptIncludesAllSkills(t *testing.T) {
+// 未配置技能（nil）与空列表同义：不注入技能目录、不开放技能工具；只有显式选中的技能才可见。
+func TestSubagentPromptExcludesUnconfiguredSkills(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{},
 	})
@@ -172,30 +173,52 @@ func TestSubagentPromptIncludesAllSkills(t *testing.T) {
 		t.Errorf("具名提示应位于最前:\n%s", prompt)
 	}
 	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
-		if !strings.Contains(prompt, skillName) {
-			t.Errorf("全部已启用技能都应出现在提示中，缺少 %q:\n%s", skillName, prompt)
+		if strings.Contains(prompt, skillName) {
+			t.Errorf("未配置技能时不应出现技能 %q:\n%s", skillName, prompt)
 		}
 	}
+	defs, _, _ := ag.subagentRuntime(def)
+	visible := map[string]bool{}
+	for _, d := range defs {
+		if d.OfFunction != nil {
+			visible[d.OfFunction.Function.Name] = true
+		}
+	}
+	if !visible["read_file"] || !visible["grep"] || visible["load_skill"] || visible["list_skills"] || visible["bash"] {
+		t.Errorf("零技能子代理只应暴露已允许的普通工具: %v", visible)
+	}
 
-	// 默认子代理与其他插件子代理同样能看到全部技能；MCP 仍按访问策略隔离。
+	// 默认子代理以及其他未配置技能的具名子代理同样默认零技能。
 	strictAg, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{"demo__fetch": true},
 	})
 	strict := strictAg.subagentSystemPromptFor(nil)
 	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
-		if !strings.Contains(strict, skillName) {
-			t.Errorf("默认子代理应可见全部技能，缺少 %q:\n%s", skillName, strict)
+		if strings.Contains(strict, skillName) {
+			t.Errorf("默认子代理(未配置)不应可见技能 %q:\n%s", skillName, strict)
 		}
 	}
-	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他插件", Tools: []string{"read_file", "grep"}})
+	other := strictAg.subagentSystemPromptFor(&SubagentDef{Type: "other:reviewer", Prompt: "其他", Tools: []string{"read_file", "grep"}})
 	for _, skillName := range []string{"mine", "demo:hello", "demo:other"} {
-		if !strings.Contains(other, skillName) {
-			t.Errorf("其他插件子代理应可见全部技能，缺少 %q:\n%s", skillName, other)
+		if strings.Contains(other, skillName) {
+			t.Errorf("未配置技能的具名子代理不应可见技能 %q:\n%s", skillName, other)
 		}
 	}
 	_, _, defaultMCP := strictAg.subagentRuntime(nil)
 	if len(defaultMCP) != 0 {
 		t.Errorf("默认子代理不应组装 MCP handler: %+v", defaultMCP)
+	}
+
+	// 显式选中技能后才注入目录并开放技能工具。
+	selected := &SubagentDef{Type: "demo:reviewer", Prompt: "你是审查者。", Tools: []string{"read_file"}, Skills: []string{"demo:hello"}}
+	picked := ag.subagentSystemPromptFor(selected)
+	if !strings.Contains(picked, "demo:hello") {
+		t.Errorf("选中技能应出现在提示中:\n%s", picked)
+	}
+	for _, skillName := range []string{"mine", "demo:other"} {
+		if strings.Contains(picked, skillName) {
+			t.Errorf("未选中技能 %q 不应出现在提示中:\n%s", skillName, picked)
+		}
 	}
 }
 

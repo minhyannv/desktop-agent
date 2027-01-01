@@ -2,9 +2,9 @@ package config
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	logkit "desktop-agent/backend/logger"
 )
 
@@ -14,12 +14,12 @@ import (
 func (c *Config) ApplyBackup(data []byte) error {
 	var b fileConfig
 	if err := json.Unmarshal(data, &b); err != nil {
-		return fmt.Errorf("备份配置解析失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToParseBackupConfig, err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.loadDegraded {
-		return fmt.Errorf("当前配置加载失败，已阻止写入")
+		return errcode.Errorf(errcode.ErrConfigurationFailedToLoadWritesAreBlocked)
 	}
 
 	snap := c.snapshotLocked()
@@ -41,7 +41,7 @@ func (c *Config) ApplyBackup(data []byte) error {
 		active := resolveBackupActive(models, strings.TrimSpace(b.Model.Active))
 		clean, activeName, err := normalizeModels(models, active)
 		if err != nil {
-			return fmt.Errorf("备份中的模型配置无效：%w", err)
+			return errcode.Errorf(errcode.ErrModelConfigurationInTheBackupIsInvalid, err)
 		}
 		cleanModels, wantActive = clean, activeName
 	}

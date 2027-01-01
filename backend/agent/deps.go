@@ -99,7 +99,7 @@ type SubagentDef struct {
 	Model       string   // 模型覆盖；为空时跟随设置中的默认模型（见 resolveSubagentLLM）
 	Prompt      string
 	MaxTurns    int      // 轮次上限；0 表示使用默认值
-	Skills      []string // 可用技能；nil = 全部已启用技能，非 nil 空列表 = 不允许任何技能
+	Skills      []string // 可用技能；空 = 不允许任何技能，需显式列出
 }
 
 // SubagentAccess 是子代理可访问的 MCP 服务器集合。

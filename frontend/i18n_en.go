@@ -372,7 +372,7 @@ var i18nEN = map[string]string{
 	"工具 未选":       "Tools none",
 	"MCP 未选":      "MCP none",
 	"技能 %d":       "Skills %d",
-	"技能 全部":       "Skills all",
+	"描述不能超过 %d 字": "Description must be %d characters or fewer",
 	"技能 未选":       "Skills none",
 	"%d 项未配置":     "%d unconfigured",
 	"%d 项已停用":     "%d disabled",

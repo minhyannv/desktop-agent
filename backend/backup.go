@@ -3,7 +3,6 @@ package backend
 import (
 	"archive/zip"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/skill"
 )
@@ -97,19 +97,19 @@ func (s *System) sanitizedConfigBytes() ([]byte, error) {
 // ExportBackup 把配置（剔除密钥）、技能、自定义命令、记忆与定时任务打包为 zip。
 func (s *System) ExportBackup(path string) error {
 	if strings.TrimSpace(path) == "" {
-		return fmt.Errorf("未指定备份路径")
+		return errcode.Errorf(errcode.ErrNoBackupPathSpecified)
 	}
 	cfgBytes, err := s.sanitizedConfigBytes()
 	if err != nil {
-		return fmt.Errorf("读取配置失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToReadConfiguration, err)
 	}
 	dir := filepath.Dir(path)
 	if err := fileutil.MkdirAll(dir); err != nil {
-		return fmt.Errorf("创建备份目录失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToCreateBackupDirectory, err)
 	}
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("创建备份文件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToCreateBackupFile, err)
 	}
 	tmpPath := f.Name()
 	defer func() {
@@ -205,7 +205,7 @@ func (s *System) ExportBackup(path string) error {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("写入备份文件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteBackupFile, err)
 	}
 	s.logger().Info("backup exported", "path", path)
 	return nil
@@ -215,11 +215,11 @@ func (s *System) ExportBackup(path string) error {
 func readBackupZip(path string) (map[string][]byte, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return nil, fmt.Errorf("打开备份失败：%w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToOpenBackup, err)
 	}
 	defer zr.Close()
 	if len(zr.File) > backupMaxFiles {
-		return nil, fmt.Errorf("备份文件数超过上限 %d", backupMaxFiles)
+		return nil, errcode.Errorf(errcode.ErrBackupFileCountExceedsLimit, backupMaxFiles)
 	}
 	out := make(map[string][]byte, len(zr.File))
 	var total int64
@@ -230,10 +230,10 @@ func readBackupZip(path string) (map[string][]byte, error) {
 		name := filepath.ToSlash(f.Name)
 		if strings.HasPrefix(name, "/") || strings.Contains(name, "../") || name == ".." ||
 			strings.Contains(name, "\\") || filepath.VolumeName(name) != "" {
-			return nil, fmt.Errorf("备份包含非法路径：%s", f.Name)
+			return nil, errcode.Errorf(errcode.ErrBackupContainsAnIllegalPath, f.Name)
 		}
 		if f.UncompressedSize64 > backupMaxFileSize {
-			return nil, fmt.Errorf("备份内文件过大：%s", name)
+			return nil, errcode.Errorf(errcode.ErrFileInBackupIsTooLarge, name)
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -245,11 +245,11 @@ func readBackupZip(path string) (map[string][]byte, error) {
 			return nil, err
 		}
 		if len(data) > backupMaxFileSize {
-			return nil, fmt.Errorf("备份内文件过大：%s", name)
+			return nil, errcode.Errorf(errcode.ErrFileInBackupIsTooLarge, name)
 		}
 		total += int64(len(data))
 		if total > backupMaxTotalSize {
-			return nil, fmt.Errorf("备份总大小超过上限")
+			return nil, errcode.Errorf(errcode.ErrBackupTotalSizeExceedsTheLimit)
 		}
 		out[name] = data
 	}
@@ -271,12 +271,12 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	if s.engine != nil {
 		release, ok := s.engine.TryLockIdle()
 		if !ok {
-			return nil, fmt.Errorf("有回合正在运行，请等待回合结束后再导入备份")
+			return nil, errcode.Errorf(errcode.ErrATurnIsRunningWaitForItToFinishBeforeImportingABackup)
 		}
 		defer release()
 	}
 	if s.cronR != nil && len(s.cronR.RunningJobs()) > 0 {
-		return nil, fmt.Errorf("有定时任务正在运行，暂不能导入备份")
+		return nil, errcode.Errorf(errcode.ErrACronJobIsRunningCannotImportABackupNow)
 	}
 
 	files, err := readBackupZip(path)
@@ -285,26 +285,26 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	}
 	manifestRaw, ok := files["manifest.json"]
 	if !ok {
-		return nil, fmt.Errorf("不是有效的 desktop-agent 备份：缺少 manifest.json")
+		return nil, errcode.Errorf(errcode.ErrNotAValidDesktopAgentBackupManifestJsonIsMissing)
 	}
 	var manifest backupManifest
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil || manifest.App != "desktop-agent" {
-		return nil, fmt.Errorf("备份清单无效")
+		return nil, errcode.Errorf(errcode.ErrInvalidBackupManifest)
 	}
 
 	// ---- 预校验阶段：任何文件被写入前，把需要完整解析的 JSON 段全部验完 ----
 	if cfgRaw, ok := files["config.json"]; ok {
 		var probe map[string]any
 		if err := json.Unmarshal(cfgRaw, &probe); err != nil {
-			return nil, fmt.Errorf("备份配置不是合法 JSON：%w", err)
+			return nil, errcode.Errorf(errcode.ErrBackupConfigIsNotValidJson, err)
 		}
 	}
 	if cronRaw, ok := files["scheduled_tasks.json"]; ok {
 		if s.cron == nil {
-			return nil, fmt.Errorf("定时任务调度器未初始化")
+			return nil, errcode.Errorf(errcode.ErrCronSchedulerIsNotInitialized)
 		}
 		if err := s.cron.ValidateJobsJSON(cronRaw); err != nil {
-			return nil, fmt.Errorf("备份中的定时任务定义无效，未导入任何内容：%w", err)
+			return nil, errcode.Errorf(errcode.ErrCronDefinitionsInTheBackupAreInvalidNothingWasImported, err)
 		}
 	}
 	summary := &BackupImportSummary{}
@@ -426,7 +426,7 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	// 6. 定时任务（ImportJobsData 自带预校验与原子替换；前面已预校验一次，不会写坏磁盘）
 	if cronRaw, ok := files["scheduled_tasks.json"]; ok {
 		if err := s.cron.ImportJobsData(cronRaw); err != nil {
-			return summary, fmt.Errorf("导入定时任务失败：%w", err)
+			return summary, errcode.Errorf(errcode.ErrFailedToImportCronTasks, err)
 		}
 	}
 	if s.agent != nil {

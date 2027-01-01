@@ -93,16 +93,17 @@ func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
 	}
 }
 
-// 子代理技能目录由 Skills 可用技能列表控制（不再看可用工具列表）；时间始终只靠工具调用。
+// 子代理技能目录由 Skills 可用技能列表控制（不再看可用工具列表）；未配置与空列表都表示无技能；
+// 时间始终只靠工具调用。
 func TestSubagentPromptHonorsSkillSelection(t *testing.T) {
 	ag, _, _ := newSubagentAccessFixture(t, SubagentAccess{
 		MCPServers: map[string]bool{},
 	})
-	// Tools 只有 read_file，但 Skills 未配置(nil) => 全部技能可见。
-	all := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}}
-	prompt := ag.subagentSystemPromptFor(all)
-	if !strings.Contains(prompt, "demo:hello") || !strings.Contains(prompt, "mine") {
-		t.Errorf("Skills 未配置时应注入全部技能目录:\n%s", prompt)
+	// Skills 未配置(nil) => 与空列表一致，不注入任何技能。
+	unset := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}}
+	prompt := ag.subagentSystemPromptFor(unset)
+	if strings.Contains(prompt, "<available_skills>") || strings.Contains(prompt, "demo:hello") || strings.Contains(prompt, "mine") {
+		t.Errorf("Skills 未配置时不应注入技能说明/目录:\n%s", prompt)
 	}
 	// 显式空技能列表 => 不注入技能说明。
 	none := &SubagentDef{Type: "restricted", Tools: []string{"read_file"}, Skills: []string{}}

@@ -55,6 +55,7 @@ type CapabilityAPI interface {
 	ListTools() []backend.ToolInfo                     // 内置工具快照
 	ListMCPServers() []backend.MCPServerStatus         // MCP 服务器状态快照
 	ListSkills() []backend.SkillEntry                  // 技能快照
+	ListSubagentTools() []string                       // 子代理可用的内置工具名快照（后端注册表为准）
 	GetMemory() string                                 // 读取整份记忆（MEMORY.md 纯文本）
 	WriteMemory(content string) error                  // 覆盖整份记忆（空内容清除）
 	GetSoul() string                                   // 读取人格设定（SOUL.md）当前内容

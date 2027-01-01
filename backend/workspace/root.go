@@ -3,12 +3,12 @@ package workspace
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	logkit "desktop-agent/backend/logger"
 )
@@ -191,7 +191,7 @@ func (r *Root) Switch(dir string) error {
 		return err
 	}
 	if r.forbidden(target) {
-		return fmt.Errorf("工作区不能位于数据目录内，也不能包含数据目录：%s", target)
+		return errcode.Errorf(errcode.ErrWorkspaceMustNotBeInsideOrContainTheDataDirectory, target)
 	}
 	if !r.active.TryLock() {
 		return ErrBusy
@@ -215,7 +215,7 @@ func (r *Root) Switch(dir string) error {
 	}
 	if r.statePath != "" {
 		if err := writeState(r.statePath, State{WorkDir: target, Recent: newRecent}); err != nil {
-			return fmt.Errorf("保存工作区状态失败：%w", err)
+			return errcode.Errorf(errcode.ErrFailedToSaveWorkspaceState, err)
 		}
 	}
 	r.mu.Lock()
@@ -243,7 +243,7 @@ func overlap(dataDir, dir string) bool {
 // CanonicalDir 校验目录存在且为目录，返回解析符号链接后的真实绝对路径。
 func CanonicalDir(dir string) (string, error) {
 	if dir == "" {
-		return "", errors.New("工作区目录不能为空")
+		return "", errcode.New(errcode.ErrWorkspaceDirectoryIsRequired)
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -251,14 +251,14 @@ func CanonicalDir(dir string) (string, error) {
 	}
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", fmt.Errorf("无法访问目录 %s：%w", dir, err)
+		return "", errcode.Errorf(errcode.ErrCannotAccessDirectory, dir, err)
 	}
 	st, err := os.Stat(real)
 	if err != nil {
 		return "", err
 	}
 	if !st.IsDir() {
-		return "", fmt.Errorf("不是目录：%s", dir)
+		return "", errcode.Errorf(errcode.ErrNotADirectory, dir)
 	}
 	return filepath.Clean(real), nil
 }

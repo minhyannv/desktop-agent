@@ -424,6 +424,7 @@ type snapshotsState struct {
 	slashCommands   []backend.SlashCommandInfo // 用户自定义斜杠命令（对话页提示）
 	subagents       []backend.SubagentDef      // 用户自定义具名子代理定义（子代理页）
 	defaultSubagent backend.SubagentDef        // 内置默认子代理配置快照（子代理页）
+	subagentTools   []string                   // 子代理可用的内置工具名快照（后端注册表为准，子代理页）
 }
 
 // confirmState：危险操作二次确认对话框状态（全局浮层；askConfirm 置位、

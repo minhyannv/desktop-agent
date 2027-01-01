@@ -4,7 +4,6 @@
 package usercommand
 
 import (
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -157,43 +157,43 @@ func (c *Catalog) Infos() []Info {
 // 写入失败不会破坏旧文件。
 func (c *Catalog) Save(srcName, content string) error {
 	if len(content) > maxCommandFileSize {
-		return fmt.Errorf("命令内容超过 %dMB 上限", maxCommandFileSize>>20)
+		return errcode.Errorf(errcode.ErrCommandContentExceedsMbLimit, maxCommandFileSize>>20)
 	}
 	doc, err := parseMarkdownDoc(content)
 	if err != nil {
-		return fmt.Errorf("命令 frontmatter 格式错误: %w", err)
+		return errcode.Errorf(errcode.ErrMalformedCommandFrontmatter, err)
 	}
 	if !doc.hasFrontmatter {
-		return fmt.Errorf("命令文件必须以 YAML frontmatter 开头")
+		return errcode.Errorf(errcode.ErrCommandFilesMustStartWithYamlFrontmatter)
 	}
 	name := strings.TrimSpace(doc.frontmatter["name"])
 	if name == "" {
-		return fmt.Errorf("frontmatter 必须包含 name 字段")
+		return errcode.Errorf(errcode.ErrFrontmatterMustContainANameField)
 	}
 	if !validCommandName(name) {
-		return fmt.Errorf("命令名称 %q 非法：仅允许小写字母、数字与连字符，长度 1-64，且首尾为字母或数字", name)
+		return errcode.Errorf(errcode.ErrInvalidCommandNameOnlyLowercaseLettersDigitsAndHyphens164CharsStartingAndEndingWithALetterOrDigit, name)
 	}
 
 	oldName := strings.TrimSpace(srcName)
 	if oldName != "" {
 		if !validCommandName(oldName) {
-			return fmt.Errorf("原命令名称 %q 非法", oldName)
+			return errcode.Errorf(errcode.ErrOriginalCommandNameIsInvalid, oldName)
 		}
 		oldPath := c.pathFor(oldName)
 		if st, err := os.Lstat(oldPath); err != nil || !st.Mode().IsRegular() {
-			return fmt.Errorf("原命令 %q 不存在", oldName)
+			return errcode.Errorf(errcode.ErrOriginalCommandDoesNotExist, oldName)
 		}
 	}
 
 	target := c.pathFor(name)
 	if err := fileutil.WriteString(target, content); err != nil {
-		return fmt.Errorf("写入命令 %q 失败: %w", name, err)
+		return errcode.Errorf(errcode.ErrFailedToWriteCommand, name, err)
 	}
 	if oldName != "" && oldName != name {
 		if err := os.Remove(c.pathFor(oldName)); err != nil {
 			// 回滚刚写入的新文件，保证旧文件不被误删且不残留半成品命令。
 			_ = os.Remove(target)
-			return fmt.Errorf("删除旧命令 %q 失败: %w", oldName, err)
+			return errcode.Errorf(errcode.ErrFailedToDeleteOldCommand, oldName, err)
 		}
 	}
 	return nil
@@ -202,15 +202,15 @@ func (c *Catalog) Save(srcName, content string) error {
 // Delete 删除指定名称的命令文件；不存在时返回错误。
 func (c *Catalog) Delete(name string) error {
 	if !validCommandName(name) {
-		return fmt.Errorf("命令名称 %q 非法", name)
+		return errcode.Errorf(errcode.ErrCommandNameIsInvalid, name)
 	}
 	path := c.pathFor(name)
 	st, err := os.Lstat(path)
 	if err != nil || !st.Mode().IsRegular() {
-		return fmt.Errorf("命令 %q 不存在", name)
+		return errcode.Errorf(errcode.ErrCommandDoesNotExist, name)
 	}
 	if err := os.Remove(path); err != nil {
-		return fmt.Errorf("删除命令 %q 失败: %w", name, err)
+		return errcode.Errorf(errcode.ErrFailedToDeleteCommand, name, err)
 	}
 	return nil
 }
@@ -296,12 +296,12 @@ func parseMarkdownDoc(content string) (commandDoc, error) {
 	default:
 		idx := strings.Index(rest, "\n---")
 		if idx < 0 {
-			return commandDoc{}, fmt.Errorf("frontmatter 缺少闭合分隔符 ---")
+			return commandDoc{}, errcode.Errorf(errcode.ErrFrontmatterIsMissingTheClosingDelimiter)
 		}
 		header = rest[:idx]
 		after := rest[idx+len("\n---"):]
 		if after != "" && !strings.HasPrefix(after, "\n") {
-			return commandDoc{}, fmt.Errorf("frontmatter 闭合分隔符格式错误")
+			return commandDoc{}, errcode.Errorf(errcode.ErrMalformedFrontmatterClosingDelimiter)
 		}
 		body = strings.TrimPrefix(after, "\n")
 	}
@@ -314,7 +314,7 @@ func parseMarkdownDoc(content string) (commandDoc, error) {
 		}
 		colon := strings.Index(line, ":")
 		if colon <= 0 {
-			return commandDoc{}, fmt.Errorf("frontmatter 行格式错误: %q", line)
+			return commandDoc{}, errcode.Errorf(errcode.ErrMalformedFrontmatterLine, line)
 		}
 		key := strings.TrimSpace(line[:colon])
 		val := strings.TrimSpace(line[colon+1:])
@@ -342,7 +342,7 @@ func readFileLimited(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("文件超过 %dMB 上限", limit>>20)
+		return nil, errcode.Errorf(errcode.ErrFileExceedsMbLimit, limit>>20)
 	}
 	return data, nil
 }

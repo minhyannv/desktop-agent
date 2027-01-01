@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/cron"
+	"desktop-agent/backend/errcode"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -67,7 +68,7 @@ func parseAtTime(s string) (time.Time, error) {
 	if t, err := time.ParseInLocation("2006-01-02 15:04", e, time.Local); err == nil {
 		return t, nil
 	}
-	return time.Time{}, fmt.Errorf("无法解析时刻 %q，请用 2026-11-25 22:00 或 RFC3339 格式", s)
+	return time.Time{}, errcode.Errorf(errcode.ErrCannotParseTimeUse202611252200OrRfc3339, s)
 }
 
 // Execute 执行 create_schedule_task 工具。

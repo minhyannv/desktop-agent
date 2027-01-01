@@ -1,9 +1,9 @@
 package config
 
 import (
-	"fmt"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/hooks"
 )
 
@@ -120,10 +120,10 @@ func (c *Config) ToolPermission(tool string) string {
 func (c *Config) SetPermission(target, mode string) error {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return fmt.Errorf("审批对象不能为空")
+		return errcode.Errorf(errcode.ErrApprovalTargetIsRequired)
 	}
 	if mode != "" && !validPermission(mode) {
-		return fmt.Errorf("非法的审批模式：%q", mode)
+		return errcode.Errorf(errcode.ErrInvalidApprovalMode, mode)
 	}
 	c.mu.Lock()
 	snap := c.snapshotLocked()
@@ -131,12 +131,12 @@ func (c *Config) SetPermission(target, mode string) error {
 	switch target {
 	case PermissionTargetDefault:
 		if mode == "" {
-			return fmt.Errorf("默认审批模式不能为空")
+			return errcode.Errorf(errcode.ErrDefaultApprovalModeIsRequired)
 		}
 		c.permissions.Default = mode
 	case PermissionTargetOutsideWorkspace:
 		if mode == "" {
-			return fmt.Errorf("越过工作区的审批模式不能为空")
+			return errcode.Errorf(errcode.ErrOutsideWorkspaceApprovalModeIsRequired)
 		}
 		c.permissions.OutsideWorkspace = mode
 	default:

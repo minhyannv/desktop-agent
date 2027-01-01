@@ -2,7 +2,6 @@ package memory
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/textutil"
@@ -133,19 +133,18 @@ func (ms *MemorySystem) Save(content string) error {
 		return ErrStoreUnavailable
 	}
 	if len(content) > MaxBytes {
-		return fmt.Errorf("记忆超过 %d KB（当前 %d KB），请精简后再保存",
-			MaxBytes/1024, (len(content)+1023)/1024)
+		return errcode.Errorf(errcode.ErrMemoryExceedsKbCurrentlyKbShortenItBeforeSaving, MaxBytes/1024, (len(content)+1023)/1024)
 	}
 	if info, err := os.Lstat(ms.path); err == nil {
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("记忆文件不是普通文件: %s", ms.path)
+			return errcode.Errorf(errcode.ErrMemoryFileIsNotARegularFile, ms.path)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("检查记忆文件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToCheckMemoryFile, err)
 	}
 	if strings.TrimSpace(content) == "" {
 		if err := os.Remove(ms.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("移除记忆文件失败：%w", err)
+			return errcode.Errorf(errcode.ErrFailedToRemoveMemoryFile, err)
 		}
 		return nil
 	}
@@ -160,7 +159,7 @@ func readFile(path string, maxBytes int) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("记忆文件不是普通文件: %s", path)
+		return nil, false, errcode.Errorf(errcode.ErrMemoryFileIsNotARegularFile, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {

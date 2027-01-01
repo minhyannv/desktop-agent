@@ -3,10 +3,10 @@ package backend
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"desktop-agent/backend/artifact"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -128,7 +128,7 @@ func (s *System) SetSessionModel(name string) error {
 	defer s.bumpStateVersion()
 
 	if s.agent == nil || s.cfg == nil {
-		return fmt.Errorf("代理未初始化")
+		return errcode.Errorf(errcode.ErrAgentIsNotInitialized)
 	}
 	if err := s.cfg.SetSessionModel(s.agent.SessionID(), name); err != nil {
 		return err
@@ -182,7 +182,7 @@ func (s *System) FetchModelList(entry ModelEntry) ([]string, error) {
 // ExportUsage 导出当前用量统计快照为 JSON 文件。
 func (s *System) ExportUsage(path string) error {
 	if strings.TrimSpace(path) == "" {
-		return fmt.Errorf("未指定导出路径")
+		return errcode.Errorf(errcode.ErrNoExportPathSpecified)
 	}
 	snap := s.UsageStats()
 	data, err := json.MarshalIndent(snap, "", "  ")

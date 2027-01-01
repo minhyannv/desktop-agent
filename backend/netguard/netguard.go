@@ -5,13 +5,14 @@ package netguard
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+
+	"desktop-agent/backend/errcode"
 )
 
 // DefaultMaxRedirects 是受约束客户端默认允许的最大重定向跳数。
@@ -69,16 +70,16 @@ func IsBlockedIP(ip netip.Addr) bool {
 // 目标地址是否可达公网由 DialContext 在拨号时决定（重定向、DNS 每次重新校验）。
 func ValidateURL(u *url.URL) error {
 	if u == nil {
-		return fmt.Errorf("URL 为空")
+		return errcode.Errorf(errcode.ErrUrlIsEmpty)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("仅支持 http/https，收到 %q", u.Scheme)
+		return errcode.Errorf(errcode.ErrOnlyHttpHttpsIsSupportedGot, u.Scheme)
 	}
 	if u.User != nil {
-		return fmt.Errorf("URL 不允许带用户名密码")
+		return errcode.Errorf(errcode.ErrUrlMustNotContainAUsernamePassword)
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("URL 缺少主机名")
+		return errcode.Errorf(errcode.ErrUrlIsMissingAHost)
 	}
 	return nil
 }
@@ -97,7 +98,7 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 		return nil, err
 	}
 	if port != "80" && port != "443" {
-		return nil, fmt.Errorf("端口 %s 不允许", port)
+		return nil, errcode.Errorf(errcode.ErrPortIsNotAllowed, port)
 	}
 	ips, err := resolveHost(ctx, host)
 	if err != nil {
@@ -122,9 +123,9 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 		}
 	}
 	if attempted == 0 {
-		return nil, fmt.Errorf("%q 解析到非公网地址，已拒绝", host)
+		return nil, errcode.Errorf(errcode.ErrResolvesToANonPublicAddressRejected, host)
 	}
-	return nil, fmt.Errorf("连接 %q 的公网地址失败: %w", host, lastErr)
+	return nil, errcode.Errorf(errcode.ErrFailedToConnectToPublicAddressOf, host, lastErr)
 }
 
 // ValidateHost 解析主机名并确认其全部地址均为公网地址；
@@ -132,18 +133,18 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 func ValidateHost(ctx context.Context, host string) error {
 	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if host == "" {
-		return fmt.Errorf("主机名为空")
+		return errcode.Errorf(errcode.ErrHostNameIsEmpty)
 	}
 	ips, err := resolveHost(ctx, host)
 	if err != nil {
 		return err
 	}
 	if len(ips) == 0 {
-		return fmt.Errorf("%q 没有解析结果", host)
+		return errcode.Errorf(errcode.ErrHasNoResolutionResult, host)
 	}
 	for _, ip := range ips {
 		if IsBlockedIP(ip) {
-			return fmt.Errorf("%q 解析到非公网地址，已拒绝", host)
+			return errcode.Errorf(errcode.ErrResolvesToANonPublicAddressRejected, host)
 		}
 	}
 	return nil
@@ -156,7 +157,7 @@ func resolveHost(ctx context.Context, host string) ([]netip.Addr, error) {
 	}
 	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return nil, fmt.Errorf("解析 %q 失败: %w", host, err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParse, host, err)
 	}
 	ips := make([]netip.Addr, 0, len(resolved))
 	for _, a := range resolved {
@@ -187,7 +188,7 @@ func NewClient(timeout time.Duration, maxRedirects int) *http.Client {
 	client := &http.Client{Transport: transport, Timeout: timeout}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
-			return fmt.Errorf("重定向超过 %d 跳", maxRedirects)
+			return errcode.Errorf(errcode.ErrTooManyRedirectsMoreThan, maxRedirects)
 		}
 		return ValidateURL(req.URL)
 	}

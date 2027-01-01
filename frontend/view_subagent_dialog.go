@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -25,10 +26,10 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 	}
 	oldGen := a.subagentEdit.gen
 	oldGen.next()
-	toolsC := subagentToolCandidates(a.snapshots.mcps)
+	toolsC := subagentToolCandidates(a.snapshots.subagentTools)
 	mcpsC := subagentMCPCandidates(a.snapshots.mcps)
 	skillsC := subagentSkillCandidates(a.snapshots.skills)
-	toolOn := subagentToolEnabledMap(a.snapshots.tools)
+	toolOn := subagentToolEnabledMap(a.snapshots.subagentTools, a.snapshots.tools)
 	mcpOn := subagentMCPEnabledMap(a.snapshots.mcps)
 	skillOn := subagentSkillEnabledMap(a.snapshots.skills)
 	st := subagentEditState{
@@ -55,13 +56,9 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		if d.MaxTurns > 0 {
 			st.maxTurns = strconv.Itoa(d.MaxTurns)
 		}
-		selectedSkills := d.Skills
-		if selectedSkills == nil {
-			selectedSkills = enabledSubagentNames(skillsC, skillOn)
-		}
 		st.tools = buildSubagentChoices(toolsC, toolOn, d.Tools)
 		st.mcpServers = buildSubagentChoices(mcpsC, mcpOn, d.MCPServers)
-		st.skills = buildSubagentChoices(skillsC, skillOn, selectedSkills)
+		st.skills = buildSubagentChoices(skillsC, skillOn, d.Skills)
 		st.prompt = d.Prompt
 		a.subagentEdit = st
 		return
@@ -323,6 +320,11 @@ func (a *chatApp) saveSubagent() {
 		st.err = trText("请填写系统提示：自定义子代理必须明确描述职责与行为")
 		return
 	}
+	description := strings.TrimSpace(st.description)
+	if utf8.RuneCountInString(description) > backend.MaxSubagentDescRunes {
+		st.err = fmt.Sprintf(trText("描述不能超过 %d 字"), backend.MaxSubagentDescRunes)
+		return
+	}
 	tools := subagentChoiceValues(st.tools)
 	maxTurns := 0
 	if raw := strings.TrimSpace(st.maxTurns); raw != "" {
@@ -336,7 +338,7 @@ func (a *chatApp) saveSubagent() {
 	}
 	def := backend.SubagentDef{
 		Name:        name,
-		Description: strings.TrimSpace(st.description),
+		Description: description,
 		Model:       model,
 		MaxTurns:    maxTurns,
 		Tools:       tools,

@@ -4,20 +4,21 @@ package hooks
 
 import (
 	"context"
-	"fmt"
 	"os/exec"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // ValidateShellHook 校验 shell:true 的 command/args；POSIX 下单引号可承载任意字符，
 // 仅拒绝会破坏 argv 的 NUL 字节（与运行时 exec 限制一致）。
 func ValidateShellHook(command string, args []string) error {
 	if strings.ContainsRune(command, 0) {
-		return fmt.Errorf("shell 命令包含 NUL 字符，无法执行")
+		return errcode.Errorf(errcode.ErrShellCommandContainsANulCharacterCannotExecute)
 	}
 	for _, arg := range args {
 		if strings.ContainsRune(arg, 0) {
-			return fmt.Errorf("shell 参数包含 NUL 字符，无法执行")
+			return errcode.Errorf(errcode.ErrShellArgumentsContainANulCharacterCannotExecute)
 		}
 	}
 	return nil

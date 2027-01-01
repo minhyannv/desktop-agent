@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -116,10 +117,10 @@ func (s *fileStore) Available() bool { return s.path != "" }
 
 func (s *fileStore) Get(account string) (string, error) {
 	if s.path == "" {
-		return "", errors.New("文件钥匙串未配置路径")
+		return "", errcode.New(errcode.ErrFileKeychainHasNoConfiguredPath)
 	}
 	if account == "" {
-		return "", errors.New("account 不能为空")
+		return "", errcode.New(errcode.ErrAccountIsRequired)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,10 +133,10 @@ func (s *fileStore) Get(account string) (string, error) {
 
 func (s *fileStore) Set(account, secret string) error {
 	if s.path == "" {
-		return errors.New("文件钥匙串未配置路径")
+		return errcode.New(errcode.ErrFileKeychainHasNoConfiguredPath)
 	}
 	if account == "" {
-		return errors.New("account 不能为空")
+		return errcode.New(errcode.ErrAccountIsRequired)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,20 +147,20 @@ func (s *fileStore) Set(account, secret string) error {
 	m[account] = secret
 	data, err := json.Marshal(m)
 	if err != nil {
-		return fmt.Errorf("序列化钥匙串失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToSerializeKeychain, err)
 	}
 	if err := fileutil.WriteFile(s.path, data); err != nil {
-		return fmt.Errorf("写入钥匙串文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteKeychainFile, err)
 	}
 	return nil
 }
 
 func (s *fileStore) Delete(account string) error {
 	if s.path == "" {
-		return errors.New("文件钥匙串未配置路径")
+		return errcode.New(errcode.ErrFileKeychainHasNoConfiguredPath)
 	}
 	if account == "" {
-		return errors.New("account 不能为空")
+		return errcode.New(errcode.ErrAccountIsRequired)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,10 +174,10 @@ func (s *fileStore) Delete(account string) error {
 	delete(m, account)
 	data, err := json.Marshal(m)
 	if err != nil {
-		return fmt.Errorf("序列化钥匙串失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToSerializeKeychain, err)
 	}
 	if err := fileutil.WriteFile(s.path, data); err != nil {
-		return fmt.Errorf("写入钥匙串文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteKeychainFile, err)
 	}
 	return nil
 }
@@ -190,7 +191,7 @@ func (s *fileStore) loadLocked() (map[string]string, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return m, nil
 		}
-		return nil, fmt.Errorf("读取钥匙串文件失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadKeychainFile, err)
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return m, nil
@@ -202,7 +203,7 @@ func (s *fileStore) loadLocked() (map[string]string, error) {
 		}
 		if renameErr := os.Rename(s.path, backup); renameErr != nil {
 			s.logger.Warn("钥匙串文件已损坏且备份失败，拒绝覆盖", "path", filepath.Clean(s.path), "error", err.Error(), "backupError", renameErr.Error())
-			return nil, fmt.Errorf("钥匙串文件已损坏且备份失败: %w", renameErr)
+			return nil, errcode.Errorf(errcode.ErrKeychainFileIsCorruptedAndBackupFailed, renameErr)
 		}
 		s.logger.Warn("钥匙串文件已损坏，已备份并降级为空存储",
 			"path", filepath.Clean(s.path), "backup", filepath.Clean(backup), "error", err.Error())
@@ -245,12 +246,12 @@ func (s *systemStore) Available() bool { return true }
 func (s *systemStore) probe() error {
 	suffix, err := randomSuffix()
 	if err != nil {
-		return fmt.Errorf("生成探测标识失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToGenerateProbeToken, err)
 	}
 	account := "desktop-agent-probe-" + suffix
 	const secret = "probe-ok"
 	if err := s.Set(account, secret); err != nil {
-		return fmt.Errorf("探测写入失败: %w", err)
+		return errcode.Errorf(errcode.ErrProbeWriteFailed, err)
 	}
 	defer func() {
 		if err := s.Delete(account); err != nil {
@@ -259,17 +260,17 @@ func (s *systemStore) probe() error {
 	}()
 	got, err := s.Get(account)
 	if err != nil {
-		return fmt.Errorf("探测读取失败: %w", err)
+		return errcode.Errorf(errcode.ErrProbeReadFailed, err)
 	}
 	if got != secret {
-		return errors.New("探测读取结果与写入不一致")
+		return errcode.New(errcode.ErrProbeReadBackDoesNotMatchWhatWasWritten)
 	}
 	return nil
 }
 
 func (s *systemStore) Get(account string) (string, error) {
 	if account == "" {
-		return "", errors.New("account 不能为空")
+		return "", errcode.New(errcode.ErrAccountIsRequired)
 	}
 	switch runtime.GOOS {
 	case "darwin":
@@ -277,13 +278,13 @@ func (s *systemStore) Get(account string) (string, error) {
 	case "linux":
 		return s.getLinux(account)
 	default:
-		return "", fmt.Errorf("当前平台 %s 不支持系统钥匙串", runtime.GOOS)
+		return "", errcode.Errorf(errcode.ErrSystemKeychainIsNotSupportedOnPlatform, runtime.GOOS)
 	}
 }
 
 func (s *systemStore) Set(account, secret string) error {
 	if account == "" {
-		return errors.New("account 不能为空")
+		return errcode.New(errcode.ErrAccountIsRequired)
 	}
 	switch runtime.GOOS {
 	case "darwin":
@@ -291,13 +292,13 @@ func (s *systemStore) Set(account, secret string) error {
 	case "linux":
 		return s.setLinux(account, secret)
 	default:
-		return fmt.Errorf("当前平台 %s 不支持系统钥匙串", runtime.GOOS)
+		return errcode.Errorf(errcode.ErrSystemKeychainIsNotSupportedOnPlatform, runtime.GOOS)
 	}
 }
 
 func (s *systemStore) Delete(account string) error {
 	if account == "" {
-		return errors.New("account 不能为空")
+		return errcode.New(errcode.ErrAccountIsRequired)
 	}
 	switch runtime.GOOS {
 	case "darwin":
@@ -305,7 +306,7 @@ func (s *systemStore) Delete(account string) error {
 	case "linux":
 		return s.deleteLinux(account)
 	default:
-		return fmt.Errorf("当前平台 %s 不支持系统钥匙串", runtime.GOOS)
+		return errcode.Errorf(errcode.ErrSystemKeychainIsNotSupportedOnPlatform, runtime.GOOS)
 	}
 }
 
@@ -365,12 +366,12 @@ func (s *systemStore) getDarwin(account string) (string, error) {
 	if err != nil {
 		notFound, nerr := isItemNotFoundErr(err, classifyDarwinLookup)
 		if nerr != nil {
-			return "", fmt.Errorf("读取系统钥匙串失败: %w", nerr)
+			return "", errcode.Errorf(errcode.ErrFailedToReadSystemKeychain, nerr)
 		}
 		if notFound {
 			return "", nil
 		}
-		return "", fmt.Errorf("读取系统钥匙串失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrFailedToReadSystemKeychain, err)
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
@@ -380,7 +381,7 @@ func (s *systemStore) setDarwin(account, secret string) error {
 	cmd, cancel := keychainCommand("security", "add-generic-password", "-U", "-s", s.service, "-a", account, "-w", secret)
 	defer cancel()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("写入系统钥匙串失败: %s", commandError(err, out))
+		return errcode.Errorf(errcode.ErrFailedToWriteSystemKeychain, commandError(err, out))
 	}
 	return nil
 }
@@ -393,7 +394,7 @@ func (s *systemStore) deleteDarwin(account string) error {
 		if notFound {
 			return nil // 条目不存在视为删除成功；真实权限/锁定错误如实返回。
 		}
-		return fmt.Errorf("删除系统钥匙串失败: %s", commandError(err, out))
+		return errcode.Errorf(errcode.ErrFailedToDeleteFromSystemKeychain, commandError(err, out))
 	}
 	return nil
 }
@@ -405,12 +406,12 @@ func (s *systemStore) getLinux(account string) (string, error) {
 	if err != nil {
 		notFound, nerr := isItemNotFoundErr(err, classifyLinuxLookup)
 		if nerr != nil {
-			return "", fmt.Errorf("读取系统钥匙串失败: %w", nerr)
+			return "", errcode.Errorf(errcode.ErrFailedToReadSystemKeychain, nerr)
 		}
 		if notFound {
 			return "", nil
 		}
-		return "", fmt.Errorf("读取系统钥匙串失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrFailedToReadSystemKeychain, err)
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
@@ -421,7 +422,7 @@ func (s *systemStore) setLinux(account, secret string) error {
 	defer cancel()
 	cmd.Stdin = strings.NewReader(secret)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("写入系统钥匙串失败: %s", commandError(err, out))
+		return errcode.Errorf(errcode.ErrFailedToWriteSystemKeychain, commandError(err, out))
 	}
 	return nil
 }
@@ -434,7 +435,7 @@ func (s *systemStore) deleteLinux(account string) error {
 		if notFound {
 			return nil
 		}
-		return fmt.Errorf("删除系统钥匙串失败: %s", commandError(err, out))
+		return errcode.Errorf(errcode.ErrFailedToDeleteFromSystemKeychain, commandError(err, out))
 	}
 	return nil
 }

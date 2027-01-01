@@ -1,10 +1,11 @@
 package config
 
 import (
-	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // SubagentDef 是用户在前端配置的自定义具名子代理定义。
@@ -16,7 +17,7 @@ type SubagentDef struct {
 	Prompt      string   `json:"prompt,omitempty"`
 	MaxTurns    int      `json:"maxTurns,omitempty"`   // 轮次上限；0 = 使用默认值 DefaultSubagentMaxTurns
 	MCPServers  []string `json:"mcpServers,omitempty"` // 允许访问的 MCP 服务器名；空 = 不允许任何 MCP
-	Skills      []string `json:"skills"`               // 可用技能；nil（未配置）= 全部已启用技能，非 nil 空列表 = 不允许任何技能
+	Skills      []string `json:"skills"`               // 可用技能；空（含未配置）= 不允许任何技能，需显式勾选
 }
 
 // 子代理轮次上限：未单独配置时使用默认值，具名子代理可覆盖，但限制在 1-100 轮。
@@ -41,20 +42,17 @@ type DefaultSubagentConfig struct {
 	Tools       []string `json:"tools"`
 	MaxTurns    int      `json:"maxTurns,omitempty"`
 	MCPServers  []string `json:"mcpServers,omitempty"`
-	Skills      []string `json:"skills"` // 可用技能；nil = 全部已启用技能，非 nil 空列表 = 不允许任何技能
+	Skills      []string `json:"skills"` // 可用技能；空 = 不允许任何技能，需显式勾选
 }
 
-func cloneOptionalStrings(items []string) []string {
-	if items == nil {
-		return nil
-	}
+func cloneStrings(items []string) []string {
 	return append([]string{}, items...)
 }
 
 func cloneDefaultSubagentConfig(d DefaultSubagentConfig) DefaultSubagentConfig {
-	d.Tools = append([]string(nil), d.Tools...)
-	d.MCPServers = append([]string(nil), d.MCPServers...)
-	d.Skills = cloneOptionalStrings(d.Skills)
+	d.Tools = cloneStrings(d.Tools)
+	d.MCPServers = cloneStrings(d.MCPServers)
+	d.Skills = cloneStrings(d.Skills)
 	return d
 }
 
@@ -67,42 +65,20 @@ func ValidSubagentName(name string) bool {
 
 const (
 	maxSubagentPromptBytes = 64 << 10
-	maxSubagentDescRunes   = 500
+	// MaxSubagentDescRunes 是子代理描述的字数上限（前后端校验共用）。
+	MaxSubagentDescRunes = 500
 )
 
 func cloneSubagentDef(d SubagentDef) SubagentDef {
-	d.Tools = append([]string(nil), d.Tools...)
-	d.MCPServers = append([]string(nil), d.MCPServers...)
-	d.Skills = cloneOptionalStrings(d.Skills)
+	d.Tools = cloneStrings(d.Tools)
+	d.MCPServers = cloneStrings(d.MCPServers)
+	d.Skills = cloneStrings(d.Skills)
 	return d
 }
 
+// normalizeSubagentList 去空白、去重并保持顺序；空结果统一为非 nil 空切片，
+// 让权限列表「缺失/未配置」与显式空列表语义一致（都表示零权限）。
 func normalizeSubagentList(items []string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	seen := make(map[string]bool, len(items))
-	for _, raw := range items {
-		item := strings.TrimSpace(raw)
-		if item == "" || seen[item] {
-			continue
-		}
-		seen[item] = true
-		out = append(out, item)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// normalizeOptionalSubagentList 与 normalizeSubagentList 相同，但保留非 nil 空切片，
-// 用于区分「未配置（nil）」与「显式不允许任何项（[]）」。
-func normalizeOptionalSubagentList(items []string) []string {
-	if items == nil {
-		return nil
-	}
 	out := make([]string, 0, len(items))
 	seen := make(map[string]bool, len(items))
 	for _, raw := range items {
@@ -119,13 +95,13 @@ func normalizeOptionalSubagentList(items []string) []string {
 func normalizeSubagentDef(def SubagentDef) (SubagentDef, error) {
 	name := strings.TrimSpace(def.Name)
 	if name == "" {
-		return SubagentDef{}, fmt.Errorf("子代理名称不能为空")
+		return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentNameIsRequired)
 	}
 	if !ValidSubagentName(name) {
-		return SubagentDef{}, fmt.Errorf("子代理名称 %q 非法：仅允许小写字母、数字与连字符，长度 1-64", name)
+		return SubagentDef{}, errcode.Errorf(errcode.ErrInvalidSubagentNameOnlyLowercaseLettersDigitsAndHyphens164Chars, name)
 	}
 	if name == DefaultSubagentName {
-		return SubagentDef{}, fmt.Errorf("子代理名称 %q 为内置默认子代理保留，请换一个名称", name)
+		return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentNameIsReservedForTheBuiltInDefaultSubagentChooseAnotherName, name)
 	}
 	def.Name = name
 	return normalizeSubagentBody(def)
@@ -135,37 +111,34 @@ func normalizeSubagentDef(def SubagentDef) (SubagentDef, error) {
 func normalizeSubagentBody(def SubagentDef) (SubagentDef, error) {
 	name := strings.TrimSpace(def.Name)
 	def.Description = strings.TrimSpace(def.Description)
-	if len([]rune(def.Description)) > maxSubagentDescRunes {
-		def.Description = string([]rune(def.Description)[:maxSubagentDescRunes])
+	if len([]rune(def.Description)) > MaxSubagentDescRunes {
+		return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentDescriptionExceedsTheCharacterLimit, name, MaxSubagentDescRunes)
 	}
 	def.Model = strings.TrimSpace(def.Model)
 	def.Prompt = strings.TrimSpace(def.Prompt)
 	if len(def.Prompt) > maxSubagentPromptBytes {
-		return SubagentDef{}, fmt.Errorf("子代理 %q 的提示正文超过 64KB 上限", name)
+		return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentPromptExceedsThe64KbLimit, name)
 	}
 	if def.MaxTurns < 0 || def.MaxTurns > MaxSubagentMaxTurns {
-		return SubagentDef{}, fmt.Errorf("子代理 %q 的轮次上限 %d 非法：需在 1-%d 之间（0 表示使用默认 %d 轮）",
-			name, def.MaxTurns, MaxSubagentMaxTurns, DefaultSubagentMaxTurns)
+		return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentMaxTurnsIsInvalidMustBeBetween1And0UsesTheDefaultTurns, name, def.MaxTurns, MaxSubagentMaxTurns, DefaultSubagentMaxTurns)
 	}
 	def.Tools = normalizeSubagentList(def.Tools)
 	for _, tool := range def.Tools {
 		if strings.ContainsAny(tool, " \t\r\n") || strings.Count(tool, "*") > 1 ||
 			(strings.Contains(tool, "*") && !strings.HasSuffix(tool, "*")) {
-			return SubagentDef{}, fmt.Errorf("子代理 %q 的可用工具项 %q 非法", name, tool)
+			return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentHasAnInvalidToolEntry, name, tool)
 		}
 	}
 	def.MCPServers = normalizeSubagentList(def.MCPServers)
 	for _, srv := range def.MCPServers {
 		if srv == "*" {
-			return SubagentDef{}, fmt.Errorf("子代理 %q 的 MCP 服务器不支持通配符 *，请显式选择具体服务器", name)
+			return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentMcpServersDoNotAcceptWildcardPickSpecificServers, name)
 		}
 	}
-	if def.Skills != nil {
-		def.Skills = normalizeOptionalSubagentList(def.Skills)
-		for _, skillName := range def.Skills {
-			if strings.ContainsAny(skillName, " \t\r\n*") {
-				return SubagentDef{}, fmt.Errorf("子代理 %q 的可用技能项 %q 非法", name, skillName)
-			}
+	def.Skills = normalizeSubagentList(def.Skills)
+	for _, skillName := range def.Skills {
+		if strings.ContainsAny(skillName, " \t\r\n*") {
+			return SubagentDef{}, errcode.Errorf(errcode.ErrSubagentHasAnInvalidSkillEntry, name, skillName)
 		}
 	}
 	return def, nil
@@ -195,21 +168,15 @@ func (c *Config) DefaultSubagent() SubagentDef {
 	if prompt == "" {
 		prompt = DefaultSubagentPrompt
 	}
-	tools := append([]string(nil), c.defaultSubagent.Tools...)
-	skills := cloneOptionalStrings(c.defaultSubagent.Skills)
-	if skills == nil {
-		// 默认子代理权限默认不勾选；显式保存后按用户列表生效。
-		skills = []string{}
-	}
 	return SubagentDef{
 		Name:        DefaultSubagentName,
 		Description: desc,
 		Model:       c.subagentModel,
-		Tools:       tools,
+		Tools:       cloneStrings(c.defaultSubagent.Tools),
 		Prompt:      prompt,
 		MaxTurns:    c.defaultSubagent.MaxTurns,
-		MCPServers:  append([]string(nil), c.defaultSubagent.MCPServers...),
-		Skills:      skills,
+		MCPServers:  cloneStrings(c.defaultSubagent.MCPServers),
+		Skills:      cloneStrings(c.defaultSubagent.Skills),
 	}
 }
 
@@ -218,7 +185,7 @@ func (c *Config) DefaultSubagent() SubagentDef {
 func (c *Config) SaveDefaultSubagent(def SubagentDef) error {
 	name := strings.TrimSpace(def.Name)
 	if name != "" && name != DefaultSubagentName {
-		return fmt.Errorf("默认子代理名称固定为 %q，不可修改", DefaultSubagentName)
+		return errcode.Errorf(errcode.ErrTheDefaultSubagentNameIsFixedToAndCannotBeChanged, DefaultSubagentName)
 	}
 	def.Name = DefaultSubagentName
 	norm, err := normalizeSubagentBody(def)
@@ -237,17 +204,17 @@ func (c *Config) SaveDefaultSubagent(def SubagentDef) error {
 			}
 		}
 		if !usable {
-			return fmt.Errorf("默认子代理模型 %q 不存在或已停用", norm.Model)
+			return errcode.Errorf(errcode.ErrDefaultSubagentModelDoesNotExistOrIsDisabled, norm.Model)
 		}
 	}
 	c.subagentModel = norm.Model
 	c.defaultSubagent = DefaultSubagentConfig{
 		Description: norm.Description,
 		Prompt:      norm.Prompt,
-		Tools:       append([]string(nil), norm.Tools...),
+		Tools:       cloneStrings(norm.Tools),
 		MaxTurns:    norm.MaxTurns,
-		MCPServers:  append([]string(nil), norm.MCPServers...),
-		Skills:      cloneOptionalStrings(norm.Skills),
+		MCPServers:  cloneStrings(norm.MCPServers),
+		Skills:      cloneStrings(norm.Skills),
 	}
 	return c.saveOrRestore(snap)
 }
@@ -284,13 +251,13 @@ func (c *Config) SaveSubagent(def SubagentDef) error {
 func (c *Config) DeleteSubagent(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return fmt.Errorf("子代理名称不能为空")
+		return errcode.Errorf(errcode.ErrSubagentNameIsRequired)
 	}
 	c.mu.Lock()
 	snap := c.snapshotLocked()
 	defer c.mu.Unlock()
 	if _, ok := c.subagents[name]; !ok {
-		return fmt.Errorf("子代理不存在：%s", name)
+		return errcode.Errorf(errcode.ErrSubagentDoesNotExist, name)
 	}
 	delete(c.subagents, name)
 	return c.saveOrRestore(snap)

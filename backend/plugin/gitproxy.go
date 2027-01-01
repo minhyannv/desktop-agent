@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/netguard"
 	"desktop-agent/backend/safego"
 )
@@ -34,7 +35,7 @@ type gitHTTPProxy struct {
 func startGitProxy() (*gitHTTPProxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, fmt.Errorf("启动 Git 网络代理失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToStartGitNetworkProxy, err)
 	}
 	p := &gitHTTPProxy{
 		ln:       ln,

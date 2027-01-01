@@ -3,6 +3,7 @@ package backend
 import (
 	"errors"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/workspace"
 )
 
@@ -20,21 +21,21 @@ func (s *System) currentWorkspace() string {
 // 与越界审批边界，会话/记忆/技能/定时任务保持全局共享。
 func (s *System) SwitchWorkspace(dir string) error {
 	if s.ws == nil {
-		return errors.New("工作区未初始化")
+		return errcode.New(errcode.ErrWorkspaceIsNotInitialized)
 	}
 	if s.engine != nil {
 		release, ok := s.engine.TryLockIdle()
 		if !ok {
-			return errors.New("有回合正在运行，暂不能切换工作区")
+			return errcode.New(errcode.ErrATurnIsRunningCannotSwitchWorkspaceNow)
 		}
 		defer release()
 	}
 	if s.cronR != nil && len(s.cronR.RunningJobs()) > 0 {
-		return errors.New("有定时任务正在运行，暂不能切换工作区")
+		return errcode.New(errcode.ErrACronJobIsRunningCannotSwitchWorkspaceNow)
 	}
 	if err := s.ws.Switch(dir); err != nil {
 		if errors.Is(err, workspace.ErrBusy) {
-			return errors.New("有回合或定时任务正在运行，暂不能切换工作区")
+			return errcode.New(errcode.ErrATurnOrCronJobIsRunningCannotSwitchWorkspaceNow)
 		}
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/recovery"
 
 	"github.com/openai/openai-go/v3"
@@ -214,10 +215,10 @@ func parseToolArgumentsObject(raw string) (map[string]any, error) {
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
-		return nil, fmt.Errorf("参数不是合法 JSON 对象：%w", err)
+		return nil, errcode.Errorf(errcode.ErrArgumentsAreNotAValidJsonObject, err)
 	}
 	if obj == nil {
-		return nil, fmt.Errorf("参数必须是 JSON 对象，不能是 null")
+		return nil, errcode.Errorf(errcode.ErrArgumentsMustBeAJsonObjectNotNull)
 	}
 	return obj, nil
 }
@@ -251,7 +252,7 @@ func mergeExtraBody(typedBody any, extra map[string]any) (map[string]json.RawMes
 		}
 		raw, err := json.Marshal(v)
 		if err != nil {
-			return nil, fmt.Errorf("序列化 ExtraBody 字段 %q 失败：%w", k, err)
+			return nil, errcode.Errorf(errcode.ErrFailedToSerializeExtrabodyField, k, err)
 		}
 		fields[k] = raw
 	}
@@ -350,7 +351,7 @@ func readLimitedBody(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if len(payload) > maxRawResponseBytes {
-		return nil, fmt.Errorf("API 响应超过大小上限")
+		return nil, errcode.Errorf(errcode.ErrApiResponseExceedsTheSizeLimit)
 	}
 	return payload, nil
 }
@@ -391,7 +392,7 @@ func readSSEEvents(r io.Reader, handle func(event string, data []byte) error) er
 		if len(line) > 0 {
 			total += len(line)
 			if total > maxRawResponseBytes {
-				return fmt.Errorf("API 流式响应超过大小上限")
+				return errcode.Errorf(errcode.ErrApiStreamingResponseExceedsTheSizeLimit)
 			}
 			line = bytes.TrimRight(line, "\r\n")
 			if len(line) == 0 {

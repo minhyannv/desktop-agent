@@ -47,10 +47,10 @@ func (a *Agent) defaultSubagentDef() *SubagentDef {
 	return &SubagentDef{
 		Type:        config.DefaultSubagentName,
 		Description: d.Description,
-		Tools:       append([]string(nil), d.Tools...),
+		Tools:       append([]string{}, d.Tools...),
 		Prompt:      d.Prompt,
 		MaxTurns:    d.MaxTurns,
-		Skills:      cloneOptionalSkills(d.Skills),
+		Skills:      append([]string{}, d.Skills...),
 	}
 }
 

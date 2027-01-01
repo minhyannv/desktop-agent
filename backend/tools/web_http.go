@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/netguard"
 	"desktop-agent/backend/textutil"
 
@@ -67,7 +68,7 @@ func newWebFetchClient() *http.Client {
 func fetchWebPageWithContext(ctx context.Context, client *http.Client, rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("web_fetch: URL 无法解析: %w", err)
+		return "", errcode.Errorf(errcode.ErrWebFetchCannotParseUrl, err)
 	}
 	if err := validateWebURL(u); err != nil {
 		return "", err
@@ -82,7 +83,7 @@ func fetchWebPageWithContext(ctx context.Context, client *http.Client, rawURL st
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("web_fetch: 请求失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrWebFetchRequestFailed, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -91,12 +92,12 @@ func fetchWebPageWithContext(ctx context.Context, client *http.Client, rawURL st
 
 	mediaType, mediaParams, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if !webTextMediaType(mediaType) {
-		return "", fmt.Errorf("web_fetch: 不支持的内容类型 %q", mediaType)
+		return "", errcode.Errorf(errcode.ErrWebFetchUnsupportedContentType, mediaType)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("web_fetch: 读取响应失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrWebFetchFailedToReadResponse, err)
 	}
 	byteTruncated := len(body) > webFetchMaxBytes
 	if byteTruncated {

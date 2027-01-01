@@ -2,13 +2,13 @@ package skill
 
 import (
 	"archive/zip"
-	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -31,7 +31,7 @@ type zipEntry struct {
 func (c *SkillCatalog) ImportSkillZip(zipPath string) (string, error) {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return "", fmt.Errorf("打开压缩包失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrFailedToOpenArchive, err)
 	}
 	defer r.Close()
 
@@ -51,7 +51,7 @@ func (c *SkillCatalog) ImportSkillZip(zipPath string) (string, error) {
 	}
 	tmp, err := os.MkdirTemp(c.skillsDir, ".import-*")
 	if err != nil {
-		return "", fmt.Errorf("创建临时目录失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrFailedToCreateTempDirectory, err)
 	}
 	defer os.RemoveAll(tmp)
 
@@ -79,22 +79,22 @@ func collectZipEntries(files []*zip.File) ([]zipEntry, error) {
 		}
 		clean := cleanZipPath(f.Name)
 		if clean == "" {
-			return nil, fmt.Errorf("压缩包含非法路径: %q", f.Name)
+			return nil, errcode.Errorf(errcode.ErrArchiveContainsAnIllegalPath, f.Name)
 		}
 		if len(entries) >= importMaxFileCount {
-			return nil, fmt.Errorf("压缩包文件数超过上限 %d", importMaxFileCount)
+			return nil, errcode.Errorf(errcode.ErrArchiveFileCountExceedsLimit, importMaxFileCount)
 		}
 		if uint64(f.UncompressedSize64) > importMaxFileSize {
-			return nil, fmt.Errorf("文件 %q 超过单文件上限 %dMB", f.Name, importMaxFileSize>>20)
+			return nil, errcode.Errorf(errcode.ErrFileExceedsTheMbSingleFileLimit, f.Name, importMaxFileSize>>20)
 		}
 		totalSize += f.UncompressedSize64
 		if totalSize > importMaxTotalSize {
-			return nil, fmt.Errorf("解压总量超过上限 %dMB", importMaxTotalSize>>20)
+			return nil, errcode.Errorf(errcode.ErrExtractedSizeExceedsLimitMb, importMaxTotalSize>>20)
 		}
 		entries = append(entries, zipEntry{name: clean, file: f})
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("压缩包为空")
+		return nil, errcode.Errorf(errcode.ErrArchiveIsEmpty)
 	}
 	return entries, nil
 }
@@ -110,12 +110,12 @@ func detectSkillBase(entries []zipEntry) (string, error) {
 	first := entries[0].name
 	slash := strings.Index(first, "/")
 	if slash < 0 {
-		return "", fmt.Errorf("压缩包内没有 SKILL.md")
+		return "", errcode.Errorf(errcode.ErrArchiveDoesNotContainSkillMd)
 	}
 	top := first[:slash]
 	for _, e := range entries {
 		if e.name != top+"/SKILL.md" && !strings.HasPrefix(e.name, top+"/") {
-			return "", fmt.Errorf("压缩包含多个顶层目录或散落文件，只支持导入单个技能")
+			return "", errcode.Errorf(errcode.ErrArchiveContainsMultipleTopLevelEntriesOrLooseFilesOnlyASingleSkillCanBeImported)
 		}
 	}
 	return top + "/", nil
@@ -132,7 +132,7 @@ func extractSkillFiles(entries []zipEntry, base, tmp string) error {
 		}
 		dest := filepath.Join(tmp, filepath.FromSlash(rel))
 		if err := extractZipFile(e.file, dest, &remaining); err != nil {
-			return fmt.Errorf("解压 %q 失败: %w", e.name, err)
+			return errcode.Errorf(errcode.ErrFailedToExtract, e.name, err)
 		}
 	}
 	return nil
@@ -142,16 +142,15 @@ func extractSkillFiles(entries []zipEntry, base, tmp string) error {
 func validateImportedSkill(tmp, base string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(tmp, "SKILL.md"))
 	if err != nil {
-		return "", fmt.Errorf("压缩包内没有 SKILL.md")
+		return "", errcode.Errorf(errcode.ErrArchiveDoesNotContainSkillMd)
 	}
 	fm, _, err := ParseSKILLMD(data)
 	if err != nil {
-		return "", fmt.Errorf("SKILL.md 校验失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrSkillMdValidationFailed, err)
 	}
 	skillName := fm.Name
 	if base != "" && skillName != strings.TrimSuffix(base, "/") {
-		return "", fmt.Errorf("SKILL.md 的 name（%s）与压缩包目录名（%s）不一致",
-			skillName, strings.TrimSuffix(base, "/"))
+		return "", errcode.Errorf(errcode.ErrSkillMdNameDoesNotMatchArchiveDirectoryName, skillName, strings.TrimSuffix(base, "/"))
 	}
 	return skillName, nil
 }
@@ -163,13 +162,13 @@ func (c *SkillCatalog) installSkillDir(tmp, skillName string) error {
 	defer c.mu.Unlock()
 	target := filepath.Join(c.skillsDir, skillName)
 	if _, err := os.Lstat(target); err == nil {
-		return fmt.Errorf("已存在同名技能：%s", skillName)
+		return errcode.Errorf(errcode.ErrASkillWithTheSameNameAlreadyExists, skillName)
 	}
 	if err := fileutil.MkdirAll(c.skillsDir); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, target); err != nil {
-		return fmt.Errorf("移动技能目录失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToMoveSkillDirectory, err)
 	}
 	c.scan()
 	return nil
@@ -219,7 +218,7 @@ func extractZipFile(f *zip.File, dest string, remaining *uint64) error {
 		return err
 	}
 	if uint64(n) > allowed {
-		return fmt.Errorf("超过单文件或总量上限")
+		return errcode.Errorf(errcode.ErrExceedsSingleFileOrTotalSizeLimit)
 	}
 	*remaining -= uint64(n)
 	return nil

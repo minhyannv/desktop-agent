@@ -8,6 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"desktop-agent/backend/errcode"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -93,17 +95,17 @@ func splitAllowedTools(value string) ([]string, error) {
 func ParseFrontmatterStrict(r *bufio.Reader) (*Frontmatter, error) {
 	line, err := r.ReadBytes('\n')
 	if err != nil {
-		return nil, fmt.Errorf("读取首行失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadFirstLine, err)
 	}
 	if !bytes.Equal(line, frontmatterSeparator) && !bytes.Equal(line, frontmatterSeparatorWin) {
-		return nil, fmt.Errorf("首行必须是 '---' 开头的分隔行")
+		return nil, errcode.Errorf(errcode.ErrFirstLineMustBeADelimiter)
 	}
 
 	var yamlBytes bytes.Buffer
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
-			return nil, fmt.Errorf("缺少闭合分隔行 '---'")
+			return nil, errcode.Errorf(errcode.ErrMissingClosingDelimiter)
 		}
 		if bytes.Equal(line, frontmatterSeparator) || bytes.Equal(line, frontmatterSeparatorWin) {
 			break
@@ -115,7 +117,7 @@ func ParseFrontmatterStrict(r *bufio.Reader) (*Frontmatter, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(yamlBytes.Bytes()))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&fm); err != nil {
-		return nil, fmt.Errorf("解析 frontmatter: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParseFrontmatter, err)
 	}
 	if err := ValidateFrontmatter(&fm); err != nil {
 		return nil, err
@@ -133,7 +135,7 @@ func ParseSKILLMD(content []byte) (*Frontmatter, string, error) {
 	}
 	var body bytes.Buffer
 	if _, err := body.ReadFrom(reader); err != nil {
-		return nil, "", fmt.Errorf("读取正文失败: %w", err)
+		return nil, "", errcode.Errorf(errcode.ErrFailedToReadBody, err)
 	}
 	return fm, strings.TrimSpace(body.String()), nil
 }
@@ -142,32 +144,32 @@ func ParseSKILLMD(content []byte) (*Frontmatter, string, error) {
 // description 为 1-1024 字符，compatibility 不超过 500 字符。
 func ValidateFrontmatter(fm *Frontmatter) error {
 	if fm == nil {
-		return fmt.Errorf("frontmatter 不能为空")
+		return errcode.Errorf(errcode.ErrFrontmatterCannotBeEmpty)
 	}
 	if len(fm.Name) < 1 || len(fm.Name) > 64 {
-		return fmt.Errorf("name 长度必须是 1-64 个字符")
+		return errcode.Errorf(errcode.ErrNameMustBe164Characters)
 	}
 	if strings.HasPrefix(fm.Name, "-") || strings.HasSuffix(fm.Name, "-") {
-		return fmt.Errorf("name 不能以连字符开头或结尾")
+		return errcode.Errorf(errcode.ErrNameMustNotStartOrEndWithAHyphen)
 	}
 	if strings.Contains(fm.Name, "--") {
-		return fmt.Errorf("name 不能包含连续连字符")
+		return errcode.Errorf(errcode.ErrNameMustNotContainConsecutiveHyphens)
 	}
 	for _, ch := range fm.Name {
 		isLowerAlpha := ch >= 'a' && ch <= 'z'
 		isNumeric := ch >= '0' && ch <= '9'
 		isHyphen := ch == '-'
 		if !isLowerAlpha && !isNumeric && !isHyphen {
-			return fmt.Errorf("name 只能包含小写字母（a-z）、数字（0-9）与连字符")
+			return errcode.Errorf(errcode.ErrNameMayOnlyContainLowercaseLettersAZDigits09AndHyphens)
 		}
 	}
 
 	if fm.Description == "" || utf8.RuneCountInString(fm.Description) > 1024 {
-		return fmt.Errorf("description 长度必须是 1-1024 个字符")
+		return errcode.Errorf(errcode.ErrDescriptionMustBe11024Characters)
 	}
 
 	if utf8.RuneCountInString(fm.Compatibility) > 500 {
-		return fmt.Errorf("compatibility 不能超过 500 个字符")
+		return errcode.Errorf(errcode.ErrCompatibilityCannotExceed500Characters)
 	}
 
 	return nil

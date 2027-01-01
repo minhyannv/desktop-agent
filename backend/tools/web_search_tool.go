@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/textutil"
 
 	"github.com/openai/openai-go/v3"
@@ -171,7 +171,7 @@ func (t *WebSearchTool) ExecuteWithContext(ctx context.Context, args string) (st
 	}
 	query := strings.TrimSpace(params.Query)
 	if query == "" {
-		return toolError(errors.New("web_search: query 不能为空"))
+		return toolError(errcode.New(errcode.ErrWebSearchQueryIsRequired))
 	}
 	// 一次执行内固定使用同一份配置快照，避免中途改设置造成前后不一致。
 	opts := t.options()
@@ -210,7 +210,7 @@ func (t *WebSearchTool) ExecuteWithContext(ctx context.Context, args string) (st
 func (t *WebSearchTool) doRequest(ctx context.Context, req *http.Request) ([]byte, error) {
 	resp, err := t.client.Do(req.WithContext(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("web_search: 请求失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrWebSearchRequestFailed, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -218,7 +218,7 @@ func (t *WebSearchTool) doRequest(ctx context.Context, req *http.Request) ([]byt
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes))
 	if err != nil {
-		return nil, fmt.Errorf("web_search: 读取响应失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrWebSearchFailedToReadResponse, err)
 	}
 	return body, nil
 }
@@ -226,11 +226,11 @@ func (t *WebSearchTool) doRequest(ctx context.Context, req *http.Request) ([]byt
 // searchBrave 调用 Brave Search API。
 func (t *WebSearchTool) searchBrave(ctx context.Context, query string, limit int, apiKey string) ([]webSearchResult, error) {
 	if apiKey == "" {
-		return nil, errors.New("web_search: 未配置 Brave API Key")
+		return nil, errcode.New(errcode.ErrWebSearchBraveApiKeyIsNotConfigured)
 	}
 	u, err := url.Parse(t.braveEndpoint)
 	if err != nil {
-		return nil, fmt.Errorf("web_search: 端点地址非法: %w", err)
+		return nil, errcode.Errorf(errcode.ErrWebSearchInvalidEndpointUrl, err)
 	}
 	q := u.Query()
 	q.Set("q", query)
@@ -258,7 +258,7 @@ func (t *WebSearchTool) searchBrave(ctx context.Context, query string, limit int
 		} `json:"web"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("web_search: 解析 Brave 响应失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrWebSearchFailedToParseBraveResponse, err)
 	}
 	results := make([]webSearchResult, 0, len(payload.Web.Results))
 	for _, r := range payload.Web.Results {
@@ -274,7 +274,7 @@ func (t *WebSearchTool) searchBrave(ctx context.Context, query string, limit int
 // searchTavily 调用 Tavily Search API（JSON POST）。
 func (t *WebSearchTool) searchTavily(ctx context.Context, query string, limit int, apiKey string) ([]webSearchResult, error) {
 	if apiKey == "" {
-		return nil, errors.New("web_search: 未配置 Tavily API Key")
+		return nil, errcode.New(errcode.ErrWebSearchTavilyApiKeyIsNotConfigured)
 	}
 	reqBody, err := json.Marshal(map[string]any{
 		"api_key":     apiKey,
@@ -303,7 +303,7 @@ func (t *WebSearchTool) searchTavily(ctx context.Context, query string, limit in
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("web_search: 解析 Tavily 响应失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrWebSearchFailedToParseTavilyResponse, err)
 	}
 	results := make([]webSearchResult, 0, len(payload.Results))
 	for _, r := range payload.Results {
@@ -321,7 +321,7 @@ func (t *WebSearchTool) searchTavily(ctx context.Context, query string, limit in
 func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
 	u, err := url.Parse(t.ddgEndpoint)
 	if err != nil {
-		return nil, fmt.Errorf("web_search: 端点地址非法: %w", err)
+		return nil, errcode.Errorf(errcode.ErrWebSearchInvalidEndpointUrl, err)
 	}
 	q := u.Query()
 	q.Set("q", query)
@@ -340,7 +340,7 @@ func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, limi
 
 	doc, perr := html.Parse(strings.NewReader(string(body)))
 	if perr != nil {
-		return nil, fmt.Errorf("web_search: 解析 DuckDuckGo 页面失败: %w", perr)
+		return nil, errcode.Errorf(errcode.ErrWebSearchFailedToParseDuckduckgoPage, perr)
 	}
 	var hrefs, titles, snippets []string
 	var walk func(*html.Node)

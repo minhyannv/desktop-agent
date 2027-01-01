@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/netguard"
 	"desktop-agent/backend/textutil"
@@ -45,13 +46,13 @@ type MarketplacePluginInfo struct {
 func resolveInputSource(source string) (normalized string, local bool, err error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
-		return "", false, fmt.Errorf("市场来源不能为空")
+		return "", false, errcode.Errorf(errcode.ErrMarketplaceSourceIsRequired)
 	}
 	source = strings.TrimSuffix(source, "/")
 	if st, statErr := os.Stat(source); statErr == nil && st.IsDir() {
 		abs, absErr := filepath.Abs(source)
 		if absErr != nil {
-			return "", false, fmt.Errorf("解析本地市场目录失败: %w", absErr)
+			return "", false, errcode.Errorf(errcode.ErrFailedToParseLocalMarketplaceDirectory, absErr)
 		}
 		return abs, true, nil
 	}
@@ -64,32 +65,32 @@ func resolveInputSource(source string) (normalized string, local bool, err error
 	if githubRepoRe.MatchString(source) {
 		return "https://github.com/" + source + ".git", false, nil
 	}
-	return "", false, fmt.Errorf("市场来源只支持本地目录、owner/repo 或 http(s) Git 地址：%q", source)
+	return "", false, errcode.Errorf(errcode.ErrMarketplaceSourceMustBeALocalDirectoryOwnerRepoOrAnHttpSGitUrl, source)
 }
 
 // gitURLHost 解析 Git 地址主机名；仅接受 http/https 且不允许内嵌凭据。
 func gitURLHost(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", fmt.Errorf("Git 地址为空")
+		return "", errcode.Errorf(errcode.ErrGitUrlIsEmpty)
 	}
 	if strings.ContainsAny(raw, "\r\n\x00") {
-		return "", fmt.Errorf("Git 地址包含非法控制字符")
+		return "", errcode.Errorf(errcode.ErrGitUrlContainsIllegalControlCharacters)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("Git 地址解析失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrFailedToParseGitUrl, err)
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 	default:
-		return "", fmt.Errorf("Git 地址协议 %q 不允许（仅支持 http/https）", u.Scheme)
+		return "", errcode.Errorf(errcode.ErrGitUrlProtocolIsNotAllowedOnlyHttpHttps, u.Scheme)
 	}
 	if u.Hostname() == "" {
-		return "", fmt.Errorf("Git 地址缺少主机名：%q", raw)
+		return "", errcode.Errorf(errcode.ErrGitUrlIsMissingAHost, raw)
 	}
 	if u.User != nil {
-		return "", fmt.Errorf("Git 地址不允许内嵌用户名/密码凭据")
+		return "", errcode.Errorf(errcode.ErrGitUrlMustNotEmbedUsernamePasswordCredentials)
 	}
 	return u.Hostname(), nil
 }
@@ -105,14 +106,14 @@ func gitCloneTo(ctx context.Context, repoURL, ref, dest string) error {
 		return err
 	}
 	if err := netguard.ValidateHost(ctx, host); err != nil {
-		return fmt.Errorf("Git 仓库地址不允许: %w", err)
+		return errcode.Errorf(errcode.ErrGitRepositoryUrlIsNotAllowed, err)
 	}
 	ref = strings.TrimSpace(ref)
 	if strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\r\n\x00") {
-		return fmt.Errorf("Git ref 非法：%q", ref)
+		return errcode.Errorf(errcode.ErrInvalidGitRef, ref)
 	}
 	if _, err := exec.LookPath("git"); err != nil {
-		return fmt.Errorf("未找到 git 命令：请先安装 Git")
+		return errcode.Errorf(errcode.ErrGitExecutableNotFoundPleaseInstallGitFirst)
 	}
 	if err := fileutil.MkdirAll(dest); err != nil {
 		return err
@@ -140,7 +141,7 @@ func gitCloneTo(ctx context.Context, repoURL, ref, dest string) error {
 		"NO_PROXY=", "no_proxy=",
 	}
 	if _, err := runExecEnv(ctx, "", gitEnv, "git", args...); err != nil {
-		return fmt.Errorf("克隆 Git 仓库失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToCloneGitRepository, err)
 	}
 	return nil
 }
@@ -164,43 +165,71 @@ func safeSubdir(root, rel string) (string, error) {
 		return root, nil
 	}
 	if filepath.IsAbs(rel) || strings.ContainsAny(rel, "\r\n\x00") {
-		return "", fmt.Errorf("子目录路径非法：%q", rel)
+		return "", errcode.Errorf(errcode.ErrInvalidSubdirectoryPath, rel)
 	}
 	abs, err := workspace.SafePath(root, filepath.FromSlash(rel))
 	if err != nil {
-		return "", fmt.Errorf("子目录 %q 非法: %w", rel, err)
+		return "", errcode.Errorf(errcode.ErrInvalidSubdirectory, rel, err)
 	}
 	st, err := os.Stat(abs)
 	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("子目录不存在：%s", rel)
+		return "", errcode.Errorf(errcode.ErrSubdirectoryDoesNotExist, rel)
 	}
 	return abs, nil
 }
 
 func ensureRoot(root string) error { return fileutil.MkdirAll(root) }
 
-// swapDir 用 stage 原子替换 target；旧目录暂存到 backup，失败时恢复。
-func swapDir(stage, target, backup string) error {
+// dirSwap 记录一次可回滚的目录替换：旧目录暂存在 backup，commit 后才删除，
+// rollback 失败时保留 backup 供人工或下次启动恢复。
+type dirSwap struct {
+	target string
+	backup string
+	hadOld bool
+}
+
+// beginDirSwap 用 stage 替换 target，并保留旧目录到 backup。
+func beginDirSwap(stage, target, backup string) (dirSwap, error) {
 	_ = os.RemoveAll(backup)
-	hadOld := false
+	sw := dirSwap{target: target, backup: backup}
 	if _, err := os.Stat(target); err == nil {
 		if err := os.Rename(target, backup); err != nil {
-			return fmt.Errorf("备份旧目录失败: %w", err)
+			return dirSwap{}, errcode.Errorf(errcode.ErrFailedToBackUpOldDirectory, err)
 		}
-		hadOld = true
+		sw.hadOld = true
 	} else if !os.IsNotExist(err) {
-		return err
+		return dirSwap{}, err
 	}
 	if err := os.Rename(stage, target); err != nil {
-		if hadOld {
-			_ = os.Rename(backup, target)
+		if sw.hadOld {
+			if rbErr := os.Rename(backup, target); rbErr != nil {
+				return dirSwap{}, errcode.Errorf(errcode.ErrFailedToReplaceDirectoryRestoringOldDirectoryAlsoFailedBackupKeptAt, err, backup, rbErr)
+			}
 		}
-		return fmt.Errorf("替换目录失败: %w", err)
+		return dirSwap{}, errcode.Errorf(errcode.ErrFailedToReplaceDirectory, err)
 	}
-	if hadOld {
-		_ = os.RemoveAll(backup)
+	return sw, nil
+}
+
+// rollback 撤销替换并尝试恢复旧目录；失败时保留备份并返回错误。
+func (s dirSwap) rollback() error {
+	if err := os.RemoveAll(s.target); err != nil && !os.IsNotExist(err) {
+		return errcode.Errorf(errcode.ErrFailedToCleanNewDirectory, err)
+	}
+	if !s.hadOld {
+		return nil
+	}
+	if err := os.Rename(s.backup, s.target); err != nil {
+		return errcode.Errorf(errcode.ErrFailedToRestoreOldDirectoryBackupKeptAt, s.backup, err)
 	}
 	return nil
+}
+
+// commit 删除旧目录备份。
+func (s dirSwap) commit() {
+	if s.hadOld {
+		_ = os.RemoveAll(s.backup)
+	}
 }
 
 // AddMarketplace 添加或刷新一个插件市场：本地目录原地读取，远程仓库克隆到 plugins/marketplaces/<name>。
@@ -222,9 +251,10 @@ func (m *Manager) AddMarketplace(source string) (string, error) {
 
 	var manifest *Marketplace
 	var location string
+	var sw *dirSwap
 	if local {
 		if pathContains(normalized, m.root) || pathContains(m.root, normalized) {
-			return "", fmt.Errorf("市场目录不能与插件数据目录重叠: %s", source)
+			return "", errcode.Errorf(errcode.ErrMarketplaceDirectoryMustNotOverlapPluginDataDirectory, source)
 		}
 		manifest, err = ReadMarketplace(normalized)
 		if err != nil {
@@ -250,9 +280,11 @@ func (m *Manager) AddMarketplace(source string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := swapDir(tmp, target, filepath.Join(m.root, ".tmp-market-bak-"+manifest.Name)); err != nil {
+		done, err := beginDirSwap(tmp, target, filepath.Join(m.root, ".tmp-market-bak-"+manifest.Name))
+		if err != nil {
 			return "", err
 		}
+		sw = &done
 		location = target
 	}
 
@@ -263,7 +295,15 @@ func (m *Manager) AddMarketplace(source string) (string, error) {
 		LastUpdated:     time.Now().UTC(),
 	}
 	if err := saveRegistry(m.dataDir, reg); err != nil {
+		if sw != nil {
+			if rbErr := sw.rollback(); rbErr != nil {
+				return "", fmt.Errorf("%w；%v", err, rbErr)
+			}
+		}
 		return "", err
+	}
+	if sw != nil {
+		sw.commit()
 	}
 	// 市场来源从远程切换为本地（或名称变化后的新位置）时，清理不再使用的旧缓存。
 	if old.InstallLocation != "" && old.InstallLocation != location &&
@@ -285,11 +325,11 @@ func (m *Manager) RemoveMarketplace(name string) error {
 	}
 	rec, ok := reg.Marketplaces[name]
 	if !ok {
-		return fmt.Errorf("插件市场不存在：%s", name)
+		return errcode.Errorf(errcode.ErrMarketplaceDoesNotExist, name)
 	}
 	if rec.InstallLocation != "" && pathContains(m.marketplaceRoot(), rec.InstallLocation) {
 		if err := os.RemoveAll(rec.InstallLocation); err != nil {
-			return fmt.Errorf("删除市场缓存失败: %w", err)
+			return errcode.Errorf(errcode.ErrFailedToRemoveMarketplaceCache, err)
 		}
 	}
 	delete(reg.Marketplaces, name)
@@ -311,7 +351,7 @@ func (m *Manager) RefreshMarketplace(name string) error {
 	}
 	rec, ok := reg.Marketplaces[name]
 	if !ok {
-		return fmt.Errorf("插件市场不存在：%s", name)
+		return errcode.Errorf(errcode.ErrMarketplaceDoesNotExist, name)
 	}
 	_, local, err := resolveInputSource(rec.Source)
 	if err != nil {
@@ -323,7 +363,7 @@ func (m *Manager) RefreshMarketplace(name string) error {
 			return err
 		}
 		if manifest.Name != name {
-			return fmt.Errorf("市场名称不一致：记录为 %q，清单为 %q", name, manifest.Name)
+			return errcode.Errorf(errcode.ErrMarketplaceNameMismatchRecordedManifest, name, manifest.Name)
 		}
 	} else {
 		if err := ensureRoot(m.root); err != nil {
@@ -344,16 +384,29 @@ func (m *Manager) RefreshMarketplace(name string) error {
 			return err
 		}
 		if manifest.Name != name {
-			return fmt.Errorf("市场名称不一致：记录为 %q，远端清单为 %q", name, manifest.Name)
+			return errcode.Errorf(errcode.ErrMarketplaceNameMismatchRecordedRemoteManifest, name, manifest.Name)
 		}
 		target, err := m.marketplaceDir(name)
 		if err != nil {
 			return err
 		}
-		if err := swapDir(tmp, target, filepath.Join(m.root, ".tmp-market-bak-"+name)); err != nil {
+		sw, err := beginDirSwap(tmp, target, filepath.Join(m.root, ".tmp-market-bak-"+name))
+		if err != nil {
 			return err
 		}
 		rec.InstallLocation = target
+		rec.LastUpdated = time.Now().UTC()
+		reg.Marketplaces[name] = rec
+		if err := saveRegistry(m.dataDir, reg); err != nil {
+			// 注册表写入失败时恢复旧市场缓存，避免缓存与记录不一致。
+			if rbErr := sw.rollback(); rbErr != nil {
+				return fmt.Errorf("%w；%v", err, rbErr)
+			}
+			return err
+		}
+		sw.commit()
+		m.logger().Info("plugin: marketplace refreshed", "marketplace", name)
+		return nil
 	}
 	rec.LastUpdated = time.Now().UTC()
 	reg.Marketplaces[name] = rec
@@ -413,7 +466,7 @@ func (m *Manager) resolvePluginSource(ctx context.Context, marketDir string, ent
 	if !src.IsRemote() {
 		dir, err = safeSubdir(marketDir, src.Path)
 		if err != nil {
-			return "", noop, "", fmt.Errorf("插件 %q 的来源目录非法: %w", entry.Name, err)
+			return "", noop, "", errcode.Errorf(errcode.ErrInvalidSourceDirectoryForPlugin, entry.Name, err)
 		}
 		return dir, noop, headSha(ctx, marketDir), nil
 	}
@@ -435,7 +488,7 @@ func (m *Manager) resolvePluginSource(ctx context.Context, marketDir string, ent
 		sub, err := safeSubdir(tmp, src.Path)
 		if err != nil {
 			cleanup()
-			return "", noop, "", fmt.Errorf("插件 %q 的子目录非法: %w", entry.Name, err)
+			return "", noop, "", errcode.Errorf(errcode.ErrInvalidSubdirectoryInPlugin, entry.Name, err)
 		}
 		return sub, cleanup, sha, nil
 	}
@@ -449,7 +502,7 @@ func (m *Manager) stagePlugin(srcDir, name string) (string, *Bundle, error) {
 		return "", nil, err
 	}
 	if len(bundle.Skills) == 0 {
-		return "", nil, fmt.Errorf("插件 %q 不包含任何有效技能，已拒绝安装", name)
+		return "", nil, errcode.Errorf(errcode.ErrPluginContainsNoValidSkillsInstallationRejected, name)
 	}
 	if err := ensureRoot(m.root); err != nil {
 		return "", nil, err
@@ -460,7 +513,7 @@ func (m *Manager) stagePlugin(srcDir, name string) (string, *Bundle, error) {
 	}
 	if err := copyDirTree(srcDir, stage); err != nil {
 		_ = os.RemoveAll(stage)
-		return "", nil, fmt.Errorf("复制插件文件失败: %w", err)
+		return "", nil, errcode.Errorf(errcode.ErrFailedToCopyPluginFiles, err)
 	}
 	staged, err := LoadBundle(stage, name)
 	if err != nil {
@@ -469,7 +522,7 @@ func (m *Manager) stagePlugin(srcDir, name string) (string, *Bundle, error) {
 	}
 	if len(staged.Skills) == 0 {
 		_ = os.RemoveAll(stage)
-		return "", nil, fmt.Errorf("插件 %q 不包含任何有效技能，已拒绝安装", name)
+		return "", nil, errcode.Errorf(errcode.ErrPluginContainsNoValidSkillsInstallationRejected, name)
 	}
 	return stage, staged, nil
 }
@@ -487,18 +540,18 @@ func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, e
 	defer m.opMu.Unlock()
 
 	if err := ValidName(pluginName); err != nil {
-		return "", fmt.Errorf("插件名 %q 非法: %w", pluginName, err)
+		return "", errcode.Errorf(errcode.ErrInvalidPluginName, pluginName, err)
 	}
 	reg, err := loadRegistry(m.dataDir)
 	if err != nil {
 		return "", err
 	}
 	if _, exists := reg.Plugins[pluginName]; exists {
-		return "", fmt.Errorf("插件 %q 已安装，请使用更新", pluginName)
+		return "", errcode.Errorf(errcode.ErrPluginIsAlreadyInstalledUseUpdate, pluginName)
 	}
 	rec, ok := reg.Marketplaces[market]
 	if !ok {
-		return "", fmt.Errorf("插件市场不存在：%s", market)
+		return "", errcode.Errorf(errcode.ErrMarketplaceDoesNotExist, market)
 	}
 	manifest, err := ReadMarketplace(rec.InstallLocation)
 	if err != nil {
@@ -506,14 +559,14 @@ func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, e
 	}
 	entry, ok := manifest.FindPlugin(pluginName)
 	if !ok {
-		return "", fmt.Errorf("插件市场 %q 中没有插件 %q", market, pluginName)
+		return "", errcode.Errorf(errcode.ErrPluginWasNotFoundInMarketplace, market, pluginName)
 	}
 	final, err := m.pluginDir(pluginName)
 	if err != nil {
 		return "", err
 	}
 	if _, statErr := os.Stat(final); statErr == nil {
-		return "", fmt.Errorf("插件目录已存在但未登记：%s", final)
+		return "", errcode.Errorf(errcode.ErrPluginDirectoryExistsButIsNotRegistered, final)
 	} else if !os.IsNotExist(statErr) {
 		return "", statErr
 	}
@@ -526,7 +579,7 @@ func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, e
 	}
 	defer cleanup()
 	if pathContains(final, srcDir) {
-		return "", fmt.Errorf("拒绝把插件安装到包含其来源的目录：%s", final)
+		return "", errcode.Errorf(errcode.ErrRefusedToInstallAPluginIntoADirectoryThatContainsItsSource, final)
 	}
 	stage, bundle, err := m.stagePlugin(srcDir, pluginName)
 	if err != nil {
@@ -534,7 +587,7 @@ func (m *Manager) InstallMarketplacePlugin(market, pluginName string) (string, e
 	}
 	if err := os.Rename(stage, final); err != nil {
 		_ = os.RemoveAll(stage)
-		return "", fmt.Errorf("安装插件失败: %w", err)
+		return "", errcode.Errorf(errcode.ErrFailedToInstallPlugin, err)
 	}
 	reg.Plugins[pluginName] = Installed{
 		Marketplace:    market,
@@ -566,20 +619,20 @@ func (m *Manager) UpdateMarketplacePlugin(market, pluginName string) (string, er
 	}
 	inst, ok := reg.Plugins[pluginName]
 	if !ok {
-		return "", fmt.Errorf("插件不存在：%s", pluginName)
+		return "", errcode.Errorf(errcode.ErrPluginDoesNotExist, pluginName)
 	}
 	if inst.Marketplace == "" {
-		return "", fmt.Errorf("插件 %q 不是从插件市场安装的，无法从市场更新", pluginName)
+		return "", errcode.Errorf(errcode.ErrPluginWasNotInstalledFromAMarketplaceAndCannotBeUpdatedFromOne, pluginName)
 	}
 	if market == "" {
 		market = inst.Marketplace
 	}
 	if market != inst.Marketplace {
-		return "", fmt.Errorf("插件 %q 来自市场 %q，不是 %q", pluginName, inst.Marketplace, market)
+		return "", errcode.Errorf(errcode.ErrPluginComesFromMarketplaceNot, pluginName, inst.Marketplace, market)
 	}
 	rec, ok := reg.Marketplaces[market]
 	if !ok {
-		return "", fmt.Errorf("插件市场不存在：%s", market)
+		return "", errcode.Errorf(errcode.ErrMarketplaceDoesNotExist, market)
 	}
 	manifest, err := ReadMarketplace(rec.InstallLocation)
 	if err != nil {
@@ -587,7 +640,7 @@ func (m *Manager) UpdateMarketplacePlugin(market, pluginName string) (string, er
 	}
 	entry, ok := manifest.FindPlugin(pluginName)
 	if !ok {
-		return "", fmt.Errorf("插件市场 %q 中没有插件 %q", market, pluginName)
+		return "", errcode.Errorf(errcode.ErrPluginWasNotFoundInMarketplace, market, pluginName)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), marketplaceFetchTimeout)
 	defer cancel()
@@ -601,32 +654,17 @@ func (m *Manager) UpdateMarketplacePlugin(market, pluginName string) (string, er
 		return "", err
 	}
 	if pathContains(final, srcDir) {
-		return "", fmt.Errorf("拒绝把插件更新到包含其来源的目录：%s", final)
+		return "", errcode.Errorf(errcode.ErrRefusedToUpdateAPluginInADirectoryThatContainsItsSource, final)
 	}
 	stage, bundle, err := m.stagePlugin(srcDir, pluginName)
 	if err != nil {
 		return "", err
 	}
+	defer os.RemoveAll(stage)
 	// 更新先保留旧目录备份，直到注册表写入成功后才清理；注册表写失败时恢复旧版本。
-	backup := filepath.Join(m.root, ".tmp-rollback-"+pluginName)
-	_ = os.RemoveAll(backup)
-	hadOld := false
-	if _, statErr := os.Stat(final); statErr == nil {
-		if err := os.Rename(final, backup); err != nil {
-			_ = os.RemoveAll(stage)
-			return "", fmt.Errorf("备份旧插件目录失败: %w", err)
-		}
-		hadOld = true
-	} else if !os.IsNotExist(statErr) {
-		_ = os.RemoveAll(stage)
-		return "", statErr
-	}
-	if err := os.Rename(stage, final); err != nil {
-		if hadOld {
-			_ = os.Rename(backup, final)
-		}
-		_ = os.RemoveAll(stage)
-		return "", fmt.Errorf("替换插件目录失败: %w", err)
+	sw, err := beginDirSwap(stage, final, filepath.Join(m.root, ".tmp-rollback-"+pluginName))
+	if err != nil {
+		return "", err
 	}
 	updated := Installed{
 		Marketplace:    market,
@@ -636,20 +674,19 @@ func (m *Manager) UpdateMarketplacePlugin(market, pluginName string) (string, er
 		Ref:            entry.Source.Ref,
 		Sha:            sha,
 		Path:           final,
-		InstalledAt:    time.Now().UTC(),
+		InstalledAt:    inst.InstalledAt,
+		UpdatedAt:      time.Now().UTC(),
 	}
 	reg.Plugins[pluginName] = updated
 	if err := saveRegistry(m.dataDir, reg); err != nil {
-		_ = os.RemoveAll(final)
-		if hadOld {
-			_ = os.Rename(backup, final)
-		}
+		rbErr := sw.rollback()
 		m.Reload()
+		if rbErr != nil {
+			return "", fmt.Errorf("%w；%v", err, rbErr)
+		}
 		return "", err
 	}
-	if hadOld {
-		_ = os.RemoveAll(backup)
-	}
+	sw.commit()
 	m.Reload()
 	m.logger().Info("plugin: updated from marketplace", "plugin", pluginName, "marketplace", market)
 	return pluginName, nil
@@ -665,7 +702,7 @@ func (m *Manager) RemovePlugin(name string) error {
 		return err
 	}
 	if _, ok := reg.Plugins[name]; !ok {
-		return fmt.Errorf("插件不存在：%s", name)
+		return errcode.Errorf(errcode.ErrPluginDoesNotExist, name)
 	}
 	final, err := m.pluginDir(name)
 	if err != nil {
@@ -676,7 +713,7 @@ func (m *Manager) RemovePlugin(name string) error {
 	hadDir := false
 	if _, statErr := os.Stat(final); statErr == nil {
 		if err := os.Rename(final, backup); err != nil {
-			return fmt.Errorf("移除插件目录失败: %w", err)
+			return errcode.Errorf(errcode.ErrFailedToRemovePluginDirectory, err)
 		}
 		hadDir = true
 	} else if !os.IsNotExist(statErr) {
@@ -685,7 +722,9 @@ func (m *Manager) RemovePlugin(name string) error {
 	delete(reg.Plugins, name)
 	if err := saveRegistry(m.dataDir, reg); err != nil {
 		if hadDir {
-			_ = os.Rename(backup, final)
+			if rbErr := os.Rename(backup, final); rbErr != nil {
+				return errcode.Errorf(errcode.ErrRestoringPluginDirectoryFailedBackupKeptAt, err, backup, rbErr)
+			}
 		}
 		return err
 	}

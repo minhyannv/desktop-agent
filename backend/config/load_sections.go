@@ -2,10 +2,11 @@ package config
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // loadSectionFailure 记录配置文件中某一个顶层段 JSON 类型解析失败的信息。
@@ -41,7 +42,7 @@ func decodeFileConfigSections(data []byte, defaults fileConfig) (fileConfig, []l
 		return defaults, nil, err
 	}
 	if raw == nil {
-		return defaults, nil, fmt.Errorf("配置文件顶层必须是 JSON 对象")
+		return defaults, nil, errcode.Errorf(errcode.ErrConfigFileTopLevelMustBeAJsonObject)
 	}
 	f := defaults
 	var failures []loadSectionFailure

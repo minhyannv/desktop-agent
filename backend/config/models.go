@@ -1,10 +1,11 @@
 package config
 
 import (
-	"fmt"
 	"math"
 	"net/url"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // DefaultModelTimeoutSeconds 是模型单次请求未配置超时（0）时的默认上限，避免端点挂起长期占用回合。
@@ -220,31 +221,31 @@ func NormalizeModelConfig(m ModelConfig) (ModelConfig, error) {
 	m.Provider = strings.TrimSpace(m.Provider)
 	m.Name = strings.TrimSpace(m.Name)
 	if m.Name == "" {
-		return ModelConfig{}, fmt.Errorf("模型名称不能为空")
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelNameIsRequired)
 	}
 	m.BaseURL = strings.TrimSpace(m.BaseURL)
 	m.APIKey = strings.TrimSpace(m.APIKey)
 	if m.APIKey == "" && !m.Keychain {
-		return ModelConfig{}, fmt.Errorf("模型 %s 缺少 API Key", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelIsMissingAnApiKey, m.Name)
 	}
 	if !finiteFloat(m.Temperature) || (m.Temperature != nil && (*m.Temperature < 0 || *m.Temperature > 2)) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 temperature 需为 0-2 的数字", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelTemperatureMustBeANumberFrom0To2, m.Name)
 	}
 	if !finiteFloat(m.TopP) || (m.TopP != nil && (*m.TopP < 0 || *m.TopP > 1)) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 top_p 需为 0-1 的数字", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelTopPMustBeANumberFrom0To1, m.Name)
 	}
 	if m.MaxTokens != nil && *m.MaxTokens <= 0 {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 max_tokens 需为正整数", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelMaxTokensMustBeAPositiveInteger, m.Name)
 	}
 	if !finiteFloat(m.FrequencyPenalty) || (m.FrequencyPenalty != nil && (*m.FrequencyPenalty < -2 || *m.FrequencyPenalty > 2)) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 frequency_penalty 需为 -2~2 的数字", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelFrequencyPenaltyMustBeANumberFrom2To2, m.Name)
 	}
 	if !finiteFloat(m.PresencePenalty) || (m.PresencePenalty != nil && (*m.PresencePenalty < -2 || *m.PresencePenalty > 2)) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 presence_penalty 需为 -2~2 的数字", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelPresencePenaltyMustBeANumberFrom2To2, m.Name)
 	}
 	m.ReasoningEffort = strings.ToLower(strings.TrimSpace(m.ReasoningEffort))
 	if !ValidReasoningEffort(m.ReasoningEffort) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的思考强度无效：%s", m.Name, m.ReasoningEffort)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelHasAnInvalidReasoningEffort, m.Name, m.ReasoningEffort)
 	}
 	m.ModelID = strings.TrimSpace(m.ModelID)
 	if m.ModelID == "" {
@@ -255,28 +256,28 @@ func NormalizeModelConfig(m ModelConfig) (ModelConfig, error) {
 		m.APIKind = APIKindChat
 	}
 	if !ValidAPIKind(m.APIKind) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 API 协议类型无效：%s", m.Name, m.APIKind)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelHasAnInvalidApiProtocol, m.Name, m.APIKind)
 	}
 	m.APIVersion = strings.TrimSpace(m.APIVersion)
 	m.ProxyURL = strings.TrimSpace(m.ProxyURL)
 	if m.ProxyURL != "" {
 		u, err := url.Parse(m.ProxyURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Host == "" {
-			return ModelConfig{}, fmt.Errorf("模型 %s 的代理地址无效：%s", m.Name, m.ProxyURL)
+			return ModelConfig{}, errcode.Errorf(errcode.ErrModelHasAnInvalidProxyUrl, m.Name, m.ProxyURL)
 		}
 	}
 	if m.TimeoutSeconds < 0 || m.TimeoutSeconds > 3600 {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的超时秒数需在 0-3600 之间", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelTimeoutMustBeBetween0And3600Seconds, m.Name)
 	}
 	if m.MaxConcurrency < 0 {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的并发上限不能为负数", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelConcurrencyLimitCannotBeNegative, m.Name)
 	}
 	if len(m.Headers) > 0 {
 		cleanHeaders := make(map[string]string, len(m.Headers))
 		for k, v := range m.Headers {
 			k = strings.TrimSpace(k)
 			if k == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
-				return ModelConfig{}, fmt.Errorf("模型 %s 的请求头 %q 非法", m.Name, k)
+				return ModelConfig{}, errcode.Errorf(errcode.ErrModelHasAnInvalidHeader, m.Name, k)
 			}
 			cleanHeaders[k] = strings.TrimSpace(v)
 		}
@@ -284,17 +285,17 @@ func NormalizeModelConfig(m ModelConfig) (ModelConfig, error) {
 	}
 	m.ResponseFormat = strings.ToLower(strings.TrimSpace(m.ResponseFormat))
 	if !ValidResponseFormat(m.ResponseFormat) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 response_format 无效：%s", m.Name, m.ResponseFormat)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelHasAnInvalidResponseFormat, m.Name, m.ResponseFormat)
 	}
 	m.ToolChoice = strings.ToLower(strings.TrimSpace(m.ToolChoice))
 	if !ValidToolChoice(m.ToolChoice) {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的 tool_choice 无效：%s", m.Name, m.ToolChoice)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelHasAnInvalidToolChoice, m.Name, m.ToolChoice)
 	}
 	if m.ReasoningBudget != nil && *m.ReasoningBudget < 0 {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的推理预算不能为负数", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelReasoningBudgetCannotBeNegative, m.Name)
 	}
 	if m.ContextWindow < 0 {
-		return ModelConfig{}, fmt.Errorf("模型 %s 的上下文窗口不能为负数", m.Name)
+		return ModelConfig{}, errcode.Errorf(errcode.ErrModelContextWindowCannotBeNegative, m.Name)
 	}
 	return cloneModelConfig(m), nil
 }
@@ -308,10 +309,10 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 	for _, raw := range models {
 		name := strings.TrimSpace(raw.Name)
 		if name == "" {
-			return nil, "", fmt.Errorf("模型名称不能为空")
+			return nil, "", errcode.Errorf(errcode.ErrModelNameIsRequired)
 		}
 		if seen[name] {
-			return nil, "", fmt.Errorf("模型名称重复：%s", name)
+			return nil, "", errcode.Errorf(errcode.ErrDuplicateModelName, name)
 		}
 		seen[name] = true
 		m, err := NormalizeModelConfig(raw)
@@ -321,17 +322,17 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 		out = append(out, m)
 	}
 	if len(out) == 0 {
-		return nil, "", fmt.Errorf("至少保留一个模型")
+		return nil, "", errcode.Errorf(errcode.ErrKeepAtLeastOneModel)
 	}
 	if active == "" {
 		active = out[0].Name
 	}
 	if !seen[active] {
-		return nil, "", fmt.Errorf("当前模型 %q 不在列表中", active)
+		return nil, "", errcode.Errorf(errcode.ErrCurrentModelIsNotInTheList, active)
 	}
 	for _, m := range out {
 		if m.Name == active && m.Disabled {
-			return nil, "", fmt.Errorf("当前模型 %q 已被停用，无法设为当前模型", active)
+			return nil, "", errcode.Errorf(errcode.ErrModelIsDisabledAndCannotBeSetAsTheCurrentModel, active)
 		}
 	}
 	return out, active, nil
@@ -367,13 +368,13 @@ func (c *Config) SetActiveModel(name string) error {
 			continue
 		}
 		if m.Disabled {
-			return fmt.Errorf("模型 %q 已停用，无法设为当前模型", name)
+			return errcode.Errorf(errcode.ErrModelIsDisabledAndCannotBeSetAsTheCurrentModel3, name)
 		}
 		found = true
 		break
 	}
 	if !found {
-		return fmt.Errorf("模型 %q 不在配置列表中", name)
+		return errcode.Errorf(errcode.ErrModelIsNotInTheConfiguredList, name)
 	}
 	c.active = name
 	return c.saveOrRestore(snap)

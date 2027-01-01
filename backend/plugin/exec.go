@@ -2,12 +2,12 @@ package plugin
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/procutil"
 	"desktop-agent/backend/safeenv"
 	"desktop-agent/backend/textutil"
@@ -72,7 +72,7 @@ func runExecEnv(ctx context.Context, dir string, extraEnv []string, name string,
 	cmd.Stderr = stderr
 	cleanup, startErr := procutil.StartTree(cmd)
 	if startErr != nil {
-		return nil, fmt.Errorf("%s 启动失败: %v", name, textutil.RedactSecrets(startErr.Error()))
+		return nil, errcode.Errorf(errcode.ErrFailedToStart, name, textutil.RedactSecrets(startErr.Error()))
 	}
 	defer cleanup()
 	runErr := cmd.Wait()
@@ -86,7 +86,7 @@ func runExecEnv(ctx context.Context, dir string, extraEnv []string, name string,
 		if len(msg) > 300 {
 			msg = textutil.TruncateStr(msg, 300)
 		}
-		return []byte(stdout.String()), fmt.Errorf("%s 执行失败: %s", name, msg)
+		return []byte(stdout.String()), errcode.Errorf(errcode.ErrFailed, name, msg)
 	}
 	return []byte(stdout.String()), nil
 }

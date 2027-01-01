@@ -27,10 +27,11 @@ go vet ./...
 - 依赖方向：`frontend` → `backend.Backend` 端口（定义在 `frontend/frontend.go`，消费方所有，不要拆成更细接口）→ `backend` 门面/组装根 → 领域包。领域包不得反向依赖 `backend`/`frontend`；跨领域适配只放 `backend/`（如 `engine.go`、`cron_adapters.go`、`plugin_adapters.go`）。扩展 `Backend` 时同步 `frontend/frontend_test.go` 与 `frontend/test_helpers_test.go` 的 `fakeBackend`。
 - `backend/` 是依赖注入的组装根；包级只放常量与纯函数，可变状态封装在结构体内。领域包保持独立，不要为了复用而跨领域借道。
 - `backend/view.go` 与领域类型形状一致时使用类型别名，镜像常量从领域常量派生；只有形状确实不同（`CronJob`、`JobSpec`、`AgentEvent`）才在 `backend/view_convert.go` 保留转换。不要重新引入重复的镜像 DTO。
+- 后端返回给界面的错误统一使用 `backend/errcode` 的结构化错误码与中英文模板（`errcode.New` / `errcode.Errorf`），不要用 `fmt.Errorf` 写中文后再让前端匹配文本；前端 `trErr` 按错误码和当前界面语言渲染。
 - 共享工具表由 `setupTools`（15 个基础工具）与 `setupCron`（3 个定时任务工具）组装，主 Agent 与 cron 克隆使用；子代理使用独立工具子集（工作区 6 个工具、`get_current_time`、`send_email`、按权限裁剪的技能工具与产物工具，不递归、不读记忆、不含定时任务/`todo_write`/`ask_user`）。5 个产物工具由 `agent.NewAgent` 按 Agent 实例注册（绑定当前会话作用域与工作区），不要放进共享表。`spawn_subagent`、`memory_write`、`memory_read`、`ask_user` 由 `registerMainOnlyTools` 处理：`spawn_subagent` 注册到共享表供 cron 克隆并覆盖为本 Agent 实例，`memory_write` / `memory_read` / `ask_user` 只挂主 Agent；cron 执行器构造专属 Agent 时自行补挂只读的 `memory_read`，不挂 `memory_write`。不要扩大主 Agent 专属工具的可见范围。
 - 内置工具一个工具一个文件，位于 `backend/tools/`；新增或修改工具需同步 `definition_golden_test.go` 的 golden map 与 `definitionTools()`（以及 `tools_safety_net_test.go` 的工具列表）。工具描述不得点名其他工具（有测试守护）。
 - 插件/子代理：插件只支持技能，不承载 MCP、hooks、斜杠命令、子代理或用户配置；插件包、市场与具名子代理规则见 `docs/plugins.md`；插件/市场变更需同步 `backend/plugin`、`backend/plugin_adapters.go`、`frontend/view_plugins.go` / `view_marketplace.go` 与文档；`SubagentCatalog` 接口改动需同步测试 fake。
-- 子代理权限：`tools` 是显式权限列表（空 = 零工具；默认不开放任何权限，需用户显式勾选；可开内置工具共 13 个，不含技能工具），`skills` 是显式可用技能（`nil`/未配置 = 全部已启用技能，非 `nil` 空列表 = 无技能；技能工具 `list_skills`/`load_skill`/`load_skill_resource` 由非空可用技能自动启用，不再作为普通工具勾选），`mcpServers` 是显式 MCP 服务器列表（空 = 无 MCP，不接受 `*`）；不提供「允许全部」开关、不支持子代理级插件权限，旧 `allTools` / `allMcpServers` 不保留兼容迁移，也不要在前端清理旧 `mcp__*` 工具项；全局停用的工具/MCP/技能不可新选，已选后全局停用的项只读展示「已停用」，运行时由全局开关拦截不加载。
+- 子代理权限：`tools` 是显式权限列表（空 = 零工具；默认不开放任何权限，需用户显式勾选；可开内置工具共 13 个，不含技能工具），`skills` 是显式可用技能（空列表（含未配置）= 无技能，需显式勾选；技能工具 `list_skills`/`load_skill`/`load_skill_resource` 由非空可用技能自动启用，不再作为普通工具勾选），`mcpServers` 是显式 MCP 服务器列表（空 = 无 MCP，不接受 `*`）；不提供「允许全部」开关、不支持子代理级插件权限，旧 `allTools` / `allMcpServers` 不保留兼容迁移，也不要在前端清理旧 `mcp__*` 工具项；全局停用的工具/MCP/技能不可新选，已选后全局停用的项只读展示「已停用」，运行时由全局开关拦截不加载。
 
 ## 状态、并发与安全
 

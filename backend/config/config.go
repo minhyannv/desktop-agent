@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/hooks"
 	logkit "desktop-agent/backend/logger"
@@ -319,7 +320,7 @@ func (c *Config) save() error {
 	// 加载失败时内存里是默认配置：写盘等于静默清空用户原有密钥、
 	// SMTP 密码与权限配置。此时宁可让保存失败，也不能覆盖现场。
 	if c.loadDegraded {
-		return fmt.Errorf("配置加载失败（%s），已阻止写盘以免覆盖原文件；请修复后重启应用", c.degradedReason)
+		return errcode.Errorf(errcode.ErrFailedToLoadConfigurationWritesAreBlockedToAvoidOverwritingItFixItAndRestart, c.degradedReason)
 	}
 	var f fileConfig
 	f.Model.Active = c.active

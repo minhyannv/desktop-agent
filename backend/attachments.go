@@ -3,13 +3,13 @@ package backend
 import (
 	"bytes"
 	"encoding/base64"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/errcode"
 )
 
 // 图片附件限制：最多 8 个，单项 10MB，同轮全部图片原始大小合计不超过 20MB。
@@ -92,7 +92,7 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 		}
 	}
 	if len(cleaned) > maxAttachments {
-		return nil, fmt.Errorf("图片附件最多 %d 个", maxAttachments)
+		return nil, errcode.Errorf(errcode.ErrAtMostImageAttachments, maxAttachments)
 	}
 	out := make([]agent.Attachment, 0, len(cleaned))
 	totalBytes := 0
@@ -103,25 +103,25 @@ func loadAttachments(paths []string) ([]agent.Attachment, error) {
 		name := filepath.Base(path)
 		ext := strings.ToLower(filepath.Ext(path))
 		if !isImageExt(ext) {
-			return nil, fmt.Errorf("仅支持图片附件：%s", name)
+			return nil, errcode.Errorf(errcode.ErrOnlyImageAttachmentsAreSupported, name)
 		}
 		data, oversized, isDir, err := readLimitedFile(path, maxImageBytes)
 		if err != nil {
-			return nil, fmt.Errorf("图片不可读取：%s", name)
+			return nil, errcode.Errorf(errcode.ErrImageCannotBeRead, name)
 		}
 		if isDir {
-			return nil, fmt.Errorf("图片附件不能是目录：%s", name)
+			return nil, errcode.Errorf(errcode.ErrImageAttachmentCannotBeADirectory, name)
 		}
 		if oversized {
-			return nil, fmt.Errorf("图片 %s 超过 %d MB", name, maxImageBytes>>20)
+			return nil, errcode.Errorf(errcode.ErrImageExceedsMb, name, maxImageBytes>>20)
 		}
 		totalBytes += len(data)
 		if totalBytes > maxTotalAttachmentBytes {
-			return nil, fmt.Errorf("图片附件总大小超过 %d MB", maxTotalAttachmentBytes>>20)
+			return nil, errcode.Errorf(errcode.ErrTotalImageAttachmentSizeExceedsMb, maxTotalAttachmentBytes>>20)
 		}
 		mimeType, ok := imageMIMEByMagic(ext, data)
 		if !ok {
-			return nil, fmt.Errorf("图片 %s 内容与扩展名不符或已损坏", name)
+			return nil, errcode.Errorf(errcode.ErrImageDoesNotMatchItsExtensionOrIsCorrupted, name)
 		}
 		out = append(out, agent.Attachment{
 			Name:         name,

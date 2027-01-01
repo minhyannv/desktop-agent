@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/textutil"
 )
 
@@ -84,10 +85,10 @@ func probeHTTPClient(entry ModelEntry) *http.Client {
 // probeModel 测试模型连通性：优先 GET /models，不支持时回退最小生成请求。
 func probeModel(ctx context.Context, entry ModelEntry) error {
 	if strings.TrimSpace(entry.Name) == "" {
-		return fmt.Errorf("模型名称不能为空")
+		return errcode.Errorf(errcode.ErrModelNameIsRequired)
 	}
 	if strings.TrimSpace(entry.APIKey) == "" {
-		return fmt.Errorf("模型缺少 API Key")
+		return errcode.Errorf(errcode.ErrModelIsMissingAnApiKey3)
 	}
 	if strings.TrimSpace(entry.ModelID) == "" {
 		entry.ModelID = entry.Name
@@ -155,7 +156,7 @@ func probeModel(ctx context.Context, entry ModelEntry) error {
 // fetchModelList 从 /models 拉取模型 ID 列表（去重排序）。
 func fetchModelList(ctx context.Context, entry ModelEntry) ([]string, error) {
 	if strings.TrimSpace(entry.APIKey) == "" {
-		return nil, fmt.Errorf("模型缺少 API Key")
+		return nil, errcode.Errorf(errcode.ErrModelIsMissingAnApiKey3)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelProbeEndpoint(entry, "models"), nil)
 	if err != nil {
@@ -181,7 +182,7 @@ func fetchModelList(ctx context.Context, entry ModelEntry) ([]string, error) {
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("解析模型列表失败：%w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParseModelList, err)
 	}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(parsed.Data)+len(parsed.Models))

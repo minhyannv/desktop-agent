@@ -1,12 +1,12 @@
 package skill
 
 import (
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -52,7 +52,7 @@ func MaterializeBuiltin(fsys fs.FS, dstDir string) error {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dstDir, name)); err != nil {
-			return fmt.Errorf("清理旧内置技能 %q 失败: %w", name, err)
+			return errcode.Errorf(errcode.ErrFailedToCleanOldBuiltInSkill, name, err)
 		}
 	}
 	return nil
@@ -62,7 +62,7 @@ func MaterializeBuiltin(fsys fs.FS, dstDir string) error {
 func readEmbeddedSkills(fsys fs.FS) ([]embeddedSkill, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		return nil, fmt.Errorf("读取内置技能失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadBuiltInSkills, err)
 	}
 	var skills []embeddedSkill
 	for _, e := range entries {
@@ -86,7 +86,7 @@ func readEmbeddedSkills(fsys fs.FS) ([]embeddedSkill, error) {
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("读取内置技能 %q 失败: %w", name, err)
+			return nil, errcode.Errorf(errcode.ErrFailedToReadBuiltInSkill, name, err)
 		}
 		var md []byte
 		for _, f := range files {
@@ -96,14 +96,14 @@ func readEmbeddedSkills(fsys fs.FS) ([]embeddedSkill, error) {
 			}
 		}
 		if md == nil {
-			return nil, fmt.Errorf("内置技能 %q 缺少 SKILL.md", name)
+			return nil, errcode.Errorf(errcode.ErrBuiltInSkillIsMissingSkillMd, name)
 		}
 		fm, _, err := ParseSKILLMD(md)
 		if err != nil {
-			return nil, fmt.Errorf("内置技能 %q 的 SKILL.md 不合规: %w", name, err)
+			return nil, errcode.Errorf(errcode.ErrBuiltInSkillHasAnInvalidSkillMd, name, err)
 		}
 		if fm.Name != name {
-			return nil, fmt.Errorf("内置技能目录 %q 与 frontmatter.name %q 不一致", name, fm.Name)
+			return nil, errcode.Errorf(errcode.ErrBuiltInSkillDirectoryDoesNotMatchFrontmatterName, name, fm.Name)
 		}
 		skills = append(skills, embeddedSkill{name: name, files: files})
 	}
@@ -133,7 +133,7 @@ func writeEmbeddedSkill(dstDir string, sk embeddedSkill) error {
 		return err
 	}
 	if err := os.Rename(tmp, target); err != nil {
-		return fmt.Errorf("替换内置技能 %q 失败: %w", sk.name, err)
+		return errcode.Errorf(errcode.ErrFailedToReplaceBuiltInSkill, sk.name, err)
 	}
 	return nil
 }

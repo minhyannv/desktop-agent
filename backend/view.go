@@ -110,6 +110,7 @@ const (
 	DefaultSubagentPrompt      = config.DefaultSubagentPrompt
 	DefaultSubagentMaxTurns    = config.DefaultSubagentMaxTurns
 	MaxSubagentMaxTurns        = config.MaxSubagentMaxTurns
+	MaxSubagentDescRunes       = config.MaxSubagentDescRunes
 )
 
 // SMTPConfig 是 send_email 工具使用的 SMTP 发信配置（设置页编辑用）。

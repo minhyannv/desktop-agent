@@ -46,6 +46,7 @@ func (noopBackend) CancelCronRun(string) bool                   { return false }
 func (noopBackend) ListTools() []backend.ToolInfo               { return nil }
 func (noopBackend) ListMCPServers() []backend.MCPServerStatus   { return nil }
 func (noopBackend) ListSkills() []backend.SkillEntry            { return nil }
+func (noopBackend) ListSubagentTools() []string                 { return nil }
 func (noopBackend) GetMemory() string                           { return "" }
 func (noopBackend) WriteMemory(string) error                    { return nil }
 func (noopBackend) GetSoul() string                             { return "" }

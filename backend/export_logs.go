@@ -3,10 +3,10 @@ package backend
 import (
 	"archive/zip"
 	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/logger"
 )
@@ -16,7 +16,7 @@ import (
 // 目标路径由保存对话框决定；没有可导出的日志时返回明确错误。
 func (s *System) ExportLogs(path string) error {
 	if path == "" {
-		return fmt.Errorf("未指定导出路径")
+		return errcode.Errorf(errcode.ErrNoExportPathSpecified)
 	}
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
@@ -25,7 +25,7 @@ func (s *System) ExportLogs(path string) error {
 	files := logger.Files(s.dataDir)
 	if len(files) == 0 {
 		s.logger().Warn("export logs: no log files found", "dir", s.dataDir)
-		return fmt.Errorf("没有可导出的日志文件")
+		return errcode.Errorf(errcode.ErrNoLogFilesAvailableToExport)
 	}
 	written, failed := 0, 0
 	var firstErr error
@@ -57,15 +57,15 @@ func (s *System) ExportLogs(path string) error {
 	if written == 0 {
 		_ = w.Close()
 		s.logger().Warn("export logs: no log file exported", "files", len(files))
-		return fmt.Errorf("没有可导出的日志文件（共发现 %d 个，读取或写入均失败，首个原因：%v）", len(files), firstErr)
+		return errcode.Errorf(errcode.ErrNoLogFilesCouldBeExportedFoundAllReadsWritesFailedFirstError, len(files), firstErr)
 	}
 	if err := w.Close(); err != nil {
 		s.logger().Warn("export logs: close zip writer failed", "error", err)
-		return fmt.Errorf("生成压缩包失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToCreateArchive, err)
 	}
 	if err := fileutil.WriteFile(path, buf.Bytes()); err != nil {
 		s.logger().Warn("export logs: write zip failed", "path", path, "error", err)
-		return fmt.Errorf("保存压缩包失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSaveArchive, err)
 	}
 	s.logger().Info("logs exported", "path", path, "files", written,
 		"total", len(files), "failed", failed, "bytes", buf.Len())

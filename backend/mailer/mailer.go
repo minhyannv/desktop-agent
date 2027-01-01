@@ -2,7 +2,6 @@ package mailer
 
 import (
 	"crypto/tls"
-	"fmt"
 	"mime"
 	"net"
 	"net/smtp"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 )
 
 // SMTPMailer 是基于 SMTP 的发信实现。
@@ -33,11 +33,11 @@ const dialTimeout = 15 * time.Second
 func (m *SMTPMailer) Send(to, subject, body string) error {
 	c := m.cfg
 	if !c.Configured() {
-		return fmt.Errorf("SMTP 未配置完整（需填写服务器、端口、账号和密码）")
+		return errcode.Errorf(errcode.ErrSmtpIsIncompleteServerPortAccountAndPasswordAreRequired)
 	}
 	to = strings.TrimSpace(to)
 	if to == "" {
-		return fmt.Errorf("收件人为空")
+		return errcode.Errorf(errcode.ErrRecipientIsEmpty)
 	}
 	// 拒绝 CRLF：to/from 直接拼进邮件头，含换行的地址可注入任意头
 	// （如向第三方 BCC 抄送），属于头注入通道。
@@ -46,7 +46,7 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 	}
 	from := c.FromAddress()
 	if from == "" {
-		return fmt.Errorf("发件人为空")
+		return errcode.Errorf(errcode.ErrSenderIsEmpty)
 	}
 	if err := validateAddr("发件人", from); err != nil {
 		return err
@@ -57,7 +57,7 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 
 	client, err := m.dial(addr)
 	if err != nil {
-		return fmt.Errorf("连接 SMTP 服务器失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToConnectToSmtpServer, err)
 	}
 	defer func() { _ = client.Quit() }()
 
@@ -65,30 +65,30 @@ func (m *SMTPMailer) Send(to, subject, body string) error {
 	if !implicitTLSPort(c.Port) {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(&tls.Config{ServerName: strings.TrimSpace(c.Host), MinVersion: tls.VersionTLS12}); err != nil {
-				return fmt.Errorf("STARTTLS 升级失败：%w", err)
+				return errcode.Errorf(errcode.ErrStarttlsUpgradeFailed, err)
 			}
 		}
 	}
 	if err := client.Auth(auth); err != nil {
-		return fmt.Errorf("SMTP 认证失败：%w", err)
+		return errcode.Errorf(errcode.ErrSmtpAuthenticationFailed, err)
 	}
 	if err := client.Mail(from); err != nil {
-		return fmt.Errorf("设置发件人失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSetSender, err)
 	}
 	if err := client.Rcpt(to); err != nil {
-		return fmt.Errorf("设置收件人失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSetRecipient, err)
 	}
 	w, err := client.Data()
 	if err != nil {
-		return fmt.Errorf("打开邮件数据通道失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToOpenMailDataChannel, err)
 	}
 	msg := buildMessage(from, to, subject, body)
 	if _, err := w.Write([]byte(msg)); err != nil {
 		_ = w.Close()
-		return fmt.Errorf("写入邮件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteEmail, err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("提交邮件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSubmitEmail, err)
 	}
 	return nil
 }
@@ -137,7 +137,7 @@ func implicitTLSPort(port int) bool {
 // （buildMessage）与协议参数，含 CRLF 的值可注入任意邮件头。
 func validateAddr(role, addr string) error {
 	if strings.ContainsAny(addr, "\r\n") {
-		return fmt.Errorf("%s 地址含非法换行符", role)
+		return errcode.Errorf(errcode.ErrAddressContainsAnIllegalNewline, role)
 	}
 	return nil
 }

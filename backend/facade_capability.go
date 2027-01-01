@@ -1,11 +1,11 @@
 package backend
 
 import (
-	"fmt"
 	"sort"
 
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 )
 
 func (s *System) ListTools() []ToolInfo {
@@ -43,6 +43,14 @@ func (s *System) ListMCPServers() []MCPServerStatus {
 // ListSkills 返回全部技能的只读快照（名称 + 描述，按名称排序）。
 func (s *System) ListSkills() []SkillEntry { return s.skills.Entries() }
 
+// ListSubagentTools 返回子代理可用的内置工具名快照（来自子代理工具注册表，按名称排序）。
+func (s *System) ListSubagentTools() []string {
+	if s.agent == nil {
+		return []string{}
+	}
+	return s.agent.SubagentToolNames()
+}
+
 // ListSubagents 返回全部用户自定义具名子代理定义（按名称排序）。
 func (s *System) ListSubagents() []SubagentDef {
 	if s.cfg == nil {
@@ -72,7 +80,7 @@ func (s *System) SaveDefaultSubagent(def SubagentDef) error {
 	defer s.bumpStateVersion()
 
 	if s.cfg == nil {
-		return fmt.Errorf("配置未初始化")
+		return errcode.Errorf(errcode.ErrConfigurationIsNotInitialized)
 	}
 	if err := s.cfg.SaveDefaultSubagent(def); err != nil {
 		return err
@@ -90,7 +98,7 @@ func (s *System) SaveSubagent(def SubagentDef) error {
 	defer s.bumpStateVersion()
 
 	if s.cfg == nil {
-		return fmt.Errorf("配置未初始化")
+		return errcode.Errorf(errcode.ErrConfigurationIsNotInitialized)
 	}
 	if err := s.cfg.SaveSubagent(def); err != nil {
 		return err
@@ -107,7 +115,7 @@ func (s *System) DeleteSubagent(name string) error {
 	defer s.bumpStateVersion()
 
 	if s.cfg == nil {
-		return fmt.Errorf("配置未初始化")
+		return errcode.Errorf(errcode.ErrConfigurationIsNotInitialized)
 	}
 	if err := s.cfg.DeleteSubagent(name); err != nil {
 		return err
@@ -169,7 +177,7 @@ func (s *System) GetSoul() string {
 // 成功后刷新系统提示上下文，下一回合立即生效。
 func (s *System) WriteSoul(content string) error {
 	if s.soul == nil {
-		return fmt.Errorf("人格设定未初始化")
+		return errcode.Errorf(errcode.ErrPersonaSettingsAreNotInitialized)
 	}
 	if err := s.soul.Save(content); err != nil {
 		return err

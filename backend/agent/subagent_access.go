@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
@@ -43,14 +44,6 @@ func subagentToolPolicy(def *SubagentDef) []string {
 	return def.Tools
 }
 
-// cloneOptionalSkills 保留 nil（全部技能）与非 nil 空切片（不允许任何技能）的区别。
-func cloneOptionalSkills(skills []string) []string {
-	if skills == nil {
-		return nil
-	}
-	return append([]string{}, skills...)
-}
-
 // isSubagentSkillTool 报告工具是否由子代理可用技能自动控制（不再通过可用工具列表勾选）。
 func isSubagentSkillTool(name string) bool {
 	switch name {
@@ -60,17 +53,31 @@ func isSubagentSkillTool(name string) bool {
 	return false
 }
 
+// SubagentToolNames 返回子代理可用的内置工具名（子代理工具注册表，按名称排序），
+// 供前端「可用工具」候选项与「未配置」校验使用，避免前后端各维护一份列表。
+func (a *Agent) SubagentToolNames() []string {
+	if a == nil || a.subTools == nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(a.subTools.Names()))
+	for _, name := range a.subTools.Names() {
+		if isSubagentSkillTool(name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // subagentSkillCatalog 把技能目录限制到指定子代理的可用技能；
-// allow 为 nil 表示全部已启用技能，非 nil 空 map 表示不允许任何技能。
+// allow 为空集合时不允许任何技能（未配置与显式空列表同义）。
 type subagentSkillCatalog struct {
 	tree  SkillTreeCatalog
 	allow map[string]bool
 }
 
 func newSubagentSkillCatalog(tree SkillTreeCatalog, skills []string) subagentSkillCatalog {
-	if skills == nil {
-		return subagentSkillCatalog{tree: tree}
-	}
 	allow := make(map[string]bool, len(skills))
 	for _, name := range skills {
 		if name = strings.TrimSpace(name); name != "" {
@@ -81,13 +88,10 @@ func newSubagentSkillCatalog(tree SkillTreeCatalog, skills []string) subagentSki
 }
 
 func (c subagentSkillCatalog) allows(name string) bool {
-	return c.allow == nil || c.allow[name]
+	return c.allow[name]
 }
 
 func (c subagentSkillCatalog) ListXML() string {
-	if c.allow == nil {
-		return c.tree.ListXML()
-	}
 	return c.tree.ListXMLFor(func(name string) bool { return c.allow[name] })
 }
 
@@ -107,7 +111,7 @@ func (c subagentSkillCatalog) LoadResource(name, resourcePath string) ([]byte, e
 
 // subagentRuntime 为一次子代理运行组装工具定义与分派表：
 // 内置于子代理工具 + 按子代理可用技能过滤的技能工具 + 访问策略允许的 MCP 工具；
-// 技能目录与技能工具由该子代理的 skills 可用技能列表控制（nil = 全部已启用技能，[] = 无技能），
+// 技能目录与技能工具由该子代理的 skills 可用技能列表控制（空 = 无技能），
 // 不再依赖可用工具列表；具名子代理的 tools 可用工具列表过滤其余内置工具。
 func (a *Agent) subagentRuntime(def *SubagentDef) (
 	defs []openai.ChatCompletionToolUnionParam,

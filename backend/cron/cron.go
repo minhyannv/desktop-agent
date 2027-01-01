@@ -1,9 +1,6 @@
 package cron
 
 import (
-	"desktop-agent/backend/fileutil"
-	logkit "desktop-agent/backend/logger"
-	"desktop-agent/backend/textutil"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +12,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"desktop-agent/backend/errcode"
+	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
+	"desktop-agent/backend/textutil"
 
 	"github.com/go-co-op/gocron/v2"
 )
@@ -317,15 +319,15 @@ func validateSpec(spec JobSpec) error {
 	switch spec.Kind {
 	case KindOnce:
 		if spec.OnceAt.IsZero() {
-			return fmt.Errorf("一次性任务必须指定执行时刻")
+			return errcode.Errorf(errcode.ErrOneOffTasksMustSpecifyAnExecutionTime)
 		}
 		if !spec.OnceAt.After(time.Now()) {
-			return fmt.Errorf("执行时刻必须晚于当前时间")
+			return errcode.Errorf(errcode.ErrExecutionTimeMustBeLaterThanNow)
 		}
 	case KindRecurring:
 		return validateExpr(spec.Cron)
 	default:
-		return fmt.Errorf("未知任务类型 %q", spec.Kind)
+		return errcode.Errorf(errcode.ErrUnknownTaskType, spec.Kind)
 	}
 	return nil
 }
@@ -357,7 +359,7 @@ func (cs *CronScheduler) Schedule(spec JobSpec) (CronJob, error) {
 	// 任务文件加载降级时禁止新增：落盘会被 saveJobsLocked 拒绝，
 	// 若此处仍返回成功，UI 会显示「已创建」但重启后任务消失。
 	if cs.loadDegraded {
-		return CronJob{}, fmt.Errorf("任务文件加载失败（%s），已阻止新增以免覆盖原文件；请修复后重启", cs.degradedReason)
+		return CronJob{}, errcode.Errorf(errcode.ErrFailedToLoadTaskFileAddingTasksIsBlockedToAvoidOverwritingItFixItAndRestart, cs.degradedReason)
 	}
 
 	var job CronJob
@@ -390,7 +392,7 @@ func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error)
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
 	if cs.loadDegraded {
-		return CronJob{}, fmt.Errorf("任务文件加载失败（%s），已阻止修改以免覆盖原文件；请修复后重启", cs.degradedReason)
+		return CronJob{}, errcode.Errorf(errcode.ErrFailedToLoadTaskFileModificationsAreBlockedToAvoidOverwritingItFixItAndRestart, cs.degradedReason)
 	}
 	old, ok := cs.jobs[jobID]
 	if !ok {
@@ -662,38 +664,38 @@ func (cs *CronScheduler) ValidateJobsJSON(data []byte) error {
 func parseImportJobs(data []byte) ([]CronJob, error) {
 	var jobs []CronJob
 	if err := json.Unmarshal(data, &jobs); err != nil {
-		return nil, fmt.Errorf("定时任务定义不是合法 JSON 数组：%w", err)
+		return nil, errcode.Errorf(errcode.ErrCronDefinitionsAreNotAValidJsonArray, err)
 	}
 	seen := make(map[string]bool, len(jobs))
 	out := make([]CronJob, 0, len(jobs))
 	for _, j := range jobs {
 		j.ID = strings.TrimSpace(j.ID)
 		if j.ID == "" {
-			return nil, fmt.Errorf("任务 ID 不能为空")
+			return nil, errcode.Errorf(errcode.ErrTaskIdIsRequired)
 		}
 		if seen[j.ID] {
-			return nil, fmt.Errorf("任务 ID 重复：%s", j.ID)
+			return nil, errcode.Errorf(errcode.ErrDuplicateTaskId, j.ID)
 		}
 		seen[j.ID] = true
 		if strings.TrimSpace(j.Prompt) == "" {
-			return nil, fmt.Errorf("任务 %s 的提示不能为空", j.ID)
+			return nil, errcode.Errorf(errcode.ErrTaskPromptCannotBeEmpty, j.ID)
 		}
 		switch j.Kind {
 		case KindRecurring:
 			if err := validateExpr(j.Cron); err != nil {
-				return nil, fmt.Errorf("任务 %s 的 cron 表达式非法：%w", j.ID, err)
+				return nil, errcode.Errorf(errcode.ErrTaskHasAnInvalidCronExpression, j.ID, err)
 			}
 		case KindOnce:
 			if j.OnceAt == nil || j.OnceAt.IsZero() {
-				return nil, fmt.Errorf("一次性任务 %s 缺少执行时刻", j.ID)
+				return nil, errcode.Errorf(errcode.ErrOneOffTaskIsMissingAnExecutionTime, j.ID)
 			}
 		default:
-			return nil, fmt.Errorf("任务 %s 的类型 %q 非法", j.ID, j.Kind)
+			return nil, errcode.Errorf(errcode.ErrTaskHasInvalidType, j.ID, j.Kind)
 		}
 		switch j.State {
 		case StateActive, StatePaused, StateCompleted, StateMissed:
 		default:
-			return nil, fmt.Errorf("任务 %s 的状态 %q 非法", j.ID, j.State)
+			return nil, errcode.Errorf(errcode.ErrTaskHasInvalidStatus, j.ID, j.State)
 		}
 		j.NextRun = time.Time{}
 		out = append(out, j)
@@ -712,10 +714,10 @@ func (cs *CronScheduler) ImportJobsData(data []byte) error {
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
 	if cs.loadDegraded {
-		return fmt.Errorf("任务文件处于降级状态，请先修复后重启")
+		return errcode.Errorf(errcode.ErrTaskFileIsInDegradedStateRepairItAndRestart)
 	}
 	if err := fileutil.WriteFile(cs.jobsPath, data); err != nil {
-		return fmt.Errorf("写入定时任务文件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteCronFile, err)
 	}
 	missed := cs.installJobsLocked(jobs)
 	if missed > 0 {
@@ -736,7 +738,7 @@ func (cs *CronScheduler) Reload() error {
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
 	if cs.loadDegraded {
-		return fmt.Errorf("任务文件处于降级状态，请先修复后重启")
+		return errcode.Errorf(errcode.ErrTaskFileIsInDegradedStateRepairItAndRestart)
 	}
 	missed := cs.installJobsLocked(jobs)
 	if missed > 0 {

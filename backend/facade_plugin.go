@@ -1,10 +1,10 @@
 package backend
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/textutil"
 )
 
@@ -21,7 +21,7 @@ func (s *System) RemovePlugin(name string) error {
 	defer s.bumpStateVersion()
 
 	if s.plugins == nil {
-		return fmt.Errorf("插件管理器未初始化")
+		return errcode.Errorf(errcode.ErrPluginManagerIsNotInitialized)
 	}
 	if err := s.plugins.RemovePlugin(name); err != nil {
 		return err
@@ -91,7 +91,7 @@ func (s *System) UpdateMarketplacePlugin(market, pluginName string) (string, err
 	defer s.bumpStateVersion()
 
 	if s.plugins == nil {
-		return "", fmt.Errorf("插件管理器未初始化")
+		return "", errcode.Errorf(errcode.ErrPluginManagerIsNotInitialized)
 	}
 	name, err := s.plugins.UpdateMarketplacePlugin(market, pluginName)
 	if err != nil {
@@ -110,7 +110,7 @@ func (s *System) AddMarketplace(source string) (string, error) {
 	defer s.bumpStateVersion()
 
 	if s.plugins == nil {
-		return "", fmt.Errorf("插件管理器未初始化")
+		return "", errcode.Errorf(errcode.ErrPluginManagerIsNotInitialized)
 	}
 	name, err := s.plugins.AddMarketplace(source)
 	if err != nil {
@@ -125,7 +125,7 @@ func (s *System) RemoveMarketplace(name string) error {
 	defer s.bumpStateVersion()
 
 	if s.plugins == nil {
-		return fmt.Errorf("插件管理器未初始化")
+		return errcode.Errorf(errcode.ErrPluginManagerIsNotInitialized)
 	}
 	if err := s.plugins.RemoveMarketplace(name); err != nil {
 		return err
@@ -139,7 +139,7 @@ func (s *System) RefreshMarketplace(name string) error {
 	defer s.bumpStateVersion()
 
 	if s.plugins == nil {
-		return fmt.Errorf("插件管理器未初始化")
+		return errcode.Errorf(errcode.ErrPluginManagerIsNotInitialized)
 	}
 	if err := s.plugins.RefreshMarketplace(name); err != nil {
 		return err
@@ -153,7 +153,7 @@ func (s *System) InstallMarketplacePlugin(market, pluginName string) (string, er
 	defer s.bumpStateVersion()
 
 	if s.plugins == nil {
-		return "", fmt.Errorf("插件管理器未初始化")
+		return "", errcode.Errorf(errcode.ErrPluginManagerIsNotInitialized)
 	}
 	name, err := s.plugins.InstallMarketplacePlugin(market, pluginName)
 	if err != nil {

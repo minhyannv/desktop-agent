@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/agent"
+	"desktop-agent/backend/errcode"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/safego"
@@ -146,7 +146,7 @@ type queuedTurn struct {
 
 // ErrTurnBusy 表示本次提交未获受理：上一回合仍在进行，或应用已进入关闭流程。
 // 与附件读取/校验失败的错误一起，供提交接口把真实原因透出到界面。
-var ErrTurnBusy = errors.New("上一回合尚未结束或应用正在关闭，请稍后再发送")
+var ErrTurnBusy = errcode.New(errcode.ErrThePreviousTurnIsStillRunningOrTheAppIsShuttingDownPleaseTryAgainLater)
 
 // Submit 尝试提交一次用户输入并异步执行回合；上一回合进行中返回 false。
 func (e *TurnEngine) Submit(input string) bool {
@@ -175,7 +175,7 @@ func (e *TurnEngine) SubmitTurn(input, display string, atts []agent.Attachment) 
 // 返回实际摘出并用于新回合的展示文本；全部已生效时返回错误且不中断当前回合。
 func (e *TurnEngine) SendQueuedNow(displays []string) ([]string, error) {
 	if e == nil || len(displays) == 0 {
-		return nil, errors.New("没有排队中的消息")
+		return nil, errcode.New(errcode.ErrNoQueuedMessages)
 	}
 	e.gate.Lock()
 	closed := e.shuttingDown || e.ctx.Err() != nil
@@ -185,16 +185,16 @@ func (e *TurnEngine) SendQueuedNow(displays []string) ([]string, error) {
 	}
 	taker, ok := e.agent.(pendingSteerTaker)
 	if !ok {
-		return nil, errors.New("当前代理不支持立即发送排队消息")
+		return nil, errcode.New(errcode.ErrTheCurrentAgentDoesNotSupportSendingQueuedMessagesImmediately)
 	}
 	e.nextMu.Lock()
 	defer e.nextMu.Unlock()
 	if e.pendingNext != nil {
-		return nil, errors.New("已有等待发送的消息")
+		return nil, errcode.New(errcode.ErrAQueuedMessageIsAlreadyWaitingToBeSent)
 	}
 	inputs, taken := taker.TakePendingSteers(displays)
 	if len(inputs) == 0 {
-		return nil, errors.New("排队消息已生效，无需立即发送")
+		return nil, errcode.New(errcode.ErrTheQueuedMessageHasAlreadyTakenEffectNoNeedToSendNow)
 	}
 	next := &queuedTurn{
 		input:   strings.Join(inputs, "\n\n"),
@@ -222,13 +222,13 @@ func (e *TurnEngine) Steer(input string) error {
 // SteerDisplay 插入引导消息：input 发给模型，display 是用户原始输入（落盘引导记录）。
 func (e *TurnEngine) SteerDisplay(input, display string) error {
 	if e == nil || e.agent == nil {
-		return errors.New("当前没有进行中的回合")
+		return errcode.New(errcode.ErrThereIsNoTurnInProgress)
 	}
 	e.gate.Lock()
 	shuttingDown := e.shuttingDown
 	e.gate.Unlock()
 	if shuttingDown {
-		return errors.New("应用正在关闭，无法插入消息")
+		return errcode.New(errcode.ErrTheAppIsShuttingDownCannotInsertAMessage)
 	}
 	if da, ok := e.agent.(displaySteerAgent); ok {
 		return da.SteerDisplay(input, display)

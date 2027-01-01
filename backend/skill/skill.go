@@ -1,9 +1,6 @@
 package skill
 
 import (
-	"desktop-agent/backend/fileutil"
-	logkit "desktop-agent/backend/logger"
-	"desktop-agent/backend/workspace"
 	"fmt"
 	"html"
 	"log/slog"
@@ -13,6 +10,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"desktop-agent/backend/errcode"
+	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
+	"desktop-agent/backend/workspace"
 )
 
 // maxResourceSize 是单个技能资源文件的大小上限（与 read_file 工具的 50MB 一致）。
@@ -84,7 +86,7 @@ func (c *SkillCatalog) SetExternalSkills(groups map[string][]ExternalSkill) erro
 	for _, owner := range owners {
 		for _, es := range groups[owner] {
 			if es.Name == "" {
-				return fmt.Errorf("外部技能名不能为空")
+				return errcode.Errorf(errcode.ErrExternalSkillNameIsRequired)
 			}
 			s := es.Skill
 			s.Frontmatter.Name = es.Name
@@ -229,16 +231,16 @@ func readSkillDir(dirPath string) (Skill, error) {
 	if st, err := os.Lstat(dirPath); err != nil {
 		return Skill{}, err
 	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return Skill{}, fmt.Errorf("技能目录不能是链接或非目录")
+		return Skill{}, errcode.Errorf(errcode.ErrSkillsDirectoryMustNotBeALinkOrANonDirectory)
 	}
 	mdPath := filepath.Join(dirPath, "SKILL.md")
 	if st, err := os.Lstat(mdPath); err != nil {
 		return Skill{}, err
 	} else if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return Skill{}, fmt.Errorf("SKILL.md 不能是链接或非常规文件")
+		return Skill{}, errcode.Errorf(errcode.ErrSkillMdMustNotBeALinkOrNonRegularFile)
 	}
 	if workspace.HasLinkComponent(dirPath, mdPath) {
-		return Skill{}, fmt.Errorf("SKILL.md 不能经过链接")
+		return Skill{}, errcode.Errorf(errcode.ErrSkillMdMustNotGoThroughALink)
 	}
 	data, err := os.ReadFile(mdPath)
 	if err != nil {
@@ -424,27 +426,27 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 	if srcName != "" {
 		if _, ok := c.registry[srcName]; !ok {
 			if _, isBuiltin := c.builtin[srcName]; isBuiltin {
-				return fmt.Errorf("内置技能不可编辑：%s", srcName)
+				return errcode.Errorf(errcode.ErrBuiltInSkillCannotBeEdited, srcName)
 			}
 			if _, isExt := c.external[srcName]; isExt {
-				return fmt.Errorf("插件提供的技能不可编辑：%s", srcName)
+				return errcode.Errorf(errcode.ErrSkillsProvidedByAPluginCannotBeEdited, srcName)
 			}
 			// srcName 是「要改名的既有技能」，必须命中注册表。
 			// DeleteSkill 同理，避免把任意路径送进 os.RemoveAll。
-			return fmt.Errorf("待编辑技能不存在：%s", srcName)
+			return errcode.Errorf(errcode.ErrSkillToEditDoesNotExist, srcName)
 		}
 	}
 	// 新建撞名，或改名撞上另一个用户技能，拒绝覆盖；用户技能可同名遮蔽插件/内置技能。
 	if _, exists := c.registry[target]; exists && srcName != target {
-		return fmt.Errorf("已存在同名技能：%s", target)
+		return errcode.Errorf(errcode.ErrASkillWithTheSameNameAlreadyExists, target)
 	}
 	dirPath := filepath.Join(c.skillsDir, target)
 	if workspace.HasLinkComponent(c.skillsDir, dirPath) {
-		return fmt.Errorf("技能目录不能经过链接：%s", target)
+		return errcode.Errorf(errcode.ErrSkillsDirectoryMustNotGoThroughALink, target)
 	}
 	if st, err := os.Lstat(dirPath); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return fmt.Errorf("技能路径不能是链接或非目录：%s", target)
+			return errcode.Errorf(errcode.ErrSkillPathMustNotBeALinkOrNonDirectory, target)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -455,7 +457,7 @@ func (c *SkillCatalog) WriteSkill(srcName, content string) error {
 	mdPath := filepath.Join(dirPath, "SKILL.md")
 	if st, err := os.Lstat(mdPath); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			return fmt.Errorf("SKILL.md 不能是链接或非常规文件：%s", target)
+			return errcode.Errorf(errcode.ErrSkillMdMustNotBeALinkOrNonRegularFile3, target)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -480,10 +482,10 @@ func (c *SkillCatalog) DeleteSkill(name string) error {
 	defer c.mu.Unlock()
 	if _, ok := c.registry[name]; !ok {
 		if _, isBuiltin := c.builtin[name]; isBuiltin {
-			return fmt.Errorf("内置技能不可删除：%s", name)
+			return errcode.Errorf(errcode.ErrBuiltInSkillCannotBeDeleted, name)
 		}
 		if _, isExt := c.external[name]; isExt {
-			return fmt.Errorf("插件提供的技能不可删除：%s", name)
+			return errcode.Errorf(errcode.ErrSkillsProvidedByAPluginCannotBeDeleted, name)
 		}
 		return os.ErrNotExist
 	}

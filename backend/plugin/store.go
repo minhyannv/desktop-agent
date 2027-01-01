@@ -2,13 +2,13 @@ package plugin
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -38,6 +38,7 @@ type Installed struct {
 	Sha            string    `json:"sha,omitempty"`
 	Path           string    `json:"path,omitempty"`
 	InstalledAt    time.Time `json:"installedAt"`
+	UpdatedAt      time.Time `json:"updatedAt,omitempty"` // 最近一次从市场更新的时间（安装时为零）
 }
 
 // Registry 是 plugins/installed.json 的单一事实来源，记录市场与已安装插件。
@@ -68,11 +69,11 @@ func loadRegistry(dataDir string) (*Registry, error) {
 		if os.IsNotExist(err) {
 			return newRegistry(), nil
 		}
-		return nil, fmt.Errorf("读取插件记录失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadPluginRecords, err)
 	}
 	var r Registry
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("解析插件记录失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParsePluginRecords, err)
 	}
 	if r.Marketplaces == nil {
 		r.Marketplaces = map[string]MarketplaceRecord{}
@@ -101,23 +102,23 @@ func saveRegistry(dataDir string, r *Registry) error {
 // 名称来自第三方市场清单，必须拒绝路径分隔符、.. 与保留目录。
 func ValidName(name string) error {
 	if name == "" {
-		return fmt.Errorf("名称不能为空")
+		return errcode.Errorf(errcode.ErrNameIsRequired)
 	}
 	if strings.TrimSpace(name) != name {
-		return fmt.Errorf("名称 %q 不能包含首尾空白", name)
+		return errcode.Errorf(errcode.ErrNameMustNotHaveLeadingOrTrailingWhitespace, name)
 	}
 	if name == "." || name == ".." || strings.HasPrefix(name, ".") {
-		return fmt.Errorf("名称 %q 不能是隐藏目录名", name)
+		return errcode.Errorf(errcode.ErrNameMustNotBeAHiddenDirectoryName, name)
 	}
 	if strings.ContainsAny(name, `/\`) || filepath.VolumeName(name) != "" {
-		return fmt.Errorf("名称 %q 不能包含路径分隔符", name)
+		return errcode.Errorf(errcode.ErrNameMustNotContainPathSeparators, name)
 	}
 	if filepath.Base(name) != name || filepath.Clean(name) != name {
-		return fmt.Errorf("名称 %q 必须是单级路径名", name)
+		return errcode.Errorf(errcode.ErrNameMustBeASinglePathSegment, name)
 	}
 	switch strings.ToLower(name) {
 	case "marketplaces", "installed.json":
-		return fmt.Errorf("名称 %q 是保留名称", name)
+		return errcode.Errorf(errcode.ErrNameIsReserved, name)
 	}
 	return nil
 }
@@ -145,7 +146,7 @@ func copyDirTree(src, dst string) error {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("插件包含链接 %q，已拒绝", filepath.ToSlash(rel))
+			return errcode.Errorf(errcode.ErrPluginContainsALinkRejected, filepath.ToSlash(rel))
 		}
 		if info.IsDir() {
 			if d.Name() == ".git" {
@@ -154,29 +155,29 @@ func copyDirTree(src, dst string) error {
 			return fileutil.MkdirAll(target)
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("插件包含非常规文件 %q，已拒绝", filepath.ToSlash(rel))
+			return errcode.Errorf(errcode.ErrPluginContainsANonRegularFileRejected, filepath.ToSlash(rel))
 		}
 		files++
 		if files > maxPluginFiles {
-			return fmt.Errorf("插件文件数超过上限 %d", maxPluginFiles)
+			return errcode.Errorf(errcode.ErrPluginFileCountExceedsLimit, maxPluginFiles)
 		}
 		if info.Size() > maxPluginFileSize {
-			return fmt.Errorf("文件 %q 超过单文件上限 %dMB", filepath.ToSlash(rel), maxPluginFileSize>>20)
+			return errcode.Errorf(errcode.ErrFileExceedsTheMbSingleFileLimit, filepath.ToSlash(rel), maxPluginFileSize>>20)
 		}
 		total += info.Size()
 		if total > maxPluginTotalSize {
-			return fmt.Errorf("插件体积超过上限 %dMB", maxPluginTotalSize>>20)
+			return errcode.Errorf(errcode.ErrPluginSizeExceedsLimitMb, maxPluginTotalSize>>20)
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return fmt.Errorf("读取 %q 失败: %w", filepath.ToSlash(rel), err)
+			return errcode.Errorf(errcode.ErrFailedToRead, filepath.ToSlash(rel), err)
 		}
 		perm := fileutil.FilePerm
 		if info.Mode()&0o111 != 0 {
 			perm = 0o700
 		}
 		if err := fileutil.AtomicWrite(target, data, perm); err != nil {
-			return fmt.Errorf("写入 %q 失败: %w", filepath.ToSlash(rel), err)
+			return errcode.Errorf(errcode.ErrFailedToWrite, filepath.ToSlash(rel), err)
 		}
 		return nil
 	})

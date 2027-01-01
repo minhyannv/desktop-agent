@@ -1,13 +1,11 @@
-package hooks
-
-// 用户可配置脚本 hook：从配置读取外部命令，在固定事件点同步执行。
+package hooks // 用户可配置脚本 hook：从配置读取外部命令，在固定事件点同步执行。
 // 内置安全 hook（权限审批、硬拒绝、敏感词拦截）始终先于脚本运行且不可被脚本绕过；
 // 脚本只作为追加层：阻塞事件返回非空原因时短路，观察事件只记录结果。
-
 import (
-	"fmt"
 	"regexp"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // 脚本 hook 支持的事件名（与 HookSystem 的 Trigger 事件一一对应）。
@@ -128,25 +126,25 @@ func NormalizeScriptHookConfig(cfg ScriptHookConfig) (ScriptHookConfig, error) {
 	rawEvent := cfg.Event
 	cfg.Event = NormalizeScriptEvent(cfg.Event)
 	if cfg.Event == "" {
-		return cfg, fmt.Errorf("未知事件 %q（支持 UserPromptSubmit / PreToolUse / PostToolUse / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop）", rawEvent)
+		return cfg, errcode.Errorf(errcode.ErrUnknownEventSupportedUserpromptsubmitPretoolusePosttooluseStopSessionstartSessionendPrecompactSubagentstop, rawEvent)
 	}
 	cfg.Command = strings.TrimSpace(cfg.Command)
 	if cfg.Command == "" {
-		return cfg, fmt.Errorf("命令不能为空")
+		return cfg, errcode.Errorf(errcode.ErrCommandIsRequired)
 	}
 	cfg.Matcher = strings.TrimSpace(cfg.Matcher)
 	if cfg.Matcher != "" && cfg.Matcher != "*" {
 		if _, err := regexp.Compile(cfg.Matcher); err != nil {
-			return cfg, fmt.Errorf("matcher 正则非法: %w", err)
+			return cfg, errcode.Errorf(errcode.ErrInvalidMatcherRegex, err)
 		}
 	}
 	rawFailure := cfg.OnFailure
 	cfg.OnFailure = NormalizeScriptFailurePolicy(cfg.OnFailure)
 	if cfg.OnFailure == "" {
-		return cfg, fmt.Errorf("未知失败策略 %q（支持 block / allow）", rawFailure)
+		return cfg, errcode.Errorf(errcode.ErrUnknownFailurePolicySupportedBlockAllow, rawFailure)
 	}
 	if cfg.TimeoutSeconds < 0 {
-		return cfg, fmt.Errorf("超时秒数不能为负")
+		return cfg, errcode.Errorf(errcode.ErrTimeoutSecondsCannotBeNegative)
 	}
 	if cfg.TimeoutSeconds == 0 {
 		cfg.TimeoutSeconds = DefaultScriptTimeoutSeconds

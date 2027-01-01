@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 
+	"desktop-agent/backend/errcode"
+
 	"github.com/openai/openai-go/v3"
 )
 
@@ -47,7 +49,7 @@ func (a *Agent) Steer(input string) error {
 func (a *Agent) SteerDisplay(input, display string) error {
 	text := strings.TrimSpace(input)
 	if text == "" {
-		return errors.New("消息不能为空")
+		return errcode.New(errcode.ErrMessageCannotBeEmpty)
 	}
 	shown := strings.TrimSpace(display)
 	if shown == "" {
@@ -58,12 +60,12 @@ func (a *Agent) SteerDisplay(input, display string) error {
 	a.steerMu.Unlock()
 	if !open {
 		if a.turnActive.Load() {
-			return errors.New("当前回合正在收尾，请稍后再发送")
+			return errcode.New(errcode.ErrTheCurrentTurnIsWrappingUpPleaseSendAgainLater)
 		}
-		return errors.New("当前没有进行中的回合")
+		return errcode.New(errcode.ErrThereIsNoTurnInProgress)
 	}
 	if ctx := a.turnCtxSnapshot(); ctx != nil && ctx.Err() != nil {
-		return errors.New("当前回合正在停止")
+		return errcode.New(errcode.ErrTheCurrentTurnIsStopping)
 	}
 	var contexts []string
 	if a.hooks != nil {
@@ -76,7 +78,7 @@ func (a *Agent) SteerDisplay(input, display string) error {
 	a.steerMu.Lock()
 	defer a.steerMu.Unlock()
 	if !a.steerOpen {
-		return errors.New("当前回合正在收尾，请稍后再发送")
+		return errcode.New(errcode.ErrTheCurrentTurnIsWrappingUpPleaseSendAgainLater)
 	}
 	a.steerQueue = append(a.steerQueue, steerMessage{text: text, display: shown, contexts: contexts})
 	return nil

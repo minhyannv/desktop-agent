@@ -110,6 +110,7 @@ type stateSnapshots struct {
 	slashCommands    []backend.SlashCommandInfo
 	subagents        []backend.SubagentDef
 	defaultSubagent  *backend.SubagentDef
+	subagentTools    []string
 	memory           string
 	memorySet        bool
 	memoryEnabled    bool
@@ -194,6 +195,7 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		sn.subagents = nonNilSlice(a.backend.ListSubagents())
 		def := a.backend.DefaultSubagent()
 		sn.defaultSubagent = &def
+		sn.subagentTools = nonNilSlice(a.backend.ListSubagentTools())
 	case "memory":
 		sn.memory = a.backend.GetMemory()
 		sn.memorySet = true
@@ -336,6 +338,9 @@ func (a *chatApp) applyPluginSnapshots(sn stateSnapshots) {
 
 // applySubagentSnapshot 应用自定义子代理快照；本地保存/删除后版本不足的快照不得覆盖。
 func (a *chatApp) applySubagentSnapshot(sn stateSnapshots) {
+	if sn.subagentTools != nil && a.domains.subagents.allows(sn.version) {
+		a.snapshots.subagentTools = sn.subagentTools
+	}
 	if sn.defaultSubagent != nil && a.domains.subagents.allows(sn.version) {
 		a.snapshots.defaultSubagent = cloneSubagentView(*sn.defaultSubagent)
 	}

@@ -7,10 +7,11 @@ package plugin
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // 市场与插件 manifest 的固定位置。
@@ -101,7 +102,7 @@ func (s *Source) UnmarshalJSON(data []byte) error {
 		Sha    string `json:"sha"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("解析插件来源失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToParsePluginSource, err)
 	}
 	s.URL, s.Repo, s.Path, s.Ref, s.Sha = raw.URL, raw.Repo, raw.Path, raw.Ref, raw.Sha
 	s.Kind = strings.TrimSpace(raw.Source)
@@ -125,21 +126,21 @@ func (s Source) validate() error {
 	switch s.Kind {
 	case SourceRelative:
 		if strings.TrimSpace(s.Path) == "" {
-			return fmt.Errorf("相对路径来源缺少 path")
+			return errcode.Errorf(errcode.ErrRelativePathSourceIsMissingPath)
 		}
 	case SourceGitHub:
 		if !githubRepoRe.MatchString(strings.TrimSpace(s.Repo)) {
-			return fmt.Errorf("GitHub 来源格式应为 owner/repo：%q", s.Repo)
+			return errcode.Errorf(errcode.ErrGithubSourceMustBeOwnerRepo, s.Repo)
 		}
 	case SourceURL, SourceGitSubdir:
 		if strings.TrimSpace(s.URL) == "" {
-			return fmt.Errorf("%s 来源缺少 url", s.Kind)
+			return errcode.Errorf(errcode.ErrSourceIsMissingUrl, s.Kind)
 		}
 		if s.Kind == SourceGitSubdir && strings.TrimSpace(s.Path) == "" {
-			return fmt.Errorf("git-subdir 来源缺少 path")
+			return errcode.Errorf(errcode.ErrGitSubdirSourceIsMissingPath)
 		}
 	default:
-		return fmt.Errorf("不支持的插件来源类型：%q", s.Kind)
+		return errcode.Errorf(errcode.ErrUnsupportedPluginSourceType, s.Kind)
 	}
 	return nil
 }
@@ -161,37 +162,37 @@ func ReadMarketplace(dir string) (*Marketplace, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("目录不是插件市场：缺少 %s/%s", ManifestDir, MarketplaceName)
+			return nil, errcode.Errorf(errcode.ErrDirectoryIsNotAMarketplaceMissing, ManifestDir, MarketplaceName)
 		}
-		return nil, fmt.Errorf("读取市场清单失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadMarketplaceManifest, err)
 	}
 	var m Marketplace
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("解析市场清单失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParseMarketplaceManifest, err)
 	}
 	m.Name = strings.TrimSpace(m.Name)
 	if m.Name == "" {
 		m.Name = filepath.Base(filepath.Clean(dir))
 	}
 	if err := ValidName(m.Name); err != nil {
-		return nil, fmt.Errorf("市场名称非法: %w", err)
+		return nil, errcode.Errorf(errcode.ErrInvalidMarketplaceName3, err)
 	}
 	if len(m.Plugins) == 0 {
-		return nil, fmt.Errorf("市场 %q 没有插件条目", m.Name)
+		return nil, errcode.Errorf(errcode.ErrMarketplaceHasNoPluginEntries, m.Name)
 	}
 	seen := make(map[string]bool, len(m.Plugins))
 	for i := range m.Plugins {
 		p := &m.Plugins[i]
 		p.Name = strings.TrimSpace(p.Name)
 		if err := ValidName(p.Name); err != nil {
-			return nil, fmt.Errorf("市场 %q 的插件名非法: %w", m.Name, err)
+			return nil, errcode.Errorf(errcode.ErrInvalidPluginNameInMarketplace, m.Name, err)
 		}
 		if seen[p.Name] {
-			return nil, fmt.Errorf("市场 %q 存在重复插件：%s", m.Name, p.Name)
+			return nil, errcode.Errorf(errcode.ErrMarketplaceHasDuplicatePlugins, m.Name, p.Name)
 		}
 		seen[p.Name] = true
 		if err := p.Source.validate(); err != nil {
-			return nil, fmt.Errorf("市场 %q 的插件 %q 来源非法: %w", m.Name, p.Name, err)
+			return nil, errcode.Errorf(errcode.ErrMarketplacePluginHasAnInvalidSource, m.Name, p.Name, err)
 		}
 	}
 	return &m, nil
@@ -216,11 +217,11 @@ func ReadManifest(dir string) (Manifest, error) {
 		if os.IsNotExist(err) {
 			return Manifest{}, nil
 		}
-		return Manifest{}, fmt.Errorf("读取插件 manifest 失败: %w", err)
+		return Manifest{}, errcode.Errorf(errcode.ErrFailedToReadPluginManifest, err)
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return Manifest{}, fmt.Errorf("解析插件 manifest 失败: %w", err)
+		return Manifest{}, errcode.Errorf(errcode.ErrFailedToParsePluginManifest, err)
 	}
 	return m, nil
 }

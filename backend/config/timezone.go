@@ -1,10 +1,11 @@
 package config
 
 import (
-	"fmt"
 	"strings"
 	"time"
-	_ "time/tzdata" // 内嵌 IANA 时区库：Windows 与交叉编译产物不依赖系统 zoneinfo
+	_ "time/tzdata"
+
+	"desktop-agent/backend/errcode"
 )
 
 // commonTimezones 是设置页可选的常用 IANA 时区列表（空串表示跟随系统，不在列表内）。
@@ -64,7 +65,7 @@ func (c *Config) SetTimezone(name string) error {
 	name = strings.TrimSpace(name)
 	if name != "" {
 		if _, err := time.LoadLocation(name); err != nil {
-			return fmt.Errorf("无效的时区 %q：请使用 IANA 时区名称（如 Asia/Shanghai）", name)
+			return errcode.Errorf(errcode.ErrInvalidTimezoneUseAnIanaNameSuchAsAsiaShanghai, name)
 		}
 	}
 	c.mu.Lock()

@@ -9,7 +9,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,9 +19,9 @@ import (
 	"time"
 	"unicode"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 	"desktop-agent/backend/netguard"
-
 	"desktop-agent/backend/version"
 )
 
@@ -84,42 +83,42 @@ func Check(ctx context.Context, currentVersion, sourceURL string) (Info, error) 
 // sourceURL 可以是 GitHub release API 返回的 JSON，也可以是通用更新源 JSON。
 func CheckWithClient(ctx context.Context, currentVersion, sourceURL string, client *http.Client) (Info, error) {
 	if strings.TrimSpace(sourceURL) == "" {
-		return Info{}, fmt.Errorf("更新源地址为空")
+		return Info{}, errcode.Errorf(errcode.ErrUpdateSourceUrlIsEmpty)
 	}
 	if err := validateURL(sourceURL); err != nil {
 		return Info{}, err
 	}
 	if client == nil {
-		return Info{}, fmt.Errorf("HTTP 客户端为空")
+		return Info{}, errcode.Errorf(errcode.ErrHttpClientIsNil)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
-		return Info{}, fmt.Errorf("构造更新检查请求失败: %w", err)
+		return Info{}, errcode.Errorf(errcode.ErrFailedToBuildUpdateCheckRequest, err)
 	}
 	req.Header.Set("Accept", "application/json, application/vnd.github+json")
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return Info{}, fmt.Errorf("请求更新源失败: %w", err)
+		return Info{}, errcode.Errorf(errcode.ErrUpdateSourceRequestFailed, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Info{}, fmt.Errorf("更新源返回状态码 %d", resp.StatusCode)
+		return Info{}, errcode.Errorf(errcode.ErrUpdateSourceReturnedStatus, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes+1))
 	if err != nil {
-		return Info{}, fmt.Errorf("读取更新信息失败: %w", err)
+		return Info{}, errcode.Errorf(errcode.ErrFailedToReadUpdateInfo, err)
 	}
 	if len(body) > maxMetadataBytes {
-		return Info{}, fmt.Errorf("更新信息超过 %d 字节上限", maxMetadataBytes)
+		return Info{}, errcode.Errorf(errcode.ErrUpdateInfoExceedsBytes, maxMetadataBytes)
 	}
 
 	var payload releasePayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return Info{}, fmt.Errorf("解析更新信息失败: %w", err)
+		return Info{}, errcode.Errorf(errcode.ErrFailedToParseUpdateInfo, err)
 	}
 
 	var (
@@ -133,7 +132,7 @@ func CheckWithClient(ctx context.Context, currentVersion, sourceURL string, clie
 	case payload.TagName != "" || payload.HTMLURL != "" || len(payload.Assets) > 0:
 		// GitHub release 形态
 		if strings.TrimSpace(payload.TagName) == "" {
-			return Info{}, fmt.Errorf("GitHub release 缺少 tag_name")
+			return Info{}, errcode.Errorf(errcode.ErrGithubReleaseIsMissingTagName)
 		}
 		latest = strings.TrimSpace(payload.TagName)
 		link = strings.TrimSpace(payload.HTMLURL)
@@ -152,7 +151,7 @@ func CheckWithClient(ctx context.Context, currentVersion, sourceURL string, clie
 		notes = payload.Notes
 		sum = normalizeSHA256(payload.SHA256)
 	default:
-		return Info{}, fmt.Errorf("无法识别的更新信息格式：缺少 tag_name 或 version")
+		return Info{}, errcode.Errorf(errcode.ErrUnrecognizedUpdateInfoMissingTagNameOrVersion)
 	}
 
 	info := Info{
@@ -178,47 +177,47 @@ func Download(ctx context.Context, url, destPath, wantSHA256 string) error {
 // 任何失败都会删除临时文件。文件流式写入，不整体载入内存。
 func DownloadWithClient(ctx context.Context, rawURL, destPath, wantSHA256 string, client *http.Client) error {
 	if strings.TrimSpace(rawURL) == "" {
-		return fmt.Errorf("下载地址为空")
+		return errcode.Errorf(errcode.ErrDownloadUrlIsEmpty)
 	}
 	if err := validateURL(rawURL); err != nil {
 		return err
 	}
 	if strings.TrimSpace(destPath) == "" {
-		return fmt.Errorf("下载目标路径为空")
+		return errcode.Errorf(errcode.ErrDownloadDestinationPathIsEmpty)
 	}
 	if client == nil {
-		return fmt.Errorf("HTTP 客户端为空")
+		return errcode.Errorf(errcode.ErrHttpClientIsNil)
 	}
 
 	want := normalizeSHA256(wantSHA256)
 	// 显式传入但格式非法的摘要应尽早报错，避免下载完才发现配置错误。
 	if strings.TrimSpace(wantSHA256) != "" && !isSHA256Hex(want) {
-		return fmt.Errorf("期望的 SHA256 格式非法")
+		return errcode.Errorf(errcode.ErrInvalidSha256Format)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("构造下载请求失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToBuildDownloadRequest, err)
 	}
 	req.Header.Set("Accept", "application/octet-stream, */*")
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载失败: %w", err)
+		return errcode.Errorf(errcode.ErrDownloadFailed, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("下载返回状态码 %d", resp.StatusCode)
+		return errcode.Errorf(errcode.ErrDownloadReturnedStatus, resp.StatusCode)
 	}
 
 	dir := filepath.Dir(destPath)
 	if err := fileutil.MkdirAll(dir); err != nil {
-		return fmt.Errorf("创建下载目录失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToCreateDownloadDirectory, err)
 	}
 	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(destPath)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("创建下载临时文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToCreateDownloadTempFile, err)
 	}
 	tmpPath := tmpFile.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
@@ -229,34 +228,34 @@ func DownloadWithClient(ctx context.Context, rawURL, destPath, wantSHA256 string
 	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), limited)
 	if err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("写入下载文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteDownloadedFile, err)
 	}
 	if written > maxDownloadBytes {
 		_ = tmpFile.Close()
-		return fmt.Errorf("下载文件超过 %d 字节上限", maxDownloadBytes)
+		return errcode.Errorf(errcode.ErrDownloadedFileExceedsBytes, maxDownloadBytes)
 	}
 
 	if want != "" {
 		got := hex.EncodeToString(hasher.Sum(nil))
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			_ = tmpFile.Close()
-			return fmt.Errorf("SHA256 校验失败：期望 %s，实际 %s", want, got)
+			return errcode.Errorf(errcode.ErrSha256VerificationFailedExpectedGot, want, got)
 		}
 	}
 
 	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("同步下载文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToSyncDownloadedFile, err)
 	}
 	if err := tmpFile.Chmod(fileutil.FilePerm); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("设置下载文件权限失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToSetDownloadedFilePermissions, err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("关闭下载文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToCloseDownloadedFile, err)
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
-		return fmt.Errorf("移动下载文件失败: %w", err)
+		return errcode.Errorf(errcode.ErrFailedToMoveDownloadedFile, err)
 	}
 	return nil
 }
@@ -449,7 +448,7 @@ func isSHA256Hex(v string) bool {
 func validateURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("更新地址非法: %w", err)
+		return errcode.Errorf(errcode.ErrInvalidUpdateUrl, err)
 	}
 	return netguard.ValidateURL(u)
 }

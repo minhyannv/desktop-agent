@@ -14,14 +14,10 @@ import (
 	"desktop-agent/backend"
 )
 
-// subagentBuiltinTools 是子代理可用的内置工具（与 backend/agent 的 subTools 注册对齐），
-// 也是可用工具候选项；新建默认不勾选，运行时仍受全局工具开关约束，MCP 工具由 MCP 服务器权限控制。
-// 技能工具（list_skills / load_skill / load_skill_resource）不再单独勾选，由可用技能自动控制。
-var subagentBuiltinTools = []string{
-	"bash", "read_file", "write_file", "edit_file", "glob", "grep",
-	"get_current_time", "send_email",
-	"save_artifact", "load_artifact", "list_artifacts", "list_artifact_versions", "delete_artifact",
-}
+// 可用工具候选项全部来自后端快照 a.snapshots.subagentTools（子代理工具注册表），
+// 前端不再维护内置工具名列表；新建默认不勾选，运行时仍受全局工具开关约束，
+// MCP 工具由 MCP 服务器权限控制。技能工具（list_skills / load_skill / load_skill_resource）
+// 不单独勾选，由可用技能自动控制。
 
 // subagentsView 渲染「子代理」面板：用户自定义具名子代理列表、搜索与新建入口。
 // subagentRow 是子代理页列表的一行：默认内置子代理（def == nil）或用户自定义子代理。
@@ -152,13 +148,12 @@ func (a *chatApp) openDefaultSubagentEdit() {
 	oldGen := a.subagentEdit.gen
 	oldGen.next()
 	d := a.defaultSubagentSnapshot()
-	toolsC := subagentToolCandidates(a.snapshots.mcps)
+	toolsC := subagentToolCandidates(a.snapshots.subagentTools)
 	mcpsC := subagentMCPCandidates(a.snapshots.mcps)
 	skillsC := subagentSkillCandidates(a.snapshots.skills)
-	toolOn := subagentToolEnabledMap(a.snapshots.tools)
+	toolOn := subagentToolEnabledMap(a.snapshots.subagentTools, a.snapshots.tools)
 	mcpOn := subagentMCPEnabledMap(a.snapshots.mcps)
 	skillOn := subagentSkillEnabledMap(a.snapshots.skills)
-	selectedSkills := d.Skills
 	st := subagentEditState{
 		open:         true,
 		isDefault:    true,
@@ -171,7 +166,7 @@ func (a *chatApp) openDefaultSubagentEdit() {
 		choiceSig:    subagentChoiceSig(toolsC, mcpsC, skillsC, toolOn, mcpOn, skillOn),
 		tools:        buildSubagentChoices(toolsC, toolOn, d.Tools),
 		mcpServers:   buildSubagentChoices(mcpsC, mcpOn, d.MCPServers),
-		skills:       buildSubagentChoices(skillsC, skillOn, selectedSkills),
+		skills:       buildSubagentChoices(skillsC, skillOn, d.Skills),
 	}
 	if d.MaxTurns > 0 {
 		st.maxTurns = strconv.Itoa(d.MaxTurns)
@@ -190,7 +185,7 @@ func subagentSummaryBadge(c *ui.Context, label string, warning bool) {
 
 // subagentInvalidRefs 统计子代理已选中但已不存在或全局停用的工具/MCP/技能引用。
 func (a *chatApp) subagentInvalidRefs(d backend.SubagentDef) (missing, disabled int) {
-	toolOn := subagentToolEnabledMap(a.snapshots.tools)
+	toolOn := subagentToolEnabledMap(a.snapshots.subagentTools, a.snapshots.tools)
 	mcpOn := subagentMCPEnabledMap(a.snapshots.mcps)
 	skillOn := subagentSkillEnabledMap(a.snapshots.skills)
 	for _, name := range d.Tools {
@@ -207,13 +202,11 @@ func (a *chatApp) subagentInvalidRefs(d backend.SubagentDef) (missing, disabled 
 			disabled++
 		}
 	}
-	if d.Skills != nil {
-		for _, name := range d.Skills {
-			if !a.subagentSkillConfigured(name) {
-				missing++
-			} else if !skillOn[name] {
-				disabled++
-			}
+	for _, name := range d.Skills {
+		if !a.subagentSkillConfigured(name) {
+			missing++
+		} else if !skillOn[name] {
+			disabled++
 		}
 	}
 	return missing, disabled
@@ -238,12 +231,9 @@ func (a *chatApp) subagentCardSummary(c *ui.Context, d backend.SubagentDef) {
 		} else {
 			subagentSummaryBadge(c, trText("MCP 未选"), false)
 		}
-		switch {
-		case d.Skills == nil:
-			subagentSummaryBadge(c, trText("技能 全部"), false)
-		case len(d.Skills) > 0:
-			subagentSummaryBadge(c, fmt.Sprintf(trText("技能 %d"), len(d.Skills)), false)
-		default:
+		if n := len(d.Skills); n > 0 {
+			subagentSummaryBadge(c, fmt.Sprintf(trText("技能 %d"), n), false)
+		} else {
 			subagentSummaryBadge(c, trText("技能 未选"), false)
 		}
 		missing, disabled := a.subagentInvalidRefs(d)
@@ -289,13 +279,13 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 	})
 }
 
-// subagentToolCandidates 返回可用工具候选项：子代理可用的内置工具。
+// subagentToolCandidates 返回可用工具候选项：后端快照下发的子代理内置工具名（去重保序）。
 // MCP 工具由下方 MCP 服务器权限单独控制，不再需要按服务器勾选通配项。
-func subagentToolCandidates(_ []backend.MCPServerStatus) []string {
-	out := make([]string, 0, len(subagentBuiltinTools))
-	seen := make(map[string]bool, len(subagentBuiltinTools))
-	for _, name := range subagentBuiltinTools {
-		if seen[name] {
+func subagentToolCandidates(tools []string) []string {
+	out := make([]string, 0, len(tools))
+	seen := make(map[string]bool, len(tools))
+	for _, name := range tools {
+		if name == "" || seen[name] {
 			continue
 		}
 		seen[name] = true
@@ -332,14 +322,14 @@ func subagentSkillCandidates(skills []backend.SkillEntry) []string {
 	return out
 }
 
-// subagentToolEnabledMap 返回内置工具当前是否启用；快照尚未加载到该工具时按启用处理。
-func subagentToolEnabledMap(tools []backend.ToolInfo) map[string]bool {
+// subagentToolEnabledMap 返回子代理可用内置工具当前是否启用；快照尚未加载到该工具时按启用处理。
+func subagentToolEnabledMap(candidates []string, tools []backend.ToolInfo) map[string]bool {
 	known := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		known[t.Name] = t.Enabled
 	}
-	out := make(map[string]bool, len(subagentBuiltinTools))
-	for _, name := range subagentBuiltinTools {
+	out := make(map[string]bool, len(candidates))
+	for _, name := range candidates {
 		if en, ok := known[name]; ok {
 			out[name] = en
 			continue
@@ -371,28 +361,13 @@ func subagentSkillEnabledMap(skills []backend.SkillEntry) map[string]bool {
 	return out
 }
 
-// enabledSubagentNames 返回当前全局启用的候选项名称。
-func enabledSubagentNames(names []string, enabled map[string]bool) []string {
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		if enabled[name] {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
 // subagentChoiceSig 生成候选项及启用状态签名，用于判断快照变化后是否需要重建勾选项列表。
 func subagentChoiceSig(tools, mcps, skills []string, toolOn, mcpOn, skillOn map[string]bool) string {
 	var b strings.Builder
 	write := func(names []string, enabled map[string]bool) {
 		for _, name := range names {
-			b.WriteString(name)
-			if enabled[name] {
-				b.WriteString(":1,")
-			} else {
-				b.WriteString(":0,")
-			}
+			// 长度前缀编码避免名称中的分隔符造成签名串位。
+			fmt.Fprintf(&b, "%d:%s=%t,", len(name), name, enabled[name])
 		}
 		b.WriteString("|")
 	}
@@ -456,10 +431,10 @@ func subagentChoiceValues(list []subagentChoice) []string {
 // syncSubagentChoices 在快照变化时重建对话框候选项（保留已勾选状态）。
 func (a *chatApp) syncSubagentChoices() {
 	st := &a.subagentEdit
-	toolsC := subagentToolCandidates(a.snapshots.mcps)
+	toolsC := subagentToolCandidates(a.snapshots.subagentTools)
 	mcpsC := subagentMCPCandidates(a.snapshots.mcps)
 	skillsC := subagentSkillCandidates(a.snapshots.skills)
-	toolOn := subagentToolEnabledMap(a.snapshots.tools)
+	toolOn := subagentToolEnabledMap(a.snapshots.subagentTools, a.snapshots.tools)
 	mcpOn := subagentMCPEnabledMap(a.snapshots.mcps)
 	skillOn := subagentSkillEnabledMap(a.snapshots.skills)
 	sig := subagentChoiceSig(toolsC, mcpsC, skillsC, toolOn, mcpOn, skillOn)
@@ -472,15 +447,10 @@ func (a *chatApp) syncSubagentChoices() {
 	st.choiceSig = sig
 }
 
-// subagentToolConfigured 报告可用工具项是否仍对应子代理可用的内置工具。
+// subagentToolConfigured 报告可用工具项是否仍对应子代理可用的内置工具（以快照为准）。
 func (a *chatApp) subagentToolConfigured(name string) bool {
-	for _, t := range subagentBuiltinTools {
+	for _, t := range a.snapshots.subagentTools {
 		if t == name {
-			return true
-		}
-	}
-	for _, t := range a.snapshots.tools {
-		if t.Name == name {
 			return true
 		}
 	}
@@ -520,11 +490,9 @@ func formatSubagentRefs(names []string, configured func(string) bool) string {
 }
 
 func cloneSubagentView(d backend.SubagentDef) backend.SubagentDef {
-	d.Tools = append([]string(nil), d.Tools...)
-	d.MCPServers = append([]string(nil), d.MCPServers...)
-	if d.Skills != nil {
-		d.Skills = append([]string{}, d.Skills...)
-	}
+	d.Tools = append([]string{}, d.Tools...)
+	d.MCPServers = append([]string{}, d.MCPServers...)
+	d.Skills = append([]string{}, d.Skills...)
 	return d
 }
 

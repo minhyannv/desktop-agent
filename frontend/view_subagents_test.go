@@ -21,6 +21,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 				Name: "reviewer", Description: "代码审查", Model: "gpt-4.1", MaxTurns: 20,
 				Tools: []string{"read_file"}, Prompt: "你是审查者。",
 				MCPServers: []string{"demo__fetch"},
+				Skills:     []string{"hello", "mine", "skill-creator"},
 			},
 		},
 		mcps: []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}, {Name: "user-fs", Enabled: true}},
@@ -38,7 +39,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 		"default", "内置", "编辑配置", "模型：跟随默认模型",
 		"通用子任务子代理；spawn_subagent 未指定 subagent_type（或传 default）时使用。",
 		"reviewer", "代码审查", "模型：gpt-4.1", "20 轮",
-		"工具 1", "技能 全部", "MCP 1",
+		"工具 1", "技能 3", "MCP 1",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("子代理页缺少文本 %q; texts=%v", want, tt.Texts())
@@ -105,7 +106,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 			t.Errorf("工具候选项不应包含 MCP 通配项: %+v", ch)
 		}
 	}
-	if len(app.subagentEdit.tools) != len(subagentBuiltinTools) {
+	if len(app.subagentEdit.tools) != len(testSubagentTools) {
 		t.Errorf("新建子代理工具候选项数不符: %+v", app.subagentEdit.tools)
 	}
 	for _, ch := range app.subagentEdit.skills {
@@ -253,6 +254,17 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 		t.Errorf("非法轮次上限应本地拦截: saves=%d err=%q", len(fake.subagentSaves), app.subagentEdit.err)
 	}
 
+	// 描述超限本地拦截（与后端 MaxSubagentDescRunes 同口径），不静默截断。
+	app.openSubagentEdit(true, "")
+	app.subagentEdit.name = "long-desc"
+	app.subagentEdit.model = "m1"
+	app.subagentEdit.prompt = "提示"
+	app.subagentEdit.description = strings.Repeat("字", backend.MaxSubagentDescRunes+1)
+	app.saveSubagent()
+	if len(fake.subagentSaves) != 2 || !app.subagentEdit.open || !strings.Contains(app.subagentEdit.err, "描述不能超过") {
+		t.Errorf("描述超限应本地拦截: saves=%d err=%q", len(fake.subagentSaves), app.subagentEdit.err)
+	}
+
 	// 后端失败：保留对话框并就地报错，不显示成功提示。
 	fake.subagentErr = errors.New("写盘失败")
 	app.notice.notice = ""
@@ -301,6 +313,9 @@ func TestSubagentSnapshotsScoped(t *testing.T) {
 	sn := app.fetchStateSnapshots("subagents")
 	if len(sn.subagents) != 1 || sn.subagents[0].Name != "reviewer" || len(sn.mcps) != 1 {
 		t.Fatalf("子代理页快照不符: %+v", sn)
+	}
+	if len(sn.subagentTools) != len(testSubagentTools) {
+		t.Fatalf("子代理页应拉取子代理可用工具快照: %+v", sn.subagentTools)
 	}
 	app.applyStateSnapshots(stateSnapshots{version: 1, subagents: sn.subagents, mcps: sn.mcps})
 	if len(app.snapshots.subagents) != 1 || app.snapshots.subagents[0].Name != "reviewer" {
@@ -408,18 +423,20 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 		version: 1,
 		subagents: []backend.SubagentDef{{
 			Name: "reviewer", Model: "gone-model", Prompt: "审查提示",
-			Tools:      []string{"read_file", "gone_tool"},
+			Tools:      []string{"read_file", "gone_tool", "web_fetch"},
 			MCPServers: []string{"gone-server", "demo__fetch"},
 			Skills:     []string{"gone-skill", "mine"},
 		}},
+		tools:  []backend.ToolInfo{{Name: "read_file", Enabled: true}, {Name: "web_fetch", Enabled: true}},
 		mcps:   []backend.MCPServerStatus{{Name: "demo__fetch", Enabled: true}},
 		skills: []backend.SkillEntry{{Name: "mine", Enabled: true}},
 	})
 
+	// web_fetch 是主 Agent 专属工具，不属于子代理可用工具，卡片应计入「未配置」。
 	tt := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
 		"模型：gone-model（未配置）",
-		"工具 2", "技能 2", "MCP 2", "3 项未配置",
+		"工具 3", "技能 2", "MCP 2", "4 项未配置",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("卡片缺少失效标注 %q; texts=%v", want, tt.Texts())
@@ -441,6 +458,7 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 		t.Errorf("候选项缺少 %q: %+v", name, list)
 	}
 	assertChoice(st.tools, "gone_tool", true, false)
+	assertChoice(st.tools, "web_fetch", true, false)
 	assertChoice(st.tools, "read_file", true, true)
 	assertChoice(st.mcpServers, "gone-server", true, false)
 	assertChoice(st.mcpServers, "demo__fetch", true, true)
@@ -618,7 +636,7 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 			t.Error("grep 不应被勾选")
 		}
 	}
-	for _, tool := range subagentBuiltinTools {
+	for _, tool := range testSubagentTools {
 		if !gotTools[tool] {
 			t.Errorf("工具候选缺少内置工具 %q: %v", tool, gotTools)
 		}
@@ -648,7 +666,7 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 			t.Errorf("默认子代理弹窗缺少 %q; texts=%v", want, dialog.Texts())
 		}
 	}
-	for _, tool := range subagentBuiltinTools {
+	for _, tool := range testSubagentTools {
 		if !dialog.HasText(tool) {
 			t.Errorf("默认子代理弹窗缺少工具 %q; texts=%v", tool, dialog.Texts())
 		}

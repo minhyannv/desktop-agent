@@ -2,9 +2,10 @@ package tools
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
+
+	"desktop-agent/backend/errcode"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
@@ -60,7 +61,7 @@ func (t *WebFetchTool) ExecuteWithContext(ctx context.Context, args string) (str
 		return toolError(err)
 	}
 	if params.URL == "" {
-		return toolError(errors.New("web_fetch: url 不能为空"))
+		return toolError(errcode.New(errcode.ErrWebFetchUrlIsRequired))
 	}
 	out, err := fetchWebPageWithContext(ctx, t.client, params.URL)
 	if err != nil {

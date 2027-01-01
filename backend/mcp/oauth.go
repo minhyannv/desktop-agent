@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/keychain"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safego"
@@ -139,11 +140,11 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 		return nil, nil
 	}
 	if store == nil {
-		return nil, fmt.Errorf("MCP 服务器 '%s' 的 OAuth 认证需要密钥存储，但当前不可用", name)
+		return nil, errcode.Errorf(errcode.ErrOauthForMcpServerRequiresSecretStorageWhichIsUnavailable, name)
 	}
 	authKey := strings.TrimSpace(cfg.AuthKey)
 	if authKey == "" {
-		return nil, fmt.Errorf("MCP 服务器 '%s' 缺少 OAuth 密钥标识", name)
+		return nil, errcode.Errorf(errcode.ErrMcpServerIsMissingAnOauthSecretId, name)
 	}
 	account := mcpOAuthAccountPrefix + authKey
 	log := logkit.Or(loggers...)
@@ -157,7 +158,7 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 	if interactive {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			return nil, fmt.Errorf("启动 OAuth 本地回调监听失败：%w", err)
+			return nil, errcode.Errorf(errcode.ErrFailedToStartOauthLocalCallbackListener, err)
 		}
 		redirectURL = (&url.URL{
 			Scheme: "http",
@@ -175,9 +176,9 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 			}
 			if e := q.Get("error"); e != "" {
 				if desc := q.Get("error_description"); desc != "" {
-					cb.err = fmt.Errorf("OAuth 授权失败：%s（%s）", e, desc)
+					cb.err = errcode.Errorf(errcode.ErrOauthAuthorizationFailed3, e, desc)
 				} else {
-					cb.err = fmt.Errorf("OAuth 授权失败：%s", e)
+					cb.err = errcode.Errorf(errcode.ErrOauthAuthorizationFailed, e)
 				}
 			}
 			select {
@@ -217,18 +218,18 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 			return nil, fmt.Errorf("%s", oauthInteractionRequiredMessage(name))
 		}
 		if openURL == nil {
-			return nil, fmt.Errorf("无法打开浏览器完成 MCP 服务器 '%s' 的 OAuth 授权（当前环境不支持打开链接）", name)
+			return nil, errcode.Errorf(errcode.ErrCannotOpenABrowserForOauthAuthorizationOfMcpServerOpeningLinksIsNotSupportedHere, name)
 		}
 		if args == nil || strings.TrimSpace(args.URL) == "" {
-			return nil, errors.New("OAuth 授权地址为空")
+			return nil, errcode.New(errcode.ErrOauthAuthorizationUrlIsEmpty)
 		}
 		parsed, err := url.Parse(args.URL)
 		if err != nil {
-			return nil, fmt.Errorf("OAuth 授权地址非法：%w", err)
+			return nil, errcode.Errorf(errcode.ErrInvalidOauthAuthorizationUrl, err)
 		}
 		wantState := parsed.Query().Get("state")
 		if wantState == "" {
-			return nil, errors.New("OAuth 授权地址缺少 state 参数")
+			return nil, errcode.New(errcode.ErrOauthAuthorizationUrlIsMissingTheStateParameter)
 		}
 		openURL(args.URL)
 		for {
@@ -243,7 +244,7 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 					return nil, cb.err
 				}
 				if cb.code == "" {
-					return nil, errors.New("OAuth 回调缺少授权码")
+					return nil, errcode.New(errcode.ErrOauthCallbackIsMissingTheAuthorizationCode)
 				}
 				return &auth.AuthorizationResult{Code: cb.code, State: cb.state, Iss: cb.iss}, nil
 			}
@@ -274,7 +275,7 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 	handler, err := auth.NewAuthorizationCodeHandler(handlerCfg)
 	if err != nil {
 		o.Close()
-		return nil, fmt.Errorf("初始化 OAuth 授权流程失败：%w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToStartOauthAuthorization, err)
 	}
 	o.handler = handler
 	return o, nil
@@ -300,27 +301,27 @@ func loadOAuthSession(store keychain.Store, account string) (*oauth2.Config, *oa
 	}
 	var session storedOAuthSession
 	if err := json.Unmarshal([]byte(raw), &session); err != nil {
-		return nil, nil, fmt.Errorf("OAuth 会话解析失败：%w", err)
+		return nil, nil, errcode.Errorf(errcode.ErrFailedToParseOauthSession, err)
 	}
 	if session.Token.AccessToken == "" && session.Token.RefreshToken == "" {
 		return nil, nil, nil
 	}
 	if session.Config.Endpoint.TokenURL == "" {
-		return nil, nil, errors.New("OAuth 会话缺少 token endpoint")
+		return nil, nil, errcode.New(errcode.ErrOauthSessionIsMissingTheTokenEndpoint)
 	}
 	return &session.Config, &session.Token, nil
 }
 
 func saveOAuthSession(store keychain.Store, account string, cfg *oauth2.Config, token *oauth2.Token) error {
 	if cfg == nil || token == nil {
-		return errors.New("OAuth 会话为空")
+		return errcode.New(errcode.ErrOauthSessionIsEmpty)
 	}
 	data, err := json.Marshal(storedOAuthSession{Config: *cfg, Token: *token})
 	if err != nil {
-		return fmt.Errorf("序列化 OAuth 会话失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSerializeOauthSession, err)
 	}
 	if err := store.Set(account, string(data)); err != nil {
-		return fmt.Errorf("保存 OAuth 令牌失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSaveOauthToken, err)
 	}
 	return nil
 }

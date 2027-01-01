@@ -1,13 +1,13 @@
 package plugin
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/workspace"
 )
@@ -34,14 +34,14 @@ type Bundle struct {
 // 其余 Claude Code 插件能力字段（hooks、MCP、commands、agents、userConfig）一律忽略。
 func LoadBundle(dir, fallbackName string) (*Bundle, error) {
 	if err := ValidName(fallbackName); err != nil {
-		return nil, fmt.Errorf("插件名非法: %w", err)
+		return nil, errcode.Errorf(errcode.ErrInvalidPluginName3, err)
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
-		return nil, fmt.Errorf("插件目录不存在: %w", err)
+		return nil, errcode.Errorf(errcode.ErrPluginDirectoryDoesNotExist, err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("插件路径不是目录: %s", dir)
+		return nil, errcode.Errorf(errcode.ErrPluginPathIsNotADirectory, dir)
 	}
 	manifest, err := ReadManifest(dir)
 	if err != nil {
@@ -59,7 +59,7 @@ func LoadBundle(dir, fallbackName string) (*Bundle, error) {
 	rootSkill := filepath.Join(dir, "SKILL.md")
 	if st, err := os.Lstat(rootSkill); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			return nil, fmt.Errorf("SKILL.md 不能是链接或非常规文件")
+			return nil, errcode.Errorf(errcode.ErrSkillMdMustNotBeALinkOrNonRegularFile)
 		}
 		s, err := readPluginSkill(dir, "")
 		if err != nil {
@@ -68,7 +68,7 @@ func LoadBundle(dir, fallbackName string) (*Bundle, error) {
 		b.Skills = append(b.Skills, SkillRef{Name: s.Frontmatter.Name, Dir: dir, Skill: s})
 		return b, nil
 	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("读取 SKILL.md 失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadSkillMd, err)
 	}
 
 	skillsRoot := filepath.Join(dir, "skills")
@@ -78,14 +78,14 @@ func LoadBundle(dir, fallbackName string) (*Bundle, error) {
 			b.Warnings = append(b.Warnings, "插件未包含技能（需要 skills/<技能名>/SKILL.md）")
 			return b, nil
 		}
-		return nil, fmt.Errorf("读取技能目录失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadSkillsDirectory, err)
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return nil, fmt.Errorf("skills 目录不能是链接或非目录")
+		return nil, errcode.Errorf(errcode.ErrSkillsDirectoryMustNotBeALinkOrNonDirectory)
 	}
 	entries, err := os.ReadDir(skillsRoot)
 	if err != nil {
-		return nil, fmt.Errorf("读取技能目录失败: %w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToReadSkillsDirectory, err)
 	}
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
@@ -114,7 +114,7 @@ func readPluginSkill(dir, expectedName string) (skill.Skill, error) {
 	if st, err := os.Lstat(dir); err != nil {
 		return skill.Skill{}, err
 	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return skill.Skill{}, errors.New("技能目录不能是链接或非目录")
+		return skill.Skill{}, errcode.New(errcode.ErrSkillsDirectoryMustNotBeALinkOrANonDirectory)
 	}
 	mdPath := filepath.Join(dir, "SKILL.md")
 	st, err := os.Lstat(mdPath)
@@ -122,10 +122,10 @@ func readPluginSkill(dir, expectedName string) (skill.Skill, error) {
 		return skill.Skill{}, err
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return skill.Skill{}, errors.New("SKILL.md 不能是链接或非常规文件")
+		return skill.Skill{}, errcode.New(errcode.ErrSkillMdMustNotBeALinkOrNonRegularFile)
 	}
 	if workspace.HasLinkComponent(dir, mdPath) {
-		return skill.Skill{}, errors.New("SKILL.md 不能经过链接")
+		return skill.Skill{}, errcode.New(errcode.ErrSkillMdMustNotGoThroughALink)
 	}
 	raw, err := os.ReadFile(mdPath)
 	if err != nil {
@@ -136,10 +136,10 @@ func readPluginSkill(dir, expectedName string) (skill.Skill, error) {
 		return skill.Skill{}, err
 	}
 	if err := ValidName(fm.Name); err != nil {
-		return skill.Skill{}, fmt.Errorf("技能名非法: %w", err)
+		return skill.Skill{}, errcode.Errorf(errcode.ErrInvalidSkillName, err)
 	}
 	if expectedName != "" && fm.Name != expectedName {
-		return skill.Skill{}, fmt.Errorf("SKILL.md 的 name（%s）与目录名（%s）不一致", fm.Name, expectedName)
+		return skill.Skill{}, errcode.Errorf(errcode.ErrSkillMdNameDoesNotMatchDirectoryName, fm.Name, expectedName)
 	}
 	return skill.Skill{
 		Frontmatter:  *fm,

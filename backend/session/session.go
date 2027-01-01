@@ -2,9 +2,6 @@ package session
 
 import (
 	"bytes"
-	"desktop-agent/backend/fileutil"
-	logkit "desktop-agent/backend/logger"
-	"desktop-agent/backend/plan"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"desktop-agent/backend/errcode"
+	"desktop-agent/backend/fileutil"
+	logkit "desktop-agent/backend/logger"
+	"desktop-agent/backend/plan"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -174,16 +176,16 @@ func parseSessionLog(data []byte) (parsedSessionLog, error) {
 			switch rec.Type {
 			case recordTypeMessage:
 				if len(rec.Data) == 0 || !json.Valid(rec.Data) {
-					perr = fmt.Errorf("消息记录缺少有效 data")
+					perr = errcode.Errorf(errcode.ErrMessageRecordIsMissingValidData)
 				}
 			case recordTypeTurn:
 				if len(rec.Data) == 0 {
-					perr = fmt.Errorf("回合记录缺少 data")
+					perr = errcode.Errorf(errcode.ErrTurnRecordIsMissingData)
 				} else {
 					perr = json.Unmarshal(rec.Data, &turn)
 				}
 			default:
-				perr = fmt.Errorf("未知记录类型 %q", rec.Type)
+				perr = errcode.Errorf(errcode.ErrUnknownRecordType, rec.Type)
 			}
 		}
 		if perr != nil {
@@ -634,10 +636,10 @@ func (s *Store) putCacheLocked(id string, c *sessionCache) {
 // 压缩改写前缀时整文件原子重写，避免日志无限膨胀或残留旧内容。
 func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []TurnSummary) error {
 	if !validSessionID(id) {
-		return fmt.Errorf("会话 ID 非法：%q", id)
+		return errcode.Errorf(errcode.ErrInvalidSessionId, id)
 	}
 	if s.degradedSession(id) {
-		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
+		return errcode.Errorf(errcode.ErrFailedToLoadSessionWritesAreBlockedToAvoidOverwritingTheFile, id)
 	}
 	newMsgs, err := marshalMessages(msgs)
 	if err != nil {
@@ -651,7 +653,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 	s.ioMu.Lock()
 	defer s.ioMu.Unlock()
 	if s.degradedSession(id) {
-		return fmt.Errorf("会话 %s 加载失败，已阻止写盘以免覆盖原文件", id)
+		return errcode.Errorf(errcode.ErrFailedToLoadSessionWritesAreBlockedToAvoidOverwritingTheFile, id)
 	}
 	if s.cache == nil {
 		s.cache = make(map[string]*sessionCache)
@@ -666,7 +668,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 			fileExists = true
 		} else if !errors.Is(statErr, fs.ErrNotExist) {
 			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", statErr))
-			return fmt.Errorf("会话 %s 读取失败：%w", id, statErr)
+			return errcode.Errorf(errcode.ErrFailedToReadSession, id, statErr)
 		} else {
 			delete(s.cache, id)
 			cache = nil
@@ -683,7 +685,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 				}
 				if perr != nil {
 					s.handleCorruptSessionIOMuLocked(id, logPath, data, perr)
-					return fmt.Errorf("会话 %s 文件损坏，已阻止写盘以免覆盖原文件", id)
+					return errcode.Errorf(errcode.ErrSessionIsCorruptedWritesAreBlockedToAvoidOverwritingTheFile, id)
 				}
 				cache = &sessionCache{
 					messages:     parsed.messages,
@@ -694,7 +696,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 			}
 		} else if !errors.Is(readErr, fs.ErrNotExist) {
 			s.markSessionDegraded(id, fmt.Sprintf("会话文件读取失败（%v）", readErr))
-			return fmt.Errorf("会话 %s 读取失败：%w", id, readErr)
+			return errcode.Errorf(errcode.ErrFailedToReadSession, id, readErr)
 		}
 	}
 
@@ -743,7 +745,7 @@ func (s *Store) Save(id string, msgs []openai.ChatCompletionMessageParamUnion, t
 // RecoverSession 在用户修复会话文件后校验并解除降级，文件仍不可读时保持降级，保证 Save 继续被拒绝。
 func (s *Store) RecoverSession(id string) error {
 	if !validSessionID(id) {
-		return fmt.Errorf("会话 ID 非法：%q", id)
+		return errcode.Errorf(errcode.ErrInvalidSessionId, id)
 	}
 	s.ioMu.Lock()
 	defer s.ioMu.Unlock()

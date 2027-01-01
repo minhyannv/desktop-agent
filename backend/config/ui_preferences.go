@@ -1,8 +1,9 @@
 package config
 
 import (
-	"fmt"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // 应用界面偏好：主题、语言与更新源。
@@ -73,7 +74,7 @@ func (c *Config) SetLanguage(lang string) error {
 func (c *Config) SetUpdateSource(url string) error {
 	url = strings.TrimSpace(url)
 	if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-		return fmt.Errorf("更新源需为 http/https 地址")
+		return errcode.Errorf(errcode.ErrUpdateSourceMustBeAnHttpHttpsUrl)
 	}
 	c.mu.Lock()
 	snap := c.snapshotLocked()

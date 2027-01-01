@@ -1,11 +1,11 @@
 package backend
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/updatecheck"
 	"desktop-agent/backend/usage"
@@ -40,7 +40,7 @@ func (s *System) SaveUserCommand(srcName, content string) error {
 	defer s.bumpStateVersion()
 
 	if s.commands == nil {
-		return fmt.Errorf("命令目录未初始化")
+		return errcode.Errorf(errcode.ErrCommandDirectoryIsNotInitialized)
 	}
 	return s.commands.Save(srcName, content)
 }
@@ -50,7 +50,7 @@ func (s *System) DeleteUserCommand(name string) error {
 	defer s.bumpStateVersion()
 
 	if s.commands == nil {
-		return fmt.Errorf("命令目录未初始化")
+		return errcode.Errorf(errcode.ErrCommandDirectoryIsNotInitialized)
 	}
 	return s.commands.Delete(name)
 }
@@ -92,7 +92,7 @@ func (s *System) SetUpdateSource(url string) error {
 func (s *System) CheckUpdate() (updatecheck.Info, error) {
 	src := s.cfg.UIPreferencesInfo().UpdateSource
 	if strings.TrimSpace(src) == "" {
-		return updatecheck.Info{}, fmt.Errorf("未配置更新源，请在设置中填写")
+		return updatecheck.Info{}, errcode.Errorf(errcode.ErrNoUpdateSourceConfiguredSetOneInSettings)
 	}
 	return updatecheck.Check(s.ctx, Version, src)
 }

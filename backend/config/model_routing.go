@@ -1,8 +1,9 @@
 package config
 
 import (
-	"fmt"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // ModelRouting 是模型路由配置快照。
@@ -54,7 +55,7 @@ func (c *Config) SetSubagentModel(name string) error {
 			}
 		}
 		if !usable {
-			return fmt.Errorf("默认子代理模型 %q 不存在或已停用", name)
+			return errcode.Errorf(errcode.ErrDefaultSubagentModelDoesNotExistOrIsDisabled, name)
 		}
 	}
 	c.subagentModel = name
@@ -74,10 +75,10 @@ func validateModelRouting(models []ModelConfig, active, utility, subagent string
 		return false
 	}
 	if utility != "" && !usable(utility) {
-		return "", "", nil, fmt.Errorf("辅助模型 %q 不存在或已停用", utility)
+		return "", "", nil, errcode.Errorf(errcode.ErrUtilityModelDoesNotExistOrIsDisabled, utility)
 	}
 	if subagent != "" && !usable(subagent) {
-		return "", "", nil, fmt.Errorf("默认子代理模型 %q 不存在或已停用", subagent)
+		return "", "", nil, errcode.Errorf(errcode.ErrDefaultSubagentModelDoesNotExistOrIsDisabled, subagent)
 	}
 	seen := map[string]bool{}
 	clean := make([]string, 0, len(fallbacks))
@@ -87,7 +88,7 @@ func validateModelRouting(models []ModelConfig, active, utility, subagent string
 			continue
 		}
 		if !usable(name) {
-			return "", "", nil, fmt.Errorf("回退模型 %q 不存在或已停用", name)
+			return "", "", nil, errcode.Errorf(errcode.ErrFallbackModelDoesNotExistOrIsDisabled, name)
 		}
 		seen[name] = true
 		clean = append(clean, name)
@@ -114,7 +115,7 @@ func (c *Config) SessionModel(sessionID string) string {
 // SetSessionModel 设置会话级模型覆盖（空串或等于全局当前模型表示清除覆盖）。
 func (c *Config) SetSessionModel(sessionID, modelName string) error {
 	if strings.TrimSpace(sessionID) == "" {
-		return fmt.Errorf("会话 ID 不能为空")
+		return errcode.Errorf(errcode.ErrSessionIdIsRequired)
 	}
 	modelName = strings.TrimSpace(modelName)
 	c.mu.Lock()
@@ -128,14 +129,14 @@ func (c *Config) SetSessionModel(sessionID, modelName string) error {
 	for _, m := range c.models {
 		if m.Name == modelName {
 			if m.Disabled {
-				return fmt.Errorf("模型 %q 已停用", modelName)
+				return errcode.Errorf(errcode.ErrModelIsDisabled, modelName)
 			}
 			found = true
 			break
 		}
 	}
 	if !found {
-		return fmt.Errorf("模型 %q 不在配置列表中", modelName)
+		return errcode.Errorf(errcode.ErrModelIsNotInTheConfiguredList, modelName)
 	}
 	if c.sessionModels == nil {
 		c.sessionModels = make(map[string]string)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -173,7 +174,7 @@ func buildResponsesInput(msgs []openai.ChatCompletionMessageParamUnion, system s
 				}
 				normalizedArgs, err := normalizeToolArgumentsString(argsStr)
 				if err != nil {
-					return nil, "", fmt.Errorf("工具调用 id=%q name=%q 的 arguments 无效：%w", id, name, err)
+					return nil, "", errcode.Errorf(errcode.ErrInvalidArgumentsForToolCallIdName, id, name, err)
 				}
 				input = append(input, responsesFunctionCallItem{
 					Type: "function_call", CallID: id, Name: name, Arguments: normalizedArgs,
@@ -205,7 +206,7 @@ func buildResponsesRequest(cfg config.ModelConfig, system string,
 	endpoint := strings.TrimRight(base, "/") + "/responses"
 	input, instructions, err := buildResponsesInput(msgs, system)
 	if err != nil {
-		return "", nil, fmt.Errorf("构造 Responses 输入失败：%w", err)
+		return "", nil, errcode.Errorf(errcode.ErrFailedToBuildResponsesInput, err)
 	}
 	reqBody := responsesRequestBody{
 		Model:           cfg.RequestModel(),
@@ -294,7 +295,7 @@ type responsesResponsePayload struct {
 func parseResponsesResponse(rawResp []byte, cfg config.ModelConfig) (*openai.ChatCompletion, error) {
 	var parsed responsesResponsePayload
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return nil, fmt.Errorf("解析 responses 响应失败：%w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParseResponsesResponse, err)
 	}
 	return responsesCompletionFromPayload(cfg, parsed)
 }
@@ -418,7 +419,7 @@ func callResponsesStream(ctx context.Context, cfg config.ModelConfig, system str
 			Message string `json:"message"`
 		}
 		if err := json.Unmarshal(data, &ev); err != nil {
-			return fmt.Errorf("解析 responses 流事件失败：%w", err)
+			return errcode.Errorf(errcode.ErrFailedToParseResponsesStreamEvent, err)
 		}
 		typ := ev.Type
 		if typ == "" {
@@ -513,7 +514,7 @@ func callResponsesStream(ctx context.Context, cfg config.ModelConfig, system str
 		case "response.completed", "response.incomplete":
 			var payload responsesResponsePayload
 			if err := json.Unmarshal(ev.Response, &payload); err != nil {
-				return fmt.Errorf("解析 responses 完成事件失败：%w", err)
+				return errcode.Errorf(errcode.ErrFailedToParseResponsesCompletionEvent, err)
 			}
 			if payload.Error != nil && (payload.Error.Code != "" || payload.Error.Message != "") {
 				return fmt.Errorf("responses stream error: %s: %s", payload.Error.Code, payload.Error.Message)

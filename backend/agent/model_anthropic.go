@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/recovery"
 
 	"github.com/openai/openai-go/v3"
@@ -263,7 +264,7 @@ func buildAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]an
 				}
 				input, err := parseToolArgumentsObject(argsStr)
 				if err != nil {
-					return nil, system, fmt.Errorf("工具调用 id=%q name=%q 的 arguments 无效：%w", id, name, err)
+					return nil, system, errcode.Errorf(errcode.ErrInvalidArgumentsForToolCallIdName, id, name, err)
 				}
 				blocks = append(blocks, anthropicToolUseBlock{Type: "tool_use", ID: id, Name: name, Input: input})
 			}
@@ -311,7 +312,7 @@ func buildAnthropicRequest(cfg config.ModelConfig, system string,
 	endpoint := strings.TrimRight(base, "/") + "/messages"
 	converted, systemParts, err := buildAnthropicMessages(msgs)
 	if err != nil {
-		return "", nil, fmt.Errorf("构造 Anthropic 消息失败：%w", err)
+		return "", nil, errcode.Errorf(errcode.ErrFailedToBuildAnthropicMessage, err)
 	}
 	if strings.TrimSpace(system) != "" {
 		systemParts = append([]string{system}, systemParts...)
@@ -394,7 +395,7 @@ func parseAnthropicResponse(rawResp []byte, cfg config.ModelConfig) (*openai.Cha
 		Usage      anthropicUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return nil, fmt.Errorf("解析 anthropic 响应失败：%w", err)
+		return nil, errcode.Errorf(errcode.ErrFailedToParseAnthropicResponse, err)
 	}
 	var text, thinking strings.Builder
 	var thinkingBlocks []any
@@ -606,7 +607,7 @@ func callAnthropicStream(ctx context.Context, cfg config.ModelConfig, system str
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(data, &ev); err != nil {
-			return fmt.Errorf("解析 anthropic 流事件失败：%w", err)
+			return errcode.Errorf(errcode.ErrFailedToParseAnthropicStreamEvent, err)
 		}
 		typ := ev.Type
 		if typ == "" {
@@ -730,7 +731,7 @@ func callAnthropicStream(ctx context.Context, cfg config.ModelConfig, system str
 			var input any
 			if b.partial.Len() > 0 {
 				if uerr := json.Unmarshal([]byte(b.partial.String()), &input); uerr != nil {
-					return nil, "", fmt.Errorf("解析 Anthropic 流式工具参数失败：%w", uerr)
+					return nil, "", errcode.Errorf(errcode.ErrFailedToParseAnthropicStreamingToolArguments, uerr)
 				}
 			} else {
 				input = b.input

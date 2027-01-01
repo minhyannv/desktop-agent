@@ -4,10 +4,11 @@ package hooks
 
 import (
 	"context"
-	"fmt"
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"desktop-agent/backend/errcode"
 )
 
 // buildScriptCommand 构造要执行的命令：默认直接 exec；Shell=true 时经 cmd.exe 执行。
@@ -40,7 +41,7 @@ func ValidateShellHook(command string, args []string) error {
 // command 作为 shell 代码原样保留；args 逐项经 windowsShellQuoteArg 编码后追加。
 func windowsShellCommandLine(command string, args []string) (string, error) {
 	if strings.ContainsAny(command, "\r\n\x00") {
-		return "", fmt.Errorf("shell 命令包含换行或 NUL 字符，Windows cmd.exe 下无法安全执行")
+		return "", errcode.Errorf(errcode.ErrShellCommandContainsANewlineOrNulCannotRunSafelyUnderWindowsCmdExe)
 	}
 	var b strings.Builder
 	b.WriteString(command)
@@ -65,10 +66,10 @@ func windowsShellCommandLine(command string, args []string) (string, error) {
 // 换行/回车/NUL 同样拒绝，避免命令行被截断或注入。
 func windowsShellQuoteArg(arg string) (string, error) {
 	if strings.ContainsRune(arg, '%') {
-		return "", fmt.Errorf("shell 参数包含 %%（Windows cmd.exe 会展开 %%VAR%% 且无法在参数中安全转义），请改用非 shell 模式或把变量写入 command")
+		return "", errcode.Errorf(errcode.ErrShellArgumentsContainWindowsCmdExeExpandsVarAndItCannotBeEscapedSafelyUseNonShellModeOrPutTheVariableInCommand)
 	}
 	if strings.ContainsAny(arg, "\r\n\x00") {
-		return "", fmt.Errorf("shell 参数包含换行或 NUL 字符，Windows cmd.exe 下无法安全执行")
+		return "", errcode.Errorf(errcode.ErrShellArgumentsContainANewlineOrNulCannotRunSafelyUnderWindowsCmdExe)
 	}
 	return cmdCaretEscape(crtQuoteArg(arg)), nil
 }

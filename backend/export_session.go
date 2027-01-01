@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/fileutil"
 )
 
@@ -82,18 +83,18 @@ func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 // 目标路径由保存对话框决定，不受数据根限制；对话可能含敏感信息，按 0600 原子写。
 func (s *System) ExportSession(id, path string) error {
 	if path == "" {
-		return fmt.Errorf("未指定导出路径")
+		return errcode.Errorf(errcode.ErrNoExportPathSpecified)
 	}
 	title, turns, ok := s.agent.SessionTurns(id)
 	if !ok {
-		return fmt.Errorf("会话不存在")
+		return errcode.Errorf(errcode.ErrSessionDoesNotExist)
 	}
 	if len(turns) == 0 {
-		return fmt.Errorf("该会话没有可导出的回合")
+		return errcode.Errorf(errcode.ErrThisSessionHasNoTurnsToExport)
 	}
 	if err := fileutil.WriteFile(path, []byte(FormatSessionMarkdown(title, turns))); err != nil {
 		s.logger().Warn("export session: write markdown failed", "path", path, "error", err)
-		return fmt.Errorf("保存会话文件失败：%w", err)
+		return errcode.Errorf(errcode.ErrFailedToSaveSessionFile, err)
 	}
 	s.logger().Info("session exported", "id", id, "path", path, "turns", len(turns))
 	return nil
