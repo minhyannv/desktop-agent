@@ -103,8 +103,8 @@ func (noopBackend) SetLanguage(string) error     { return nil }
 func (noopBackend) CheckUpdate() (backend.UpdateInfo, error) {
 	return backend.UpdateInfo{}, nil
 }
-func (noopBackend) DownloadUpdate(string, string, string) error { return nil }
-func (noopBackend) ExportBackup(string) error                   { return nil }
+func (noopBackend) InstallUpdate() error      { return nil }
+func (noopBackend) ExportBackup(string) error { return nil }
 func (noopBackend) ImportBackup(string) (*backend.BackupImportSummary, error) {
 	return &backend.BackupImportSummary{}, nil
 }

@@ -108,19 +108,19 @@ func sortStrings(s []string) {
 	}
 }
 
-// updatePanel 渲染应用更新检查与下载。
+// updatePanel 渲染应用更新检查与安装（MyGo 签名更新，安装后自动重启）。
 func (a *chatApp) updatePanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, trText("检查更新")).FontSize(fontBody).Bold()
-		components.Text(c, trText("更新来自 GitHub Releases（minhyannv/desktop-agent）")).
+		components.Text(c, trText("使用 MyGo 签名更新，自动下载并替换当前版本（GitHub Releases：minhyannv/desktop-agent）")).
 			FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			label := trText("检查更新")
 			if a.settings.updateChecking {
 				label = trText("检查中…")
 			}
-			if btn := components.Button(c, label, components.ButtonPrimary).Disabled(a.settings.updateChecking); btn.Clicked() {
+			if btn := components.Button(c, label, components.ButtonPrimary).Disabled(a.settings.updateChecking || a.settings.updateInstalling); btn.Clicked() {
 				a.settings.updateChecking = true
 				a.settings.updateStatus = ""
 				a.settings.updateInfo = nil
@@ -135,22 +135,26 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 			statusLine(c, a.settings.updateStatus, a.settings.updateStatusOK, false)
 		})
 		if info := a.settings.updateInfo; info != nil {
-			if info.HasUpdate {
+			switch {
+			case !info.Enabled:
+				settingsRow(c, trText("状态"), trText("当前版本不支持应用内自动更新（开发版或由包管理器安装）。"))
+			case info.HasUpdate:
 				settingsRow(c, trText("最新版本"), info.Latest+trText("（当前 ")+info.Current+trText("）"))
 				if info.Notes != "" {
 					components.Text(c, info.Notes).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 				}
-				if info.URL != "" {
-					// 下载必须带 SHA256 校验；GitHub Release 缺少当前平台资产摘要时给出警示并禁用下载。
-					if info.SHA256 == "" {
-						components.Text(c, trText("GitHub Release 未提供当前平台的 SHA256，无法校验更新包完整性，已禁止下载。")).
-							FontSize(fontCaption).TextColor(t.Danger)
-					}
-					if btn := components.Button(c, trText("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading || info.SHA256 == ""); btn.Clicked() {
-						a.downloadUpdate(info)
-					}
+				label := trText("立即更新并重启")
+				if a.settings.updateInstalling {
+					label = trText("正在更新…")
 				}
-			} else {
+				if btn := components.Button(c, label, components.ButtonOutline).Disabled(a.settings.updateInstalling); btn.Clicked() {
+					a.installUpdate()
+				}
+				if a.settings.updateInstalling {
+					components.Text(c, trText("正在下载并安装更新，完成后会自动重启应用…")).
+						FontSize(fontCaption).TextColor(t.TextMuted)
+				}
+			default:
 				settingsRow(c, trText("状态"), trText("当前已是最新版本（")+info.Current+trText("）"))
 			}
 		}
@@ -162,43 +166,29 @@ func (a *chatApp) finishUpdateCheck(info backend.UpdateInfo, checkErr error) {
 	a.settings.updateChecking = false
 	if checkErr != nil {
 		a.settings.updateInfo = nil
-		a.settings.updateStatus, a.settings.updateStatusOK = trText("检查失败：")+trErr(checkErr), false
+		a.settings.updateStatus, a.settings.updateStatusOK = trErr(checkErr), false
 		return
 	}
 	a.settings.updateInfo = &info
 	a.settings.updateStatus, a.settings.updateStatusOK = trText("已检查更新"), true
 }
 
-// downloadUpdate 选择保存路径并下载更新包（必须校验 SHA256）。
-func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
-	if info.SHA256 == "" {
-		a.showNotice(trText("GitHub Release 未提供当前平台的 SHA256，已取消下载"), false)
-		return
-	}
-	chooseSavePathAsync(a, "ui.updateDownload", mygo.SaveDialogOptions{
-		Title:       trText("保存更新包"),
-		DefaultPath: "desktop-agent-update-" + info.Latest,
-		ButtonLabel: trText("下载"),
-	}, func(path string, err error) {
-		if err != nil {
-			a.showNotice(trText("打开保存对话框失败：")+trErr(err), false)
+// installUpdate 下载并安装已检查到的更新，成功后重启应用（失败保留结果与错误回执）。
+func (a *chatApp) installUpdate() {
+	a.settings.updateInstalling = true
+	a.settings.updateStatus = ""
+	var installErr error
+	runAsync(a, "ui.installUpdate", func() {
+		installErr = a.backend.InstallUpdate()
+	}, func() {
+		a.settings.updateInstalling = false
+		if installErr != nil {
+			a.settings.updateStatus, a.settings.updateStatusOK = trErr(installErr), false
 			return
 		}
-		if path == "" {
-			return
+		if a.win != nil {
+			mygo.App.Relaunch()
 		}
-		a.settings.updateDownloading = true
-		var downloadErr error
-		runAsync(a, "ui.updateDownload", func() {
-			downloadErr = a.backend.DownloadUpdate(info.URL, path, info.SHA256)
-		}, func() {
-			a.settings.updateDownloading = false
-			if downloadErr != nil {
-				a.showNotice(trText("下载失败：")+trErr(downloadErr), false)
-				return
-			}
-			a.showNotice(trText("更新包已下载（已校验 SHA256）：")+path, true)
-		})
 	})
 }
 

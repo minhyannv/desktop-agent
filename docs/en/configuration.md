@@ -8,7 +8,7 @@ Everything is configured in the settings page; saving writes `~/.desktop-agent/c
 - **Tools & services**: script hooks (add/edit/delete event script configs, effective on the next event after saving), web search backend and keys, SMTP mail settings and test sending, timezone used by `get_current_time` (follow system or common IANA timezones).
 - **Security & privacy**: permission approval (default / per tool / out-of-workspace), sensitive-word detection switch and the cross-session memory master switch.
 - **Interface & preferences**: appearance theme, UI language (简体中文 / English, switches immediately and saves automatically, no restart needed), shortcut reference.
-- **System & maintenance**: environment info and log export, update check (GitHub Releases), config and data backup.
+- **System & maintenance**: environment info and log export, app updates (MyGo signed updates), config and data backup.
 
 Config saved during a running turn takes effect from the next turn; if config enters `loadDegraded` protection (credential-bearing section or whole file corrupted), the UI shows a banner at the top and the backend refuses to save, so defaults never overwrite keys in the original file.
 

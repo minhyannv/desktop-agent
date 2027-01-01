@@ -233,7 +233,7 @@ type settingsState struct {
 	updateStatusOK        bool
 	updateInfo            *backend.UpdateInfo
 	updateChecking        bool
-	updateDownloading     bool
+	updateInstalling      bool
 	backupStatus          string
 	backupStatusOK        bool
 	backupBusy            bool

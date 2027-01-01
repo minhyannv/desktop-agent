@@ -6,7 +6,6 @@ import (
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/mailer"
-	"desktop-agent/backend/updatecheck"
 	"desktop-agent/backend/usercommand"
 )
 
@@ -66,16 +65,6 @@ func (s *System) SetLanguage(lang string) error {
 	}
 	s.logConfigUpdated("setLanguage", "language", lang)
 	return nil
-}
-
-// CheckUpdate 从 GitHub Releases 检查新版本。
-func (s *System) CheckUpdate() (updatecheck.Info, error) {
-	return updatecheck.Check(s.ctx, Version)
-}
-
-// DownloadUpdate 下载更新包到指定路径并校验可选 SHA256。
-func (s *System) DownloadUpdate(url, destPath, sha string) error {
-	return updatecheck.Download(s.ctx, url, destPath, sha)
 }
 
 // SetSMTP 更新 SMTP 邮件发送配置并落盘。send_email 工具每次发信实时读配置，无需额外热切换。

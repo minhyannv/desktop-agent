@@ -108,7 +108,7 @@ type SettingsAPI interface {
 	SetTheme(theme string) error
 	SetLanguage(lang string) error
 	CheckUpdate() (backend.UpdateInfo, error)
-	DownloadUpdate(url, destPath, sha string) error
+	InstallUpdate() error
 	ExportBackup(path string) error
 	ImportBackup(path string) (*backend.BackupImportSummary, error)
 	SetModelRouting(utility, subagent string, fallbacks []string) error

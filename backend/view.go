@@ -13,7 +13,6 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
-	"desktop-agent/backend/updatecheck"
 	"desktop-agent/backend/usercommand"
 )
 
@@ -53,9 +52,6 @@ type SessionSearchHit = session.SearchHit
 // UserCommand / UserCommandInfo 是用户自定义斜杠命令。
 type UserCommand = usercommand.Command
 type UserCommandInfo = usercommand.Info
-
-// UpdateInfo 是更新检查结果。
-type UpdateInfo = updatecheck.Info
 
 // ModelHealthInfo 是模型运行时健康状态快照。
 type ModelHealthInfo = config.ModelHealthInfo

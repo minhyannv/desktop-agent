@@ -126,7 +126,6 @@ const (
 	ErrFailedToParseResponsesCompletionEvent                                                                          Code = "failed_to_parse_responses_completion_event"
 	ErrFailedToParseResponsesResponse                                                                                 Code = "failed_to_parse_responses_response"
 	ErrFailedToParseResponsesStreamEvent                                                                              Code = "failed_to_parse_responses_stream_event"
-	ErrFailedToParseUpdateInfo                                                                                        Code = "failed_to_parse_update_info"
 	ErrFailedToRead                                                                                                   Code = "failed_to_read"
 	ErrFailedToReadBody                                                                                               Code = "failed_to_read_body"
 	ErrFailedToReadBuiltInSkill                                                                                       Code = "failed_to_read_built_in_skill"
@@ -142,7 +141,6 @@ const (
 	ErrFailedToReadSkillMd                                                                                            Code = "failed_to_read_skill_md"
 	ErrFailedToReadSkillsDirectory                                                                                    Code = "failed_to_read_skills_directory"
 	ErrFailedToReadSystemKeychain                                                                                     Code = "failed_to_read_system_keychain"
-	ErrFailedToReadUpdateInfo                                                                                         Code = "failed_to_read_update_info"
 	ErrFailedToRemoveMarketplaceCache                                                                                 Code = "failed_to_remove_marketplace_cache"
 	ErrFailedToRemoveMemoryFile                                                                                       Code = "failed_to_remove_memory_file"
 	ErrFailedToRemovePersonaFile                                                                                      Code = "failed_to_remove_persona_file"
@@ -287,6 +285,7 @@ const (
 	ErrNoLogFilesAvailableToExport                                                                                    Code = "no_log_files_available_to_export"
 	ErrNoLogFilesCouldBeExportedFoundAllReadsWritesFailedFirstError                                                   Code = "no_log_files_could_be_exported_found_all_reads_writes_failed_first_error"
 	ErrNoQueuedMessages                                                                                               Code = "no_queued_messages"
+	ErrNoUpdateAvailable                                                                                              Code = "no_update_available"
 	ErrNotADirectory                                                                                                  Code = "not_a_directory"
 	ErrNotAValidDesktopAgentBackupManifestJsonIsMissing                                                               Code = "not_a_valid_desktop_agent_backup_manifest_json_is_missing"
 	ErrOauthAndACustomAuthorizationHeaderCannotBothBeConfigured                                                       Code = "oauth_and_a_custom_authorization_header_cannot_both_be_configured"
@@ -400,9 +399,8 @@ const (
 	ErrUnsupportedMcpAuthType                                                                                         Code = "unsupported_mcp_auth_type"
 	ErrUnsupportedMcpTransport                                                                                        Code = "unsupported_mcp_transport"
 	ErrUnsupportedPluginSourceType                                                                                    Code = "unsupported_plugin_source_type"
-	ErrUpdateInfoExceedsBytes                                                                                         Code = "update_info_exceeds_bytes"
-	ErrUpdateSourceRequestFailed                                                                                      Code = "update_source_request_failed"
-	ErrUpdateSourceReturnedStatus                                                                                     Code = "update_source_returned_status"
+	ErrUpdateCheckFailed                                                                                              Code = "update_check_failed"
+	ErrUpdateInstallFailed                                                                                            Code = "update_install_failed"
 	ErrUrlIsEmpty                                                                                                     Code = "url_is_empty"
 	ErrUrlIsMissingAHost                                                                                              Code = "url_is_missing_a_host"
 	ErrUrlMustNotContainAUsernamePassword                                                                             Code = "url_must_not_contain_a_username_password"
@@ -920,10 +918,6 @@ var catalog = map[Code]message{
 		zh: "解析 responses 流事件失败：%w",
 		en: "Failed to parse Responses stream event: %w",
 	},
-	ErrFailedToParseUpdateInfo: {
-		zh: "解析更新信息失败: %w",
-		en: "Failed to parse update info: %w",
-	},
 	ErrFailedToRead: {
 		zh: "读取 %q 失败: %w",
 		en: "Failed to read %q: %w",
@@ -983,10 +977,6 @@ var catalog = map[Code]message{
 	ErrFailedToReadSystemKeychain: {
 		zh: "读取系统钥匙串失败: %w",
 		en: "Failed to read system keychain: %w",
-	},
-	ErrFailedToReadUpdateInfo: {
-		zh: "读取更新信息失败: %w",
-		en: "Failed to read update info: %w",
 	},
 	ErrFailedToRemoveMarketplaceCache: {
 		zh: "删除市场缓存失败: %w",
@@ -1564,6 +1554,10 @@ var catalog = map[Code]message{
 		zh: "没有排队中的消息",
 		en: "No queued messages",
 	},
+	ErrNoUpdateAvailable: {
+		zh: "没有可安装的更新",
+		en: "No update available to install",
+	},
 	ErrNotADirectory: {
 		zh: "不是目录：%s",
 		en: "Not a directory: %s",
@@ -2016,17 +2010,13 @@ var catalog = map[Code]message{
 		zh: "不支持的插件来源类型：%q",
 		en: "Unsupported plugin source type: %q",
 	},
-	ErrUpdateInfoExceedsBytes: {
-		zh: "更新信息超过 %d 字节上限",
-		en: "Update info exceeds %d bytes",
+	ErrUpdateCheckFailed: {
+		zh: "检查更新失败：%w",
+		en: "Failed to check for updates: %w",
 	},
-	ErrUpdateSourceRequestFailed: {
-		zh: "请求 GitHub Releases 失败: %w",
-		en: "GitHub Releases request failed: %w",
-	},
-	ErrUpdateSourceReturnedStatus: {
-		zh: "GitHub Releases 返回状态码 %d",
-		en: "GitHub Releases returned status %d",
+	ErrUpdateInstallFailed: {
+		zh: "安装更新失败：%w",
+		en: "Failed to install update: %w",
 	},
 	ErrUrlIsEmpty: {
 		zh: "URL 为空",
@@ -2239,7 +2229,6 @@ var catalogCodes = []Code{
 	ErrFailedToParseResponsesCompletionEvent,
 	ErrFailedToParseResponsesResponse,
 	ErrFailedToParseResponsesStreamEvent,
-	ErrFailedToParseUpdateInfo,
 	ErrFailedToRead,
 	ErrFailedToReadBody,
 	ErrFailedToReadBuiltInSkill,
@@ -2255,7 +2244,6 @@ var catalogCodes = []Code{
 	ErrFailedToReadSkillMd,
 	ErrFailedToReadSkillsDirectory,
 	ErrFailedToReadSystemKeychain,
-	ErrFailedToReadUpdateInfo,
 	ErrFailedToRemoveMarketplaceCache,
 	ErrFailedToRemoveMemoryFile,
 	ErrFailedToRemovePersonaFile,
@@ -2400,6 +2388,7 @@ var catalogCodes = []Code{
 	ErrNoLogFilesAvailableToExport,
 	ErrNoLogFilesCouldBeExportedFoundAllReadsWritesFailedFirstError,
 	ErrNoQueuedMessages,
+	ErrNoUpdateAvailable,
 	ErrNotADirectory,
 	ErrNotAValidDesktopAgentBackupManifestJsonIsMissing,
 	ErrOauthAndACustomAuthorizationHeaderCannotBothBeConfigured,
@@ -2513,9 +2502,8 @@ var catalogCodes = []Code{
 	ErrUnsupportedMcpAuthType,
 	ErrUnsupportedMcpTransport,
 	ErrUnsupportedPluginSourceType,
-	ErrUpdateInfoExceedsBytes,
-	ErrUpdateSourceRequestFailed,
-	ErrUpdateSourceReturnedStatus,
+	ErrUpdateCheckFailed,
+	ErrUpdateInstallFailed,
 	ErrUrlIsEmpty,
 	ErrUrlIsMissingAHost,
 	ErrUrlMustNotContainAUsernamePassword,

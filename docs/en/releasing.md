@@ -8,8 +8,12 @@ The project is compiled and packaged through the MyGo CLI; app metadata comes fr
 {
   "name": "desktop-agent",
   "identifier": "com.example.desktopagent",
-  "version": "0.1.0",
-  "out": "build"
+  "version": "0.2.0",
+  "out": "build",
+  "updates": {
+    "publicKey": "<contents of mygo-update.pub>",
+    "github": "minhyannv/desktop-agent"
+  }
 }
 ```
 
@@ -44,16 +48,36 @@ Common flags:
 
 ## Version number
 
-- App packaging metadata (window/installer/system identifier) uses `version` from `mygo.json`.
-- The version shown in settings under "System & maintenance" comes from `backend.Version` (default `dev`), injected at release build time through MyGo's `MYGO_LDFLAGS` and kept in sync with `mygo.json`:
-
-```sh
-MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0" mygo build
-```
-
-> On PowerShell: `$env:MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0"; mygo build`
+- The single source of the version is `version` in `mygo.json`: packaging metadata (window/installer/system identifier) and `mygo.App.Version()` are both written by `mygo build`.
+- `backend.Version`, shown in settings under "System & maintenance", reads `mygo.App.Version()`; it is `dev` for development runs (`go run .`). No `MYGO_LDFLAGS` injection is needed.
+- Before a release, bump `mygo.json`'s `version`, commit it, and push the matching tag (e.g. tag `v0.2.0` for version `0.2.0`); the Release workflow verifies the tag matches `version`.
 
 For development you can also launch with `go run .`, but packaging, icon/metadata embedding and installers all rely on `mygo build`.
+
+## Auto-updates (MyGo signed updates)
+
+The app uses MyGo's standard signed-update channel: `mygo build` writes signed archives and `update-<target>.json` manifests for each platform (plus delta updates from earlier versions), and the app calls `mygo.Updater.Check/Install` to download, verify the signature, replace the installation and then relaunch.
+
+One-time setup:
+
+1. Generate the signing key pair (written to the config directory; `-o` picks another dir):
+   ```sh
+   mygo keygen
+   ```
+2. Put the contents of `mygo-update.pub` in `mygo.json`'s `updates.publicKey` (the repository already contains the public key) and set `updates.github` to `minhyannv/desktop-agent`.
+3. Add the contents of `mygo-update.key` as a repository secret:
+   ```sh
+   gh secret set MYGO_UPDATER_PRIVATE_KEY < path/to/mygo-update.key
+   ```
+   Keep the secret key in a password manager and CI secrets only; never commit it.
+4. Maintain `CHANGELOG.md` with a `## <version>` section for every release; it becomes the release notes shown by the updater.
+
+Releasing: bump `version` in `mygo.json` → commit → push tag `v<version>`. `.github/workflows/release.yml` checks the tag matches `version` in `mygo.json`, creates a draft release, runs `mygo build -platform ... -upload` on each platform to upload installers, signed update archives and manifests, and finally publishes the release.
+
+Notes:
+
+- In-app updates work only where the install directory is writable (the per-user directory of the Windows installer, the macOS app bundle, or an extracted Linux directory); deb/rpm installs are updated by the package manager, and the settings panel tells users that this build does not support in-app updates.
+- The updater trusts only archives signed by the private key matching `updates.publicKey`; older versions without MyGo update manifests must manually install a build that has MyGo updates once.
 
 ## Signing and notarization
 
@@ -88,8 +112,7 @@ One-time setup:
 Sign with the real identity and build (**must be on a Mac**; `-sign` overrides the default ad hoc signature; mygo signs the app — with hardened runtime and secure timestamp — and the DMG — with secure timestamp — covering both notarization requirements):
 
 ```sh
-MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0" \
-  mygo build -platform darwin/universal \
+mygo build -platform darwin/universal \
   -sign "Developer ID Application: Your Name (ABCDE12345)"
 ```
 

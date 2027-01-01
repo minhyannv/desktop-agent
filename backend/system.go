@@ -64,6 +64,7 @@ type System struct {
 	// 发往 UI 的事件发射时自增。前端以它比较快照新旧与乐观态基准，不再猜本地请求序号。
 	stateVersion atomic.Uint64
 	commands     *usercommand.Catalog // 用户自定义斜杠命令
+	updates      appUpdateState       // 最近一次检查到的 MyGo 更新（等待安装）
 
 	// mcpOpSeq 为每个 MCP 服务器记录最近一次连接/断开操作序号，避免快速切换时
 	// 旧的异步 Connect goroutine 覆盖新状态（零值可用，首次操作时懒初始化）。

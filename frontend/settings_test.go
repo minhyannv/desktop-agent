@@ -592,20 +592,43 @@ func TestUpdateCheckFailureClearsInfo(t *testing.T) {
 	app.openSettings()
 	app.settings.tab = 4
 	_ = renderChatView(app, 1000, 760)
-	stale := backend.UpdateInfo{Current: "v0.1.0", Latest: "v0.1.0"}
+	stale := backend.UpdateInfo{Current: "0.1.0", Latest: "0.1.0"}
 	app.settings.updateInfo = &stale
 	app.settings.updateChecking = true
-	app.finishUpdateCheck(backend.UpdateInfo{}, errors.New("GitHub Releases 返回状态码 403"))
+	app.finishUpdateCheck(backend.UpdateInfo{}, errors.New("update check failed: 403"))
 	if app.settings.updateChecking {
 		t.Error("失败后应结束检查中状态")
 	}
 	if app.settings.updateInfo != nil {
 		t.Errorf("检查失败不应保留更新结果: %+v", app.settings.updateInfo)
 	}
-	if app.settings.updateStatusOK || !strings.Contains(app.settings.updateStatus, "检查失败") {
+	if app.settings.updateStatusOK || !strings.Contains(app.settings.updateStatus, "403") {
 		t.Errorf("检查失败回执不对: status=%q ok=%v", app.settings.updateStatus, app.settings.updateStatusOK)
 	}
 	tt := renderChatView(app, 1000, 760)
-	expectLabel(t, tt, "检查失败：GitHub Releases 返回状态码 403", true)
+	expectLabel(t, tt, "update check failed: 403", true)
 	expectLabel(t, tt, "当前已是最新版本", false)
+}
+
+// 更新面板按 MyGo 标准更新结果渲染：不可用提示、可更新时提供“立即更新并重启”。
+func TestUpdatePanelStates(t *testing.T) {
+	app, _ := newTestApp("settings")
+	app.openSettings()
+	app.settings.tab = 4
+
+	app.finishUpdateCheck(backend.UpdateInfo{Current: "dev"}, nil)
+	tt := renderChatView(app, 1000, 760)
+	expectLabel(t, tt, "当前版本不支持应用内自动更新（开发版或由包管理器安装）。", true)
+
+	app.finishUpdateCheck(backend.UpdateInfo{
+		Enabled:   true,
+		HasUpdate: true,
+		Current:   "0.1.0",
+		Latest:    "0.2.0",
+		Notes:     "更新说明",
+	}, nil)
+	tt = renderChatView(app, 1000, 760)
+	expectLabel(t, tt, "更新说明", true)
+	expectLabel(t, tt, "立即更新并重启", true)
+	expectLabel(t, tt, "下载更新包", false)
 }

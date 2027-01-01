@@ -8,8 +8,12 @@
 {
   "name": "desktop-agent",
   "identifier": "com.example.desktopagent",
-  "version": "0.1.0",
-  "out": "build"
+  "version": "0.2.0",
+  "out": "build",
+  "updates": {
+    "publicKey": "<mygo-update.pub 内容>",
+    "github": "minhyannv/desktop-agent"
+  }
 }
 ```
 
@@ -44,16 +48,36 @@ mygo build -platform darwin/universal,windows/amd64,linux/amd64,linux/arm64
 
 #### 版本号
 
-- 应用打包元数据（窗口/安装包/系统标识）使用 `mygo.json` 的 `version`。
-- 设置页「系统与维护」展示的版本来自 `backend.Version`（默认 `dev`），发布构建时通过 MyGo 的 `MYGO_LDFLAGS` 注入，与 `mygo.json` 保持一致：
-
-```sh
-MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0" mygo build
-```
-
-> PowerShell 下：`$env:MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0"; mygo build`
+- 版本号唯一来源是 `mygo.json` 的 `version`：打包元数据（窗口/安装包/系统标识）和 `mygo.App.Version()` 都由 `mygo build` 写入。
+- 设置页「系统与维护」展示的 `backend.Version` 取自 `mygo.App.Version()`，开发运行（`go run .`）时为 `dev`，不需要再通过 `MYGO_LDFLAGS` 注入。
+- 发版前先改 `mygo.json` 的 `version` 并提交，再打同名 tag（如 `version` 为 `0.2.0` 时打 `v0.2.0`）；Release workflow 会校验 tag 与 `version` 一致。
 
 开发调试也可直接用 `go run .` 启动，但产物打包、图标/元数据嵌入与安装包均以 `mygo build` 为准。
+
+#### 自动更新（MyGo 签名更新）
+
+应用使用 MyGo 标准签名更新通道：`mygo build` 生成并签名各平台的归档和 `update-<target>.json` 清单（同时生成从旧版本到新版本的增量更新），App 通过 `mygo.Updater.Check/Install` 下载校验签名并替换安装，完成后自动重启。
+
+一次性准备：
+
+1. 生成签名密钥（输出到配置目录，`-o` 可指定目录）：
+   ```sh
+   mygo keygen
+   ```
+2. 把 `mygo-update.pub` 的内容写进 `mygo.json` 的 `updates.publicKey`（仓库里已有公钥），`updates.github` 填 `minhyannv/desktop-agent`。
+3. 把 `mygo-update.key` 的内容加入仓库 Secrets：
+   ```sh
+   gh secret set MYGO_UPDATER_PRIVATE_KEY < path/to/mygo-update.key
+   ```
+   私钥只保存在密码管理器和 CI Secrets 中，不能提交进仓库。
+4. 维护 `CHANGELOG.md`，每个版本要有 `## <version>` 小节，作为更新弹窗里的版本说明。
+
+发版：改 `mygo.json` 的 `version` → 提交 → 打 tag `v<version>` 并推送。`.github/workflows/release.yml` 会先校验 tag 与 `mygo.json` 版本一致，创建 draft Release，三个平台分别执行 `mygo build -platform ... -upload` 上传安装包、签名更新包与清单，最后发布 Release。
+
+注意：
+
+- 只有可写的安装目录支持应用内更新（Windows 安装器默认的 per-user 目录、macOS 应用目录、Linux 解压目录）；debian/rpm 等包管理器安装的版本由包管理器更新，界面会提示当前构建不支持应用内更新。
+- 应用内更新依赖 `updates.publicKey` 对应的私钥签名；之前没有更新清单的旧版本需要手动安装一次带 MyGo 更新的版本。
 
 #### 签名与公证
 
@@ -88,8 +112,7 @@ MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0" mygo build
 用真实身份签名并构建（**必须在 Mac 上**，`-sign` 覆盖默认的 ad hoc 签名；mygo 会签 app（带 hardened runtime 与安全时间戳）和 DMG（带安全时间戳），公证要求的两项都已具备）：
 
 ```sh
-MYGO_LDFLAGS="-X desktop-agent/backend.Version=0.1.0" \
-  mygo build -platform darwin/universal \
+mygo build -platform darwin/universal \
   -sign "Developer ID Application: Your Name (ABCDE12345)"
 ```
 

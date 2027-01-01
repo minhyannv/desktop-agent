@@ -821,6 +821,7 @@ func (f *fakeBackend) DeleteUserCommand(name string) error {
 func (f *fakeBackend) CheckUpdate() (backend.UpdateInfo, error) {
 	return backend.UpdateInfo{}, nil
 }
+func (f *fakeBackend) InstallUpdate() error { return nil }
 func (f *fakeBackend) SaveModelsAndRouting(models []backend.ModelEntry, active, utility, subagent string, fallbacks []string) error {
 	if err := f.SaveModels(models, active); err != nil {
 		return err

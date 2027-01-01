@@ -6,23 +6,38 @@ on:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check version matches tag
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+
   build:
+    needs: draft-release
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             platform: linux/amd64
-            artifact: linux-amd64
           - os: windows-latest
             platform: windows/amd64
-            artifact: windows-amd64
           - os: macos-latest
             platform: darwin/universal
-            artifact: darwin-universal
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -32,58 +47,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build packages
+      - name: Build and upload
         shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          export MYGO_LDFLAGS="-X desktop-agent/backend.Version=${VERSION}"
-          go run github.com/egoist/mygo/cmd/mygo@v0.9.0 build -platform "${{ matrix.platform }}"
-
-      - name: Upload Linux artifacts
-        if: matrix.platform == 'linux/amd64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          if-no-files-found: error
-          path: |
-            build/linux-amd64/desktop-agent-*-linux-amd64.tar.gz
-            build/linux-amd64/desktop-agent_*_amd64.deb
-            build/linux-amd64/desktop-agent-*-1.x86_64.rpm
-            build/linux-amd64/PKGBUILD
-
-      - name: Upload Windows artifacts
-        if: matrix.platform == 'windows/amd64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          if-no-files-found: error
-          path: build/windows-amd64/desktop-agent-setup-*.exe
-
-      - name: Upload macOS artifacts
-        if: matrix.platform == 'darwin/universal'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          if-no-files-found: error
-          path: build/darwin-universal/*.dmg
-
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          ls -lh dist
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "${GITHUB_REF_NAME}" \
-            --generate-notes
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: go run github.com/egoist/mygo/cmd/mygo@v0.9.0 build -platform "${{ matrix.platform }}" -upload
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -25,7 +25,6 @@ const (
 	ErrFailedToResolveSymlink                    Code = "failed_to_resolve_symlink"
 	ErrUnknownSubagentModel                      Code = "unknown_subagent_model"
 	ErrOperationFailedAndRollbackFailed          Code = "operation_failed_and_rollback_failed"
-	ErrUpdateSourceMissingSha256                 Code = "update_source_missing_sha256"
 )
 
 func init() {
@@ -113,10 +112,6 @@ func init() {
 		ErrOperationFailedAndRollbackFailed: {
 			zh: "%w；回滚失败：%v",
 			en: "%w; rollback failed: %v",
-		},
-		ErrUpdateSourceMissingSha256: {
-			zh: "GitHub Release 未提供当前平台的 SHA256，无法校验更新包完整性，已取消下载",
-			en: "The GitHub release provides no SHA256 for this platform; the update package cannot be verified, so the download was cancelled",
 		},
 	}
 	for code, msg := range extra {
