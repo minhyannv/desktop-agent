@@ -15,6 +15,7 @@ const (
 	dialogMarketAdd ordinaryDialogID = "marketAdd"
 	dialogWorkspace ordinaryDialogID = "workspace"
 	dialogRename    ordinaryDialogID = "rename"
+	dialogCronRun   ordinaryDialogID = "cronRun"
 )
 
 // ordinaryDialogEntry 把弹窗的开关指针与渲染函数绑定在一张表中：
@@ -29,6 +30,7 @@ type ordinaryDialogEntry struct {
 func (a *chatApp) ordinaryDialogs() []ordinaryDialogEntry {
 	return []ordinaryDialogEntry{
 		{dialogRename, &a.session.renameOpen, (*chatApp).renameSessionDialog},
+		{dialogCronRun, &a.cron.runView.open, (*chatApp).cronRunDialog},
 		{dialogSkill, &a.skillEdit.open, (*chatApp).skillDialog},
 		{dialogCommand, &a.commandEdit.open, (*chatApp).commandDialog},
 		{dialogSubagent, &a.subagentEdit.open, (*chatApp).subagentDialog},

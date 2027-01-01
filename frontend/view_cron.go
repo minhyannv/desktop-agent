@@ -213,7 +213,7 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		if a.cron.editDraft[j.ID] != nil {
 			a.cronEditForm(c, j)
 		}
-		a.cronRunHistory(c, j.ID)
+		a.cronRunHistory(c, j)
 	})
 }
 
@@ -275,9 +275,6 @@ func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cr
 		}
 		if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
 			a.cron.expanded[j.ID] = !a.cron.expanded[j.ID]
-			if !a.cron.expanded[j.ID] {
-				delete(a.cron.runExpanded, j.ID)
-			}
 		}
 	}
 }
@@ -328,17 +325,16 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 	})
 }
 
-// cronRunHistory 渲染运行历史的两级展开：点「执行历史」先展开最近 10 次
-// 运行的紧凑列表（状态、时间、耗时一行）；再点某一条才展开该次的完整输出
-// 或错误，默认保持收起，避免长输出把卡片撑高。
-func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
+// cronRunHistory 渲染运行历史列表：默认折叠不占空间，点「执行历史」展开最近
+// 10 次运行的紧凑列表（状态、时间、耗时一行）；点某一条打开详情弹窗查看完整
+// 输出或错误，列表本身保持紧凑不内联撑高卡片。
+func (a *chatApp) cronRunHistory(c *ui.Context, j backend.CronJob) {
 	t := c.Theme()
-	runs := a.cron.runs[jobID]
-	if len(runs) == 0 || !a.cron.expanded[jobID] {
+	runs := a.cron.runs[j.ID]
+	if len(runs) == 0 || !a.cron.expanded[j.ID] {
 		return
 	}
-	// 后端落盘已把输出压到 cronOutputLimit，复制走选择文本即可。
-	const limit, maxRuns = 4096, 10
+	const maxRuns = 10
 	n := min(len(runs), maxRuns)
 	ui.Box(c).FillWidth().Height(1).Background(t.Border)
 	ui.Column(c).FillWidth().Gap(space6).Children(func() {
@@ -350,58 +346,80 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 		for _, r := range runs[:n] {
-			key := fmt.Sprintf("cron-run-%s-%d-%s", jobID, r.StartedAt.UnixNano(), r.Status)
-			open := a.cron.runExpanded[jobID].Equal(r.StartedAt)
+			run := r
+			key := fmt.Sprintf("cron-run-%s-%d-%s", j.ID, run.StartedAt.UnixNano(), run.Status)
 			ui.Box(c).Key(key).FillWidth().Radius(radiusSM).
 				Background(t.Background.Mix(t.Text, .03)).Children(func() {
-				summary := cronRunStatusText(r.Status) + " · " + r.StartedAt.Format("01-02 15:04:05") + " · " +
-					r.Duration.Truncate(time.Second).String()
-				btn := ui.ButtonBase(c).Label(summary).Expanded(open).FillWidth().MinWidth(0).
+				summary := cronRunStatusText(run.Status) + " · " + run.StartedAt.Format("01-02 15:04:05") + " · " +
+					run.Duration.Truncate(time.Second).String()
+				btn := ui.ButtonBase(c).Label(summary).FillWidth().MinWidth(0).
 					Padding(space8, space10).Background(ui.Color{}).AlignItems(ui.Center).Gap(space8)
 				btn.Children(func() {
-					components.Badge(c, cronRunStatusText(r.Status),
-						components.BadgeOptions{Tone: cronRunTone(r.Status)}).Shrink(0)
-					components.Text(c, r.StartedAt.Format("01-02 15:04:05")).
+					components.Badge(c, cronRunStatusText(run.Status),
+						components.BadgeOptions{Tone: cronRunTone(run.Status)}).Shrink(0)
+					components.Text(c, run.StartedAt.Format("01-02 15:04:05")).
 						FontSize(fontCaption).TextColor(t.TextMuted)
-					components.Text(c, r.Duration.Truncate(time.Second).String()).
+					components.Text(c, run.Duration.Truncate(time.Second).String()).
 						FontSize(fontCaption).TextColor(t.TextMuted)
 					ui.Box(c).Grow(1)
-					icon := lucide.ChevronRight
-					if open {
-						icon = lucide.ChevronDown
-					}
-					components.Icon(c, icon).Size(13, 13).Shrink(0).TextColor(t.TextMuted)
+					components.Icon(c, lucide.ChevronRight).Size(13, 13).Shrink(0).TextColor(t.TextMuted)
 				})
 				if btn.Clicked() {
-					if a.cron.runExpanded == nil {
-						a.cron.runExpanded = map[string]time.Time{}
+					if a.rejectOtherOrdinaryDialog(dialogCronRun) {
+						return
 					}
-					if open {
-						delete(a.cron.runExpanded, jobID)
-					} else {
-						a.cron.runExpanded[jobID] = r.StartedAt
-					}
+					a.cron.runView = cronRunDialogState{open: true, jobPrompt: j.Prompt, run: run}
 				}
-				if !open {
-					return
-				}
-				ui.Column(c).FillWidth().MinWidth(0).Padding(space4, space10, space10, space10).
-					Gap(space6).Children(func() {
-					if r.Output != "" {
-						components.Text(c, clipText(r.Output, limit)).
-							FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
-					}
-					if r.Error != "" {
-						components.Text(c, trBackendText(r.Error)).
-							FontSize(fontCaption).TextColor(t.Danger).Selectable()
-					}
-					if r.Output == "" && r.Error == "" {
-						components.Text(c, trText("无输出内容")).
-							FontSize(fontCaption).TextColor(t.TextMuted)
-					}
-				})
 			})
 		}
+	})
+}
+
+// cronRunDialog 渲染单次执行记录详情弹窗：顶部展示任务内容、状态、开始时间与
+// 耗时，正文限高滚动展示完整输出（失败时展示错误原因），底部提供关闭按钮。
+func (a *chatApp) cronRunDialog(c *ui.Context) {
+	st := &a.cron.runView
+	t := c.Theme()
+	closeDialog := func() { st.open = false }
+	frameDialog(c, &st.open, dialogLG, func() {
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, trText("执行记录"), closeDialog)
+			ui.Column(c).FillWidth().Gap(space6).Children(func() {
+				if st.jobPrompt != "" {
+					components.Text(c, st.jobPrompt).FontSize(fontSmall).TextColor(t.Text).
+						SingleLine().Ellipsis("…").Tooltip(st.jobPrompt)
+				}
+				ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Center).Children(func() {
+					components.Badge(c, cronRunStatusText(st.run.Status),
+						components.BadgeOptions{Tone: cronRunTone(st.run.Status)})
+					components.Text(c, st.run.StartedAt.Format("2006-01-02 15:04:05")).
+						FontSize(fontCaption).TextColor(t.TextMuted)
+					components.Text(c, "· "+st.run.Duration.Truncate(time.Second).String()).
+						FontSize(fontCaption).TextColor(t.TextMuted)
+				})
+			})
+			ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusSM).
+				Background(t.Background.Mix(t.Text, .03)).Border(1, t.Border).Children(func() {
+				scrollView(c, components.ScrollViewOptions{}).
+					FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Children(func() {
+					ui.Column(c).FillWidth().Gap(space8).Children(func() {
+						if st.run.Output != "" {
+							components.Text(c, st.run.Output).FontSize(fontSmall).TextColor(t.Text).Selectable()
+						}
+						if st.run.Error != "" {
+							components.Text(c, trBackendText(st.run.Error)).
+								FontSize(fontSmall).TextColor(t.Danger).Selectable()
+						}
+						if st.run.Output == "" && st.run.Error == "" {
+							components.Text(c, trText("无输出内容")).FontSize(fontSmall).TextColor(t.TextMuted)
+						}
+					})
+				})
+			})
+			dialogActions(c, dialogAction{
+				label: trText("关闭"), variant: components.ButtonPrimary, onClick: closeDialog,
+			})
+		})
 	})
 }
 
@@ -410,7 +428,6 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 // 残留的 pending 会在每次快照合并时把页头复活成「运行中」。
 func (a *chatApp) clearCronRunState(id string) {
 	delete(a.cron.running, id)
-	delete(a.cron.runExpanded, id)
 	v := a.backend.StateVersion()
 	a.domains.running.markCommitted(v)
 	a.domains.jobs.markCommitted(v)

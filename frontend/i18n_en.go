@@ -445,6 +445,7 @@ var i18nEN = map[string]string{
 	"执行一次后停止，保留记录":            "Runs once then stops; record is kept",
 	"执行了 %d 个工具":              "Ran %d tools",
 	"执行历史":                    "Run history",
+	"执行记录":                    "Run details",
 	"执行时刻，如 2026-11-25 22:00": "Run time, e.g. 2026-11-25 22:00",
 	"技能":                      "Skills",
 	"技能与记忆":                   "Skills & memory",

@@ -341,8 +341,8 @@ func TestCronModelOptions(t *testing.T) {
 	}
 }
 
-// 运行历史两级展开：点「执行历史」先展开紧凑列表（不直接铺开输出），
-// 再点某条记录才看到完整输出；再点收起，再点「收起历史」关闭整个列表。
+// 运行历史两级展示：点「执行历史」先展开紧凑列表（不直接铺开输出），
+// 再点某条记录打开详情弹窗查看完整输出；关闭弹窗后列表仍在，再点「收起历史」关闭列表。
 func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	app, _ := newTestApp("cron")
 	started := time.Now()
@@ -371,13 +371,16 @@ func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 		t.Fatalf("点击运行记录 %q: %v", rowLabel, err)
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "执行记录", true)
 	expectLabel(t, tt, "这是一次历史输出", true)
 
-	if err := tt.Click(rowLabel); err != nil {
-		t.Fatalf("再次点击运行记录收起: %v", err)
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("关闭执行记录弹窗: %v", err)
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "执行记录", false)
 	expectLabel(t, tt, "这是一次历史输出", false)
+	expectLabel(t, tt, "最近 1 次执行", true)
 
 	if err := tt.Click("收起历史"); err != nil {
 		t.Fatalf("点击收起历史: %v", err)
@@ -387,8 +390,8 @@ func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	expectLabel(t, tt, "最近 1 次执行", false)
 }
 
-// 多条历史记录默认只展开被点击的那一条；失败记录可展示错误信息。
-func TestCronRunHistoryExpandsOnlyClickedRun(t *testing.T) {
+// 每条历史记录在弹窗里展示各自的完整内容：失败记录展示错误，成功记录展示输出。
+func TestCronRunHistoryDialogShowsClickedRunOnly(t *testing.T) {
 	app, _ := newTestApp("cron")
 	first := time.Now().Add(-2 * time.Minute)
 	app.cron.jobs = []backend.CronJob{{
@@ -411,9 +414,14 @@ func TestCronRunHistoryExpandsOnlyClickedRun(t *testing.T) {
 		t.Fatalf("点击第二条运行记录: %v", err)
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "执行记录", true)
 	expectLabel(t, tt, "第二次输出", true)
 	expectLabel(t, tt, "模型调用超时", false)
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("关闭执行记录弹窗: %v", err)
+	}
 
+	tt = ui.NewTester(app.view, 1000, 700)
 	firstRow := "失败 · " + first.Format("01-02 15:04:05") + " · 1s"
 	if err := tt.Click(firstRow); err != nil {
 		t.Fatalf("点击失败记录: %v", err)

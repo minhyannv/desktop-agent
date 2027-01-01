@@ -104,7 +104,7 @@ type cronPanelState struct {
 	runs        map[string][]backend.CronRunRecord // 运行历史缓存（jobID → 最新在前）
 	running     map[string]bool                    // 运行中任务（后端快照与事件/点击即时更新，按服务端版本水印协调）
 	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
-	runExpanded map[string]time.Time               // 历史列表内展开的那次运行（jobID → StartedAt；零值=无）
+	runView     cronRunDialogState                 // 执行记录详情弹窗（展示单次运行的完整输出/错误）
 	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
 	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
 	createOpen  bool                               // 新建面板是否展开（默认折叠）
@@ -112,6 +112,13 @@ type cronPanelState struct {
 	draftPrompt string                             // 新建：触发内容
 	draftOpts   cronKindDraft                      // 新建：任务类型草稿
 	err         string                             // 创建失败原因（成功后清空）
+}
+
+// cronRunDialogState 是执行记录详情弹窗状态：记录打开状态、任务内容与单次运行记录。
+type cronRunDialogState struct {
+	open      bool
+	jobPrompt string
+	run       backend.CronRunRecord
 }
 
 // cronEditDraft 是编辑已有任务的完整草稿：类型、表达式/时刻与内容。
@@ -521,13 +528,12 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
-			running:     map[string]bool{},
-			runs:        map[string][]backend.CronRunRecord{},
-			expanded:    map[string]bool{},
-			runExpanded: map[string]time.Time{},
-			editDraft:   map[string]*cronEditDraft{},
-			editErr:     map[string]string{},
-			draftOpts:   defaultCronKindDraft(),
+			running:   map[string]bool{},
+			runs:      map[string][]backend.CronRunRecord{},
+			expanded:  map[string]bool{},
+			editDraft: map[string]*cronEditDraft{},
+			editErr:   map[string]string{},
+			draftOpts: defaultCronKindDraft(),
 		},
 		session: sessionState{drafts: map[string]sessionDraft{}},
 		toolPanel: toolsPanelState{
