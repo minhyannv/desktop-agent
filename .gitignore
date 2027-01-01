@@ -6,6 +6,7 @@
 desktop-agent.exe
 *.exe
 .mygo
+build/
 
 
 COMMIT_MSG*
