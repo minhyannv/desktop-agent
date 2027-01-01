@@ -17,7 +17,6 @@ var i18nEN = map[string]string{
 	" 审批":              " Approvals",
 	" 必须是数字":           " must be a number",
 	" 必须是整数":           " must be an integer",
-	" 打开设置":            " Open settings",
 	" 执行一次":            " Run once",
 	" 新建对话":            " New chat",
 	" 未归属有效的 Provider": " is not assigned to a valid Provider",
