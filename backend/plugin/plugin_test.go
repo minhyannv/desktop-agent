@@ -138,16 +138,29 @@ func TestValidName(t *testing.T) {
 	}
 }
 
-// 启动清理：上次更新/卸载遗留的 .tmp-rollback-<name> 在正式目录缺失时恢复，其他临时目录清掉。
+// 启动清理：上次更新遗留的 .tmp-rollback-<name> 仅在注册表仍登记该插件且正式目录缺失时恢复；
+// 已卸载但备份未删掉的残留不能复活成孤儿目录，其他临时目录清掉。
 func TestManagerCleanupRecoversRollbackDir(t *testing.T) {
 	dataDir := t.TempDir()
 	pluginsDir := filepath.Join(dataDir, "plugins")
+	reg := newRegistry()
+	reg.Plugins["alpha"] = Installed{Marketplace: "local"}
+	if err := saveRegistry(dataDir, reg); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, pluginsDir, ".tmp-rollback-alpha/SKILL.md", testSkillMD)
+	writeFile(t, pluginsDir, ".tmp-rollback-removed/SKILL.md", testSkillMD)
 	writeFile(t, pluginsDir, ".tmp-stage-junk/SKILL.md", testSkillMD)
 
 	NewManager(dataDir)
 	if _, err := os.Stat(filepath.Join(pluginsDir, "alpha", "SKILL.md")); err != nil {
-		t.Fatalf("备份目录应恢复为正式插件目录: %v", err)
+		t.Fatalf("注册表中的插件备份应恢复为正式插件目录: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pluginsDir, "removed", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("已卸载插件的残留备份不应被恢复: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pluginsDir, ".tmp-rollback-removed")); !os.IsNotExist(err) {
+		t.Fatalf("已卸载插件的残留备份应被清理: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(pluginsDir, ".tmp-stage-junk")); !os.IsNotExist(err) {
 		t.Fatalf("普通临时目录应被清理: %v", err)

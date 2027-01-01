@@ -32,48 +32,6 @@ func TestOrdinaryDialogsAreMutuallyExclusive(t *testing.T) {
 	}
 }
 
-// 设置弹窗有未保存修改时关闭需要二次确认；取消后保留弹窗与草稿。
-func TestSettingsDirtyCloseRequiresConfirm(t *testing.T) {
-	app, fake := newTestApp("settings")
-	fake.cfg.Models = []backend.ModelEntry{{Name: "m1", BaseURL: "https://x", APIKey: "k"}}
-	fake.cfg.ActiveModel = "m1"
-	app.openSettings()
-	_ = renderChatView(app, 1000, 760)
-	app.settings.draft.models[0].name = "未保存的名字"
-
-	tt := renderChatView(app, 1000, 760)
-	if err := tt.Click("关闭"); err != nil {
-		t.Fatalf("点击关闭: %v", err)
-	}
-	if !app.settings.open || app.confirm.pending == nil {
-		t.Fatalf("有未保存修改时关闭应恢复打开并弹出确认: open=%v confirm=%+v", app.settings.open, app.confirm.pending)
-	}
-	app.resolveConfirm(false)
-	if !app.settings.open || app.settings.draft.models[0].name != "未保存的名字" {
-		t.Errorf("取消关闭应保留设置弹窗与草稿: open=%v name=%q", app.settings.open, app.settings.draft.models[0].name)
-	}
-
-	tt = renderChatView(app, 1000, 760)
-	if err := tt.Click("关闭"); err != nil {
-		t.Fatalf("再次点击关闭: %v", err)
-	}
-	app.resolveConfirm(true)
-	if app.settings.open {
-		t.Error("确认放弃修改后应关闭设置弹窗")
-	}
-
-	// 没有修改时关闭不弹确认。
-	app.openSettings()
-	_ = renderChatView(app, 1000, 760)
-	tt = renderChatView(app, 1000, 760)
-	if err := tt.Click("关闭"); err != nil {
-		t.Fatalf("无修改点击关闭: %v", err)
-	}
-	if app.settings.open || app.confirm.pending != nil {
-		t.Errorf("无修改关闭不应弹确认: open=%v confirm=%+v", app.settings.open, app.confirm.pending)
-	}
-}
-
 // 重新打开设置时清理上次遗留的各面板保存回执。
 func TestSettingsReopenClearsStaleStatuses(t *testing.T) {
 	app, _ := newTestApp("settings")

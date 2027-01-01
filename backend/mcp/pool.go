@@ -189,16 +189,13 @@ func (m *MCPManager) AssembleToolPool(builtinDefs []openai.ChatCompletionToolUni
 	return tools, handlers
 }
 
-// AssembleSubagentToolPool 为子代理组装受限 MCP 工具池：只纳入 allowAll 或 allowServers 允许的服务器。
+// AssembleSubagentToolPool 为子代理组装受限 MCP 工具池：只纳入 allowServers 显式允许的服务器。
 // 返回 (MCP 工具定义列表, handler 映射)；reserved 为子代理内置工具占用的名字。
-func (m *MCPManager) AssembleSubagentToolPool(reserved map[string]bool, allowServers map[string]bool, allowAll bool) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
+func (m *MCPManager) AssembleSubagentToolPool(reserved map[string]bool, allowServers map[string]bool) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string) {
 	var tools []openai.ChatCompletionToolUnionParam
 	handlers := make(map[string]func(ctx context.Context, args map[string]any) string)
 
 	allow := func(serverName string) bool {
-		if allowAll {
-			return true
-		}
 		return allowServers[serverName]
 	}
 

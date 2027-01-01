@@ -178,6 +178,9 @@ func (a *chatApp) ensureSessionSearch(q string) {
 func (a *chatApp) searchHitRow(c *ui.Context, hit backend.SessionSearchHit) {
 	t := c.Theme()
 	title := hit.Title
+	if title != "" {
+		title = trBackendText(title)
+	}
 	if title == "" {
 		title = trText("未命名会话")
 	}
@@ -204,6 +207,9 @@ func (a *chatApp) searchHitRow(c *ui.Context, hit backend.SessionSearchHit) {
 func (a *chatApp) sessionRow(c *ui.Context, s backend.SessionMeta, current bool) {
 	t := c.Theme()
 	title := s.Title
+	if title != "" {
+		title = trBackendText(title)
+	}
 	if title == "" {
 		title = trText("未命名会话")
 	}
@@ -313,6 +319,9 @@ func filterSessionMetas(sessions []backend.SessionMeta, query string) []backend.
 	var out []backend.SessionMeta
 	for _, s := range sessions {
 		title := s.Title
+		if title != "" {
+			title = trBackendText(title)
+		}
 		if title == "" {
 			title = trText("未命名会话")
 		}

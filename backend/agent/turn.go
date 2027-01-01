@@ -122,7 +122,7 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, displ
 		a.msgsAppend(openai.UserMessage(userInput))
 		a.persistTurnInput()
 		a.logger().Warn("turn: no model configured")
-		a.failTurn(st, "尚未配置模型，请在设置页添加")
+		a.failTurn(st, "尚未配置模型，请到设置中添加")
 		return false
 	}
 	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision)

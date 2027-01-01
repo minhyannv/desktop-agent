@@ -46,7 +46,7 @@ func TestExecuteToolPassesOutsideApproval(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{"path": outside, "content": "hello"})
 
 	// 未获许可：工具自己的 SafePath 拒绝越界。
-	if out, _ := ExecuteTool(context.Background(), NewWriteFileTool(workspace.NewRoot(root, workspace.Options{})), string(args), false); !strings.Contains(out, "escapes workspace") {
+	if out, _ := ExecuteTool(context.Background(), NewWriteFileTool(workspace.NewRoot(root, workspace.Options{})), string(args), false); !strings.Contains(out, "超出工作区") && !strings.Contains(out, "escapes workspace") {
 		t.Fatalf("未获许可应拒绝越界路径，got %q", out)
 	}
 	if _, err := os.Stat(outside); !os.IsNotExist(err) {

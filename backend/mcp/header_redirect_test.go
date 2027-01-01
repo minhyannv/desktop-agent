@@ -99,13 +99,17 @@ func TestHeaderRoundTripperKeepsHeadersOnSameHostRedirect(t *testing.T) {
 	}
 }
 
-// httpClientWithHeaders 无自定义头时返回 nil（传输层沿用 SDK 默认客户端）。
-func TestHTTPClientWithHeadersReturnsNilForEmptyHeaders(t *testing.T) {
-	if c := httpClientWithHeaders(nil); c != nil {
-		t.Errorf("空 header 应返回 nil, got %#v", c)
-	}
-	if c := httpClientWithHeaders(map[string]string{}); c != nil {
-		t.Errorf("空 map 应返回 nil, got %#v", c)
+// 无自定义头时仍返回带受限传输层的客户端，绝不能返回 nil 让 SDK 回退默认客户端。
+func TestHTTPClientWithHeadersUsesRestrictedTransportWhenEmpty(t *testing.T) {
+	for _, headers := range []map[string]string{nil, {}} {
+		c := httpClientWithHeaders(headers)
+		if c == nil || c.Transport == nil {
+			t.Fatalf("空 header 也必须返回受约束客户端, got %#v", c)
+		}
+		tr, ok := c.Transport.(*headerRoundTripper)
+		if !ok || tr.base == nil {
+			t.Fatalf("传输层未包装 headerRoundTripper: %#v", c.Transport)
+		}
 	}
 }
 

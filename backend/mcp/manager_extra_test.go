@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 )
 
 // ServerStatuses 映射配置字段（stdio 端点取命令、远程取 URL）、连接态与逐工具禁用标记。
@@ -96,16 +98,18 @@ func TestBuildTransportValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cfg  config.MCPServerConfig
-		want string
+		want errcode.Code
 	}{
-		{"sse 缺 URL", config.MCPServerConfig{Transport: config.TransportSSE}, "no URL"},
-		{"http 缺 URL", config.MCPServerConfig{Transport: config.TransportHTTP}, "no URL"},
-		{"stdio 缺命令", config.MCPServerConfig{Transport: config.TransportStdio}, "no command"},
-		{"不支持的传输", config.MCPServerConfig{Transport: "bogus"}, "unsupported transport"},
+		{"sse 缺 URL", config.MCPServerConfig{Transport: config.TransportSSE}, errcode.ErrMcpSseHasNoUrlConfigured},
+		{"http 缺 URL", config.MCPServerConfig{Transport: config.TransportHTTP}, errcode.ErrMcpHttpHasNoUrlConfigured},
+		{"stdio 缺命令", config.MCPServerConfig{Transport: config.TransportStdio}, errcode.ErrMcpStdioHasNoCommandConfigured},
+		{"不支持的传输", config.MCPServerConfig{Transport: "bogus"}, errcode.ErrMcpServerUsesUnsupportedTransport},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := buildTransport(ctx, tc.cfg, "srv"); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want contains %q", err, tc.want)
+			_, _, err := buildTransport(ctx, tc.cfg, "srv")
+			var coded *errcode.Error
+			if !errors.As(err, &coded) || coded.Code() != tc.want {
+				t.Fatalf("err = %v, want code %q", err, tc.want)
 			}
 		})
 	}

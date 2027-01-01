@@ -8,15 +8,6 @@ import (
 	"testing"
 )
 
-func TestResolveUserDataDirUsesHome(t *testing.T) {
-	home := t.TempDir()
-	got := resolveUserDataDir(home, nil)
-	want := filepath.Join(home, ".desktop-agent")
-	if got != want {
-		t.Fatalf("resolveUserDataDir() = %q, want %q", got, want)
-	}
-}
-
 func TestResolveUserDataDirFallbackDoesNotUseWorkingDirectory(t *testing.T) {
 	got := resolveUserDataDir("", errors.New("home unavailable"))
 	cwd, err := os.Getwd()

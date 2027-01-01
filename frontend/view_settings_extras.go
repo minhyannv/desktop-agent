@@ -266,12 +266,12 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					components.Text(c, info.Notes).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 				}
 				if info.URL != "" {
-					// 更新源未给 SHA256 时明确警示：下载后无法校验完整性。
+					// 下载必须带 SHA256 校验；更新源未提供摘要时给出警示并禁用下载。
 					if info.SHA256 == "" {
-						components.Text(c, trText("该更新源未提供 SHA256，下载的更新包无法校验完整性，请确认来源可信后再使用。")).
+						components.Text(c, trText("该更新源未提供 SHA256，无法校验更新包完整性，已禁止下载。")).
 							FontSize(fontCaption).TextColor(t.Danger)
 					}
-					if btn := components.Button(c, trText("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading); btn.Clicked() {
+					if btn := components.Button(c, trText("下载更新包"), components.ButtonOutline).Disabled(a.settings.updateDownloading || info.SHA256 == ""); btn.Clicked() {
 						a.downloadUpdate(info)
 					}
 				}
@@ -282,8 +282,12 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 	})
 }
 
-// downloadUpdate 选择保存路径并下载更新包（带可选 SHA256 校验）。
+// downloadUpdate 选择保存路径并下载更新包（必须校验 SHA256）。
 func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
+	if info.SHA256 == "" {
+		a.showNotice(trText("更新源未提供 SHA256，无法校验完整性，已取消下载"), false)
+		return
+	}
 	chooseSavePathAsync(a, "ui.updateDownload", mygo.SaveDialogOptions{
 		Title:       trText("保存更新包"),
 		DefaultPath: "desktop-agent-update-" + info.Latest,
@@ -304,10 +308,6 @@ func (a *chatApp) downloadUpdate(info *backend.UpdateInfo) {
 			a.settings.updateDownloading = false
 			if downloadErr != nil {
 				a.showNotice(trText("下载失败：")+trErr(downloadErr), false)
-				return
-			}
-			if info.SHA256 == "" {
-				a.showNotice(trText("更新包已下载，但更新源未提供 SHA256，未校验完整性：")+path, false)
 				return
 			}
 			a.showNotice(trText("更新包已下载（已校验 SHA256）：")+path, true)
@@ -414,8 +414,12 @@ func (a *chatApp) runImportBackup(path string) {
 		}
 		a.afterBackupImported()
 		if summary != nil && len(summary.Warnings) > 0 {
+			warnings := make([]string, len(summary.Warnings))
+			for i, w := range summary.Warnings {
+				warnings[i] = trBackendText(w)
+			}
 			setStatus(&a.settings.backupStatus, &a.settings.backupStatusOK,
-				trText("备份已导入，但部分项目未成功：")+strings.Join(summary.Warnings, trText("；")), false)
+				trText("备份已导入，但部分项目未成功：")+strings.Join(warnings, trText("；")), false)
 		}
 	})
 }

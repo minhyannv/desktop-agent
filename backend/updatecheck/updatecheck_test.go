@@ -250,14 +250,23 @@ func TestDownloadWithClientFailuresCleanUp(t *testing.T) {
 
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "app.bin")
+	validDigest := strings.Repeat("0", 64)
 
-	if err := DownloadWithClient(context.Background(), srv.URL+"/notfound", dest, "", srv.Client()); err == nil {
+	if err := DownloadWithClient(context.Background(), srv.URL+"/notfound", dest, validDigest, srv.Client()); err == nil {
 		t.Error("404 应报错")
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Error("404 后不应留下目标文件")
 	}
 	assertNoTempFiles(t, dir)
+
+	// 未提供摘要必须在发起请求前直接拒绝。
+	if err := DownloadWithClient(context.Background(), srv.URL, dest, "", srv.Client()); err == nil || !strings.Contains(err.Error(), "SHA256") {
+		t.Errorf("缺少 SHA256 应拒绝下载，got %v", err)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Error("缺少摘要拒绝后不应留下目标文件")
+	}
 
 	// 非法期望摘要应在发起下载前报错。
 	if err := DownloadWithClient(context.Background(), srv.URL, dest, "xyz", srv.Client()); err == nil {
@@ -273,7 +282,7 @@ func TestDownloadWithClientFailuresCleanUp(t *testing.T) {
 			Request:    req,
 		}, nil
 	})}
-	if err := DownloadWithClient(context.Background(), srv.URL, dest, "", client); err == nil {
+	if err := DownloadWithClient(context.Background(), srv.URL, dest, validDigest, client); err == nil {
 		t.Error("读取中断应报错")
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
@@ -284,7 +293,7 @@ func TestDownloadWithClientFailuresCleanUp(t *testing.T) {
 
 func TestDownloadRejectsLoopbackViaNetguard(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "app.bin")
-	if err := Download(context.Background(), "http://127.0.0.1/app.bin", dest, ""); err == nil {
+	if err := Download(context.Background(), "http://127.0.0.1/app.bin", dest, strings.Repeat("0", 64)); err == nil {
 		t.Fatal("netguard 应拒绝回环地址")
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {

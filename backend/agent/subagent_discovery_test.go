@@ -87,7 +87,7 @@ func TestResolveSubagentLLMByConfiguredModel(t *testing.T) {
 
 	// 未知模型报错并列出已配置名称。
 	_, _, _, err = ag.resolveSubagentLLM(&SubagentDef{Model: "missing"})
-	if err == nil || !strings.Contains(err.Error(), "unknown model") ||
+	if err == nil || (!strings.Contains(err.Error(), "未知模型") && !strings.Contains(err.Error(), "unknown model")) ||
 		!strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
 		t.Errorf("未知模型应报错并列出配置: %v", err)
 	}

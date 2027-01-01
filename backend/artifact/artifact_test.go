@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -76,9 +77,13 @@ func TestSaveLoadListVersions(t *testing.T) {
 	if err != nil || string(got.Data) != "第二版报告内容（已修订）" {
 		t.Fatalf("重开后读取失败: %+v, %v", got, err)
 	}
-	// 字节落在应用数据权限约束下。
-	if fi, err := os.Stat(filepath.Join(root, "s-1", "report.txt", "0.data")); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("产物数据文件权限异常: err=%v", err)
+	// 字节落在应用数据权限约束下；Windows 不保留 POSIX 权限位，跳过精确 0600 断言但仍校验文件存在可读。
+	if fi, err := os.Stat(filepath.Join(root, "s-1", "report.txt", "0.data")); err != nil {
+		t.Errorf("产物数据文件不存在: err=%v", err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Errorf("产物数据文件权限异常: %o", fi.Mode().Perm())
+	} else if fi.Size() == 0 {
+		t.Error("产物数据文件不应为空")
 	}
 }
 

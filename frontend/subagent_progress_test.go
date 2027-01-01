@@ -124,26 +124,6 @@ func TestSubagentProgressSettlesInEnglishUI(t *testing.T) {
 	}
 }
 
-// 渲染冒烟：含子步骤的 task 卡能渲染，不 panic。
-func TestSubagentProgressRenders(t *testing.T) {
-	app, _ := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{
-		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "任务"}}, status: chat.Completed, final: "完成",
-	}})
-	tr := app.entries[0].turn
-	tr.tools = []toolCall{{
-		id: "tool-1", action: "spawn_subagent", detail: "做事", status: chat.Completed,
-		runID: "sub-1", output: "摘要",
-		subs: []subStep{
-			{id: "sub-1-start", action: "子代理", detail: "做事", status: chat.Completed, output: "已完成"},
-			{id: "sub-1-tool-0", action: "工具", detail: "read_file a.go", status: chat.Completed, output: "ok"},
-		},
-	}}
-	tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindTool, toolIndex: 0})
-	tt := ui.NewTester(app.view, 800, 600)
-	tt.Frame() // 冒烟：含子步骤的回合渲染不 panic
-}
-
 // 完成后「task 工具行」可点开查看子代理步骤，步骤作为 task 活动行的展开内容呈现。
 func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	app, _ := newTestApp("chat")

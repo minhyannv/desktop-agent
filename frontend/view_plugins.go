@@ -121,12 +121,12 @@ func (a *chatApp) pluginCard(c *ui.Context, p backend.PluginInfo) {
 			components.Text(c, p.Description).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 		}
 		if p.Error != "" {
-			components.Text(c, trText("加载失败：")+p.Error).FontSize(fontCaption).TextColor(t.Danger).Selectable()
+			components.Text(c, trText("加载失败：")+trBackendText(p.Error)).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 		} else if len(p.Skills) > 0 {
 			pluginDetailLine(c, trText("技能"), strings.Join(p.Skills, trText("、")))
 		}
 		for _, w := range p.Warnings {
-			components.Text(c, trText("注意：")+w).FontSize(fontCaption).TextColor(t.Warning).Selectable()
+			components.Text(c, trText("注意：")+trBackendText(w)).FontSize(fontCaption).TextColor(t.Warning).Selectable()
 		}
 		if p.Dir != "" {
 			components.Text(c, p.Dir).FontSize(fontCaption).TextColor(t.TextMuted).

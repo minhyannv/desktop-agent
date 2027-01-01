@@ -379,7 +379,7 @@ func (a *chatApp) cronRunHistory(c *ui.Context, jobID string) {
 				})
 				preview := r.Output
 				if preview == "" {
-					preview = r.Error
+					preview = trBackendText(r.Error)
 				}
 				if preview != "" {
 					components.Text(c, clipText(preview, limit)).

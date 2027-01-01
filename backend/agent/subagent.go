@@ -10,6 +10,7 @@ import (
 
 	"desktop-agent/backend/compact"
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/hooks"
 	"desktop-agent/backend/recovery"
 	"desktop-agent/backend/textutil"
@@ -114,7 +115,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 			for _, m := range info.Models {
 				names = append(names, m.Name)
 			}
-			return openai.Client{}, "", nil, fmt.Errorf("unknown model %q (configured: %s)", target, strings.Join(names, ", "))
+			return openai.Client{}, "", nil, errcode.Errorf(errcode.ErrUnknownSubagentModel, target, strings.Join(names, ", "))
 		}
 	}
 	// 未指定模型时统一跟随设置中的默认模型（不跟随当前会话的模型覆盖）。

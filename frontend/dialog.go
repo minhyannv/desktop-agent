@@ -357,7 +357,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 			// 限高滚动正文：长 bash 脚本/长路径在内部滚动查看，底部按钮始终可见。
 			scrollView(c, components.ScrollViewOptions{}).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
-				components.Text(c, trText("工具 ")+req.Tool+trText("：")+req.Reason).
+				components.Text(c, trText("工具 ")+req.Tool+trText("：")+trBackendText(req.Reason)).
 					FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
 				if detail := permInputDetail(req); detail != "" {
 					ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).

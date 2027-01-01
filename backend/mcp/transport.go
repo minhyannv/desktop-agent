@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -12,6 +11,7 @@ import (
 	"sync"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	logkit "desktop-agent/backend/logger"
 	"desktop-agent/backend/safeenv"
 
@@ -57,7 +57,7 @@ func (b *stderrBuf) tail() string {
 // ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
 func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string, loggers ...*slog.Logger) (mcp.Transport, *stderrBuf, error) {
 	if config.NormalizeMCPAuthType(cfg.AuthType) == config.MCPAuthOAuth {
-		return nil, nil, fmt.Errorf("MCP server '%s' OAuth authentication requires an OAuth handler", name)
+		return nil, nil, errcode.Errorf(errcode.ErrMcpServerOAuthRequiresHandler, name)
 	}
 	return buildTransportWithOAuth(ctx, cfg, name, nil, loggers...)
 }
@@ -70,7 +70,7 @@ func buildTransportWithOAuth(ctx context.Context, cfg config.MCPServerConfig, na
 	switch cfg.Transport {
 	case config.TransportSSE:
 		if cfg.URL == "" {
-			return nil, nil, fmt.Errorf("MCP server '%s' (sse) has no URL configured", name)
+			return nil, nil, errcode.Errorf(errcode.ErrMcpSseHasNoUrlConfigured, name)
 		}
 		client := httpClientWithHeaders(cfg.Headers)
 		if oauth != nil {
@@ -82,7 +82,7 @@ func buildTransportWithOAuth(ctx context.Context, cfg config.MCPServerConfig, na
 		}, nil, nil
 	case config.TransportHTTP:
 		if cfg.URL == "" {
-			return nil, nil, fmt.Errorf("MCP server '%s' (http) has no URL configured", name)
+			return nil, nil, errcode.Errorf(errcode.ErrMcpHttpHasNoUrlConfigured, name)
 		}
 		tr := &mcp.StreamableClientTransport{
 			Endpoint:   cfg.URL,
@@ -94,10 +94,10 @@ func buildTransportWithOAuth(ctx context.Context, cfg config.MCPServerConfig, na
 		return tr, nil, nil
 	case config.TransportStdio:
 		if oauth != nil {
-			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) does not support OAuth authentication", name)
+			return nil, nil, errcode.Errorf(errcode.ErrMcpStdioDoesNotSupportOAuth, name)
 		}
 		if cfg.Command == "" {
-			return nil, nil, fmt.Errorf("MCP server '%s' (stdio) has no command configured", name)
+			return nil, nil, errcode.Errorf(errcode.ErrMcpStdioHasNoCommandConfigured, name)
 		}
 		cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
 		// 父环境打底、用户配置覆盖：cmd.Env 非 nil 即整体替换，只写 cfg.Env 会丢 PATH/HOME 等。
@@ -115,7 +115,7 @@ func buildTransportWithOAuth(ctx context.Context, cfg config.MCPServerConfig, na
 		configureStdioProcess(cmd) // 设置进程组/进程树取消与 WaitDelay，杜绝孙进程孤儿
 		return &mcp.CommandTransport{Command: cmd}, stderr, nil
 	}
-	return nil, nil, fmt.Errorf("MCP server '%s' has unsupported transport %q", name, cfg.Transport)
+	return nil, nil, errcode.Errorf(errcode.ErrMcpServerUsesUnsupportedTransport, name, cfg.Transport)
 }
 
 // headerRoundTripper 在请求上补注入配置的 HTTP 头（Authorization、X-Api-Key 等）。
@@ -164,16 +164,16 @@ func (t *headerRoundTripper) sameOrigin(u *url.URL) bool {
 	return true
 }
 
-// httpClientWithHeaders 返回附加自定义头的 HTTP 客户端；
-// 无自定义头时返回 nil（传输层使用默认客户端）。
+// httpClientWithHeaders 返回带受约束传输层的 HTTP 客户端，并按需附加自定义头。
+// 即使没有自定义头也必须返回非 nil 客户端，避免 SDK 回退到 http.DefaultTransport 绕过 MCP 网络策略。
 func httpClientWithHeaders(headers map[string]string) *http.Client {
-	if len(headers) == 0 {
-		return nil
+	return &http.Client{
+		Transport: &headerRoundTripper{
+			base:    newMCPTransport(),
+			headers: headers,
+		},
+		CheckRedirect: checkMCPRedirect,
 	}
-	return &http.Client{Transport: &headerRoundTripper{
-		base:    http.DefaultTransport,
-		headers: headers,
-	}}
 }
 
 // failWithStderr 拼接失败消息与 stdio 子进程的 stderr 尾部诊断

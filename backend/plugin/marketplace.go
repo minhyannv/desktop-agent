@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -297,7 +296,7 @@ func (m *Manager) AddMarketplace(source string) (string, error) {
 	if err := saveRegistry(m.dataDir, reg); err != nil {
 		if sw != nil {
 			if rbErr := sw.rollback(); rbErr != nil {
-				return "", fmt.Errorf("%w；%v", err, rbErr)
+				return "", errcode.Errorf(errcode.ErrOperationFailedAndRollbackFailed, err, rbErr)
 			}
 		}
 		return "", err
@@ -327,14 +326,15 @@ func (m *Manager) RemoveMarketplace(name string) error {
 	if !ok {
 		return errcode.Errorf(errcode.ErrMarketplaceDoesNotExist, name)
 	}
-	if rec.InstallLocation != "" && pathContains(m.marketplaceRoot(), rec.InstallLocation) {
-		if err := os.RemoveAll(rec.InstallLocation); err != nil {
-			return errcode.Errorf(errcode.ErrFailedToRemoveMarketplaceCache, err)
-		}
-	}
+	// 先落盘注册表再删缓存：写盘失败时旧缓存仍完整可用；删除缓存失败只留孤立目录，不会出现注册表指向空目录。
 	delete(reg.Marketplaces, name)
 	if err := saveRegistry(m.dataDir, reg); err != nil {
 		return err
+	}
+	if rec.InstallLocation != "" && pathContains(m.marketplaceRoot(), rec.InstallLocation) {
+		if err := os.RemoveAll(rec.InstallLocation); err != nil {
+			m.logger().Warn("plugin: failed to remove marketplace cache", "marketplace", name, "error", err)
+		}
 	}
 	m.logger().Info("plugin: marketplace removed", "marketplace", name)
 	return nil
@@ -400,7 +400,7 @@ func (m *Manager) RefreshMarketplace(name string) error {
 		if err := saveRegistry(m.dataDir, reg); err != nil {
 			// 注册表写入失败时恢复旧市场缓存，避免缓存与记录不一致。
 			if rbErr := sw.rollback(); rbErr != nil {
-				return fmt.Errorf("%w；%v", err, rbErr)
+				return errcode.Errorf(errcode.ErrOperationFailedAndRollbackFailed, err, rbErr)
 			}
 			return err
 		}
@@ -682,7 +682,7 @@ func (m *Manager) UpdateMarketplacePlugin(market, pluginName string) (string, er
 		rbErr := sw.rollback()
 		m.Reload()
 		if rbErr != nil {
-			return "", fmt.Errorf("%w；%v", err, rbErr)
+			return "", errcode.Errorf(errcode.ErrOperationFailedAndRollbackFailed, err, rbErr)
 		}
 		return "", err
 	}
@@ -723,13 +723,15 @@ func (m *Manager) RemovePlugin(name string) error {
 	if err := saveRegistry(m.dataDir, reg); err != nil {
 		if hadDir {
 			if rbErr := os.Rename(backup, final); rbErr != nil {
-				return errcode.Errorf(errcode.ErrRestoringPluginDirectoryFailedBackupKeptAt, err, backup, rbErr)
+				return errcode.Errorf(errcode.ErrOperationFailedAndRollbackFailed, err, rbErr)
 			}
 		}
 		return err
 	}
 	if hadDir {
-		_ = os.RemoveAll(backup)
+		if rmErr := os.RemoveAll(backup); rmErr != nil {
+			m.logger().Warn("plugin: failed to remove uninstall backup", "plugin", name, "error", rmErr)
+		}
 	}
 	m.Reload()
 	m.logger().Info("plugin: removed", "plugin", name)

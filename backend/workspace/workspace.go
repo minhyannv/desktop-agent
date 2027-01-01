@@ -1,10 +1,11 @@
 package workspace
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"desktop-agent/backend/errcode"
 )
 
 // Cwd 返回当前工作目录，失败时回退为 "."。
@@ -41,7 +42,7 @@ func resolvePath(workDir, p string, allowOutside bool) (string, error) {
 		return "", err
 	}
 	if !allowOutside && !withinWorkspace(base, abs) {
-		return "", fmt.Errorf("path escapes workspace: %s", p)
+		return "", errcode.Errorf(errcode.ErrPathEscapesWorkspace, p)
 	}
 	realBase := base
 	if resolved, err := filepath.EvalSymlinks(base); err == nil {
@@ -57,7 +58,7 @@ func resolvePath(workDir, p string, allowOutside bool) (string, error) {
 	if !allowOutside && HasLinkComponent(base, abs) {
 		linked, ok := resolveLinkSegments(realBase, abs, base)
 		if !ok || !withinWorkspace(realBase, linked) {
-			return "", fmt.Errorf("path escapes workspace via symlink: %s", p)
+			return "", errcode.Errorf(errcode.ErrPathEscapesWorkspaceViaSymlink, p)
 		}
 	}
 
@@ -66,7 +67,7 @@ func resolvePath(workDir, p string, allowOutside bool) (string, error) {
 		return "", err
 	}
 	if !allowOutside && !withinWorkspace(realBase, real) {
-		return "", fmt.Errorf("path escapes workspace via symlink: %s", p)
+		return "", errcode.Errorf(errcode.ErrPathEscapesWorkspaceViaSymlink, p)
 	}
 	return real, nil
 }
@@ -89,7 +90,7 @@ func resolveExistingSymlinks(abs string) (string, error) {
 		if _, err := os.Lstat(cur); err == nil {
 			real, err := filepath.EvalSymlinks(cur)
 			if err != nil {
-				return "", fmt.Errorf("resolve symlink %s: %w", cur, err)
+				return "", errcode.Errorf(errcode.ErrFailedToResolveSymlink, cur, err)
 			}
 			for i := len(tail) - 1; i >= 0; i-- {
 				real = filepath.Join(real, tail[i])

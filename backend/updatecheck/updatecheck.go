@@ -190,8 +190,12 @@ func DownloadWithClient(ctx context.Context, rawURL, destPath, wantSHA256 string
 	}
 
 	want := normalizeSHA256(wantSHA256)
+	// 更新包必须带 SHA256 才允许下载：没有摘要就无法校验下载内容的完整性。
+	if strings.TrimSpace(wantSHA256) == "" {
+		return errcode.Errorf(errcode.ErrUpdateSourceMissingSha256)
+	}
 	// 显式传入但格式非法的摘要应尽早报错，避免下载完才发现配置错误。
-	if strings.TrimSpace(wantSHA256) != "" && !isSHA256Hex(want) {
+	if !isSHA256Hex(want) {
 		return errcode.Errorf(errcode.ErrInvalidSha256Format)
 	}
 
@@ -235,12 +239,9 @@ func DownloadWithClient(ctx context.Context, rawURL, destPath, wantSHA256 string
 		return errcode.Errorf(errcode.ErrDownloadedFileExceedsBytes, maxDownloadBytes)
 	}
 
-	if want != "" {
-		got := hex.EncodeToString(hasher.Sum(nil))
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			_ = tmpFile.Close()
-			return errcode.Errorf(errcode.ErrSha256VerificationFailedExpectedGot, want, got)
-		}
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(hasher.Sum(nil))), []byte(want)) != 1 {
+		_ = tmpFile.Close()
+		return errcode.Errorf(errcode.ErrSha256VerificationFailedExpectedGot, want, hex.EncodeToString(hasher.Sum(nil)))
 	}
 
 	if err := tmpFile.Sync(); err != nil {

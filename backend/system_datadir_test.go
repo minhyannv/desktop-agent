@@ -8,14 +8,13 @@ import (
 	"desktop-agent/backend/workspace"
 )
 
-// insideWorkspace 是断言用的词法判定：target == root 或 target 在 root 目录树内。
 func insideWorkspace(root, target string) bool {
 	_, ok := workspace.WorkspaceRel(root, target)
 	return ok
 }
 
-// resolveUserDataDir 只解析 home，不感知工作区，隔离由 userDataDir 层的
-// dataDirOutsideWorkspace 完成。未解析到 home 时回退系统临时目录。
+// 数据根固定由 home 推导，不随启动 cwd / 工作区变化；否则从 home 启动会切到
+// 临时目录里的另一套空配置，重启后数据分裂。
 func TestResolveUserDataDirUsesHomeUnchanged(t *testing.T) {
 	home := t.TempDir()
 	dataDir := resolveUserDataDir(home, nil)
@@ -27,61 +26,42 @@ func TestResolveUserDataDirUsesHomeUnchanged(t *testing.T) {
 	}
 }
 
-// 在 home 目录启动程序时（workDir == home），数据根必须移出工作区，
-// 否则 read_file(".desktop-agent/config.json") 能默认读出密钥。
-func TestDataDirOutsideWorkspaceWhenLaunchedFromHome(t *testing.T) {
+// 工作区等于 home（包含数据根）时，不改写数据目录，而是让工作区回退到
+// 与数据根隔离的临时工作区，保证文件工具默认无法访问 ~/.desktop-agent。
+func TestWorkspaceFallbackIsolatesContainingHome(t *testing.T) {
 	home := t.TempDir()
-	dataDir := dataDirOutsideWorkspace(resolveUserDataDir(home, nil), home)
-
-	if insideWorkspace(home, dataDir) {
-		t.Errorf("数据目录 %q 仍落在工作区 %q 内", dataDir, home)
-	}
-	if !filepath.IsAbs(dataDir) {
-		t.Errorf("回退目录应为绝对路径, got %q", dataDir)
-	}
-	if dataDir == home {
-		t.Errorf("回退目录不能等于工作区 %q", home)
-	}
-}
-
-// 数据根等于工作区本身也要隔离。
-func TestDataDirOutsideWorkspaceWhenDataDirEqualsWorkspace(t *testing.T) {
-	workDir := t.TempDir()
-	got := dataDirOutsideWorkspace(workDir, workDir)
-	if insideWorkspace(workDir, got) {
-		t.Errorf("数据目录 %q 仍落在工作区 %q 内", got, workDir)
-	}
-}
-
-// 反向场景：工作区是 home 的子目录时，数据根本来就在工作区之外，
-// 必须原样返回 —— 否则会把用户已有的配置/技能/记忆搬走。
-func TestDataDirOutsideWorkspaceWhenWorkspaceIsSubdir(t *testing.T) {
-	home := t.TempDir()
-	workDir := filepath.Join(home, "projects", "app")
 	dataDir := resolveUserDataDir(home, nil)
-
-	if insideWorkspace(workDir, dataDir) {
-		t.Fatalf("数据目录 %q 不应落在工作区 %q 内", dataDir, workDir)
+	root := workspace.LoadRoot(home, workspace.Options{DataDir: dataDir})
+	cur := root.Current()
+	if insideWorkspace(home, cur) {
+		t.Fatalf("工作区 %q 不应仍落在包含数据根的 home %q 内", cur, home)
 	}
-	if got := dataDirOutsideWorkspace(dataDir, workDir); got != dataDir {
-		t.Errorf("无冲突时不得改写数据目录: got %q, want %q", got, dataDir)
+	if cur == home {
+		t.Fatalf("工作区回退目录不能等于 home %q", home)
+	}
+	if !filepath.IsAbs(cur) {
+		t.Errorf("回退工作区应为绝对路径, got %q", cur)
 	}
 }
 
-// 极端场景：工作区是磁盘根，整盘都是文件工具白名单，没有可隔离的位置。
-// 仍须返回绝对路径的回退目录（并告警），不能把数据根留在 home 里。
-func TestDataDirOutsideWorkspaceWhenWorkspaceIsDriveRoot(t *testing.T) {
+// 工作区是 home 的子目录时与数据根不重叠，工作区正常保留。
+func TestWorkspaceSubdirWithoutDataOverlapIsKept(t *testing.T) {
 	home := t.TempDir()
-	root := filepath.VolumeName(home) + string(filepath.Separator)
-	got := dataDirOutsideWorkspace(resolveUserDataDir(home, nil), root)
-
-	if !filepath.IsAbs(got) {
-		t.Errorf("回退目录应为绝对路径, got %q", got)
+	dataDir := resolveUserDataDir(home, nil)
+	workDir := filepath.Join(home, "projects", "app")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if got == home {
-		t.Errorf("回退目录不能等于 home %q", home)
+	root := workspace.LoadRoot(workDir, workspace.Options{DataDir: dataDir})
+	got, err := workspace.CanonicalDir(root.Current())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := filepath.Join(os.TempDir(), "desktop-agent"); got != want {
-		t.Errorf("回退目录 = %q, want %q", got, want)
+	want, err := workspace.CanonicalDir(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("工作区 = %q, want %q", got, want)
 	}
 }

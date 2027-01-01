@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -110,7 +109,7 @@ func (o *mcpOAuth) Authorize(ctx context.Context, req *http.Request, resp *http.
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
-		return fmt.Errorf("%s", oauthInteractionRequiredMessage(o.name))
+		return errcode.Errorf(errcode.ErrMcpServerRequiresOAuthAuthorization, o.name)
 	}
 	return o.handler.Authorize(ctx, req, resp)
 }
@@ -129,7 +128,7 @@ func (o *mcpOAuth) Close() {
 }
 
 func oauthInteractionRequiredMessage(name string) string {
-	return fmt.Sprintf("MCP 服务器 '%s' 需要 OAuth 授权，请在 MCP 服务器卡片点击「授权并连接」完成浏览器登录", name)
+	return errcode.Errorf(errcode.ErrMcpServerRequiresOAuthAuthorization, name).Error()
 }
 
 // newMCPOAuth 按服务器配置构建 OAuth 处理器；非 OAuth 配置返回 (nil, nil)。
@@ -150,7 +149,8 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 	log := logkit.Or(loggers...)
 	// OAuth 元数据/注册/换取/刷新令牌的请求统一走独立客户端并设超时；
 	// MCP 连接本身可能长驻（SSE），不能混用带超时的客户端。
-	oauthHTTPClient := &http.Client{Timeout: 30 * time.Second}
+	// 与 MCP 数据连接共用受限传输层（禁代理、拦截链路本地/云元数据、校验重定向）。
+	oauthHTTPClient := newMCPHTTPClient(30 * time.Second)
 
 	redirectURL := "http://127.0.0.1" + oauthCallbackPath
 	var closeFn func()
@@ -215,7 +215,7 @@ func newMCPOAuth(cfg config.MCPServerConfig, name string, store keychain.Store, 
 
 	fetcher := func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
 		if !o.interactive.Load() {
-			return nil, fmt.Errorf("%s", oauthInteractionRequiredMessage(name))
+			return nil, errcode.Errorf(errcode.ErrMcpServerRequiresOAuthAuthorization, name)
 		}
 		if openURL == nil {
 			return nil, errcode.Errorf(errcode.ErrCannotOpenABrowserForOauthAuthorizationOfMcpServerOpeningLinksIsNotSupportedHere, name)
@@ -431,9 +431,21 @@ func (t *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 
 // httpClientWithOAuth 在既有客户端（含自定义头保护）外再包一层 OAuth 传输。
 func httpClientWithOAuth(base *http.Client, oauth auth.OAuthHandler) *http.Client {
-	rt := http.RoundTripper(http.DefaultTransport)
-	if base != nil && base.Transport != nil {
-		rt = base.Transport
+	rt := http.RoundTripper(newMCPTransport())
+	timeout := time.Duration(0)
+	var checkRedirect func(*http.Request, []*http.Request) error = checkMCPRedirect
+	if base != nil {
+		if base.Transport != nil {
+			rt = base.Transport
+		}
+		timeout = base.Timeout
+		if base.CheckRedirect != nil {
+			checkRedirect = base.CheckRedirect
+		}
 	}
-	return &http.Client{Transport: &oauthRoundTripper{base: rt, oauth: oauth}}
+	return &http.Client{
+		Transport:     &oauthRoundTripper{base: rt, oauth: oauth},
+		Timeout:       timeout,
+		CheckRedirect: checkRedirect,
+	}
 }

@@ -196,16 +196,16 @@ func (cs *CronScheduler) unregisterLocked(jobID string) {
 	}
 }
 
-// saveJobsLocked 持久化全部任务到磁盘。
+// saveJobsLocked 持久化全部任务到磁盘；失败时返回错误，调用方负责回滚内存与调度状态。
 // 调用方必须已持有 cs.lock —— fire 在持锁路径中必须调用本版本，
 // 否则会对 sync.Mutex 二次加锁造成自死锁。
-func (cs *CronScheduler) saveJobsLocked() {
+func (cs *CronScheduler) saveJobsLocked() error {
 	// 加载失败时不得用「0 个任务」覆盖现场：原文件已另行备份，
 	// 加载降级期间任何任务变更都只能报错，不能静默清空定义。
 	if cs.loadDegraded {
 		cs.logger().Error("cron: jobs load degraded, refuse to overwrite file",
 			"path", cs.jobsPath, "reason", cs.degradedReason)
-		return
+		return errcode.New(errcode.ErrTaskFileIsInDegradedStateRepairItAndRestart)
 	}
 	jobs := make([]CronJob, 0, len(cs.jobs))
 	for _, j := range cs.jobs {
@@ -213,12 +213,14 @@ func (cs *CronScheduler) saveJobsLocked() {
 	}
 	data, err := json.MarshalIndent(jobs, "", "  ")
 	if err != nil {
-		return
+		return errcode.Errorf(errcode.ErrFailedToWriteCronFile, err)
 	}
 	// 任务定义里含用户 prompt，按应用数据走 0600 + 原子写。
 	if err := fileutil.WriteFile(cs.jobsPath, data); err != nil {
 		cs.logger().Warn("cron: jobs persist failed", "error", err)
+		return errcode.Errorf(errcode.ErrFailedToWriteCronFile, err)
 	}
+	return nil
 }
 
 // markJobsDegraded 记录加载降级并阻止后续写盘（调用方不得持有 cs.lock）。
@@ -252,8 +254,7 @@ func (cs *CronScheduler) RecoverJobs() error {
 	defer cs.lock.Unlock()
 	cs.installJobsLocked(jobs)
 	cs.loadDegraded, cs.degradedReason = false, ""
-	cs.saveJobsLocked()
-	return nil
+	return cs.saveJobsLocked()
 }
 
 // loadJobs 启动时从磁盘加载持久化任务：定义全量恢复，
@@ -283,7 +284,9 @@ func (cs *CronScheduler) loadJobs() {
 	cs.lock.Lock()
 	defer cs.lock.Unlock()
 	if missed := cs.installJobsLocked(jobs); missed > 0 {
-		cs.saveJobsLocked()
+		if err := cs.saveJobsLocked(); err != nil {
+			cs.logger().Warn("cron: failed to persist missed one-shot jobs", "error", err)
+		}
 		cs.logger().Info("cron: one-shot jobs marked missed", "count", missed)
 	}
 	if len(jobs) > 0 {
@@ -375,7 +378,11 @@ func (cs *CronScheduler) Schedule(spec JobSpec) (CronJob, error) {
 	}
 
 	cs.jobs[job.ID] = job
-	cs.saveJobsLocked()
+	if err := cs.saveJobsLocked(); err != nil {
+		delete(cs.jobs, job.ID)
+		cs.unregisterLocked(job.ID)
+		return CronJob{}, err
+	}
 	cs.logger().Info("cron: registered", "job", job.ID, "kind", job.Kind, "prompt", textutil.TruncateStr(spec.Prompt, 40))
 	return job, nil
 }
@@ -396,7 +403,7 @@ func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error)
 	}
 	old, ok := cs.jobs[jobID]
 	if !ok {
-		return CronJob{}, fmt.Errorf("job %s not found", jobID)
+		return CronJob{}, errcode.Errorf(errcode.ErrJobDoesNotExist, jobID)
 	}
 	j := old
 	applySpec(&j, spec)
@@ -412,7 +419,14 @@ func (cs *CronScheduler) Reschedule(jobID string, spec JobSpec) (CronJob, error)
 		return CronJob{}, err
 	}
 	cs.jobs[jobID] = j
-	cs.saveJobsLocked()
+	if err := cs.saveJobsLocked(); err != nil {
+		cs.unregisterLocked(jobID)
+		cs.jobs[jobID] = old
+		if rerr := cs.registerLocked(old); rerr != nil {
+			cs.logger().Warn("cron: restore old schedule after failed save", "job", jobID, "error", rerr)
+		}
+		return CronJob{}, err
+	}
 	cs.logger().Info("cron: rescheduled", "job", jobID, "kind", j.Kind)
 	return j, nil
 }
@@ -427,13 +441,24 @@ func (cs *CronScheduler) Delete(jobID string) bool {
 		cs.lock.Unlock()
 		return false
 	}
-	if _, ok := cs.jobs[jobID]; !ok {
+	job, ok := cs.jobs[jobID]
+	if !ok {
 		cs.lock.Unlock()
 		return false
 	}
 	delete(cs.jobs, jobID)
 	cs.unregisterLocked(jobID)
-	cs.saveJobsLocked()
+	if err := cs.saveJobsLocked(); err != nil {
+		// 落盘失败：恢复任务定义与活跃调度，不向界面返回成功。
+		cs.jobs[jobID] = job
+		if job.State == StateActive {
+			if rerr := cs.registerLocked(job); rerr != nil {
+				cs.logger().Warn("cron: restore schedule after failed delete", "job", jobID, "error", rerr)
+			}
+		}
+		cs.lock.Unlock()
+		return false
+	}
 	onCancel := cs.onCancel
 	cs.lock.Unlock()
 
@@ -567,7 +592,9 @@ func (cs *CronScheduler) fire(jobID string, gen uint64) {
 		cs.unregisterLocked(jobID)
 	}
 	cs.jobs[jobID] = j
-	cs.saveJobsLocked()
+	if err := cs.saveJobsLocked(); err != nil {
+		cs.logger().Warn("cron: failed to persist fired job state", "job", jobID, "error", err)
+	}
 	cs.lock.Unlock()
 
 	cs.logger().Info("cron: fired", "job", jobID, "prompt", textutil.TruncateStr(j.Prompt, 40))
@@ -609,6 +636,7 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 	if !ok {
 		return false
 	}
+	old := job
 	switch {
 	case paused:
 		if job.State != StateActive {
@@ -629,7 +657,17 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 		}
 	}
 	cs.jobs[jobID] = job
-	cs.saveJobsLocked()
+	if err := cs.saveJobsLocked(); err != nil {
+		// 落盘失败：恢复旧状态与调度，不向界面返回成功。
+		cs.unregisterLocked(jobID)
+		cs.jobs[jobID] = old
+		if old.State == StateActive {
+			if rerr := cs.registerLocked(old); rerr != nil {
+				cs.logger().Warn("cron: restore schedule after failed pause toggle", "job", jobID, "error", rerr)
+			}
+		}
+		return false
+	}
 	return true
 }
 
@@ -721,7 +759,9 @@ func (cs *CronScheduler) ImportJobsData(data []byte) error {
 	}
 	missed := cs.installJobsLocked(jobs)
 	if missed > 0 {
-		cs.saveJobsLocked()
+		if err := cs.saveJobsLocked(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -742,7 +782,9 @@ func (cs *CronScheduler) Reload() error {
 	}
 	missed := cs.installJobsLocked(jobs)
 	if missed > 0 {
-		cs.saveJobsLocked()
+		if err := cs.saveJobsLocked(); err != nil {
+			return err
+		}
 	}
 	cs.logger().Info("cron: jobs reloaded", "total", len(jobs), "active", len(cs.gjobs))
 	return nil

@@ -10,22 +10,31 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Check formatting
+        shell: bash
         run: |
           gofmt -l .
           test -z "$(gofmt -l .)"
 
       - name: Vet
         run: go vet ./...
+
+      # MyGo 原生 UI 的构建期生命周期与 goroutine 捕获检查；CLI 未安装时按仓库固定版本运行。
+      - name: MyGo vet
+        run: go run github.com/egoist/mygo/cmd/mygo@v0.9.0 vet .
 
       - name: Build
         run: go build ./...

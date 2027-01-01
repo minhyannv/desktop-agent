@@ -289,7 +289,7 @@ func (a *chatApp) notifyTurnFinished(tr *turnRecord) {
 	case chat.Cancelled:
 		return
 	case chat.Failed:
-		body := clipText(strings.TrimSpace(tr.errText), 180)
+		body := clipText(strings.TrimSpace(trBackendText(tr.errText)), 180)
 		if body == "" {
 			body = trText("回合执行失败")
 		}
@@ -308,7 +308,7 @@ func (a *chatApp) notifyPermissionRequest(req backend.PermissionRequest) {
 	if !a.mainWindowAway() {
 		return
 	}
-	body := clipText(trText("工具 ")+req.Tool+trText("：")+req.Reason, 180)
+	body := clipText(trText("工具 ")+req.Tool+trText("：")+trBackendText(req.Reason), 180)
 	a.desktopNotify(trText("需要确认权限"), body, "desktop-agent-permission", a.showMainWindow)
 }
 

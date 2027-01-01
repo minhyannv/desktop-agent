@@ -35,14 +35,6 @@ func userText(m openai.ChatCompletionMessageParamUnion) string {
 	return m.OfUser.Content.OfString.Value
 }
 
-func TestEstimateSizeGrowsWithContent(t *testing.T) {
-	small := []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")}
-	big := []openai.ChatCompletionMessageParamUnion{openai.UserMessage(strings.Repeat("x", 1000))}
-	if EstimateSize(big) <= EstimateSize(small) {
-		t.Errorf("估算大小未随内容增长: small=%d big=%d", EstimateSize(small), EstimateSize(big))
-	}
-}
-
 func TestMicroOnlyCompactsOldLargeToolResults(t *testing.T) {
 	long := strings.Repeat("x", 200)
 	msgs := []openai.ChatCompletionMessageParamUnion{

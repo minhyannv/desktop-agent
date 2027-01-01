@@ -98,6 +98,7 @@ func (e *Error) Localize(lang string) string {
 }
 
 // Message 返回错误的本地化文案；非错误码错误保持原样，避免丢失第三方诊断信息。
+// 对 fmt.Errorf 等包装过的错误码会递归本地化内层错误，并保留外层诊断前缀。
 func Message(err error, lang string) string {
 	if err == nil {
 		return ""
@@ -106,7 +107,36 @@ func Message(err error, lang string) string {
 	if errors.As(err, &ce) && err.Error() == ce.Error() {
 		return ce.Localize(lang)
 	}
-	return err.Error()
+	raw := err.Error()
+	if uw, ok := err.(interface{ Unwrap() error }); ok {
+		if inner := uw.Unwrap(); inner != nil {
+			innerRaw := inner.Error()
+			localized := Message(inner, lang)
+			if localized != innerRaw {
+				if raw == innerRaw {
+					return localized
+				}
+				if strings.Contains(raw, innerRaw) {
+					return strings.Replace(raw, innerRaw, localized, 1)
+				}
+			}
+		}
+	}
+	if uw, ok := err.(interface{ Unwrap() []error }); ok {
+		out := raw
+		for _, inner := range uw.Unwrap() {
+			if inner == nil {
+				continue
+			}
+			innerRaw := inner.Error()
+			localized := Message(inner, lang)
+			if localized != innerRaw {
+				out = strings.ReplaceAll(out, innerRaw, localized)
+			}
+		}
+		return out
+	}
+	return raw
 }
 
 // templateVerbs 返回模板中每个 fmt 占位符的动词字符（按参数顺序，%% 不计）。

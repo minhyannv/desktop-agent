@@ -87,7 +87,6 @@ type SubagentMCPToolbox interface {
 	AssembleSubagentToolPool(
 		reserved map[string]bool,
 		allowServers map[string]bool,
-		allowAll bool,
 	) ([]openai.ChatCompletionToolUnionParam, map[string]func(ctx context.Context, args map[string]any) string)
 }
 
@@ -104,12 +103,11 @@ type SubagentDef struct {
 
 // SubagentAccess 是子代理可访问的 MCP 服务器集合。
 type SubagentAccess struct {
-	MCPServers    map[string]bool // 允许访问的 MCP 服务器名
-	AllMCPServers bool
+	MCPServers map[string]bool // 允许访问的 MCP 服务器名（显式列表，空 = 无 MCP）
 }
 
 // SubagentCatalog 是具名子代理与 MCP 访问策略的来源（由用户配置适配器实现）。
-// SubagentAccess 按具名子代理返回可用的 MCP 服务器；技能对所有子代理统一可见。
+// SubagentAccess 按具名子代理返回可用的 MCP 服务器；技能按子代理的技能列表独立控制。
 type SubagentCatalog interface {
 	ResolveSubagent(name string) (SubagentDef, bool)
 	ListSubagents() []SubagentDef

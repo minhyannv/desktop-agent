@@ -207,12 +207,14 @@ func (m *Manager) ExternalSkills() map[string][]skill.ExternalSkill {
 	return groups
 }
 
-// cleanupTempDirs 清理上次异常退出留下的安装暂存/备份目录；若备份目录对应的插件目录缺失则先恢复。
+// cleanupTempDirs 清理上次异常退出留下的安装暂存/备份目录；若备份目录对应的插件目录缺失，
+// 只有注册表仍登记该插件时才恢复（卸载已成功但删备份前崩溃的情况必须清理，不能复活插件）。
 func (m *Manager) cleanupTempDirs() {
 	entries, err := os.ReadDir(m.root)
 	if err != nil {
 		return
 	}
+	reg, regErr := loadRegistry(m.dataDir)
 	for _, e := range entries {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), ".tmp-") {
 			continue
@@ -220,6 +222,13 @@ func (m *Manager) cleanupTempDirs() {
 		p := filepath.Join(m.root, e.Name())
 		if name, ok := strings.CutPrefix(e.Name(), ".tmp-rollback-"); ok && name != "" {
 			if err := ValidName(name); err == nil {
+				// 注册表不可读时无法判断卸载是否成功，保守恢复缺失目录，避免误删用户数据。
+				if regErr == nil {
+					if _, registered := reg.Plugins[name]; !registered {
+						_ = os.RemoveAll(p)
+						continue
+					}
+				}
 				target := filepath.Join(m.root, name)
 				if _, statErr := os.Stat(target); os.IsNotExist(statErr) {
 					if renameErr := os.Rename(p, target); renameErr == nil {

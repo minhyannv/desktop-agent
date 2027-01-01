@@ -139,7 +139,8 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 			case backend.TurnItemKindNotice:
 				flushTools()
 				if it.text != "" {
-					components.Text(c, it.text).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
+					// 系统提示来自后端持久化（如「上下文已压缩」），按展示边界翻译。
+					components.Text(c, trBackendText(it.text)).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
 				}
 			case backend.TurnItemKindTool:
 				if it.toolIndex >= 0 && it.toolIndex < len(tr.tools) {
@@ -338,7 +339,7 @@ func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
 	}
 	switch {
 	case tr.status == chat.Cancelled:
-		note := tr.stopNote
+		note := trBackendText(tr.stopNote)
 		opts.Footer = func(c *ui.Context) {
 			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 				components.Text(c, note).FontSize(fontCaption).TextColor(c.Theme().TextMuted).Selectable()
@@ -346,7 +347,7 @@ func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
 			})
 		}
 	case tr.errText != "":
-		errText := tr.errText
+		errText := trBackendText(tr.errText)
 		opts.Footer = func(c *ui.Context) {
 			ui.Row(c).Gap(space8).AlignItems(ui.Center).Children(func() {
 				components.Icon(c, lucide.CircleAlert).Size(13, 13).TextColor(c.Theme().Danger)
@@ -476,12 +477,12 @@ func subStepRow(c *ui.Context, ss *subStep) {
 			ui.Box(c).Size(6, 6).Shrink(0).Radius(radiusDot).Background(color)
 			components.Text(c, ss.action).Shrink(0).FontSize(fontCaption).FontWeight(500).TextColor(t.Text)
 			if ss.detail != "" {
-				components.Text(c, ss.detail).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
+				components.Text(c, trBackendText(ss.detail)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			}
 		})
 		if line := firstLine(ss.output); line != "" {
-			components.Text(c, line).FontSize(fontCaption).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			components.Text(c, trBackendText(line)).FontSize(fontCaption).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 		}
 	})
 }

@@ -56,7 +56,6 @@ func (f *fakeSubagentCatalog) SubagentAccess(def *SubagentDef) SubagentAccess {
 // fakeSubagentMCP 实现 Agent 的 MCPToolbox 与 SubagentMCPToolbox，记录子代理池组装参数。
 type fakeSubagentMCP struct {
 	allowServers map[string]bool
-	allowAll     bool
 	reserved     map[string]bool
 	calls        []string
 }
@@ -70,7 +69,7 @@ func (f *fakeSubagentMCP) AssembleToolPool(
 func (f *fakeSubagentMCP) ConnectedServers() []string { return nil }
 
 func (f *fakeSubagentMCP) AssembleSubagentToolPool(
-	reserved map[string]bool, allowServers map[string]bool, allowAll bool,
+	reserved map[string]bool, allowServers map[string]bool,
 ) ([]openai.ChatCompletionToolUnionParam, map[string]func(context.Context, map[string]any) string) {
 	f.reserved = make(map[string]bool, len(reserved))
 	for k, v := range reserved {
@@ -80,7 +79,6 @@ func (f *fakeSubagentMCP) AssembleSubagentToolPool(
 	for k, v := range allowServers {
 		f.allowServers[k] = v
 	}
-	f.allowAll = allowAll
 	handler := func(name string) func(context.Context, map[string]any) string {
 		return func(_ context.Context, args map[string]any) string {
 			f.calls = append(f.calls, name)
@@ -93,7 +91,7 @@ func (f *fakeSubagentMCP) AssembleSubagentToolPool(
 	defs := []openai.ChatCompletionToolUnionParam{}
 	handlers := map[string]func(context.Context, map[string]any) string{}
 	for _, name := range []string{"mcp__demo__fetch", "mcp__demo__secret"} {
-		if allowAll || allowServers["demo__fetch"] && name == "mcp__demo__fetch" {
+		if allowServers["demo__fetch"] && name == "mcp__demo__fetch" {
 			defs = append(defs, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{Name: name}))
 			handlers[name] = handler(name)
 		}
@@ -253,8 +251,8 @@ func TestSubagentRuntimeToolPermissionsAndMCPAccess(t *testing.T) {
 	}
 
 	// 传给 MCP 子代理池的允许集合来自访问策略；reserved 包含内置工具名。
-	if mcpFake.allowAll || !mcpFake.allowServers["demo__fetch"] || mcpFake.allowServers["demo__secret"] {
-		t.Errorf("MCP allowServers 不符: %+v all=%v", mcpFake.allowServers, mcpFake.allowAll)
+	if !mcpFake.allowServers["demo__fetch"] || mcpFake.allowServers["demo__secret"] {
+		t.Errorf("MCP allowServers 不符: %+v", mcpFake.allowServers)
 	}
 	if !mcpFake.reserved["read_file"] || !mcpFake.reserved["load_skill"] {
 		t.Errorf("reserved 应包含子代理工具名: %+v", mcpFake.reserved)
@@ -301,12 +299,12 @@ func TestSubagentRuntimeToolPermissionsAndMCPAccess(t *testing.T) {
 	}
 	otherOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"demo:other"}`), reg, handlers, def.Tools)
-	if !strings.Contains(otherOut, "not found") {
+	if !strings.Contains(otherOut, "技能不存在") && !strings.Contains(otherOut, "not found") {
 		t.Errorf("未选中技能应拒绝加载: %q", otherOut)
 	}
 	userOut := ag.runSubagentToolCall(ctx, "run-1",
 		fakeToolCall("load_skill", `{"name":"mine"}`), reg, handlers, def.Tools)
-	if !strings.Contains(userOut, "not found") {
+	if !strings.Contains(userOut, "技能不存在") && !strings.Contains(userOut, "not found") {
 		t.Errorf("未选中的用户技能应拒绝加载: %q", userOut)
 	}
 }

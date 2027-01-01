@@ -333,10 +333,10 @@ func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 	defer c.mu.RUnlock()
 	s, _, _, ok := c.lookupLocked(name)
 	if !ok {
-		return nil, "", fmt.Errorf("skill not found: %s", name)
+		return nil, "", errcode.Errorf(errcode.ErrSkillNotFound, name)
 	}
 	if c.isDisabled(name) {
-		return nil, "", fmt.Errorf("skill '%s' is disabled", name)
+		return nil, "", errcode.Errorf(errcode.ErrSkillIsDisabled, name)
 	}
 	fm := s.Frontmatter
 	return &fm, s.Instructions, nil
@@ -353,17 +353,17 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	disabled := c.isDisabled(name)
 	c.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("skill not found: %s", name)
+		return nil, errcode.Errorf(errcode.ErrSkillNotFound, name)
 	}
 	if disabled {
-		return nil, fmt.Errorf("skill '%s' is disabled", name)
+		return nil, errcode.Errorf(errcode.ErrSkillIsDisabled, name)
 	}
 
 	// 反斜杠在 Windows 上也是分隔符：先统一为 '/' 再清洗，
 	// 否则 "references/..\SKILL.md" 会保留允许前缀却在 Join 时跳到技能根。
 	cleanPath := path.Clean(strings.ReplaceAll(resourcePath, "\\", "/"))
 	if !isAllowedResourcePath(cleanPath) {
-		return nil, fmt.Errorf("resource path %q must be within a subdirectory of the skill directory", resourcePath)
+		return nil, errcode.Errorf(errcode.ErrSkillResourcePathMustBeInsideSubdirectory, resourcePath)
 	}
 
 	// 词法前缀检查挡不住链接，技能目录内的符号链接或 junction 可把允许子目录下的路径指到技能目录外。
@@ -371,21 +371,21 @@ func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	// 再用 SafePath 在技能目录根上做词法与物理校验兜底，根按真实路径解析，技能目录本身是链接时仍可用。
 	relPath := filepath.FromSlash(cleanPath)
 	if workspace.HasLinkComponent(skillRoot, filepath.Join(skillRoot, relPath)) {
-		return nil, fmt.Errorf("resource path %q must not pass through a link", resourcePath)
+		return nil, errcode.Errorf(errcode.ErrSkillResourcePathMustNotPassThroughLink, resourcePath)
 	}
 	abs, err := workspace.SafePath(skillRoot, relPath)
 	if err != nil {
-		return nil, fmt.Errorf("resource path %q escapes the skill directory", resourcePath)
+		return nil, errcode.Errorf(errcode.ErrSkillResourcePathEscapesSkillDirectory, resourcePath)
 	}
 	st, err := os.Stat(abs)
 	if err != nil {
 		return nil, err
 	}
 	if st.IsDir() {
-		return nil, fmt.Errorf("resource path %q is a directory", resourcePath)
+		return nil, errcode.Errorf(errcode.ErrSkillResourcePathIsDirectory, resourcePath)
 	}
 	if st.Size() > maxResourceSize {
-		return nil, fmt.Errorf("resource %q is %d bytes, exceeds the %d MB limit", resourcePath, st.Size(), maxResourceSize>>20)
+		return nil, errcode.Errorf(errcode.ErrSkillResourceExceedsSizeLimit, resourcePath, st.Size(), maxResourceSize>>20)
 	}
 	return os.ReadFile(abs)
 }

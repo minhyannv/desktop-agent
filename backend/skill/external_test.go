@@ -177,8 +177,10 @@ func TestExternalSkillPrecedenceAndProtection(t *testing.T) {
 func TestExternalSkillEnabledFn(t *testing.T) {
 	c, _ := extFixture(t)
 	c.SetEnabledFn(func(name string) bool { return name != "hello" })
-	if _, _, err := c.LoadSkill("hello"); err == nil || !strings.Contains(err.Error(), "disabled") {
+	if _, _, err := c.LoadSkill("hello"); err == nil {
 		t.Errorf("被禁用的外部技能不可加载，err=%v", err)
+	} else if !strings.Contains(err.Error(), "禁用") && !strings.Contains(err.Error(), "disabled") {
+		t.Errorf("被禁用技能错误应说明原因，err=%v", err)
 	}
 	if strings.Contains(c.ListXML(), "hello") {
 		t.Error("被禁用的外部技能不应出现在 XML 中")

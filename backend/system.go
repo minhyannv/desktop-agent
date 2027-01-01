@@ -176,8 +176,11 @@ func (s *System) StateVersion() uint64 {
 }
 
 func Setup(rootCtx context.Context) *System {
-	startupDir := workspace.Cwd()      // 启动时工作目录（持久化无效时的回退）
-	dataDir := userDataDir(startupDir) // 用户级数据根（~/.desktop-agent，且不在工作区内）
+	startupDir := workspace.Cwd() // 启动时工作目录（持久化无效时的回退）
+	// 用户级数据根固定为 ~/.desktop-agent（home 不可用时才回退系统临时目录），
+	// 不随启动 cwd 漂移：否则从 home 启动会切到全新临时配置，旧配置和明文回退密钥还会留在工作区内。
+	// 工作区若包含数据根由 workspace.LoadRoot 拒绝并改用隔离的临时工作区。
+	dataDir := userDataDir()
 	// 日志最先初始化：后续装配的组件都以它为注入日志器，启动期告警也能落盘。
 	logPath := logkit.Init(dataDir)
 	log := slog.Default()
@@ -478,42 +481,11 @@ func setupSensitiveWord(dataDir string, cfg *config.Config, loggers ...*slog.Log
 	return svc
 }
 
-// userDataDir 返回用户级数据根目录 ~/.desktop-agent，并保证它不在工作区内。
-func userDataDir(workDir string) string {
+// userDataDir 返回固定用户级数据根目录 ~/.desktop-agent。
+// 主目录不可用时回退到系统临时目录，绝不回退到当前工作区。
+func userDataDir() string {
 	home, err := os.UserHomeDir()
-	return dataDirOutsideWorkspace(resolveUserDataDir(home, err), workDir)
-}
-
-// dataDirOutsideWorkspace 把落在工作区内的数据根移到工作区外。
-// 文件工具对工作区内相对路径默认放行，若 ~/.desktop-agent 是工作区子目录，
-// read_file(".desktop-agent/config.json") 可读取密钥、write_file 可改写配置。
-// 移到工作区外后，访问这些路径会被 PermissionHook 判为越界并触发确认。
-// 两侧先解析符号链接/junction 再比较，且双向检查（数据根落在工作区内，
-// 或工作区落在数据根内都视为重叠）；工作区是 home 的子目录时数据根
-// 本就在外面，原样返回，不搬迁用户数据。
-func dataDirOutsideWorkspace(dataDir, workDir string) string {
-	// 规范化只用于重叠判定；无冲突时原样返回调用方给的路径，避免把
-	// 用户数据目录换成另一份等价写法（如 macOS /var → /private/var）。
-	canonData := workspace.CanonicalOrClean(dataDir)
-	canonWork := workspace.CanonicalOrClean(workDir)
-	overlap := func(dir string) bool {
-		if _, inside := workspace.WorkspaceRel(canonWork, dir); inside {
-			return true
-		}
-		_, contained := workspace.WorkspaceRel(dir, canonWork)
-		return contained
-	}
-	if !overlap(canonData) {
-		return dataDir
-	}
-	fallback := filepath.Join(os.TempDir(), "desktop-agent")
-	if overlap(workspace.CanonicalOrClean(fallback)) {
-		// workDir 是磁盘根或包含回退目录时没有可隔离的位置；保持回退目录
-		// 并告警，让运维至少知道数据根已偏离 home。
-		slog.Warn("startup: data dir cannot be isolated from workspace",
-			"workDir", workDir, "dataDir", fallback)
-	}
-	return fallback
+	return resolveUserDataDir(home, err)
 }
 
 // resolveUserDataDir 解析数据根目录。主目录不可用时回退到系统临时目录，

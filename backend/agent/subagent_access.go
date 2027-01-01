@@ -9,6 +9,7 @@ import (
 	"github.com/openai/openai-go/v3"
 
 	"desktop-agent/backend/config"
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 )
@@ -97,14 +98,14 @@ func (c subagentSkillCatalog) ListXML() string {
 
 func (c subagentSkillCatalog) LoadSkill(name string) (*skill.Frontmatter, string, error) {
 	if !c.allows(name) {
-		return nil, "", fmt.Errorf("skill not found: %s", name)
+		return nil, "", errcode.Errorf(errcode.ErrSkillNotFound, name)
 	}
 	return c.tree.LoadSkill(name)
 }
 
 func (c subagentSkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	if !c.allows(name) {
-		return nil, fmt.Errorf("skill not found: %s", name)
+		return nil, errcode.Errorf(errcode.ErrSkillNotFound, name)
 	}
 	return c.tree.LoadResource(name, resourcePath)
 }
@@ -165,10 +166,10 @@ func (a *Agent) subagentRuntime(def *SubagentDef) (
 		return defs, reg, mcpHandlers
 	}
 	subMCP, ok := a.mcp.(SubagentMCPToolbox)
-	if !ok || (!access.AllMCPServers && len(access.MCPServers) == 0) {
+	if !ok || len(access.MCPServers) == 0 {
 		return defs, reg, mcpHandlers
 	}
-	mcpDefs, handlers := subMCP.AssembleSubagentToolPool(reserved, access.MCPServers, access.AllMCPServers)
+	mcpDefs, handlers := subMCP.AssembleSubagentToolPool(reserved, access.MCPServers)
 	for _, d := range mcpDefs {
 		if d.OfFunction == nil {
 			continue

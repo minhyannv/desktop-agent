@@ -4,12 +4,23 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/shared"
 )
+
+// editFileLocks 串行化进程内针对同一路径的 read→check→write，避免并行工具调用互相覆盖。
+var editFileLocks sync.Map // map[string]*sync.Mutex
+
+func lockEditPath(path string) func() {
+	v, _ := editFileLocks.LoadOrStore(path, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 // EditFileTool 实现文件精确替换工具。
 type EditFileTool struct {
@@ -80,6 +91,8 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 	if err != nil {
 		return toolError(err)
 	}
+	unlock := lockEditPath(abs)
+	defer unlock()
 
 	// 读取内容与乐观锁基准（大小/修改时间）来自同一次打开的文件句柄：
 	// 避免「os.Stat → os.ReadFile」两步之间路径被替换的 TOCTOU，
@@ -89,11 +102,10 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		return toolError(err)
 	}
 
-	// 行尾统一规范化后匹配，落盘按原文件行尾还原：
-	// CRLF 源文件与 \n 构造的 old_text 才能稳定命中。
+	// 仅把 CRLF 规范化用于匹配，再按匹配位置直接拼回原始字节：
+	// 未被替换的行保持原换行符，混合换行文件不会被整文件改写。
 	raw := string(data)
-	wasCRLF := strings.Contains(raw, "\r\n")
-	text := strings.ReplaceAll(raw, "\r\n", "\n")
+	text, rawPos := normalizeCRLFWithPositions(raw)
 	oldText := strings.ReplaceAll(params.OldText, "\r\n", "\n")
 	newText := strings.ReplaceAll(params.NewText, "\r\n", "\n")
 
@@ -110,10 +122,17 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 			params.Path), ToolStatusError
 	}
 
-	updated := strings.Replace(text, oldText, newText, 1)
-	if wasCRLF {
-		updated = strings.ReplaceAll(updated, "\n", "\r\n")
+	idx := strings.Index(text, oldText)
+	rawStart, rawEnd := rawPos[idx], rawPos[idx+len(oldText)]
+	segment := raw[rawStart:rawEnd]
+	eol := "\n"
+	if strings.Contains(segment, "\r\n") || (!strings.Contains(segment, "\n") && strings.Contains(raw, "\r\n")) {
+		eol = "\r\n"
 	}
+	if eol == "\r\n" {
+		newText = strings.ReplaceAll(newText, "\n", "\r\n")
+	}
+	updated := raw[:rawStart] + newText + raw[rawEnd:]
 
 	// 写前乐观锁校验：读取后被其他回合/进程修改时拒绝覆盖，让模型重读重试。
 	// Stat 失败（文件被删除/不可访问）显式拒绝，避免静默跳过校验后重建文件。
@@ -129,4 +148,24 @@ func (e *EditFileTool) ExecuteWithOutside(args string, allowOutside bool) (strin
 		return toolError(err)
 	}
 	return fmt.Sprintf("Edited %s", params.Path), ToolStatusSuccess
+}
+
+// normalizeCRLFWithPositions 返回 CRLF→LF 后的文本，以及每个规范化字节边界在原始
+// 字符串中的字节偏移（长度 len(text)+1），用于把匹配区间精确映射回原文。
+func normalizeCRLFWithPositions(raw string) (string, []int) {
+	var b strings.Builder
+	b.Grow(len(raw))
+	pos := make([]int, 0, len(raw)+1)
+	for i := 0; i < len(raw); {
+		pos = append(pos, i)
+		if raw[i] == '\r' && i+1 < len(raw) && raw[i+1] == '\n' {
+			b.WriteByte('\n')
+			i += 2
+			continue
+		}
+		b.WriteByte(raw[i])
+		i++
+	}
+	pos = append(pos, len(raw))
+	return b.String(), pos
 }

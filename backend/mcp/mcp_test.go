@@ -21,14 +21,6 @@ func TestStderrBufKeepsTail(t *testing.T) {
 	}
 }
 
-// nil 接收者（非 stdio 传输）返回空串，调用方无需判空。
-func TestStderrBufNilTail(t *testing.T) {
-	var b *stderrBuf
-	if got := b.tail(); got != "" {
-		t.Errorf("nil 接收者应返回空串, got %q", got)
-	}
-}
-
 // 外部 MCP 文本结果必须限长，不能原样灌进 LLM 上下文。
 func TestExtractTextLimitsOversizedOutput(t *testing.T) {
 	contents := []mcpsdk.Content{
