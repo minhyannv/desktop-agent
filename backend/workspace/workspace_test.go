@@ -1,12 +1,15 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"desktop-agent/backend/errcode"
 )
 
 // TestResolvePathAllowOutside 断言 ResolvePath 在 allowOutside=false 时等同 SafePath，为 true 时放行越界但仍解析符号链接返回真实路径。
@@ -135,8 +138,10 @@ func TestSafePathRejectsSymlinkEscape(t *testing.T) {
 	if PathInWorkspace(root, p) {
 		t.Error("PathInWorkspace 也应拒绝软链接逃逸")
 	}
-	if !strings.Contains(safePathError(root, p), "symlink") {
-		t.Error("错误原因应指明是软链接逃逸，便于定位")
+	_, err := SafePath(root, p)
+	var ce *errcode.Error
+	if !errors.As(err, &ce) || ce.Code() != errcode.ErrPathEscapesWorkspaceViaSymlink {
+		t.Errorf("错误原因应指明是软链接逃逸，便于定位，got %v", err)
 	}
 }
 
@@ -162,14 +167,6 @@ func TestSafePathAllowsInternalSymlink(t *testing.T) {
 	if filepath.Dir(got) != realInner {
 		t.Errorf("应返回解析后的真实路径 %q，实际 %q", realInner, filepath.Dir(got))
 	}
-}
-
-func safePathError(workDir, p string) string {
-	_, err := SafePath(workDir, p)
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 // 写新文件主路径：多层不存在的目录逐级上溯到实存祖先，
