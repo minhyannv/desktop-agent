@@ -382,7 +382,7 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 		t.Fatalf("点击系统与维护分组后 tab = %d, want 4", app.settings.tab)
 	}
 	expectLabel(t, tt, "环境信息", true)
-	expectLabel(t, tt, "用量统计", true)
+	expectLabel(t, tt, "用量统计", false)
 	expectLabel(t, tt, "外观", false)
 	expectLabel(t, tt, "模型（2）", false)
 

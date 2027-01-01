@@ -19,7 +19,6 @@ Data directory is fixed at `~/.desktop-agent` (it does not drift with the launch
 | `plugins/marketplaces/` | Remote plugin marketplace cache (`<market>/`, including market manifests and plugin source directories) |
 | `plugins/installed.json` | Plugin and marketplace registry (single source of truth: marketplace source/cache location/update time, installed plugin source/version/commit/install time) |
 | `commands/` | User-defined slash commands (`<name>.md`, frontmatter + prompt body) |
-| `usage.json` | Token usage statistics (today, total, per model and session) |
 | `secrets.json` | Fallback secret store when the system keychain is unavailable (0600; no plaintext in `config.json`) |
 | `sensitive-words.txt` | Custom sensitive-word list (one word per line, `#` comments, hot reload) |
 | `.scheduled_tasks.json` | Scheduled task definitions (including retained records of one-shot tasks that already fired) |

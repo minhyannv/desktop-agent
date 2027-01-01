@@ -109,7 +109,6 @@ type fakeBackend struct {
 	exportSessionPath string                             // 最近一次 ExportSession 目标路径
 	modelHealth       []backend.ModelHealthInfo
 	modelRoutingSet   [3]any
-	usageExportPath   string
 	testModelErr      error
 	fetchedModels     []string
 }
@@ -770,10 +769,6 @@ func (f *fakeBackend) SubmitWithFiles(input string, paths []string) error {
 	return nil
 }
 
-func (f *fakeBackend) UsageStats() backend.UsageSnapshot {
-	return backend.UsageSnapshot{Models: map[string]backend.UsageBucket{}, ModelTotal: map[string]backend.UsageBucket{}, SessionModels: map[string]backend.UsageBucket{}}
-}
-
 func (f *fakeBackend) ModelHealth() []backend.ModelHealthInfo { return f.modelHealth }
 
 func (f *fakeBackend) SessionModel() string {
@@ -838,10 +833,6 @@ func (f *fakeBackend) SetModelRouting(utility, subagent string, fallbacks []stri
 	return nil
 }
 
-func (f *fakeBackend) ExportUsage(path string) error {
-	f.usageExportPath = path
-	return nil
-}
 func (f *fakeBackend) TestModel(entry backend.ModelEntry) error { return f.testModelErr }
 func (f *fakeBackend) FetchModelList(entry backend.ModelEntry) ([]string, error) {
 	return append([]string(nil), f.fetchedModels...), nil

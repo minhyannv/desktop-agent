@@ -217,11 +217,8 @@ type settingsState struct {
 	modelFetch            map[uint64][]string  // 拉取到的模型列表（稳定行 ID → 模型 ID）
 	modelRowSeq           uint64               // 模型行稳定 ID 递增序列（不随草稿重建归零）
 	modelActions          requestGuard[uint64] // 每行异步请求代际：过期回包按 ID+代际丢弃
-	usageExporting        bool
-	usageExportPath       string
-	usageExportErr        string
-	themeDraft            string // 主题草稿：system/light/dark
-	languageDraft         string // 界面语言草稿：zh/en
+	themeDraft            string               // 主题草稿：system/light/dark
+	languageDraft         string               // 界面语言草稿：zh/en
 	uiStatus              string
 	uiStatusOK            bool
 	updateStatus          string
@@ -408,9 +405,7 @@ type modelState struct {
 // snapshotsState：后台数据快照的落地字段（applyStateSnapshots 在主线程
 // 写入，各面板渲染只读）。列表滚动与搜索过滤在 lists，开关图在 toggles。
 type snapshotsState struct {
-	modelHealth     []backend.ModelHealthInfo // 模型健康状态
-	usage           backend.UsageSnapshot     // token 用量统计快照
-	usageSet        bool
+	modelHealth     []backend.ModelHealthInfo  // 模型健康状态
 	userCommands    []backend.UserCommandInfo  // 用户自定义斜杠命令
 	todos           []backend.Todo             // agent 计划快照（每 2 秒刷新）
 	tools           []backend.ToolInfo         // 内置工具快照

@@ -2,12 +2,9 @@ package backend
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 
 	"desktop-agent/backend/artifact"
 	"desktop-agent/backend/errcode"
-	"desktop-agent/backend/fileutil"
 )
 
 func (s *System) Submit(input string) bool {
@@ -105,9 +102,6 @@ func (s *System) DeleteSession(id string) bool {
 	}
 	s.hooks.DropSession(id)
 	s.cfg.DropSessionModel(id)
-	if s.usage != nil {
-		s.usage.DeleteSession(id)
-	}
 	if s.artifacts != nil {
 		_ = s.artifacts.DeleteSessionArtifacts(context.Background(), artifact.Info{SessionID: id})
 	}
@@ -177,19 +171,6 @@ func (s *System) TestModel(entry ModelEntry) error { return probeModel(s.ctx, en
 // FetchModelList 从 OpenAI 兼容端点的 /models 拉取模型 ID 列表。
 func (s *System) FetchModelList(entry ModelEntry) ([]string, error) {
 	return fetchModelList(s.ctx, entry)
-}
-
-// ExportUsage 导出当前用量统计快照为 JSON 文件。
-func (s *System) ExportUsage(path string) error {
-	if strings.TrimSpace(path) == "" {
-		return errcode.Errorf(errcode.ErrNoExportPathSpecified)
-	}
-	snap := s.UsageStats()
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return err
-	}
-	return fileutil.WriteFile(path, append(data, '\n'))
 }
 
 // RenameSession 重命名会话标题（仅改索引元数据）。标题为空或会话不存在返回 false。

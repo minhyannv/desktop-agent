@@ -127,5 +127,3 @@ func (s *System) SubmitWithFiles(input string, paths []string) error {
 	}
 	return nil
 }
-
-// UsageStats 返回 token 用量统计快照（按当前会话、今日、累计与今日按模型）。

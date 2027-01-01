@@ -13,7 +13,6 @@ func (noopBackend) SubmitWithFiles(string, []string) error     { return backend.
 func (noopBackend) Steer(string) error                         { return nil }
 func (noopBackend) Cancel()                                    {}
 func (noopBackend) ContextUsage() backend.ContextUsage         { return backend.ContextUsage{} }
-func (noopBackend) UsageStats() backend.UsageSnapshot          { return backend.UsageSnapshot{} }
 func (noopBackend) ModelHealth() []backend.ModelHealthInfo     { return nil }
 func (noopBackend) HistoryTurns() []backend.TurnSummary        { return nil }
 func (noopBackend) SetOnEvent(func(backend.AgentEvent))        {}
@@ -113,7 +112,6 @@ func (noopBackend) SaveModelsAndRouting([]backend.ModelEntry, string, string, st
 	return nil
 }
 func (noopBackend) SetModelRouting(string, string, []string) error { return nil }
-func (noopBackend) ExportUsage(string) error                       { return nil }
 func (noopBackend) TestModel(backend.ModelEntry) error             { return nil }
 func (noopBackend) FetchModelList(backend.ModelEntry) ([]string, error) {
 	return nil, nil

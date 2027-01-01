@@ -19,7 +19,6 @@
 | `plugins/marketplaces/` | 远程插件市场缓存（`<market>/`，含市场清单与插件来源目录） |
 | `plugins/installed.json` | 插件与市场注册表（单一事实来源：市场来源/缓存位置/更新时间，已安装插件来源/版本/commit/安装时间） |
 | `commands/` | 用户自定义斜杠命令（`<name>.md`，frontmatter + 提示词正文） |
-| `usage.json` | token 用量统计（今日、累计、按模型与会话） |
 | `secrets.json` | 系统钥匙串不可用时的密钥回退存储（0600，不含明文于 config.json） |
 | `sensitive-words.txt` | 自定义敏感词词库（一行一词，# 注释，热加载） |
 | `.scheduled_tasks.json` | 定时任务定义（含一次性任务已触发的保留记录） |

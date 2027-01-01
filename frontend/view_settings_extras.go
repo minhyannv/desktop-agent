@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -100,113 +99,6 @@ func (a *chatApp) applyThemeChange() {
 		if a.settings.cfg != nil {
 			a.settings.cfg.Theme = theme
 		}
-	})
-}
-
-func (a *chatApp) usagePanel(c *ui.Context) {
-	t := c.Theme()
-	u := a.snapshots.usage
-	settingsCard(c, func() {
-		components.Text(c, trText("用量统计")).FontSize(fontBody).Bold()
-		row := func(label string, b backend.UsageBucket) {
-			settingsRow(c, label, fmt.Sprintf(trText("%d 次调用 · 输入 %d / 输出 %d / 缓存 %d tokens"),
-				b.Calls, b.PromptTokens, b.CompletionTokens, b.CachedTokens))
-		}
-		row(trText("本会话"), u.Session)
-		row(trText("今日"), u.Today)
-		row(trText("累计"), u.Total)
-		modelSet := map[string]bool{}
-		for name := range u.Models {
-			modelSet[name] = true
-		}
-		for name := range u.ModelTotal {
-			modelSet[name] = true
-		}
-		for name := range u.SessionModels {
-			modelSet[name] = true
-		}
-		if len(modelSet) > 0 {
-			names := make([]string, 0, len(modelSet))
-			for name := range modelSet {
-				names = append(names, name)
-			}
-			sortStrings(names)
-			components.Text(c, trText("按模型")).FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
-			for _, name := range names {
-				today := u.Models[name]
-				total := u.ModelTotal[name]
-				sess := u.SessionModels[name]
-				settingsRow(c, name, fmt.Sprintf(trText("今日 %d tokens · 本会话 %d · 累计 %d"),
-					today.PromptTokens+today.CompletionTokens,
-					sess.PromptTokens+sess.CompletionTokens,
-					total.PromptTokens+total.CompletionTokens))
-			}
-		}
-		if len(u.History) > 0 {
-			components.Text(c, trText("历史趋势（最近 7 天）")).FontSize(fontSmall).Bold().Margin(space6, 0, 0, 0)
-			limit := len(u.History)
-			if limit > 7 {
-				limit = 7
-			}
-			for _, day := range u.History[:limit] {
-				settingsRow(c, day.Date, fmt.Sprintf(trText("%d 次 · %d tokens"),
-					day.Calls, day.PromptTokens+day.CompletionTokens))
-			}
-		}
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			exportLabel := trText("导出用量")
-			if a.settings.usageExporting {
-				exportLabel = trText("导出中…")
-			}
-			if btn := components.Button(c, exportLabel, components.ButtonOutline).Disabled(a.settings.usageExporting); btn.Clicked() {
-				a.exportUsage()
-			}
-		})
-		if a.settings.usageExportPath != "" {
-			components.Text(c, trText("已导出：")+a.settings.usageExportPath).FontSize(fontCaption).TextColor(t.TextMuted).Selectable()
-		}
-		if a.settings.usageExportErr != "" {
-			components.Text(c, a.settings.usageExportErr).FontSize(fontCaption).TextColor(t.Danger).Selectable()
-		}
-		components.Text(c, trText("仅统计成功响应。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
-	})
-}
-
-// exportUsage 调起保存对话框导出用量统计 JSON。
-func (a *chatApp) exportUsage() {
-	if a.settings.usageExporting {
-		return
-	}
-	a.settings.usageExporting = true
-	chooseSavePathAsync(a, "ui.exportUsage", mygo.SaveDialogOptions{
-		Title:       trText("导出用量统计"),
-		DefaultPath: "desktop-agent-usage.json",
-		ButtonLabel: trText("导出"),
-		Filters:     []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
-	}, func(path string, err error) {
-		if err != nil {
-			a.settings.usageExporting = false
-			a.settings.usageExportErr = trText("打开保存对话框失败：") + trErr(err)
-			return
-		}
-		if path == "" {
-			a.settings.usageExporting = false
-			return
-		}
-		var exportErr error
-		runAsync(a, "ui.exportUsage", func() {
-			exportErr = a.backend.ExportUsage(path)
-		}, func() {
-			a.settings.usageExporting = false
-			if exportErr != nil {
-				a.settings.usageExportErr = trText("导出失败：") + trErr(exportErr)
-				a.settings.usageExportPath = ""
-				return
-			}
-			a.settings.usageExportErr = ""
-			a.settings.usageExportPath = path
-		})
 	})
 }
 

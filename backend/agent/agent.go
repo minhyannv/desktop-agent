@@ -18,7 +18,6 @@ import (
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
-	"desktop-agent/backend/usage"
 	"desktop-agent/backend/workspace"
 
 	"github.com/openai/openai-go/v3"
@@ -48,8 +47,6 @@ type Params struct {
 	// Subagents 具名子代理定义与子代理访问策略来源（用户配置；可选；nil 时仅默认子代理）。
 	Subagents SubagentCatalog
 
-	// Usage 可选：token 用量统计存储。
-	Usage *usage.Store
 	// ModelOverride 可选：固定使用指定模型（定时任务指定模型）。
 	ModelOverride string
 	// Health 可选：跨主代理与 cron 共享的模型运行时冷却健康状态；nil 时新建独立实例。
@@ -87,7 +84,6 @@ type Agent struct {
 	toolResultsDir   string                     // 大工具结果持久化目录
 	unattended       bool                       // 无人值守：工具审批一律拒绝，不弹 UI 弹窗
 	recoveryState    *recovery.State            // 错误恢复状态（自带互斥锁）
-	usage            *usage.Store               // token 用量统计（可选）
 	limiter          *modelLimiter              // 每模型并发上限
 	health           *config.ModelHealthTracker // 模型冷却健康状态（独立锁，不属配置中心）
 	modelOverride    string                     // 固定模型覆盖（定时任务指定模型）
@@ -171,7 +167,6 @@ func NewAgent(p Params) *Agent {
 		toolResultsDir:    fmt.Sprintf("%s/.tool-results", p.DataDir),
 		recoveryState:     &recovery.State{},
 		workspace:         p.Workspace,
-		usage:             p.Usage,
 		limiter:           newModelLimiter(),
 		modelOverride:     p.ModelOverride,
 		unattended:        p.Unattended,

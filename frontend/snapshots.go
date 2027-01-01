@@ -122,8 +122,6 @@ type stateSnapshots struct {
 	sessions         []backend.SessionMeta
 	sessionID        string
 	perm             backend.PermissionSettings // 工具审批配置
-	usage            backend.UsageSnapshot
-	usageSet         bool
 	userCommands     []backend.UserCommandInfo
 	modelHealth      []backend.ModelHealthInfo
 }
@@ -171,8 +169,6 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 		mcps:             nonNilSlice(a.backend.ListMCPServers()),
 		skills:           nonNilSlice(a.backend.ListSkills()),
 		perm:             a.backend.Permissions(),
-		usage:            a.backend.UsageStats(),
-		usageSet:         true,
 		modelHealth:      nonNilSlice(a.backend.ModelHealth()),
 		memoryEnabled:    a.backend.MemoryEnabled(),
 		memoryEnabledSet: true,
@@ -238,10 +234,6 @@ func (a *chatApp) applyStateSnapshots(sn stateSnapshots) {
 func (a *chatApp) applyCoreSnapshots(sn stateSnapshots) {
 	if sn.userCommands != nil {
 		a.snapshots.userCommands = sn.userCommands
-	}
-	if sn.usageSet {
-		a.snapshots.usage = sn.usage
-		a.snapshots.usageSet = true
 	}
 	if sn.modelHealth != nil {
 		a.snapshots.modelHealth = sn.modelHealth

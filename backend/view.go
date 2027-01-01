@@ -14,7 +14,6 @@ import (
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 	"desktop-agent/backend/updatecheck"
-	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
 )
 
@@ -50,10 +49,6 @@ type SessionMeta = session.SessionMeta
 
 // SessionSearchHit 是会话全文搜索命中。
 type SessionSearchHit = session.SearchHit
-
-// UsageSnapshot / UsageBucket 是 token 用量统计快照。
-type UsageSnapshot = usage.Snapshot
-type UsageBucket = usage.Bucket
 
 // UserCommand / UserCommandInfo 是用户自定义斜杠命令。
 type UserCommand = usercommand.Command

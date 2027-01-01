@@ -12,8 +12,6 @@ import (
 
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/keychain"
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
 )
 
@@ -223,13 +221,6 @@ func TestModelRoutingSessionModelAndCronModel(t *testing.T) {
 	if job.Model != "b" {
 		t.Errorf("cron job model = %q, want b", job.Model)
 	}
-	usagePath := filepath.Join(t.TempDir(), "usage.json")
-	if err := sys.ExportUsage(usagePath); err != nil {
-		t.Fatalf("ExportUsage: %v", err)
-	}
-	if data, err := os.ReadFile(usagePath); err != nil || !strings.Contains(string(data), "today") {
-		t.Errorf("usage export = %q err=%v", data, err)
-	}
 }
 
 func TestBackupSanitizesModelKeychainAndMCPConfig(t *testing.T) {
@@ -258,27 +249,6 @@ func TestBackupSanitizesModelKeychainAndMCPConfig(t *testing.T) {
 	}
 	if !strings.Contains(text, "API_KEY=") {
 		t.Errorf("env 键名丢失: %s", text)
-	}
-}
-
-func TestDeleteSessionDropsUsage(t *testing.T) {
-	const id = "s-usage"
-	sys := newFacadeTestSystem(t, func(store *session.Store) {
-		if err := store.Save(id, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "x"}}, Result: "done"}}); err != nil {
-			t.Fatal(err)
-		}
-		store.UpdateIndex(id, "用量测试")
-	})
-	sys.usage.Record(id, "m1", 10, 5, 0)
-	if got := sys.usage.Snapshot(id); got.Session.Calls != 1 {
-		t.Fatalf("setup usage = %+v", got)
-	}
-	if !sys.DeleteSession(id) {
-		t.Fatal("DeleteSession failed")
-	}
-	got := sys.usage.Snapshot(id)
-	if got.Session != (usage.Bucket{}) || len(got.SessionModels) != 0 {
-		t.Fatalf("会话删除后用量未清理: %+v", got)
 	}
 }
 

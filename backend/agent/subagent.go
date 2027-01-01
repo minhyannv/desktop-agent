@@ -301,7 +301,6 @@ func (a *Agent) spawnSubagentWithDef(ctx context.Context, def *SubagentDef, desc
 			endStatus, endText = toolEndError, fmt.Sprintf("子代理出错: %v", err)
 			return fmt.Sprintf("Subagent error: %v", err)
 		}
-		a.recordUsageFor(model, resp)
 		if len(resp.Choices) == 0 {
 			endStatus, endText = toolEndError, "子代理出错: 响应无有效内容"
 			return "Subagent error: empty choices in response"

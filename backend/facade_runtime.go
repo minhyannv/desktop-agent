@@ -7,16 +7,8 @@ import (
 	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/mailer"
 	"desktop-agent/backend/updatecheck"
-	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
 )
-
-func (s *System) UsageStats() usage.Snapshot {
-	if s.usage == nil {
-		return usage.Snapshot{Models: map[string]usage.Bucket{}}
-	}
-	return s.usage.Snapshot(s.SessionID())
-}
 
 // ListUserCommands 返回用户自定义斜杠命令列表。
 func (s *System) ListUserCommands() []usercommand.Info {

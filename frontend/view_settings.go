@@ -197,7 +197,6 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 					a.shortcutsPanel(c)
 				default: // 4 系统与维护
 					a.envPanel(c, cfg)
-					a.usagePanel(c)
 					a.updatePanel(c)
 					a.backupPanel(c)
 				}
@@ -342,8 +341,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 		a.settings.uiStatus = ""
 		a.settings.updateStatus = ""
 		a.settings.backupStatus = ""
-		a.settings.usageExportPath = ""
-		a.settings.usageExportErr = ""
 		a.settings.hooksStatus = ""
 	}
 	want := func(p string) bool {

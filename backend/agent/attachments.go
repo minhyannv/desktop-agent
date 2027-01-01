@@ -72,16 +72,3 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 	}
 	return openai.UserMessage(parts), display
 }
-
-// recordUsageFor 把一次成功的 LLM 响应 token 用量计入统计。
-func (a *Agent) recordUsageFor(model string, resp *openai.ChatCompletion) {
-	if a == nil || a.usage == nil || resp == nil {
-		return
-	}
-	u := resp.Usage
-	cached := u.PromptTokensDetails.CachedTokens
-	if cached > u.PromptTokens {
-		cached = u.PromptTokens
-	}
-	a.usage.Record(a.currentSessionID(), model, u.PromptTokens, u.CompletionTokens, cached)
-}

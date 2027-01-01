@@ -29,7 +29,6 @@ import (
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/soul"
 	"desktop-agent/backend/tools"
-	"desktop-agent/backend/usage"
 	"desktop-agent/backend/usercommand"
 	"desktop-agent/backend/workspace"
 	"desktop-agent/resources"
@@ -58,7 +57,6 @@ type System struct {
 	engine      *TurnEngine
 	cronR       *cron.Runner               // cron 执行器（面板运行史/手动触发经此访问）
 	sw          *sensitiveword.Service     // 敏感词检测服务（始终非 nil；开关在 Service 内）
-	usage       *usage.Store               // token 用量统计
 	secrets     keychain.Store             // 模型 API Key 钥匙串
 	modelHealth *config.ModelHealthTracker // 模型运行时冷却健康状态（主代理、cron 与门面共享）
 
@@ -215,7 +213,6 @@ func Setup(rootCtx context.Context) *System {
 	// 产物文件只存放在配置目录（config.json 所在的 dataDir）下的 artifacts/。
 	artifactStore := artifact.NewService(filepath.Join(dataDir, "artifacts"), log)
 	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
-	usageStore := usage.NewStore(filepath.Join(dataDir, "usage.json"), log)
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
 	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
@@ -244,7 +241,6 @@ func Setup(rootCtx context.Context) *System {
 		Todos:     todoStore,
 		Sessions:  sessions,
 		Subagents: userSubagents,
-		Usage:     usageStore,
 		Health:    modelHealth,
 		Log:       log,
 	})
@@ -276,7 +272,6 @@ func Setup(rootCtx context.Context) *System {
 			MCP:       mcpManager,
 			Sessions:  cronSessions,
 			Subagents: userSubagents,
-			Usage:     usageStore,
 			Health:    modelHealth,
 			Log:       log,
 		}, swSvc),
@@ -315,7 +310,6 @@ func Setup(rootCtx context.Context) *System {
 		soul:        soulStore,
 		cronR:       cronRunner,
 		sw:          swSvc,
-		usage:       usageStore,
 		secrets:     secrets,
 		modelHealth: modelHealth,
 		commands:    userCommands,

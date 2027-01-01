@@ -17,7 +17,6 @@ type ChatAPI interface {
 	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
 	Cancel()                                       // 请求中断当前进行中的回合（幂等）
 	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
-	UsageStats() backend.UsageSnapshot             // token 用量统计快照
 	ModelHealth() []backend.ModelHealthInfo        // 模型运行时健康状态
 	HistoryTurns() []backend.TurnSummary           // 跨重启持久化的回合摘要（恢复对话展示）
 	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
@@ -113,7 +112,6 @@ type SettingsAPI interface {
 	ExportBackup(path string) error
 	ImportBackup(path string) (*backend.BackupImportSummary, error)
 	SetModelRouting(utility, subagent string, fallbacks []string) error
-	ExportUsage(path string) error
 	TestModel(entry backend.ModelEntry) error
 	FetchModelList(entry backend.ModelEntry) ([]string, error)
 }

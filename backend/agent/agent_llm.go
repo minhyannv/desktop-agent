@@ -35,7 +35,6 @@ func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, reque
 				// 回退仅作用于本次请求：不改写回合绑定，下一轮仍从主模型重新评估候选链。
 				a.logger().Info("model fallback succeeded", "from", st.model, "to", cand.cfg.Name)
 			}
-			a.recordUsageFor(cand.cfg.Name, resp)
 			return resp, nil
 		}
 		lastErr = err
@@ -121,9 +120,7 @@ func (a *Agent) callLLMWithCandidate(ctx context.Context, st *turnState, cand mo
 
 		streamID := fmt.Sprintf("s%d", a.streamSeq.Add(1))
 		if cfg.StreamEnabled() && !a.llm.streamDisabledFor(cfg.Name) {
-			streamParams := params
-			streamParams.StreamOptions = openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}
-			resp, reasoning, err := a.streamCompletion(ctx, client, streamParams, opts, streamID)
+			resp, reasoning, err := a.streamCompletion(ctx, client, params, opts, streamID)
 			if err == nil {
 				a.commitModelOutput(st, streamID, resp, reasoning)
 				return resp, nil
@@ -406,15 +403,10 @@ func (a *Agent) compactTarget(st *turnState) (compact.ChatCompletionFunc, string
 		opts = append(reasoningSuppressOpts(), opts...)
 	}
 	base := compactCallerFor(cfg, client)
-	cfgCopy := cfg
 	call := func(ctx context.Context, model string,
 		messages []openai.ChatCompletionMessageParamUnion, maxTokens int64,
 		extraOpts ...option.RequestOption) (*openai.ChatCompletion, error) {
-		resp, err := base(ctx, model, messages, maxTokens, extraOpts...)
-		if err == nil {
-			a.recordUsageFor(cfgCopy.Name, resp)
-		}
-		return resp, err
+		return base(ctx, model, messages, maxTokens, extraOpts...)
 	}
 	return call, cfg.RequestModel(), opts
 }

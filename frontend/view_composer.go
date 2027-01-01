@@ -17,24 +17,14 @@ import (
 )
 
 // contextBar 渲染对话区底部状态行（输入框下方右侧）：上下文占用进度条 +
-// token 估算与百分比文字。接近阈值以警示色、压缩中以强调色提示。
+// 估算 tokens 与百分比文字。接近阈值以警示色、压缩中以强调色提示。
 func (a *chatApp) contextBar(c *ui.Context) {
 	u := a.ctxUsage
-	usage := a.snapshots.usage
-	hasUsage := usage.Session.Calls > 0
-	if u.Tokens <= 0 && !hasUsage {
+	if u.Tokens <= 0 {
 		return
 	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(space8).AlignItems(ui.Center).Padding(0, space4).Children(func() {
-		if hasUsage {
-			b := usage.Session
-			label := fmt.Sprintf(trText("本会话 %d tokens"), b.PromptTokens+b.CompletionTokens)
-			components.Text(c, label).FontSize(fontCaption).TextColor(t.TextMuted)
-		}
-		if u.Tokens <= 0 {
-			return
-		}
 		tokens := fmt.Sprintf("%d", u.Tokens)
 		if u.Tokens >= 1000 {
 			tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)

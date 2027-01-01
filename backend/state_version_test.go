@@ -24,7 +24,6 @@ func TestSystemStateVersionMonotonicAndReadsStable(t *testing.T) {
 	_ = sys.CronRunning()
 	_ = sys.ListSkills()
 	_ = sys.Permissions()
-	_ = sys.UsageStats()
 	_ = sys.ModelHealth()
 	_ = sys.MemoryEnabled()
 	_ = sys.ListUserCommands()
