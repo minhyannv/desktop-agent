@@ -7,8 +7,8 @@
 ```json
 {
   "name": "desktop-agent",
-  "identifier": "com.example.desktopagent",
-  "version": "0.2.0",
+  "identifier": "io.github.minhyannv.desktop-agent",
+  "version": "0.2.1",
   "out": "build",
   "updates": {
     "publicKey": "<mygo-update.pub 内容>",
@@ -16,6 +16,8 @@
   }
 }
 ```
+
+`identifier` 是全局唯一的反向域名，系统按它保存偏好、钥匙串、单实例锁和安装/卸载信息，开发模式会自动使用 `<identifier>.dev`。改动它等同于换了一个新应用，已有用户的数据不会自动迁移。
 
 #### 构建正式版
 
@@ -50,7 +52,7 @@ mygo build -platform darwin/universal,windows/amd64,linux/amd64,linux/arm64
 
 - 版本号唯一来源是 `mygo.json` 的 `version`：打包元数据（窗口/安装包/系统标识）和 `mygo.App.Version()` 都由 `mygo build` 写入。
 - 设置页「系统与维护」展示的 `backend.Version` 取自 `mygo.App.Version()`，开发运行（`go run .`）时为 `dev`，不需要再通过 `MYGO_LDFLAGS` 注入。
-- 发版前先改 `mygo.json` 的 `version` 并提交，再打同名 tag（如 `version` 为 `0.2.0` 时打 `v0.2.0`）；Release workflow 会校验 tag 与 `version` 一致。
+- 发版前先改 `mygo.json` 的 `version` 并提交，再打同名 tag（如 `version` 为 `0.2.1` 时打 `v0.2.1`）；Release workflow 会校验 tag 与 `version` 一致。
 
 开发调试也可直接用 `go run .` 启动，但产物打包、图标/元数据嵌入与安装包均以 `mygo build` 为准。
 

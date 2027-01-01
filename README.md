@@ -61,7 +61,7 @@ cd desktop-agent
 mygo dev
 ```
 
-`mygo dev` 编译并启动开发版（窗口标题带 `Dev` 后缀，包标识 `com.example.desktopagent.dev`，数据与正式版隔离），修改 Go 代码、配置、图标或资源后自动重新编译并重启。首次启动不预置任何 Provider、模型或 MCP 服务器，会自动打开设置页：选择服务商并点「+ 添加 Provider」，填写模型名称、模型 ID、API 地址与 Key 后保存即可对话。
+`mygo dev` 编译并启动开发版（窗口标题带 `Dev` 后缀，包标识 `io.github.minhyannv.desktop-agent.dev`，数据与正式版隔离），修改 Go 代码、配置、图标或资源后自动重新编译并重启。首次启动不预置任何 Provider、模型或 MCP 服务器，会自动打开设置页：选择服务商并点「+ 添加 Provider」，填写模型名称、模型 ID、API 地址与 Key 后保存即可对话。
 
 正式版构建命令 `mygo build`、多平台参数、版本号注入与签名公证见 [构建、分发与签名](docs/releasing.md)。
 

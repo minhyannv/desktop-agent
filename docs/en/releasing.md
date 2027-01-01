@@ -7,8 +7,8 @@ The project is compiled and packaged through the MyGo CLI; app metadata comes fr
 ```json
 {
   "name": "desktop-agent",
-  "identifier": "com.example.desktopagent",
-  "version": "0.2.0",
+  "identifier": "io.github.minhyannv.desktop-agent",
+  "version": "0.2.1",
   "out": "build",
   "updates": {
     "publicKey": "<contents of mygo-update.pub>",
@@ -16,6 +16,8 @@ The project is compiled and packaged through the MyGo CLI; app metadata comes fr
   }
 }
 ```
+
+`identifier` is a globally unique reverse-domain name; the OS uses it to store preferences, keychain entries, single-instance locks and install/uninstall records. Development mode automatically uses `<identifier>.dev`. Changing it is equivalent to shipping a new app — existing user data is not migrated automatically.
 
 ## Production build
 
@@ -50,7 +52,7 @@ Common flags:
 
 - The single source of the version is `version` in `mygo.json`: packaging metadata (window/installer/system identifier) and `mygo.App.Version()` are both written by `mygo build`.
 - `backend.Version`, shown in settings under "System & maintenance", reads `mygo.App.Version()`; it is `dev` for development runs (`go run .`). No `MYGO_LDFLAGS` injection is needed.
-- Before a release, bump `mygo.json`'s `version`, commit it, and push the matching tag (e.g. tag `v0.2.0` for version `0.2.0`); the Release workflow verifies the tag matches `version`.
+- Before a release, bump `mygo.json`'s `version`, commit it, and push the matching tag (e.g. tag `v0.2.1` for version `0.2.1`); the Release workflow verifies the tag matches `version`.
 
 For development you can also launch with `go run .`, but packaging, icon/metadata embedding and installers all rely on `mygo build`.
 

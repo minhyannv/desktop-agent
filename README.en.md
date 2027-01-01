@@ -52,7 +52,7 @@ cd desktop-agent
 mygo dev
 ```
 
-`mygo dev` builds and launches the development app (window title suffixed with `Dev`, isolated data directory) and rebuilds on changes. On first launch no provider, model or MCP server is preconfigured; the settings page opens automatically.
+`mygo dev` builds and launches the development app (window title suffixed with `Dev`, bundle identifier `io.github.minhyannv.desktop-agent.dev`, isolated data directory) and rebuilds on changes. On first launch no provider, model or MCP server is preconfigured; the settings page opens automatically.
 
 Production builds (`mygo build`), multi-platform packaging and code signing are documented in [Building, distribution & signing](docs/en/releasing.md).
 

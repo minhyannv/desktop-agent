@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- 应用标识从占位值 `com.example.desktopagent` 改为 `io.github.minhyannv.desktop-agent`；系统按新标识保存偏好、钥匙串、单实例锁与安装信息。
+
 ## 0.2.0
 
 - 应用内更新改用 MyGo 签名更新：自动下载并校验签名归档或增量包，安装后自动重启。
