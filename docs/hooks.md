@@ -1,5 +1,7 @@
 # 用户脚本 Hooks 使用指南
 
+> 返回 [README](../README.md) · [English](en/hooks.md)
+
 本文档说明如何通过 `config.json` 的 `hooks` 列表（或在设置页「工具与服务 → 脚本 Hooks」中维护）扩展 desktop-agent 的事件处理：在固定生命周期点执行外部命令，实现拦截、参数改写、工具输出替换、附加上下文注入与会话记录。
 
 > 内置安全/观察 hook（权限硬拒绝与审批、敏感词拦截、调用日志、大输出告警）固定注册且始终先于用户脚本执行，用户脚本不能绕过。
@@ -250,7 +252,6 @@ if tool == "bash" and "git push --force" in args.get("command", ""):
     "permissionDecisionReason": "可选原因",
     "additionalContext": "附加上下文",
     "additional_context": "附加上下文（下划线别名）",
-  "additional_context": "附加上下文（下划线别名）",
     "updatedInput": {"command": "echo safe"},
     "updatedToolOutput": "替换后的工具输出",
     "updatedOutput": "替换后的工具输出（别名）",

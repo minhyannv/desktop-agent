@@ -1,5 +1,7 @@
 # 技能插件、插件市场与具名子代理
 
+> 返回 [README](../README.md) · [English](en/plugins.md)
+
 本文档说明只包含技能的插件包格式、插件市场来源与安装流程、具名子代理配置和各自的安全边界。插件实现位于 `backend/plugin/`（领域）、`backend/plugin_adapters.go`（运行时适配）与 `frontend/view_plugins.go` / `frontend/view_marketplace.go`（界面）。
 
 ## 设计原则
@@ -103,7 +105,7 @@
 
 - `spawn_subagent` 的 `subagent_type` 可填用户自定义子代理名称，或 `default`（内置默认子代理，固定名称不可改名/删除）；系统提示动态列出可用名称与描述。
 - 可用工具 `tools` 是显式列表（空列表 = 不允许任何工具；可开内置工具 `bash` / `read_file` / `write_file` / `edit_file` / `glob` / `grep` / `get_current_time` / `send_email` / `save_artifact` / `load_artifact` / `list_artifacts` / `list_artifact_versions` / `delete_artifact`）；技能工具由可用技能自动控制，不列入可用工具。
-- 可用技能 `skills`：`nil`/未配置表示全部已启用技能，显式空列表 `[]` 表示不允许任何技能；技能工具（`list_skills` / `load_skill` / `load_skill_resource`）随非空可用技能自动启用，并按可用技能过滤系统提示技能目录与加载范围。
+- 可用技能 `skills`：显式列表，空列表或未配置（含 `nil`）均表示不允许任何技能，需显式勾选；技能工具（`list_skills` / `load_skill` / `load_skill_resource`）随非空可用技能自动启用，并按可用技能过滤系统提示技能目录与加载范围。
 - MCP 权限 `mcpServers` 是显式服务器名列表（空 = 无 MCP，不接受 `*`）；不再有插件级 MCP 授权。
 - `model` 为空跟随设置中的默认模型；非空时按名称在模型列表中解析独立端点与参数，找不到时返回明确错误。默认最多 30 轮，可用 `maxTurns`（1-100）覆盖。
 - 子代理默认不含 `spawn_subagent` / `todo_write` / 记忆 / 日程 / `ask_user`，不可递归；子代理不注入人格与记忆。
