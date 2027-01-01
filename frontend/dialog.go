@@ -378,7 +378,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 					a.resolvePermission(backend.PermissionAllowOnce)
 				}},
 			)
-			components.Text(c, trText("Esc 拒绝；选「本会话允许」后同一会话内同一审批对象不再询问。")).
+			components.Text(c, trText("Esc 拒绝")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
@@ -436,9 +436,6 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 			if submitted {
 				a.submitAskUserText()
 			}
-
-			components.Text(c, trText("选一个选项或直接输入；Esc 关闭或按 Stop 视为未作答。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})
 	if dlg.Dismissed() && a.askUser.pending != nil {

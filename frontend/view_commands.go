@@ -14,7 +14,6 @@ import (
 // commandsView 渲染用户自定义指令面板（「指令」页）：支持新建/编辑/删除，
 // 输入框以 / 开头时展示自定义斜杠指令建议。列表虚拟化并按指令名绑定稳定 Key。
 func (a *chatApp) commandsView(c *ui.Context) {
-	t := c.Theme()
 	cmds := a.snapshots.userCommands
 	widePageLayout(c, func() {
 		pageHeader(c, trText("指令"), fmt.Sprintf(trText("%d 条自定义指令"), len(cmds)), func() {
@@ -22,8 +21,6 @@ func (a *chatApp) commandsView(c *ui.Context) {
 				a.openCommandEdit(true, "")
 			}
 		})
-		components.Text(c, trText("在输入框输入 /指令名 触发；支持 $ARGUMENTS、$1..$N 占位符与 frontmatter 的 description / argument-hint。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
 		if len(cmds) == 0 {
 			emptyState(c, lucide.Command(), trText("暂无自定义指令"), trText("新建一条 /指令，把常用提示词固定下来。"),
 				trText("新建指令"), func() { a.openCommandEdit(true, "") })

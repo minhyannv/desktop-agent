@@ -156,9 +156,9 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 				Height(settingsScrollHeight(c)).Gap(space12).Children(func() {
 				formDialogCard(c, trText("基本信息"), "", func() {
 					ui.Row(c).FillWidth().Wrap().Gap(space12).AlignItems(ui.Start).Children(func() {
-						nameHint := trText("作为 spawn_subagent 的 subagent_type；创建后不可改名")
-						if st.isDefault {
-							nameHint = trText("内置子代理的固定名称，不可修改")
+						nameHint := ""
+						if !st.isDefault {
+							nameHint = trText("创建后不可修改")
 						}
 						formFieldColumn(c, trText("名称"), nameHint, func() {
 							if st.isNew {
@@ -180,20 +180,17 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 
 				formDialogCard(c, trText("执行"), "", func() {
 					ui.Row(c).FillWidth().Wrap().Gap(space12).AlignItems(ui.Start).Children(func() {
-						formFieldColumn(c, trText("轮次上限"),
-							trText("子代理最多执行的 LLM 轮次（1-100，默认 30）"), func() {
-								components.TextBox(c, &st.maxTurns, components.TextBoxOptions{}).
-									Placeholder(fmt.Sprintf(trText("留空默认 %d，范围 1-%d"),
-										backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns)).
-									FillWidth()
-							})
-						modelHint := trText("留空跟随默认模型；选择具体模型时使用该模型的独立端点与参数。")
+						formFieldColumn(c, trText("轮次上限"), "", func() {
+							components.TextBox(c, &st.maxTurns, components.TextBoxOptions{}).
+								Placeholder(fmt.Sprintf(trText("留空默认 %d，范围 1-%d"),
+									backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns)).
+								FillWidth()
+						})
 						modelLabel := trText("子代理模型")
 						if st.isDefault {
-							modelHint = trText("默认子代理使用的模型；留空跟随默认模型。")
 							modelLabel = trText("默认子代理模型")
 						}
-						formFieldColumn(c, trText("模型"), modelHint, func() {
+						formFieldColumn(c, trText("模型"), "", func() {
 							sel := components.NativeSelect(c, &st.model,
 								modelSelectOptions(a.model.models, st.model, trText("跟随默认模型")))
 							sel.Trigger.Label(modelLabel).Width(260)
@@ -202,7 +199,7 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 				})
 
 				formDialogCard(c, trText("权限"),
-					trText("默认不勾选，按需开启；仍受设置页「工具」「技能」全局开关限制。MCP 工具由下方服务器选择控制。"), func() {
+					trText("默认不选；仍受全局开关限制。"), func() {
 						ui.Column(c).FillWidth().Gap(space6).Children(func() {
 							subagentPermissionHeader(c, trText("可用工具"), subagentSelectSummary(st.tools), nil, "")
 							subagentChoiceChips(c, st.tools)
@@ -243,15 +240,13 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 						})
 					})
 
-				promptCaption := trText("必填：请明确描述该子代理的职责与输出要求。")
-				promptPlaceholder := trText("子代理的系统提示与行为指令")
+				promptCaption := ""
 				if st.isDefault {
-					promptCaption = trText("已填入内置通用子代理提示，可直接修改；清空保存将恢复内置提示，运行时会补充工作目录与可用技能说明。")
-					promptPlaceholder = trText("默认子代理的系统提示与行为指令")
+					promptCaption = trText("清空保存将恢复内置提示。")
 				}
 				formDialogCard(c, trText("系统提示"), promptCaption, func() {
 					components.TextBox(c, &st.prompt, components.TextBoxOptions{Multiline: true}).
-						Placeholder(promptPlaceholder).
+						Placeholder(trText("子代理的系统提示与行为指令")).
 						Height(160).Grow(1)
 				})
 			})

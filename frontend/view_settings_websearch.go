@@ -21,9 +21,6 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 	draft := &a.settings.webSearchDraft
 	settingsCard(c, func() {
 		components.Text(c, trText("联网搜索")).FontSize(fontBody).Bold()
-		components.Text(c, trText("web_search 使用的搜索后端，保存后立即生效。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
-
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, trText("后端")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			components.NativeSelect(c, &draft.Provider, []components.NativeSelectOption[string]{
@@ -42,13 +39,9 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 			settingsField(c, "Tavily Key", &draft.TavilyAPIKey,
 				trText("当前：")+maskKey(draft.TavilyAPIKey), true,
 				trText("Tavily 的 API Key"))
-		default:
-			components.Text(c, trText("DuckDuckGo 无需 API Key。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		settingsField(c, trText("结果数"), &a.settings.webSearchResultsDraft,
-			fmt.Sprintf(trText("默认 %d，范围 1-%d"), backend.DefaultWebSearchResults, backend.MaxWebSearchResults), false,
-			fmt.Sprintf(trText("单次返回的结果条数（上限 %d）"), backend.MaxWebSearchResults))
+			fmt.Sprintf(trText("默认 %d，范围 1-%d"), backend.DefaultWebSearchResults, backend.MaxWebSearchResults), false, "")
 		settingsActionRow(c, a.settings.wsStatus, a.settings.wsStatusOK, func() {
 			if btn := components.Button(c, trText("保存"), components.ButtonPrimary); btn.Clicked() {
 				a.saveWebSearch()
@@ -93,7 +86,7 @@ func (a *chatApp) saveWebSearch() {
 		setStatus(&a.settings.wsStatus, &a.settings.wsStatusOK, trText("保存未生效：请检查配置文件是否可写"), false)
 		return
 	}
-	msg := trText("已保存联网搜索配置（下一次搜索生效）")
+	msg := trText("已保存，下一次搜索生效")
 	if !webSearchKeyPresent(cfg) {
 		msg += trText("；当前后端未填对应 API Key，搜索时会报错")
 	}

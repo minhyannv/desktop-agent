@@ -37,7 +37,7 @@ func (a *chatApp) soulView(c *ui.Context) {
 	dirty := a.soul.loaded && a.soul.draft != a.soul.content
 	empty := strings.TrimSpace(a.soul.draft) == ""
 	widePageLayout(c, func() {
-		pageHeader(c, trText("人格"), trText("编辑 SOUL.md：定义助手的语气、观点与边界，每轮对话自动注入系统提示"), func() {
+		pageHeader(c, trText("人格"), trText("定义助手的语气、观点与边界"), func() {
 			label := trText("保存人格")
 			if a.soul.saving {
 				label = trText("保存中…")
@@ -53,8 +53,6 @@ func (a *chatApp) soulView(c *ui.Context) {
 				components.Text(c, trText("正在加载人格设定…")).FontSize(fontSmall).TextColor(t.TextMuted)
 				return
 			}
-			components.Text(c, trText("写语气、观点、简洁度、幽默与边界，保持简短；留空保存可清除人格设定。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 			placeholder := trText(soulTemplate)
 			if !empty {
 				placeholder = ""
@@ -62,7 +60,7 @@ func (a *chatApp) soulView(c *ui.Context) {
 			components.TextBox(c, &a.soul.draft, components.TextBoxOptions{Multiline: true}).
 				Placeholder(placeholder).
 				Height(380).FillWidth()
-			components.Text(c, fmt.Sprintf(trText("最多 %d KB，重启与备份后仍保留；保存后下一回合生效。"), soul.MaxBytes/1024)).
+			components.Text(c, fmt.Sprintf(trText("最多 %d KB，保存后下一回合生效。"), soul.MaxBytes/1024)).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})

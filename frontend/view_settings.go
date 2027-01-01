@@ -154,8 +154,6 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 				}
 				a.settings.open = false
 			})
-			components.Text(c, trText("主题、时区、审批下拉与开关类设置即时生效；模型、邮件、搜索、脚本 Hooks 等表单点卡片内「保存」后生效。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 			// 配置加载降级：当前显示的是默认配置，保存被后端阻止。
 			// 必须显式提示，否则用户会以为改了设置却「保存成功」，
 			// 实际原文件（含密钥）仍完好但本次进程不可写。

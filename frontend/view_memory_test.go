@@ -103,7 +103,7 @@ func TestMemoryViewShowsDisabledBanner(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "记忆功能已关闭", true)
-	expectLabel(t, tt, "自动注入与记忆读写工具均已停用；可在「设置 → 安全与隐私」中重新启用。", true)
+	expectLabel(t, tt, "已在「设置 → 安全与隐私」中停用；可随时重新启用。", true)
 }
 
 // 记忆为空时正文框以灰色多行参考写法作占位提示，但不写入草稿、不额外占一块模板框。

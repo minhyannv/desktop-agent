@@ -73,9 +73,6 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 				}
 			}
 		})
-		components.Text(c, trText("在固定事件点同步运行外部脚本（stdin 传 JSON、stdout 返回决策），")+
-			trText("保存后下一次事件触发即生效；内置权限与敏感词检查始终先执行，脚本无法绕过。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
 		if a.settings.hookAddOpen {
 			a.hookForm(c, trText("新增 Hook"), &a.settings.hookAdd, trText("添加"), a.submitHookAdd, func() {
 				a.settings.hookAddOpen = false
@@ -83,7 +80,7 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 			}, a.settings.hookAddErr)
 		}
 		if len(a.settings.hooksDraft) == 0 && !a.settings.hookAddOpen {
-			components.Text(c, trText("暂无脚本 hook，点击「新增 Hook」添加。")).
+			components.Text(c, trText("暂无脚本 Hook")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		for i, cfg := range a.settings.hooksDraft {

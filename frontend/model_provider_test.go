@@ -324,7 +324,6 @@ func TestSettingsRendersDefaultModelAndAdvancedRouting(t *testing.T) {
 	expectLabel(t, tt, "辅助模型", true)
 	expectLabel(t, tt, "子代理模型", false)
 	expectLabel(t, tt, "回退链", true)
-	expectLabel(t, tt, "辅助模型用于上下文压缩与摘要；回退链在当前模型调用失败时按顺序依次尝试；默认子代理模型在「子代理」页的默认子代理卡片中配置。", true)
 	expectLabel(t, tt, "未设置回退模型", true)
 	expectLabel(t, tt, "+ 添加回退", true)
 	expectLabel(t, tt, "收起高级路由", true)
@@ -371,7 +370,7 @@ func TestEmptyConfigShowsNoCustomProviderUntilAdded(t *testing.T) {
 	}
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "模型（0）", true)
-	expectLabel(t, tt, "尚未添加 Provider：在上方选择服务商后点击「+ 添加 Provider」。", true)
+	expectLabel(t, tt, "尚未添加 Provider", true)
 	expectLabel(t, tt, "模型名称", false)
 	expectLabel(t, tt, "高级连接：全部默认", false)
 

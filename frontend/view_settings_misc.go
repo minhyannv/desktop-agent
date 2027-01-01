@@ -31,7 +31,7 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 		})
 		settingsRow(c, trText("内置词库"), trText("约 1.6 万条分类敏感词（go-swd）"))
 		settingsRow(c, trText("自定义词库"), dictPath)
-		components.Text(c, trText("一行一词（# 开头为注释），自动热加载；命中即拦截，不发送给模型。开关即时生效。")).
+		components.Text(c, trText("自定义词库一行一词，# 开头为注释；命中即拦截。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		statusLine(c, a.settings.swStatus, a.settings.swStatusOK, false)
 	})
@@ -63,7 +63,7 @@ func (a *chatApp) memoryPanel(c *ui.Context) {
 				a.saveMemoryEnabled()
 			})
 		})
-		components.Text(c, trText("开关即时生效：关闭后模型不再自动注入、搜索或读写记忆，已有记忆保留；重新启用即恢复。")).
+		components.Text(c, trText("关闭后停用记忆注入与读写，已有记忆保留。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		statusLine(c, a.settings.memStatus, a.settings.memStatusOK, false)
 	})

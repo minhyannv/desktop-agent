@@ -38,7 +38,6 @@ func (a *chatApp) subagentRows() []subagentRow {
 }
 
 func (a *chatApp) subagentsView(c *ui.Context) {
-	t := c.Theme()
 	rows := filterByKey(a.subagentRows(), a.lists.subagentSearch, func(r subagentRow) string {
 		if r.def == nil {
 			d := a.defaultSubagentSnapshot()
@@ -53,9 +52,6 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 				a.openSubagentEdit(true, "")
 			}
 		})
-
-		components.Text(c, trText("子代理通过 spawn_subagent 调用；未指定 subagent_type 或传 default 时使用内置默认子代理。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
 
 		listSearch(c, &a.lists.subagentSearch, trText("搜索名称 / 描述"))
 

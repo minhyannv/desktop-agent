@@ -46,7 +46,6 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context) {
 				a.applyThemeChange()
 			}
 		})
-		components.Text(c, trText("主题选择后立即预览并自动保存。")).FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, trText("语言")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			langSel := components.NativeSelect(c, &a.settings.languageDraft, languageOptions)
@@ -55,7 +54,6 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context) {
 				a.applyLanguageChange()
 			}
 		})
-		components.Text(c, trText("语言选择后立即切换整个界面并自动保存，无需重启。")).FontSize(fontCaption).TextColor(t.TextMuted)
 		statusLine(c, a.settings.uiStatus, a.settings.uiStatusOK, false)
 	})
 }
@@ -209,7 +207,7 @@ func (a *chatApp) backupPanel(c *ui.Context) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, trText("配置与数据备份")).FontSize(fontBody).Bold()
-		components.Text(c, trText("备份包含配置（自动剔除 API Key、SMTP 密码与联网搜索 Key）、技能、自定义指令、记忆与定时任务。")).
+		components.Text(c, trText("不包含 API Key、SMTP 密码与搜索密钥。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 			if btn := components.Button(c, trText("导出备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {

@@ -98,7 +98,7 @@ func TestMarketplaceInstallUpdateAndAddDialog(t *testing.T) {
 	app.openMarketAdd()
 	app.marketAdd.source = "./my-market"
 	tt = renderChatView(app, 1000, 760)
-	expectLabel(t, tt, "输入本地目录路径或 Git 仓库（owner/repo 或 http(s) Git 地址）。官方市场为 anthropics/claude-plugins-official。", true)
+	expectLabel(t, tt, "添加插件市场", true)
 	expectLabel(t, tt, "npm", false)
 	if err := tt.Click("添加"); err != nil {
 		t.Fatalf("点击添加: %v", err)

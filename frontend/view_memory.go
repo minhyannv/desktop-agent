@@ -26,7 +26,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 	dirty := a.memory.loaded && a.memory.draft != a.memory.content
 	empty := strings.TrimSpace(a.memory.draft) == ""
 	widePageLayout(c, func() {
-		pageHeader(c, trText("记忆"), trText("编辑 MEMORY.md：记录长期偏好、项目约定与持久事实，每轮对话自动注入系统提示"), func() {
+		pageHeader(c, trText("记忆"), trText("记录长期偏好、项目约定与持久事实"), func() {
 			label := trText("保存记忆")
 			if a.memory.saving {
 				label = trText("保存中…")
@@ -42,7 +42,7 @@ func (a *chatApp) memoryView(c *ui.Context) {
 			ui.Box(c).FillWidth().Padding(space10, space12).Radius(cardRadius).
 				Background(t.Surface).Border(1, t.Warning).Children(func() {
 				components.Text(c, trText("记忆功能已关闭")).FontSize(fontSmall).Bold().TextColor(t.Warning)
-				components.Text(c, trText("自动注入与记忆读写工具均已停用；可在「设置 → 安全与隐私」中重新启用。")).
+				components.Text(c, trText("已在「设置 → 安全与隐私」中停用；可随时重新启用。")).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			})
 		}
@@ -52,15 +52,13 @@ func (a *chatApp) memoryView(c *ui.Context) {
 				components.Text(c, trText("正在加载记忆设定…")).FontSize(fontSmall).TextColor(t.TextMuted)
 				return
 			}
-			components.Text(c, trText("写长期偏好、项目约定与持久事实，保持简短；留空保存可清除记忆设定。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 			placeholder := trText(memoryBodyPlaceholder)
 			if !empty {
 				placeholder = ""
 			}
 			components.TextBox(c, &a.memory.draft, components.TextBoxOptions{Multiline: true}).
 				Placeholder(placeholder).Height(380).FillWidth()
-			components.Text(c, fmt.Sprintf(trText("最多 %d KB，重启与备份后仍保留；保存后下一回合生效。"), memory.MaxBytes/1024)).
+			components.Text(c, fmt.Sprintf(trText("最多 %d KB，保存后下一回合生效。"), memory.MaxBytes/1024)).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		})
 	})

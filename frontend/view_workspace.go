@@ -138,7 +138,7 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 	frameDialog(c, &a.workspace.open, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("切换工作区"), func() { a.workspace.open = false })
-			components.Text(c, trText("只影响文件与命令的作用目录及越界审批；会话、记忆、技能、定时任务仍全局共享。")).
+			components.Text(c, trText("仅影响文件与命令目录，其余数据全局共享。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 
 			ui.Column(c).FillWidth().Gap(space6).Children(func() {
@@ -158,7 +158,7 @@ func (a *chatApp) workspaceDialog(c *ui.Context) {
 					Disabled(a.workspace.busy); btn.Clicked() {
 					a.pickWorkspace()
 				}
-				components.Text(c, trText("目录必须存在；数据目录及其内部不可选。")).
+				components.Text(c, trText("不能选择数据目录或其子目录。")).
 					FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			})
 

@@ -16,8 +16,6 @@ func (a *chatApp) timezonePanel(c *ui.Context, cfg backend.ConfigInfo) {
 	t := c.Theme()
 	settingsCard(c, func() {
 		components.Text(c, trText("时区")).FontSize(fontBody).Bold()
-		components.Text(c, trText("get_current_time 使用的时区，选择后立即保存生效。")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, trText("时区")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
 			sel := components.NativeSelect(c, &a.settings.timezoneDraft, a.timezoneSelectOptions(cfg))

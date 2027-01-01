@@ -55,10 +55,10 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 			a.providerCard(c, pi, intent, health)
 		}
 		if len(a.settings.draft.providers) == 0 {
-			components.Text(c, trText("尚未添加 Provider：在上方选择服务商后点击「+ 添加 Provider」。")).
+			components.Text(c, trText("尚未添加 Provider")).
 				FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 		} else if len(a.settings.draft.models) == 0 {
-			components.Text(c, trText("配置步骤：① 点「+ 添加模型」 ② 填模型 ID ③ 点「测试连接」确认连通 ④ 点「保存」后「开始对话」")).
+			components.Text(c, trText("尚未添加模型")).
 				FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 		}
 		a.modelsPanelRouting(c, intent)
@@ -69,7 +69,6 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 
 // modelsPanelHeader 渲染模型面板标题行：数量、Provider 模板选择与添加按钮，以及说明文案。
 func (a *chatApp) modelsPanelHeader(c *ui.Context, intent *modelPanelIntent, addOptions []components.NativeSelectOption[string]) {
-	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 		components.Text(c, fmt.Sprintf(trText("模型（%d）"), len(a.settings.draft.models))).FontSize(fontBody).Bold().Grow(1)
 		sel := components.NativeSelect(c, &a.settings.newProviderKind, addOptions)
@@ -78,10 +77,6 @@ func (a *chatApp) modelsPanelHeader(c *ui.Context, intent *modelPanelIntent, add
 			intent.addProvider = a.settings.newProviderKind
 		}
 	})
-	components.Text(c, trText("按 Provider 归类：每个 Provider 填一次地址、密钥与协议；其余参数留空使用默认值。")).
-		FontSize(fontCaption).TextColor(t.TextMuted)
-	components.Text(c, trText("模型名称是输入区下拉和路由里显示的名字；模型 ID 是请求里发给服务商的 model 参数。新会话默认使用带「● 默认模型」标记的那个。")).
-		FontSize(fontCaption).TextColor(t.TextMuted)
 }
 
 // providerCard 渲染单个 Provider 卡：共享连接参数（高级连接默认折叠）、模型行与添加入口。
@@ -134,7 +129,7 @@ func (a *chatApp) providerCard(c *ui.Context, pi int, intent *modelPanelIntent, 
 		}
 
 		if len(rowIdxs) == 0 {
-			components.Text(c, trText("暂无模型，点击「+ 添加模型」创建。")).FontSize(fontCaption).TextColor(t.TextMuted)
+			components.Text(c, trText("暂无模型")).FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		for _, i := range rowIdxs {
 			a.modelRowCard(c, i, intent, health)
@@ -328,8 +323,6 @@ func (a *chatApp) modelsPanelRouting(c *ui.Context, intent *modelPanelIntent) {
 		return
 	}
 	routingOpts := a.routingModelOptions()
-	components.Text(c, trText("辅助模型用于上下文压缩与摘要；回退链在当前模型调用失败时按顺序依次尝试；默认子代理模型在「子代理」页的默认子代理卡片中配置。")).
-		FontSize(fontCaption).TextColor(t.TextMuted)
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 		components.Text(c, trText("辅助模型")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
 		sel := components.NativeSelect(c, &a.settings.draft.utilityRow, routingOpts)
@@ -337,8 +330,6 @@ func (a *chatApp) modelsPanelRouting(c *ui.Context, intent *modelPanelIntent) {
 	})
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
 		components.Text(c, trText("回退链")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-		components.Text(c, trText("默认模型调用失败时按下面的顺序逐个尝试")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
 	})
 	if len(a.settings.draft.fallbackRows) == 0 {
 		components.Text(c, trText("未设置回退模型")).FontSize(fontCaption).TextColor(t.TextMuted)
@@ -365,7 +356,7 @@ func (a *chatApp) modelsPanelRouting(c *ui.Context, intent *modelPanelIntent) {
 	}
 	candidates := a.fallbackCandidateOptions()
 	if len(candidates) == 0 {
-		components.Text(c, trText("没有可添加为回退的模型：需要已填写模型名称、不是默认模型且未在回退链中。")).
+		components.Text(c, trText("没有可添加的回退模型")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
 		return
 	}
@@ -580,7 +571,7 @@ func (a *chatApp) saveConfig() {
 		if !matched {
 			setStatus(&a.settings.status, &a.settings.statusOK, trText("保存未生效：请检查配置文件是否可写"), false)
 		} else {
-			setStatus(&a.settings.status, &a.settings.statusOK, trText("已保存，下一回合生效；可点「测试连接」确认连通后「开始对话」"), true)
+			setStatus(&a.settings.status, &a.settings.statusOK, trText("已保存，下一回合生效"), true)
 		}
 		a.syncConfigNow()
 		a.refreshCfgPanel("models")

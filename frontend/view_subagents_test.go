@@ -81,12 +81,12 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	dialog := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
 		"新建子代理", "基本信息", "名称", "描述", "执行", "模型", "轮次上限", "权限", "可用工具",
-		"默认不勾选，按需开启；仍受设置页「工具」「技能」全局开关限制。MCP 工具由下方服务器选择控制。",
+		"创建后不可修改", "默认不选；仍受全局开关限制。",
 		"bash", "read_file",
 		"可用技能", "hello", "mine", "skill-creator",
 		"demo__fetch", "user-fs",
-		"跟随默认模型", "留空跟随默认模型；选择具体模型时使用该模型的独立端点与参数。",
-		"系统提示", "必填：请明确描述该子代理的职责与输出要求。", "保存",
+		"跟随默认模型",
+		"系统提示", "保存",
 	} {
 		if !dialog.HasText(want) {
 			t.Errorf("新建子代理对话框缺少 %q; texts=%v", want, dialog.Texts())
@@ -653,14 +653,13 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 
 	dialog := ui.NewTester(app.view, 1000, 800)
 	for _, want := range []string{
-		"默认子代理 · default", "基本信息", "名称", "内置子代理的固定名称", "描述",
+		"默认子代理 · default", "基本信息", "名称", "描述",
 		"执行", "轮次上限", "模型", "默认子代理模型",
-		"默认子代理使用的模型；留空跟随默认模型。",
 		"权限", "可用工具", "可用技能",
-		"默认不勾选，按需开启；仍受设置页「工具」「技能」全局开关限制。MCP 工具由下方服务器选择控制。",
+		"默认不选；仍受全局开关限制。",
 		"mine", "skill-creator", "demo__fetch", "user-fs",
-		"系统提示", "已填入内置通用子代理提示，可直接修改；清空保存将恢复内置提示，运行时会补充工作目录与可用技能说明。",
-		"跟随默认模型", "取消", "保存",
+		"系统提示", "清空保存将恢复内置提示。",
+		"取消", "保存",
 	} {
 		if !dialog.HasText(want) {
 			t.Errorf("默认子代理弹窗缺少 %q; texts=%v", want, dialog.Texts())

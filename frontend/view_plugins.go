@@ -71,7 +71,7 @@ func (a *chatApp) installedPluginsPanel(c *ui.Context) {
 	})
 
 	if len(a.snapshots.plugins) == 0 {
-		emptyState(c, lucide.Plug(), trText("暂无已安装插件"), trText("到「插件市场」安装只包含技能的插件。"),
+		emptyState(c, lucide.Plug(), trText("暂无已安装插件"), trText("到插件市场安装技能插件。"),
 			trText("去插件市场"), func() { a.lists.pluginTab = "market" })
 		return
 	}

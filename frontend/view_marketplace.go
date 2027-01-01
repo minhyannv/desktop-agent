@@ -51,11 +51,9 @@ func (a *chatApp) marketplacesPanel(c *ui.Context) {
 			a.openMarketAdd()
 		}
 	})
-	components.Text(c, trText("插件市场只是目录：添加后不会自动安装插件，插件只包含技能，安装后技能立即生效。")).
-		FontSize(fontCaption).TextColor(t.TextMuted)
 	if len(a.snapshots.marketplaces) == 0 {
 		emptyState(c, lucide.Store(), trText("还没有插件市场"),
-			trText("添加官方市场获取官方技能插件目录，或添加自定义市场（本地目录 / Git 仓库）。"), "", nil)
+			trText("添加市场以浏览和安装技能插件。"), "", nil)
 		return
 	}
 	listSearch(c, &a.lists.marketSearch, trText("搜索市场 / 插件名称 / 描述"))
@@ -223,8 +221,6 @@ func (a *chatApp) marketAddDialog(c *ui.Context) {
 	frameDialog(c, &st.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("添加插件市场"), func() { st.open = false })
-			components.Text(c, trText("输入本地目录路径或 Git 仓库（owner/repo 或 http(s) Git 地址）。官方市场为 anthropics/claude-plugins-official。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 			components.TextBox(c, &st.source, components.TextBoxOptions{}).
 				Placeholder(trText("例如 ./my-marketplace 或 owner/repo")).FillWidth()
 			if st.err != "" {

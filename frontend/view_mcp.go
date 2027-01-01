@@ -229,7 +229,7 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 			sel.Trigger.Label(trText("认证"))
 		})
 		if draft.authType == backend.MCPAuthOAuth {
-			components.Text(c, trText("OAuth 服务器保存后，点击卡片上的「授权并连接」在浏览器完成登录；令牌保存在本机密钥存储中。")).
+			components.Text(c, trText("保存后点「授权并连接」完成浏览器登录。")).
 				FontSize(fontCaption).TextColor(t.TextMuted)
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).Children(func() {

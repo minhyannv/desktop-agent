@@ -339,11 +339,8 @@ func (a *chatApp) renameSessionDialog(c *ui.Context) {
 		return
 	}
 	frameDialog(c, &a.session.renameOpen, dialogSM, func() {
-		t := c.Theme()
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("重命名会话"), func() { a.session.renameOpen = false })
-			components.Text(c, trText("标题最多 100 个字符，留空无效。")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
 			components.TextBox(c, &a.session.renameTitle, components.TextBoxOptions{}).
 				Placeholder(trText("会话标题")).FillWidth()
 			dialogActions(c,

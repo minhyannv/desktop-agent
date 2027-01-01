@@ -27,9 +27,13 @@ func (a *chatApp) quickView(c *ui.Context) {
 				components.Text(c, trText("Esc 隐藏")).FontSize(fontCaption).TextColor(t.TextMuted)
 			})
 
+			placeholder := trText("问点什么…")
+			if a.runningNow() {
+				placeholder = trText("继续追问…")
+			}
 			input := components.TextBox(c.Key("quick-input"), &a.quick.draft, components.TextBoxOptions{
 				LeadingIcon: lucide.MessageCircle(),
-			}).Label(trText("快速提问")).Placeholder(trText("问点什么… Enter 发送")).
+			}).Label(trText("快速提问")).Placeholder(placeholder).
 				FocusBind(&a.quick.focus, a.quick.focus)
 			submitted := input.Submitted()
 
@@ -39,12 +43,12 @@ func (a *chatApp) quickView(c *ui.Context) {
 			}
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(controlGap).Children(func() {
-				hint := trText("Enter 发送")
 				if a.runningNow() {
-					hint = trText("回合进行中：Enter 发送到当前回合")
+					components.Text(c, trText("发送到当前回合")).FontSize(fontCaption).TextColor(t.TextMuted).
+						Grow(1).MinWidth(0)
+				} else {
+					ui.Box(c).Grow(1)
 				}
-				components.Text(c, hint).FontSize(fontCaption).TextColor(t.TextMuted).
-					Grow(1).MinWidth(0)
 				if components.Button(c, trText("发送"), components.ButtonPrimary).
 					Disabled(strings.TrimSpace(a.quick.draft) == "").Clicked() {
 					submitted = true

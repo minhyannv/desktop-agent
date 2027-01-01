@@ -67,7 +67,6 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 // 任务内容多行输入、可选模型；每个字段带小标题，主次与设置页表单一致。
 // 占位文案由调用方传入：新建面板带示例引导，编辑面板保持简洁。
 func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *string, exprPH, promptPH string) {
-	t := c.Theme()
 	once := d.kind == backend.CronKindOnce
 	ui.Row(c).FillWidth().Wrap().Gap(space16).AlignItems(ui.Start).Children(func() {
 		ui.Column(c).Gap(space4).Children(func() {
@@ -85,10 +84,6 @@ func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *
 					Placeholder(ph).Width(300)
 				cronExprPreview(c, *expr, once)
 			})
-			if once {
-				components.Text(c, trText("执行一次后停止，保留记录")).
-					FontSize(fontCaption).TextColor(t.TextMuted)
-			}
 		})
 	})
 	ui.Column(c).Gap(space4).Children(func() {
