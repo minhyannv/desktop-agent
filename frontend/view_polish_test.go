@@ -90,6 +90,31 @@ func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
 	}
 }
 
+// 设置是弹窗动作而非页面菜单：底部用独立图标按钮呈现（不占整行、不改变页面选中），
+// 与上方「对话 / 工具 / 技能…」导航入口清晰区分。
+func TestSidebarSeparatesSettingsActionFromNavigation(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.workspace.current = "/work/demo"
+	label := "设置 (" + acceleratorLabel("CmdOrCtrl+,") + ")"
+	nav := ui.NewTester(app.leftNav, 320, 640)
+	r, ok := nav.Find(label)
+	if !ok {
+		t.Fatalf("侧栏底部应有设置入口（label=%q），texts=%v", label, nav.Texts())
+	}
+	if r.W > 48 {
+		t.Errorf("设置入口应是底部工具图标按钮，不应渲染成整行菜单项: rect=%+v", r)
+	}
+	if err := nav.Click(label); err != nil {
+		t.Fatalf("点击设置入口: %v", err)
+	}
+	if !app.settings.open {
+		t.Fatal("点击底部设置工具按钮应打开设置弹窗")
+	}
+	if app.nav != "chat" {
+		t.Errorf("打开设置不应切换当前导航页: nav=%q", app.nav)
+	}
+}
+
 func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
 	app, _ := newTestApp("chat")
 	before := ui.NewTester(app.view, 1000, 700)

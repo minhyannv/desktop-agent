@@ -92,7 +92,9 @@ func (a *chatApp) noticeToast(c *ui.Context) {
 
 // leftNav 渲染左侧导航：上部按职责分三组——协作（对话 / 定时任务）、
 // 能力（工具 / 技能 / 插件 / 子代理）、助手（人格 / 记忆 / 指令）；
-// 设置作为独立顶层入口固定在侧栏底部。选中项强调色加粗，仅带快捷键的入口悬停显示提示。
+// 这些是页面菜单项，选中项强调色加粗，仅带快捷键的入口悬停显示提示。
+// 设置是打开弹窗的工具动作、不对应导航页，因此独立放在分隔线下的底部
+// 工具条里（纯图标按钮），不参与菜单选中态，避免和页面入口混淆。
 // 徽标只展示有意义的数字：定时任务数、已启用的工具数/技能数；记忆无启用态不占徽标。
 func (a *chatApp) leftNav(c *ui.Context) {
 	t := c.Theme()
@@ -145,7 +147,7 @@ func (a *chatApp) leftNav(c *ui.Context) {
 		// 浅灰侧栏（5% 对比度）：与右侧暖白内容区拉开层次（3% 在 #fcfbf9 底色上过淡，左右像连成一片）。
 		Background(t.Background.Mix(t.Text, .05)).
 		Children(func() {
-			// 上部两个分组占满剩余高度，把设置入口推到侧栏底部。
+			// 上部导航菜单占满剩余高度，把设置工具条固定在侧栏底部。
 			ui.Column(c).FillWidth().Grow(1).Children(func() {
 				// 当前工作区入口：点击打开切换弹窗（仅改变工作区，会话/记忆共享）。
 				a.workspaceSwitcher(c)
@@ -167,11 +169,16 @@ func (a *chatApp) leftNav(c *ui.Context) {
 					})
 				})
 			})
-			// 底部：设置作为独立顶层入口，点击打开设置弹窗（不切换导航页）。
-			components.Sidebar(c).Children(func() {
-				el := build(trText("设置"), a.settings.open, lucide.Settings(), 0)
-				el = el.Tooltip(acceleratorLabel("CmdOrCtrl+,") + trText(" 打开设置"))
-				el.OnClick(func() { a.openSettings() })
+			// 底部工具条：设置是弹窗动作而不是导航页，用分隔线 + 纯图标按钮
+			// 与上方整行菜单项拉开层级；打开设置不改变当前页面选中态。
+			ui.Box(c).FillWidth().Height(1).Background(t.Border).
+				Margin(t.Space(2), t.Space(3), 0, t.Space(3))
+			ui.Row(c).FillWidth().AlignItems(ui.Center).
+				Padding(t.Space(2), t.Space(3), t.Space(1), t.Space(3)).Children(func() {
+				label := trText("设置") + " (" + acceleratorLabel("CmdOrCtrl+,") + ")"
+				if components.IconButton(c, lucide.Settings(), label, components.IconButtonPlain).Clicked() {
+					a.openSettings()
+				}
 			})
 		})
 }
