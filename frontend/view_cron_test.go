@@ -371,6 +371,50 @@ func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	expectLabel(t, tt, "这是一次历史输出", false)
 }
 
+// 定时任务卡片压缩为两行：标题与操作按钮同一行，调度/模型等元信息在下一行；
+// 无法翻译的 cron 表达式只在调度位置显示一次，不再重复成小标签。
+func TestCronCardCompactTwoLineLayout(t *testing.T) {
+	app, _ := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{
+		{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "总结昨天进展", State: backend.CronStateActive, RunCount: 2},
+		{ID: "j2", Kind: backend.CronKindRecurring, Cron: "0 9 L * *", Prompt: "月度汇总", State: backend.CronStateActive},
+	}
+	tt := ui.NewTester(app.view, 1000, 700)
+
+	prompt, ok := tt.Find("总结昨天进展")
+	if !ok {
+		t.Fatalf("缺少任务标题，texts=%v", tt.Texts())
+	}
+	action, ok := tt.Find("立即运行")
+	if !ok {
+		t.Fatalf("缺少立即运行按钮，texts=%v", tt.Texts())
+	}
+	if d := (action.Y + action.H/2) - (prompt.Y + prompt.H/2); d < -2 || d > 2 {
+		t.Errorf("操作按钮应与任务标题在同一行: prompt=%+v action=%+v", prompt, action)
+	}
+	meta, ok := tt.Find("每天 09:00")
+	if !ok {
+		t.Fatalf("缺少调度元信息，texts=%v", tt.Texts())
+	}
+	if meta.Y <= prompt.Y {
+		t.Errorf("元信息应在标题下方: prompt=%+v meta=%+v", prompt, meta)
+	}
+	if meta.Y-prompt.Y > 32 {
+		t.Errorf("标题与元信息行距过大，卡片不够紧凑: prompt=%+v meta=%+v", prompt, meta)
+	}
+
+	// 原始表达式只作为调度文字出现一次。
+	count := 0
+	for _, text := range tt.Texts() {
+		if text == "0 9 L * *" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("原始 cron 表达式应只出现一次，实际 %d 次；texts=%v", count, tt.Texts())
+	}
+}
+
 // 定时任务引用的模型被删除后，卡片模型标签应标注「未配置」，避免静默显示失效模型名。
 func TestCronCardMarksMissingModel(t *testing.T) {
 	app, _ := newTestApp("cron")

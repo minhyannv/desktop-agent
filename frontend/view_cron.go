@@ -149,12 +149,11 @@ func cronJobScheduleText(j backend.CronJob) string {
 	return cronScheduleText(j.Cron)
 }
 
-// cronJobCard 渲染单个任务卡片，信息层级自上而下：
-// ① 任务内容（用户最关心「它做什么」，最多两行）+ 状态圆点与状态徽标；
-// ② 人类可读的调度与下次运行时刻；
-// ③ 原始表达式/模型/累计次数等次要信息（小标签，按需出现）；
-// ④ 细分隔线 + 操作行（不再用嵌套灰底条，避免卡片里套盒子的沉重感）；
-// ⑤ 编辑表单与运行记录。
+// cronJobCard 渲染单个任务卡片：压缩成两行信息 + 标题行右侧操作按钮。
+// ① 标题行：状态圆点 + 任务内容（单行省略，悬浮看全文）+ 状态徽标 + 操作按钮
+// （立即运行/停止、启用/停用、执行历史、⋯）；
+// ② 元信息行：人话调度、下次运行、已运行次数、模型（未配置时警示色）。
+// 运行历史与编辑表单仍按需展开在卡片下方，默认不占高度。
 func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	t := c.Theme()
 	running := a.cron.running[j.ID]
@@ -165,14 +164,14 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	if running {
 		border = t.Accent.Alpha(.55) // 运行中卡片用强调色描边，列表中一眼可见
 	}
-	ui.Box(c).Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, border).
-		Gap(space10).Children(func() {
-		// ① 标题行：状态圆点 + 任务内容 + 右侧状态徽标。
-		ui.Row(c).FillWidth().Gap(space8).AlignItems(ui.Start).Children(func() {
-			ui.Box(c).Width(7).Height(7).Radius(radiusDot).Margin(space6, 0, 0, 0).
+	ui.Box(c).Padding(space10, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, border).
+		Gap(space4).Children(func() {
+		// ① 标题行：状态圆点 + 任务内容 + 状态徽标 + 右侧操作按钮。
+		ui.Row(c).FillWidth().Gap(space8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Width(7).Height(7).Shrink(0).Radius(radiusDot).
 				Background(cronStatusDotColor(t, kind))
-			components.Text(c, j.Prompt).FontSize(fontBody).FontWeight(500).Grow(1).MinWidth(0).
-				MaxLines(2).Ellipsis("…").Selectable()
+			components.Text(c, j.Prompt).FontSize(fontSmall).FontWeight(600).Grow(1).MinWidth(0).
+				SingleLine().Ellipsis("…").Tooltip(j.Prompt).Selectable()
 			if badge, tone := cronStatusBadge(kind); badge != "" {
 				opts := components.BadgeOptions{Tone: tone}
 				if kind == cronStatusRunning {
@@ -180,11 +179,15 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				}
 				components.Badge(c, badge, opts).Shrink(0)
 			}
+			ui.Row(c).Shrink(0).Gap(space2).AlignItems(ui.Center).Children(func() {
+				a.cronJobActionButtons(c, j, acts)
+				a.cronOverflowMenu(c, j)
+			})
 		})
 
-		// ② 调度行：时钟图标 + 人话调度 + 下次运行/累计次数（一次性任务自带时刻，不再重复「下次」）。
+		// ② 元信息行：时钟图标与标题状态点左对齐，调度、下次、次数、模型按需换行。
 		ui.Row(c).FillWidth().Wrap().Gap(space6).AlignItems(ui.Center).Children(func() {
-			components.Icon(c, lucide.Clock()).Size(14, 14).TextColor(t.TextMuted)
+			components.Icon(c, lucide.Clock()).Size(13, 13).TextColor(t.TextMuted)
 			components.Text(c, cronJobScheduleText(j)).FontSize(fontCaption).FontWeight(500)
 			if j.Kind != backend.CronKindOnce {
 				if s := fmtNextRun(j.NextRun); s != "" {
@@ -195,95 +198,16 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				components.Text(c, fmt.Sprintf(trText("· 已运行 %d 次"), j.RunCount)).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			}
-		})
-
-		// ③ 次要信息只留两项：翻译不了的表达式原文、指定了模型的任务；
-		// 常见任务（默认模型 + 可翻译表达式）不出现这一行，卡片保持轻。
-		type cronChip struct {
-			label string
-			warn  bool
-		}
-		var chips []cronChip
-		if j.Kind == backend.CronKindRecurring && j.Cron != "" && cronScheduleText(j.Cron) == j.Cron {
-			chips = append(chips, cronChip{label: j.Cron})
-		}
-		if j.Model != "" {
-			label := trText("模型 ") + j.Model
-			missing := !modelConfigured(a.model.models, j.Model)
-			if missing {
-				label += trText("（未配置）")
+			if j.Model != "" {
+				components.Text(c, trText("·")).FontSize(fontCaption).TextColor(t.TextMuted)
+				label := trText("模型 ") + j.Model
+				color := t.TextMuted
+				if !modelConfigured(a.model.models, j.Model) {
+					label += trText("（未配置）")
+					color = t.Warning
+				}
+				components.Text(c, label).FontSize(fontCaption).TextColor(color)
 			}
-			chips = append(chips, cronChip{label: label, warn: missing})
-		}
-		if len(chips) > 0 {
-			ui.Row(c).FillWidth().Wrap().Gap(space6).AlignItems(ui.Center).Children(func() {
-				for _, chip := range chips {
-					cronMetaChip(c, chip.label, chip.warn)
-				}
-			})
-		}
-
-		// ④ 操作行：细分隔线隔开，主操作在左，历史与「⋯」靠右。
-		ui.Box(c).FillWidth().Height(1).Background(t.Border)
-		ui.Row(c).FillWidth().Wrap().Gap(space6).AlignItems(ui.Center).Children(func() {
-			if acts.cancelRun {
-				if btn := components.Button(c, trText("停止"), components.ButtonOutline); btn.Clicked() {
-					if a.backend.CancelCronRun(j.ID) {
-						// 取消只是发信号，回合在检查点才结束；运行态交由 CronEnd 清除，
-						// 避免本地先删又被在途快照写回。
-						a.pollSnapshotsAsync() // 运行历史即将新增一条「已取消」记录
-					} else {
-						a.showNotice(trText("取消失败：该任务当前没有运行中的执行"), false)
-					}
-				}
-			} else if acts.runNow {
-				if btn := components.Button(c, trText("立即运行"), components.ButtonOutline); btn.Clicked() {
-					if a.backend.RunCronNow(j.ID) {
-						// 本地即时置位运行态，并记录本次提交后的服务端版本水印：
-						// 版本不足的在途快照不会把刚点亮的运行态抹掉。
-						a.cron.running[j.ID] = true
-						a.domains.running.markCommitted(a.backend.StateVersion())
-						a.pollSnapshotsAsync()
-					} else {
-						a.showNotice(trText("未能触发：任务可能已被删除、正在执行或执行器已关闭"), false)
-					}
-				}
-			}
-			// 启停即时生效并落盘；本地乐观更新，轮询以后端快照为准覆盖。
-			if acts.enable {
-				if btn := components.Button(c, trText("启用"), components.ButtonSecondary); btn.Clicked() {
-					if a.backend.PauseCronJob(j.ID, false) {
-						a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-							u.State = backend.CronStateActive
-						})
-						a.pollSnapshotsAsync()
-					} else {
-						a.showNotice(trText("启用失败：任务可能已被删除"), false)
-					}
-				}
-			} else if acts.pause {
-				if btn := components.Button(c, trText("停用"), components.ButtonGhost); btn.Clicked() {
-					if a.backend.PauseCronJob(j.ID, true) {
-						a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-							u.State = backend.CronStatePaused
-						})
-						a.pollSnapshotsAsync()
-					} else {
-						a.showNotice(trText("停用失败：任务可能已被删除"), false)
-					}
-				}
-			}
-			ui.Box(c).Grow(1)
-			if len(a.cron.runs[j.ID]) > 0 {
-				label := trText("执行历史")
-				if a.cron.expanded[j.ID] {
-					label = trText("收起历史")
-				}
-				if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
-					a.cron.expanded[j.ID] = !a.cron.expanded[j.ID]
-				}
-			}
-			a.cronOverflowMenu(c, j)
 		})
 
 		if a.cron.editDraft[j.ID] != nil {
@@ -291,6 +215,68 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 		}
 		a.cronRunHistory(c, j.ID)
 	})
+}
+
+// cronJobActionButtons 渲染标题行右侧的高频操作：
+// 运行中显示「停止」，空闲显示「立即运行」，另有「启用/停用」与「执行历史」；
+// 统一用紧凑文字按钮保证可读性，低频的编辑/删除收在「⋯」菜单里。
+func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cronJobActionsSet) {
+	if acts.cancelRun {
+		if btn := components.Button(c, trText("停止"), components.ButtonOutline); btn.Clicked() {
+			if a.backend.CancelCronRun(j.ID) {
+				// 取消只是发信号，回合在检查点才结束；运行态交由 CronEnd 清除，
+				// 避免本地先删又被在途快照写回。
+				a.pollSnapshotsAsync() // 运行历史即将新增一条「已取消」记录
+			} else {
+				a.showNotice(trText("取消失败：该任务当前没有运行中的执行"), false)
+			}
+		}
+	} else if acts.runNow {
+		if btn := components.Button(c, trText("立即运行"), components.ButtonOutline); btn.Clicked() {
+			if a.backend.RunCronNow(j.ID) {
+				// 本地即时置位运行态，并记录本次提交后的服务端版本水印：
+				// 版本不足的在途快照不会把刚点亮的运行态抹掉。
+				a.cron.running[j.ID] = true
+				a.domains.running.markCommitted(a.backend.StateVersion())
+				a.pollSnapshotsAsync()
+			} else {
+				a.showNotice(trText("未能触发：任务可能已被删除、正在执行或执行器已关闭"), false)
+			}
+		}
+	}
+	// 启停即时生效并落盘；本地乐观更新，轮询以后端快照为准覆盖。
+	if acts.enable {
+		if btn := components.Button(c, trText("启用"), components.ButtonOutline); btn.Clicked() {
+			if a.backend.PauseCronJob(j.ID, false) {
+				a.updateJobLocal(j.ID, func(u *backend.CronJob) {
+					u.State = backend.CronStateActive
+				})
+				a.pollSnapshotsAsync()
+			} else {
+				a.showNotice(trText("启用失败：任务可能已被删除"), false)
+			}
+		}
+	} else if acts.pause {
+		if btn := components.Button(c, trText("停用"), components.ButtonGhost); btn.Clicked() {
+			if a.backend.PauseCronJob(j.ID, true) {
+				a.updateJobLocal(j.ID, func(u *backend.CronJob) {
+					u.State = backend.CronStatePaused
+				})
+				a.pollSnapshotsAsync()
+			} else {
+				a.showNotice(trText("停用失败：任务可能已被删除"), false)
+			}
+		}
+	}
+	if len(a.cron.runs[j.ID]) > 0 {
+		label := trText("执行历史")
+		if a.cron.expanded[j.ID] {
+			label = trText("收起历史")
+		}
+		if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
+			a.cron.expanded[j.ID] = !a.cron.expanded[j.ID]
+		}
+	}
 }
 
 // cronStatusDotColor 返回标题行状态圆点的颜色：正常运行/完成用成功色，
@@ -306,19 +292,6 @@ func cronStatusDotColor(t *ui.Theme, kind cronJobStatusKind) ui.Color {
 	default:
 		return t.Success
 	}
-}
-
-// cronMetaChip 渲染卡片次要信息的小标签（表达式原文、模型、累计次数）；
-// warn 为 true 时用警示色提示引用了已删除/未配置的模型。
-func cronMetaChip(c *ui.Context, label string, warn bool) {
-	t := c.Theme()
-	color := t.TextMuted
-	if warn {
-		color = t.Warning
-	}
-	ui.Box(c).Padding(space2, space8).Radius(radiusSM).Background(t.Background.Mix(t.Text, .05)).Children(func() {
-		components.Text(c, label).FontSize(fontCaption).TextColor(color)
-	})
 }
 
 // cronOverflowMenu 渲染卡片操作条右端的「⋯」菜单：
