@@ -5,6 +5,7 @@ import (
 
 	"github.com/openai/openai-go/v3"
 
+	"desktop-agent/backend/errcode"
 	"desktop-agent/backend/session"
 	"desktop-agent/backend/textutil"
 )
@@ -57,8 +58,7 @@ func (a *Agent) RunWithDisplay(ctx context.Context, userInput, displayPrompt str
 		return
 	}
 	defer a.endTurn()
-	display := attachmentDisplay(userInput, atts)
-	// 回合期间共享持有当前工作区：Root.Switch 以 TryLock 独占切换，运行中返回忙。
+	// 回合期间共享持有会话工作区 Provider，隔离任务运行时不会切回主目录。
 	if a.workspace != nil {
 		_, release := a.workspace.Hold()
 		defer release()
@@ -81,7 +81,7 @@ func (a *Agent) RunWithDisplay(ctx context.Context, userInput, displayPrompt str
 	if a.blockedPrompt(st, userInput) {
 		return
 	}
-	if !a.prepareTurn(ctx, st, userInput, display, atts) {
+	if !a.prepareTurn(ctx, st, userInput, atts) {
 		return
 	}
 	defer a.resetTurnCtx()
@@ -117,7 +117,7 @@ func (a *Agent) blockedPrompt(st *turnState, userInput string) bool {
 
 // prepareTurn 完成回合起点的三件绑定：输入入史、模型快照、恢复态复位。
 // 返回 false 表示回合未真正开始（未配置模型），此时不注册清理用的 defer。
-func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, display string, atts []Attachment) bool {
+func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput string, atts []Attachment) bool {
 	llm := a.currentLLMInfo()
 	// 空地址会让客户端静默打到 api.openai.com 默认端点，白等连接超时才报英文网络错误。
 	if llm.Model == "" {
@@ -127,7 +127,16 @@ func (a *Agent) prepareTurn(ctx context.Context, st *turnState, userInput, displ
 		a.failTurn(st, "尚未配置模型，请到设置中添加")
 		return false
 	}
-	userMsg, _ := buildUserMessage(userInput, atts, llm.Active.Vision)
+	if len(atts) > 0 && !llm.Active.Vision {
+		a.logger().Warn("turn: model does not support images", "model", llm.Model)
+		a.failTurn(st, errcode.New(errcode.ErrModelDoesNotSupportImages).Error())
+		return false
+	}
+	userMsg, _, err := buildUserMessage(userInput, atts, llm.Active.Vision)
+	if err != nil {
+		a.failTurn(st, err.Error())
+		return false
+	}
 	a.msgsAppend(userMsg)
 	// 入史后立即落盘，此后崩溃也能恢复用户输入。
 	a.persistTurnInput()

@@ -3,7 +3,6 @@ package backend
 import (
 	"sort"
 
-	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
 	"desktop-agent/backend/errcode"
 )
@@ -22,8 +21,8 @@ func (s *System) allToolInfos() []ToolInfo {
 	for _, info := range s.tools.Snapshot() {
 		byName[info.Name] = info
 	}
-	if s.agent != nil {
-		for _, info := range s.agent.ToolInfos() {
+	if s.template != nil {
+		for _, info := range s.template.ToolInfos() {
 			byName[info.Name] = info
 		}
 	}
@@ -45,10 +44,10 @@ func (s *System) ListSkills() []SkillEntry { return s.skills.Entries() }
 
 // ListSubagentTools 返回子代理可用的内置工具名快照（来自子代理工具注册表，按名称排序）。
 func (s *System) ListSubagentTools() []string {
-	if s.agent == nil {
+	if s.template == nil {
 		return []string{}
 	}
-	return s.agent.SubagentToolNames()
+	return s.template.SubagentToolNames()
 }
 
 // ListSubagents 返回全部用户自定义具名子代理定义（按名称排序）。
@@ -85,10 +84,8 @@ func (s *System) SaveDefaultSubagent(def SubagentDef) error {
 	if err := s.cfg.SaveDefaultSubagent(def); err != nil {
 		return err
 	}
-	if s.agent != nil {
-		s.agent.RefreshContext()
-		s.agent.ApplyConfig()
-	}
+	s.refreshRuntimesContext()
+	s.applyConfigToRuntimes()
 	s.logConfigUpdated("saveDefaultSubagent", "subagent", config.DefaultSubagentName)
 	return nil
 }
@@ -103,9 +100,7 @@ func (s *System) SaveSubagent(def SubagentDef) error {
 	if err := s.cfg.SaveSubagent(def); err != nil {
 		return err
 	}
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logConfigUpdated("saveSubagent", "subagent", def.Name)
 	return nil
 }
@@ -120,9 +115,7 @@ func (s *System) DeleteSubagent(name string) error {
 	if err := s.cfg.DeleteSubagent(name); err != nil {
 		return err
 	}
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logConfigUpdated("deleteSubagent", "subagent", name)
 	return nil
 }
@@ -144,9 +137,7 @@ func (s *System) SetMemoryEnabled(enabled bool) error {
 		return err
 	}
 	s.memory.SetEnabled(enabled)
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logConfigUpdated("setMemoryEnabled", "enabled", enabled)
 	return nil
 }
@@ -161,7 +152,7 @@ func (s *System) WriteMemory(content string) error {
 	}
 	// 成功后才记日志：写失败时不得谎报成功。
 	s.logger().Info("memory written")
-	s.agent.RefreshContext()
+	s.refreshRuntimesContext()
 	return nil
 }
 
@@ -183,9 +174,7 @@ func (s *System) WriteSoul(content string) error {
 		return err
 	}
 	defer s.bumpStateVersion()
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logger().Info("soul updated", "bytes", len(content))
 	return nil
 }
@@ -195,33 +184,6 @@ func (s *System) SetURLOpener(fn func(string)) {
 	if s.mcp != nil {
 		s.mcp.SetURLOpener(fn)
 	}
-}
-
-// SetOnEvent 注册 agent 回合事件回调（见 agent.Agent.SetOnEvent）。
-func (s *System) SetOnEvent(fn func(AgentEvent)) {
-	if fn == nil {
-		s.agent.SetOnEvent(nil)
-		return
-	}
-	s.agent.SetOnEvent(func(e agent.AgentEvent) {
-		ev := toAgentEvent(e)
-		// 纯流式增量（每个 token 都可能一条）不改变列表/配置/运行态快照结构：
-		// 不推进全局状态版本，否则前端快照采集的 v1==v2 seqlock 会在流式期间反复失败丢帧。
-		switch e.Kind {
-		case agent.EventTextDelta, agent.EventReasoningDelta:
-			ev.Version = s.stateVersion.Load()
-		default:
-			// 其余事件先推进状态版本再投递：前端收到事件时本地记录的版本号不早于该事件对应的状态。
-			ev.Version = s.bumpStateVersion()
-		}
-		fn(ev)
-	})
-}
-
-// Cancel 请求中断当前进行中的回合（幂等；无回合时为空操作）。
-func (s *System) Cancel() {
-	defer s.bumpStateVersion()
-	s.engine.Cancel()
 }
 
 // Config 返回 UI 展示用的配置快照。

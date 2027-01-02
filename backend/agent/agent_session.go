@@ -2,7 +2,6 @@ package agent
 
 import (
 	"desktop-agent/backend/session"
-	"strings"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -136,7 +135,7 @@ func (a *Agent) ensureSession(id, title string) bool {
 		}
 	}
 	a.bindSession(id, nil, nil)
-	a.sessions.UpdateIndex(id, title)
+	a.sessions.UpdateIndex(id, title, 0)
 	return true
 }
 
@@ -172,7 +171,6 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 		Final:       final,
 		Result:      st.status,
 		Error:       st.errText,
-		Thinking:    strings.Join(st.thinking, "\n\n"),
 		Todos:       a.todos.Snapshot(), // Snapshot 返回非 nil 空切片，明确落盘「计划已清空」
 	}
 	turns = append(turns, t)
@@ -191,7 +189,8 @@ func (a *Agent) saveSession(st *turnState, userInput string) {
 	if title == "" && len(turns[0].Attachments) > 0 {
 		title = "图片会话"
 	}
-	a.sessions.UpdateIndex(id, title)
+	// 回合结束时的上下文占用随标题/更新时间一起写入会话索引，供冷会话启动恢复。
+	a.sessions.UpdateIndex(id, title, a.contextTokens())
 }
 
 // lastTurnOutcome 是本回合结局快照。sessionTurns 只对落档回合追加摘要，被拦截的回合不落档；
@@ -334,12 +333,6 @@ func (a *Agent) DeleteSession(id string) bool {
 		}
 	}
 	return true
-}
-
-// RenameSession 重命名会话标题（仅改索引元数据，不影响会话内容与进行中的回合）。
-// 标题为空或会话不存在返回 false。
-func (a *Agent) RenameSession(id, title string) bool {
-	return a.sessions.SetTitle(id, title)
 }
 
 // SessionID 返回当前会话 ID。

@@ -9,7 +9,7 @@ type Todo struct {
 }
 
 // Store 是 todo 列表的外部可读存储（跨回合留存）：
-// todo_write 工具写入，UI 计划面板轮询读取快照。
+// todo_write 工具写入，UI 计划面板在工具完成事件后按需读取快照。
 type Store struct {
 	mu    sync.Mutex
 	todos []Todo

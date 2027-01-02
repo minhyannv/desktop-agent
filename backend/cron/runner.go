@@ -94,7 +94,7 @@ type Runner struct {
 
 	mu      sync.Mutex
 	running map[string]*cronRun // 正在执行的任务 → run 条目：运行态权威来源，
-	// 供前端轮询展示「运行中」（落盘记录仅在结束时写入，无法反映进行中状态）
+	// 供前端展示「运行中」（落盘记录仅在结束时写入，无法反映进行中状态）
 	recordMu sync.Mutex // 运行记录文件的读-改-写互斥
 
 	// admission 保护 closed 与 inflight.Add 的同一临界区：Wait 关门后
@@ -430,7 +430,7 @@ func (r *Runner) CancelRun(jobID string) bool {
 	return true
 }
 
-// RunningJobs 返回所有正在执行的任务 ID 集合（快照副本，供前端轮询展示「运行中」）。
+// RunningJobs 返回所有正在执行的任务 ID 集合（快照副本，供前端展示「运行中」）。
 func (r *Runner) RunningJobs() map[string]bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/oneo-me/onevra/source/components/chat"
 
@@ -12,16 +13,16 @@ import (
 // 优先用显式引用 currentTurn：它在 EventTurnEnd 才清空，失败或取消后收尾事件仍能归属。
 // 引用缺失时倒序扫描并跳过系统提示行，把找到的回合缓存为当前引用。
 func (a *chatApp) liveTurn() *turnRecord {
-	if a.currentTurn != nil {
-		return a.currentTurn
+	if a.chat.currentTurn != nil {
+		return a.chat.currentTurn
 	}
-	for i := len(a.entries) - 1; i >= 0; i-- {
-		tr := a.entries[i].turn
+	for i := len(a.chat.entries) - 1; i >= 0; i-- {
+		tr := a.chat.entries[i].turn
 		if tr == nil {
 			continue // 系统提示行不参与回合归属
 		}
 		if tr.status == chat.Running || tr.status == chat.Waiting {
-			a.currentTurn = tr
+			a.chat.currentTurn = tr
 			return tr
 		}
 		return nil // 最近的回合已结束：后续事件属于尚未创建的新回合
@@ -29,46 +30,45 @@ func (a *chatApp) liveTurn() *turnRecord {
 	return nil
 }
 
-// runningNow 报告回合是否进行中：从 currentTurn 引用派生（send/EventTurnStart
-// 经 appendTurn 置引用、EventTurnEnd 清引用）。
-func (a *chatApp) runningNow() bool { return a.currentTurn != nil }
+// runningNow 报告当前查看会话的回合是否进行中（派生自当前视图的 currentTurn）。
+func (a *chatApp) runningNow() bool { return a.chat.currentTurn != nil }
 
-// appendTurn 追加一个回合并设为当前活跃回合。
-// 三处共用：send() 预建（用户输入）、EventTurnStart 无前置卡片时补建、
-// restoreHistory 恢复历史，避免各自维护 ID 分配与引用。
+// appendTurn 向当前视图追加一个回合并设为当前活跃回合。
 func (a *chatApp) appendTurn(prompt string, status chat.Status) *turnRecord {
-	a.nextTurn++
+	a.chat.nextTurn++
 	tr := &turnRecord{
-		id:     fmt.Sprintf("turn-%d", a.nextTurn),
+		id:     fmt.Sprintf("turn-%d", a.chat.nextTurn),
 		items:  []turnItem{{kind: backend.TurnItemKindUser, text: prompt}},
 		status: status,
 	}
-	a.entries = append(a.entries, convEntry{turn: tr})
-	a.currentTurn = tr
+	a.chat.entries = append(a.chat.entries, convEntry{turn: tr})
+	a.chat.currentTurn = tr
+	a.chat.conv.revealEnd()
 	return tr
 }
 
 // appendHandoffTurn 展示点击「立即发送」的新回合，但不抢占 currentTurn：
 // 旧回合的取消/结束事件仍须归属旧卡片，等旧回合 TurnEnd 后再接管事件流。
 func (a *chatApp) appendHandoffTurn(prompt string) *turnRecord {
-	a.nextTurn++
+	a.chat.nextTurn++
 	tr := &turnRecord{
-		id:     fmt.Sprintf("turn-%d", a.nextTurn),
+		id:     fmt.Sprintf("turn-%d", a.chat.nextTurn),
 		items:  []turnItem{{kind: backend.TurnItemKindUser, text: prompt}},
 		status: chat.Waiting,
 	}
-	a.entries = append(a.entries, convEntry{turn: tr})
-	a.handoffTurn = tr
+	a.chat.entries = append(a.chat.entries, convEntry{turn: tr})
+	a.chat.handoffTurn = tr
+	a.chat.conv.revealEnd()
 	return tr
 }
 
 // promoteHandoffTurn 在旧回合结束后把立即发送的新回合设为当前活跃回合。
 func (a *chatApp) promoteHandoffTurn() {
-	if a.handoffTurn == nil {
+	if a.chat.handoffTurn == nil {
 		return
 	}
-	a.currentTurn = a.handoffTurn
-	a.handoffTurn = nil
+	a.chat.currentTurn = a.chat.handoffTurn
+	a.chat.handoffTurn = nil
 }
 
 // promoteFinalToAssistant 把已定稿、但后续还有工具调用/用户插话的助手文本
@@ -86,14 +86,58 @@ func promoteFinalToAssistant(tr *turnRecord) {
 // 所有已知类型都显式列在 case 里，新增事件必须在这里接线；
 // 落到 default 的未知类型记 warn，绝不静默丢弃整个事件流。
 func (a *chatApp) handleEvent(ev backend.AgentEvent) {
+	if ev.Kind == backend.EventCronFire || ev.Kind == backend.EventCronEnd {
+		a.handleCronEvent(ev)
+		return
+	}
+	if ev.Kind == backend.EventMCPChanged {
+		// 后台异步连接/重连完成：只刷新 MCP 状态，不拉其他无关数据。
+		a.refreshMCPServers()
+		return
+	}
+	activeID := a.session.sessionID
+	targetID := ev.SessionID
+	if targetID == "" {
+		targetID = activeID
+	}
+	activeView := a.chat
+	if activeView == nil {
+		activeView = a.viewFor(activeID)
+		a.chat = activeView
+	}
+	targetView := activeView
+	if targetID != activeID {
+		targetView = a.viewFor(targetID)
+		if !targetView.loaded {
+			// 后台会话首次收到事件：先把历史回合加载出来，再把当前事件写进实时回合。
+			a.loadChatHistory(targetView)
+		}
+	}
+	prev := a.chat
+	a.chat = targetView
+	switch ev.Kind {
+	case backend.EventTurnStart:
+		if targetID != "" {
+			a.session.running[targetID] = true
+			delete(a.session.unread, targetID)
+		}
+	case backend.EventTurnEnd:
+		if targetID != "" {
+			delete(a.session.running, targetID)
+			if targetID != activeID {
+				a.session.unread[targetID] = true
+			}
+		}
+	}
 	switch ev.Kind {
 	case backend.EventTurnStart, backend.EventTurnInput, backend.EventToolStart, backend.EventToolEnd,
 		backend.EventTextDelta, backend.EventTextCommit,
 		backend.EventReasoningDelta, backend.EventReasoningCommit,
 		backend.EventError, backend.EventTurnCancel, backend.EventTurnEnd:
 		a.handleTurnEvent(ev)
-	case backend.EventCronFire, backend.EventCronEnd:
-		a.handleCronEvent(ev)
+		if ev.Kind == backend.EventTurnEnd && targetID != activeID {
+			a.notifyBackgroundFinished(targetID, targetView)
+		}
 	case backend.EventSubStart, backend.EventSubTurn, backend.EventSubToolStart,
 		backend.EventSubToolEnd, backend.EventSubEnd:
 		a.handleSubEvent(ev)
@@ -102,6 +146,56 @@ func (a *chatApp) handleEvent(ev backend.AgentEvent) {
 	default:
 		a.logger().Warn("frontend: unhandled agent event", "kind", ev.Kind, "tool", ev.Tool)
 	}
+	a.chat = prev
+	if targetID != "" && usageRefreshEvent(ev.Kind) {
+		// 回合内上下文变化的节点按需刷新当前会话占用；运行时快照纯内存读取。
+		a.refreshSessionUsage(targetID)
+	}
+	if ev.Kind == backend.EventTurnEnd {
+		a.refreshSessions()
+		a.snapshots.modelHealth = nonNilSlice(a.backend.ModelHealth())
+	}
+}
+
+// usageRefreshEvent 报告该事件是否可能改变目标会话的上下文占用。
+// 只在消息/压缩真正落地的节点刷新，不对每个流式增量读取。
+func usageRefreshEvent(kind string) bool {
+	switch kind {
+	case backend.EventTurnStart, backend.EventTurnInput, backend.EventToolStart, backend.EventToolEnd,
+		backend.EventTextCommit, backend.EventCompactEnd, backend.EventTurnEnd:
+		return true
+	default:
+		return false
+	}
+}
+
+// notifyBackgroundFinished 后台会话结束时发系统通知，点击可直达该会话查看结果。
+func (a *chatApp) notifyBackgroundFinished(sessionID string, v *chatView) {
+	if v == nil {
+		return
+	}
+	title, body := trText("后台任务已完成"), trText("点击查看结果")
+	var last *turnRecord
+	for i := len(v.entries) - 1; i >= 0; i-- {
+		if v.entries[i].turn != nil {
+			last = v.entries[i].turn
+			break
+		}
+	}
+	if last != nil {
+		if last.status == chat.Failed {
+			title = trText("后台任务失败")
+			body = clipText(strings.TrimSpace(trBackendText(last.errText)), 180)
+		} else if strings.TrimSpace(last.final) != "" {
+			body = clipText(strings.TrimSpace(last.final), 180)
+		}
+		if body == "" {
+			body = trText("点击查看结果")
+		}
+	}
+	a.desktopNotify(title, body, "desktop-agent-turn-"+sessionID, func() {
+		a.openSessionFromNotification(sessionID)
+	})
 }
 
 // handleTurnEvent 处理主对话回合事件：回合状态、工具步骤、流式文本与收尾。
@@ -127,9 +221,9 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 	case backend.EventToolStart:
 		if tr := a.liveTurn(); tr != nil {
 			promoteFinalToAssistant(tr)
-			a.nextTool++
+			a.chat.nextTool++
 			tr.tools = append(tr.tools, toolCall{
-				id:     fmt.Sprintf("tool-%d", a.nextTool),
+				id:     fmt.Sprintf("tool-%d", a.chat.nextTool),
 				callID: ev.CallID,
 				action: ev.Tool,
 				detail: ev.Detail, // 后端 ToolStart 把参数预览放 Detail（协议注释语义）
@@ -164,10 +258,10 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 				}
 			}
 		}
-		// todo_write 一完成就刷新计划：不等 2 秒轮询，避免「工具已完成、
+		// todo_write 一完成就刷新计划，避免「工具已完成、
 		// 待办条仍显示旧状态」的错位。
 		if ev.Tool == "todo_write" {
-			a.snapshots.todos = a.backend.ListTodos()
+			a.chat.todos = a.backend.ListTodos(a.chat.sessionID)
 		}
 	case backend.EventTextDelta:
 		if tr := a.liveTurn(); tr != nil {
@@ -198,10 +292,7 @@ func (a *chatApp) handleTurnEvent(ev backend.AgentEvent) {
 				tr.reasoningStream = ""
 			}
 			if ev.Text != "" {
-				if tr.thinking != "" {
-					tr.thinking += "\n\n"
-				}
-				tr.thinking += ev.Text
+				tr.items = append(tr.items, turnItem{kind: backend.TurnItemKindThinking, text: ev.Text})
 			}
 		}
 	case backend.EventTextCommit:
@@ -392,9 +483,9 @@ func (a *chatApp) finishTurn() {
 		tr.stream = ""
 		tr.reasoningStream = ""
 		tr.streamID = ""
-		a.currentTurn = nil
+		a.chat.currentTurn = nil
 	}
-	a.compactingNow = false
+	a.chat.compactingNow = false
 }
 
 // versionForEvent 返回事件对应的服务端状态版本；测试直接注入未带版本的事件时回退当前版本。
@@ -406,8 +497,8 @@ func (a *chatApp) versionForEvent(ev backend.AgentEvent) uint64 {
 }
 
 // handleCronEvent 处理定时任务事件（主线程）：只更新纯内存运行态，
-// 运行历史与任务列表经统一快照通道后台刷新（pollSnapshotsAsync），
-// 不在 UI 主线程做磁盘 IO；事件更新与轮询更新收敛到同一路径。
+// 运行历史与任务列表经按需快照通道后台刷新（pollSnapshotsAsync），
+// 不在 UI 主线程做磁盘 IO；事件更新与快照刷新收敛到同一路径。
 func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventCronFire:
@@ -430,11 +521,11 @@ func (a *chatApp) handleCronEvent(ev backend.AgentEvent) {
 func (a *chatApp) handleNoticeEvent(ev backend.AgentEvent) {
 	switch ev.Kind {
 	case backend.EventCompactStart:
-		a.compactingNow = true
-		a.entries = append(a.entries, convEntry{system: trText("正在压缩上下文…")})
+		a.chat.compactingNow = true
+		a.chat.entries = append(a.chat.entries, convEntry{system: trText("正在压缩上下文…")})
 	case backend.EventCompactEnd:
-		a.compactingNow = false
-		a.entries = append(a.entries, convEntry{system: trText("上下文已压缩")})
+		a.chat.compactingNow = false
+		a.chat.entries = append(a.chat.entries, convEntry{system: trText("上下文已压缩")})
 	}
 }
 

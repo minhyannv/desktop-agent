@@ -76,7 +76,7 @@ func TestSnipBatchBoundary(t *testing.T) {
 		batchAssistant(3), openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("next"), openai.UserMessage("more"), openai.UserMessage("last"), openai.UserMessage("end"),
 	}
-	out := Snip(msgs, 6)
+	out := SnipWithArchive(msgs, 6, "", nil)
 	assertNoOrphans(t, out, "snip-head")
 
 	// 批次骑在尾部切点上（tailStart 落在 r2）。
@@ -85,7 +85,7 @@ func TestSnipBatchBoundary(t *testing.T) {
 		batchAssistant(3), openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("tail"), openai.UserMessage("end"),
 	}
-	out2 := Snip(msgs2, 6)
+	out2 := SnipWithArchive(msgs2, 6, "", nil)
 	assertNoOrphans(t, out2, "snip-tail")
 }
 
@@ -99,7 +99,7 @@ func TestReactiveTailTrimBatchBoundary(t *testing.T) {
 		openai.ToolMessage("ok", "call_a"), openai.ToolMessage("ok", "call_b"), openai.ToolMessage("ok", "call_c"),
 		openai.UserMessage("m7"), openai.UserMessage("m8"), openai.UserMessage("m9"),
 	}
-	out := ReactiveTailTrim(msgs)
+	out := ReactiveTailTrimWithArchive(msgs, "")
 	assertNoOrphans(t, out, "reactiveTailTrim")
 	if len(out) < 2 {
 		t.Fatalf("tail = %d 条, want 说明行 + 至少 1 条消息", len(out))

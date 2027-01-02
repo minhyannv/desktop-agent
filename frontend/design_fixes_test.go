@@ -21,7 +21,7 @@ func TestOrdinaryDialogsAreMutuallyExclusive(t *testing.T) {
 	if !strings.Contains(app.notice.notice, "请先关闭当前弹窗") {
 		t.Errorf("拒绝打开设置应给出提示: %q", app.notice.notice)
 	}
-	app.newSessionAction(true)
+	app.newSessionAction()
 	if !strings.Contains(app.notice.notice, "请先关闭当前弹窗") {
 		t.Errorf("弹窗打开时新建会话也应被拦截: %q", app.notice.notice)
 	}
@@ -67,24 +67,22 @@ func TestUserCommandsFetchedGlobally(t *testing.T) {
 // 切换会话时按会话保存/恢复未发送草稿与附件，避免文字留下而附件静默丢失。
 func TestSessionDraftsPreservedPerSession(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.sessionID = "s1"
-	app.session.sessionID = "s1"
+	fake.sessions = []backend.SessionMeta{{ID: "s1", WorkspaceID: "ws-1", WorkDir: "/work/default"}, {ID: "s2", WorkspaceID: "ws-1", WorkDir: "/work/default"}}
+	app.refreshSessions()
+	app.openSessionByID("s1")
 	app.draft = "s1 草稿"
 	app.pendingFiles = []string{"/tmp/s1.png"}
 
-	fake.sessionID = "s2"
-	app.refreshSessions()
+	app.openSessionByID("s2")
 	if app.draft != "" || len(app.pendingFiles) != 0 {
 		t.Errorf("切到新会话应显示其空草稿: draft=%q files=%v", app.draft, app.pendingFiles)
 	}
 	app.draft = "s2 草稿"
-	fake.sessionID = "s1"
-	app.refreshSessions()
+	app.openSessionByID("s1")
 	if app.draft != "s1 草稿" || len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/s1.png" {
 		t.Errorf("切回 s1 应恢复草稿与附件: draft=%q files=%v", app.draft, app.pendingFiles)
 	}
-	fake.sessionID = "s2"
-	app.refreshSessions()
+	app.openSessionByID("s2")
 	if app.draft != "s2 草稿" || len(app.pendingFiles) != 0 {
 		t.Errorf("切回 s2 应恢复其草稿: draft=%q files=%v", app.draft, app.pendingFiles)
 	}
@@ -111,7 +109,25 @@ func TestAttachmentValidationAndModelSwitchWarning(t *testing.T) {
 	app.pendingFiles = []string{"/tmp/pic.png"}
 	app.selectModel("m2")
 	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "未启用视觉输入") {
-		t.Errorf("切到不支持视觉的模型应重新给出降级提示: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+		t.Errorf("切到不支持视觉的模型应重新给出阻断提示: %q ok=%v", app.notice.notice, app.notice.noticeOK)
+	}
+
+	// 不支持视觉的模型直接拒绝添加图片，且发送时明确阻止而不是静默丢附件。
+	app.pendingFiles = nil
+	parts = app.addPendingFiles([]string{"/tmp/reject.png"})
+	if len(app.pendingFiles) != 0 || len(parts) == 0 || !strings.Contains(parts[0], "无法添加图片") {
+		t.Errorf("非视觉模型应拒绝添加图片: files=%v parts=%v", app.pendingFiles, parts)
+	}
+	app.pendingFiles = []string{"/tmp/keep.png"}
+	app.draft = "看这张图"
+	fake.submitted = nil
+	app.send()
+	if len(fake.submitted) != 0 || len(app.pendingFiles) != 1 || app.draft != "看这张图" {
+		t.Errorf("非视觉模型发送图片应在提交前阻止并保留输入: submitted=%v files=%v draft=%q",
+			fake.submitted, app.pendingFiles, app.draft)
+	}
+	if app.notice.noticeOK || !strings.Contains(app.notice.notice, "未启用视觉输入") {
+		t.Errorf("发送被阻止应给出明确提示: %q ok=%v", app.notice.notice, app.notice.noticeOK)
 	}
 }
 

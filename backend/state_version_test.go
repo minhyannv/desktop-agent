@@ -34,7 +34,7 @@ func TestSystemStateVersionMonotonicAndReadsStable(t *testing.T) {
 	// 事件携带发射时的服务端版本且严格递增。
 	var got AgentEvent
 	sys.SetOnEvent(func(ev AgentEvent) { got = ev })
-	sys.agent.Emit(agent.AgentEvent{Kind: agent.EventCompactEnd})
+	sys.emitEvent(agent.AgentEvent{Kind: agent.EventCompactEnd})
 	if got.Kind != EventCompactEnd || got.Version <= v1 {
 		t.Fatalf("事件应携带大于之前的版本号: ev=%+v v1=%d", got, v1)
 	}

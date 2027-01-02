@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -62,22 +61,4 @@ func fmtTime(t time.Time) string {
 		return t.Format("01-02 15:04")
 	}
 	return t.Format("2006-01-02 15:04")
-}
-
-// fmtRelative 相对时间：7 天内用「x 前」（会话列表等场景更直观），
-// 更早回退到绝对时间。
-func fmtRelative(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return trText("刚刚")
-	case d < time.Hour:
-		return fmt.Sprintf(trText("%d 分钟前"), int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf(trText("%d 小时前"), int(d.Hours()))
-	case d < 7*24*time.Hour:
-		return fmt.Sprintf(trText("%d 天前"), int(d.Hours()/24))
-	default:
-		return fmtTime(t)
-	}
 }

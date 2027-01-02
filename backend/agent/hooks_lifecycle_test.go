@@ -365,7 +365,7 @@ func TestSessionLifecycleHooks(t *testing.T) {
 	if err := ag.sessions.Save("other-sess", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	ag.sessions.UpdateIndex("other-sess", "other")
+	ag.sessions.UpdateIndex("other-sess", "other", 0)
 	if !ag.SwitchSession("other-sess") {
 		t.Fatal("切换会话失败")
 	}

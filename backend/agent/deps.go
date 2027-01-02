@@ -20,7 +20,7 @@ type ConfigSource interface {
 	LLMInfo() config.LLMInfo
 	IsToolEnabled(name string) bool
 	MemoryEnabled() bool
-	ModelRoutingInfo() config.ModelRouting
+	DefaultSubagentModel() string
 	SessionModel(sessionID string) string
 	DefaultSubagent() config.SubagentDef
 }
@@ -53,11 +53,9 @@ type SessionStore interface {
 	Save(id string, msgs []openai.ChatCompletionMessageParamUnion, turns []session.TurnSummary) error
 	Load(id string) ([]openai.ChatCompletionMessageParamUnion, []session.TurnSummary)
 	LoadIndex() []session.SessionMeta
-	UpdateIndex(id, title string)
+	UpdateIndex(id, title string, contextTokens int)
 	DeleteIndex(id string) bool
 	Remove(id string)
-	SetTitle(id, title string) bool
-	Search(query string, limit int) []session.SearchHit
 }
 
 // MCPToolbox 是 Agent 对 MCP 管理器的工具面。

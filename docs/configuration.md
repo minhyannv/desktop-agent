@@ -4,7 +4,7 @@
 
 全部通过设置页配置，保存即写盘 `~/.desktop-agent/config.json` 并热切换生效（不支持环境变量配置模型）。设置页分为五组：
 
-- **模型**：按 Provider 分组的模型列表（Provider 连接参数 + 模型名称/模型 ID/采样参数/思考强度），用单选标记唯一的**默认模型**（新会话使用，其余模型用于会话级切换与高级路由）；「高级路由（可选）」默认收起，展开后用下拉/有序列表选择辅助模型与回退链（均按模型行选择，改名不失配）；默认子代理模型在「子代理」页默认子代理的「编辑配置」弹窗中配置。
+- **模型**：按 Provider 分组的模型列表（Provider 连接参数 + 模型名称/模型 ID/采样参数/思考强度），用单选标记唯一的**默认模型**（新会话使用，其余模型用于会话级切换）；默认子代理模型在「子代理」页默认子代理的「编辑配置」弹窗中配置。
 - **工具与服务**：脚本 hooks（增删改事件脚本配置，保存后下一次事件触发生效）、联网搜索后端与 Key、SMTP 邮件发送配置及测试发信、`get_current_time` 使用的时区（跟随系统或常用 IANA 时区）。
 - **安全与隐私**：权限审批（默认/按工具/越界）、敏感词检测开关与跨会话记忆总开关。
 - **界面与偏好**：外观主题、界面语言（简体中文 / English，选择后立即切换并自动保存，无需重启）、快捷键说明。
@@ -40,7 +40,7 @@
 }
 ```
 
-- `provider` 是界面归类用的 Provider 标识（`openai`/`deepseek`/`custom`/`custom-2` 等）；设置页同一 Provider 下的模型共享一份地址/密钥/协议，保存时写入每个模型条目的 `baseUrl`/`apiKey` 等字段（配置文件仍按扁平模型列表落盘）。`name` 唯一且不能为空（模型名称，由用户填写；用于输入区下拉、路由与 `active` 引用）；`modelId` 是发给 API 的模型 ID，留空回退 `name`；`apiKey` 每模型必填；`active` 是默认模型名，必须在列表中，否则取第一项。
+- `provider` 是界面归类用的 Provider 标识（`openai`/`deepseek`/`custom`/`custom-2` 等）；设置页同一 Provider 下的模型共享一份地址/密钥/协议，保存时写入每个模型条目的 `baseUrl`/`apiKey` 等字段（配置文件仍按扁平模型列表落盘）。`name` 唯一且不能为空（模型名称，由用户填写；用于输入区下拉、模型引用与 `active` 字段）；`modelId` 是发给 API 的模型 ID，留空回退 `name`；`apiKey` 每模型必填；`active` 是默认模型名，必须在列表中，否则取第一项。
 - 可选生成参数留空时不发送，使用端点默认值；`maxTokens` 留空时使用内置 8192，撞顶后升级到 65536。
 
 #### 权限审批
@@ -62,7 +62,7 @@
 }
 ```
 
-取值：`ask`（每次审批，弹窗可选「允许一次」或「本会话允许」临时在会话内记住）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。内置默认：`read_file`、`glob`、`grep`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
+取值：`deny`（始终拒绝，不弹窗且不受会话许可影响）、`ask`（每次审批，弹窗可选「允许一次」或「本会话允许」临时在会话内记住）、`session`（本会话内同一审批对象确认一次）、`allow`（无需审批）。任一闸门设为 `deny` 即直接拒绝。内置默认：`read_file`、`glob`、`grep`、`list_skills`、`load_skill`、`load_skill_resource`、`memory_read`、`list_schedule_tasks`、`todo_write`、`compact`、`ask_user` 为 `allow`；`write_file`、`edit_file`、`web_fetch`、`web_search` 为 `session`；其余工具跟随默认 `ask`，越界访问固定默认 `ask`。非法取值加载时回退为 `ask`。工具覆盖传空值（界面选「跟随默认」）会删除该覆盖；MCP 工具以 `mcp__服务器__工具` 完整名配置。
 
 #### 用户脚本 hooks
 

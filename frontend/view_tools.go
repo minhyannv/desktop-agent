@@ -135,7 +135,7 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 	}
 	rows := buildBuiltinToolRows(filtered)
 	a.lists.toolList.Key = func(i int) any { return rows[i].key }
-	components.List(c, &a.lists.toolList, len(rows), func(i int) {
+	scrollList(c, &a.lists.toolList, len(rows), func(i int) {
 		row := rows[i]
 		if row.group != "" {
 			components.Text(c, trText(row.group)).FontSize(fontCaption).Bold().TextColor(t.TextMuted).

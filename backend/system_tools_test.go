@@ -16,45 +16,44 @@ import (
 )
 
 // 锁住显式记忆写入通道的隔离契约：memory_write 绝不能进共享工具表。
-// cron 子 Agent 与 spawn 出来的子代理都从共享表克隆/独立构造，一旦它
-// 进了共享表，无人值守的任务也会开始改写用户长期记忆。
+// 每个 Agent 克隆共享表并绑定自身工作区；spawn_subagent / 记忆工具 / ask_user
+// 只挂在主 Agent 实例的工具表里，共享表本身不得出现。
 func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	toolReg := tools.NewToolRegistry()
+	shared := tools.NewToolRegistry()
 	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
 	t.Cleanup(memSys.Close)
 	ag := agent.NewAgent(agent.Params{
 		Cfg:       cfg,
-		Tools:     toolReg,
+		Tools:     shared,
 		Catalog:   skill.NewSkillCatalog(filepath.Join(dir, "skills")),
 		Memory:    memSys,
-		Workspace: workspace.NewRoot(dir, workspace.Options{}),
+		Workspace: workspace.Static(workDir),
 		DataDir:   dir,
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dir, "sessions")),
 	})
 
-	registerMainOnlyTools(toolReg, ag, memSys, nil)
+	attachMainOnlyTools(ag, memSys, nil)
 	ag.Start()
 
-	// spawn_subagent 必须进共享表：cron Agent 从它克隆，定时任务才能派发子代理。
-	if toolReg.Get("spawn_subagent") == nil {
-		t.Error("spawn_subagent 未注册进共享工具表，cron 子 Agent 将拿不到它")
+	// 共享表本身保持干净：不包含主 Agent 专属或按实例绑定的工具。
+	for _, name := range []string{"spawn_subagent", "memory_write", "memory_read", "ask_user", "bash", "read_file"} {
+		if shared.Get(name) != nil {
+			t.Errorf("%q 泄漏进共享工具表", name)
+		}
 	}
-	// memory_write / ask_user 只挂主 Agent 的克隆表，共享表里必须不存在。
-	if toolReg.Get("memory_write") != nil {
-		t.Error("memory_write 泄漏进共享工具表，cron/子代理也会写长期记忆")
-	}
-	if toolReg.Get("ask_user") != nil {
-		t.Error("ask_user 泄漏进共享工具表，无人值守任务也会尝试弹窗")
-	}
-	// 主 Agent 能读写记忆；记忆工具全部在克隆表里。
+	// 主 Agent 实例具备工作区工具、子代理与记忆读写/提问能力。
 	infos := make(map[string]bool)
 	for _, info := range ag.ToolInfos() {
 		infos[info.Name] = true
 	}
-	for _, name := range []string{"memory_write", "memory_read", "ask_user"} {
+	for _, name := range []string{
+		"bash", "read_file", "write_file", "edit_file", "glob", "grep",
+		"spawn_subagent", "memory_write", "memory_read", "ask_user",
+	} {
 		if !infos[name] {
 			t.Errorf("主 Agent 工具表缺少 %q", name)
 		}
@@ -64,30 +63,21 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 // cron 执行器构造的定时任务 Agent 可只读记忆（memory_read），
 // 但不注册 memory_write：定时任务不能改写长期记忆。
 func TestCronAgentGetsOnlyMemoryReadTools(t *testing.T) {
-	dir := t.TempDir()
-	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	memSys := memory.NewMemorySystem(filepath.Join(dir, ".memory"))
-	t.Cleanup(memSys.Close)
+	sys := newFacadeTestSystem(t, nil)
 
-	e := newAgentCronExecutor(agent.Params{
-		Cfg:       cfg,
-		Tools:     tools.NewToolRegistry(),
-		Memory:    memSys,
-		Workspace: workspace.NewRoot(dir, workspace.Options{}),
-		DataDir:   dir,
-		Sessions:  session.NewStore(filepath.Join(dir, "cron-sessions")),
-	}, nil)
-	ag := e.newAgent(cron.CronJob{ID: "job-mem", Prompt: "检查一下"})
+	e := newAgentCronExecutor(sys)
+	ag, err := e.newAgent(cron.CronJob{ID: "job-mem", Prompt: "检查一下", WorkspaceID: sys.Workspaces()[0].ID})
+	if err != nil {
+		t.Fatalf("newAgent: %v", err)
+	}
 	t.Cleanup(func() { ag.EndSession("test") })
 
 	infos := make(map[string]bool)
 	for _, info := range ag.ToolInfos() {
 		infos[info.Name] = true
 	}
-	for _, name := range []string{"memory_read"} {
-		if !infos[name] {
-			t.Errorf("cron Agent 缺少只读记忆工具 %q", name)
-		}
+	if !infos["memory_read"] {
+		t.Error("cron Agent 缺少只读记忆工具 memory_read")
 	}
 	if infos["memory_write"] {
 		t.Error("cron Agent 不应拿到 memory_write")

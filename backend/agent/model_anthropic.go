@@ -284,24 +284,6 @@ func buildAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]an
 	return out, system, nil
 }
 
-// convertAnthropicMessages 保留原有返回形状供既有包内测试断言使用；
-// 实际请求走 buildAnthropicMessages 以向上传播参数转换错误。
-func convertAnthropicMessages(msgs []openai.ChatCompletionMessageParamUnion) ([]any, []string) {
-	typed, system, err := buildAnthropicMessages(msgs)
-	if err != nil {
-		return nil, system
-	}
-	data, err := json.Marshal(typed)
-	if err != nil {
-		return nil, system
-	}
-	var out []any
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, system
-	}
-	return out, system
-}
-
 func buildAnthropicRequest(cfg config.ModelConfig, system string,
 	msgs []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam,
 	maxTokens int64, stream bool) (string, map[string]json.RawMessage, error) {

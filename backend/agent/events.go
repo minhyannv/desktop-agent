@@ -16,6 +16,8 @@ type AgentEvent struct {
 	RunID string
 	// CallID 是工具调用 ID（并行工具调用时前端据此精确配对开始/结束与子代理事件）。
 	CallID string
+	// SessionID 是事件所属会话（多任务并行时前端据此路由到各自会话视图）。
+	SessionID string
 }
 
 // AgentEventKind 标识前后端事件的类型。
@@ -30,6 +32,7 @@ const (
 	EventTurnEnd         AgentEventKind = "turn_end"         // 回合结束（含错误终止）
 	EventCronFire        AgentEventKind = "cron_fire"        // 定时任务触发（独立会话执行开始；Tool=任务 ID，Text=prompt 预览）
 	EventCronEnd         AgentEventKind = "cron_end"         // 定时任务运行结束（Tool=任务 ID，Status=结束状态，Text=最终回复或错误原因，Detail=运行时长）
+	EventMCPChanged      AgentEventKind = "mcp_changed"      // MCP 服务器连接状态变化（Tool=服务器名；异步连接/开机重连完成时发出）
 	EventCompactStart    AgentEventKind = "compact_start"    // 上下文压缩开始（自动压缩或 compact 工具）
 	EventCompactEnd      AgentEventKind = "compact_end"      // 上下文压缩结束
 	EventTextDelta       AgentEventKind = "text_delta"       // 流式文本增量（StreamID 标识一次 LLM 输出尝试）
@@ -53,6 +56,9 @@ func (a *Agent) SetOnEvent(fn func(AgentEvent)) {
 
 // Emit 派发一个事件；未注册回调时为空操作。可从任意 goroutine 安全调用。
 func (a *Agent) Emit(ev AgentEvent) {
+	if ev.SessionID == "" {
+		ev.SessionID = a.currentSessionID()
+	}
 	a.onEventMu.Lock()
 	fn := a.onEvent
 	a.onEventMu.Unlock()

@@ -1,266 +1,178 @@
 package workspace
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 )
 
-func TestRootCurrentAndSwitch(t *testing.T) {
-	a, b := t.TempDir(), t.TempDir()
-	r := NewRoot(a, Options{})
-
-	wantA, err := CanonicalDir(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Current(); got != wantA {
-		t.Fatalf("Current() = %q, want %q", got, wantA)
-	}
-
-	if err := r.Switch(b); err != nil {
-		t.Fatalf("Switch(%q): %v", b, err)
-	}
-	wantB, _ := CanonicalDir(b)
-	if got := r.Current(); got != wantB {
-		t.Fatalf("切换后 Current() = %q, want %q", got, wantB)
-	}
-	recent := r.Recent()
-	if len(recent) != 1 || recent[0] != wantA {
-		t.Fatalf("Recent() = %v, want [%q]（不含当前目录）", recent, wantA)
-	}
-
-	// 切回原目录：当前不重复进入最近列表。
-	if err := r.Switch(a); err != nil {
-		t.Fatal(err)
-	}
-	recent = r.Recent()
-	if len(recent) != 1 || recent[0] != wantB {
-		t.Fatalf("切回后 Recent() = %v, want [%q]", recent, wantB)
-	}
-}
-
-func TestRootSwitchRejectsInvalidDirs(t *testing.T) {
-	root := t.TempDir()
-	file := filepath.Join(root, "file.txt")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := NewRoot(root, Options{})
-	for _, dir := range []string{"", filepath.Join(root, "missing"), file} {
-		if err := r.Switch(dir); err == nil {
-			t.Errorf("Switch(%q) 应失败", dir)
-		}
-	}
-	if r.Current() == "" {
-		t.Error("失败的切换不应清空当前目录")
-	}
-}
-
-func TestRootSwitchRejectsDataDirOverlap(t *testing.T) {
+func TestLoadRegistrySeedsFallback(t *testing.T) {
 	base := t.TempDir()
-	work := filepath.Join(base, "work")
-	data := filepath.Join(base, "data")
-	insideData := filepath.Join(data, "sub")
-	parentOfData := base
-	for _, d := range []string{work, data, insideData} {
+	fallback := filepath.Join(base, "fallback")
+	if err := os.MkdirAll(fallback, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(base, "workspaces.json")
+	r := LoadRegistry(fallback, state, filepath.Join(base, "data"))
+	list := r.List()
+	if len(list) != 1 {
+		t.Fatalf("初始工作区数量 = %d, want 1", len(list))
+	}
+	want, _ := CanonicalDir(fallback)
+	if list[0].Path != want || list[0].Name != "fallback" {
+		t.Fatalf("初始工作区 = %+v", list[0])
+	}
+	if _, err := os.Stat(state); err != nil {
+		t.Fatalf("应持久化 workspaces.json: %v", err)
+	}
+}
+
+func TestRegistryAddRenameRemovePersist(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	a := filepath.Join(base, "a")
+	b := filepath.Join(base, "b")
+	for _, d := range []string{dataDir, a, b} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	r := NewRoot(work, Options{DataDir: data})
-	for _, dir := range []string{data, insideData, parentOfData} {
-		if err := r.Switch(dir); err == nil {
-			t.Errorf("与数据根重叠的目录 %q 应被拒绝", dir)
-		}
+	state := filepath.Join(base, "workspaces.json")
+	r := LoadRegistry(a, state, dataDir)
+	wsA, ok := r.First()
+	if !ok {
+		t.Fatal("应播种默认工作区")
 	}
-	other := filepath.Join(base, "other")
-	if err := os.Mkdir(other, 0o700); err != nil {
-		t.Fatal(err)
+	if wsA.IsGit {
+		t.Errorf("普通目录不应标记为 git")
 	}
-	if err := r.Switch(other); err != nil {
-		t.Errorf("正常目录应允许切换: %v", err)
+	// 重复添加返回已有项。
+	dup, err := r.Add(a, false)
+	if err != nil || dup.ID != wsA.ID {
+		t.Fatalf("重复 Add = (%+v, %v), want existing", dup, err)
+	}
+	wsB, err := r.Add(b, true)
+	if err != nil {
+		t.Fatalf("Add b: %v", err)
+	}
+	if wsB.Name != "b" || !wsB.IsGit || wsB.ID == "" {
+		t.Fatalf("Add b = %+v", wsB)
+	}
+	loaded := LoadRegistry("", state, dataDir)
+	got, ok := loaded.Get(wsB.ID)
+	if !ok || got.Name != "b" || !got.IsGit {
+		t.Fatalf("重载后 = (%+v, %v)", got, ok)
+	}
+	if err := loaded.Remove(wsA.ID); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	loaded2 := LoadRegistry("", state, dataDir)
+	if _, ok := loaded2.Get(wsA.ID); ok {
+		t.Errorf("移除后不应仍存在")
+	}
+	if list := loaded2.List(); len(list) != 1 || list[0].ID != wsB.ID {
+		t.Errorf("移除后列表 = %+v", list)
 	}
 }
 
-func TestRootSwitchRejectedWhileHeld(t *testing.T) {
-	a, b := t.TempDir(), t.TempDir()
-	r := NewRoot(a, Options{})
-
-	dir, release := r.Hold()
-	if dir == "" {
-		t.Fatal("Hold 应返回当前目录")
+func TestRegistryRollsBackInMemoryStateOnPersistFailure(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state-is-a-dir")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if err := r.Switch(b); !errors.Is(err, ErrBusy) {
-		t.Fatalf("持有期间 Switch 错误 = %v, want ErrBusy", err)
+	existing := filepath.Join(base, "existing")
+	target := filepath.Join(base, "target")
+	for _, d := range []string{existing, target} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Registry{path: stateDir, list: []Workspace{{ID: "ws-existing", Name: "existing", Path: existing}}}
+	if _, err := r.Add(target, false); err == nil {
+		t.Fatal("写盘失败时 Add 应返回错误")
+	}
+	if list := r.List(); len(list) != 1 || list[0].ID != "ws-existing" {
+		t.Fatalf("Add 写盘失败后内存列表应回滚: %+v", list)
+	}
+	if err := r.Remove("ws-existing"); err == nil {
+		t.Fatal("写盘失败时 Remove 应返回错误")
+	}
+	if list := r.List(); len(list) != 1 || list[0].ID != "ws-existing" {
+		t.Fatalf("Remove 写盘失败后内存列表应回滚: %+v", list)
+	}
+}
+
+func TestRegistryRejectsDataDirectoryOverlap(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{dataDir, filepath.Join(dataDir, "nested"), outside} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := LoadRegistry(outside, "", dataDir)
+	for _, dir := range []string{dataDir, filepath.Join(dataDir, "nested"), base} {
+		if _, err := r.Add(dir, false); err == nil {
+			t.Errorf("Add(%q) 应与数据目录重叠被拒绝", dir)
+		}
+	}
+}
+
+func TestLoadRegistryIgnoresInvalidEntries(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	a := filepath.Join(base, "a")
+	for _, d := range []string{dataDir, a} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := filepath.Join(base, "workspaces.json")
+	content := `{"workspaces":[
+		{"id":"ws-a","name":"A","path":"` + filepath.ToSlash(a) + `"},
+		{"id":"ws-a","name":"dup-id","path":"` + filepath.ToSlash(base) + `"},
+		{"id":"ws-bad","name":"data","path":"` + filepath.ToSlash(dataDir) + `"},
+		{"id":"","name":"empty","path":"` + filepath.ToSlash(a) + `"}
+	]}`
+	if err := os.WriteFile(state, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := LoadRegistry("", state, dataDir)
+	list := r.List()
+	if len(list) != 1 || list[0].ID != "ws-a" {
+		t.Fatalf("过滤后列表 = %+v", list)
+	}
+	// 损坏 JSON 回退为空列表（不播种 fallback 为空的场景）。
+	if err := os.WriteFile(state, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = LoadRegistry("", state, dataDir)
+	if len(r.List()) != 0 {
+		t.Fatalf("损坏状态应回退为空列表, got %+v", r.List())
+	}
+}
+
+func TestStaticAndSafePath(t *testing.T) {
+	base := t.TempDir()
+	p := Static(base)
+	dir, release := p.Hold()
+	if dir != base {
+		t.Fatalf("Hold dir = %q", dir)
 	}
 	release()
-
-	if err := r.Switch(b); err != nil {
-		t.Fatalf("释放后应可切换: %v", err)
+	if p.Current() != base {
+		t.Fatalf("Current = %q", p.Current())
 	}
-}
-
-func TestRootSwitchPersistsAndLoadsState(t *testing.T) {
-	base := t.TempDir()
-	statePath := filepath.Join(base, "data", "workspace.json")
-	a := filepath.Join(base, "a")
-	b := filepath.Join(base, "b")
-	c := filepath.Join(base, "c")
-	for _, d := range []string{a, b, c} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := NewRoot(a, Options{StatePath: statePath, DataDir: filepath.Join(base, "data")})
-	if err := r.Switch(b); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Switch(c); err != nil {
-		t.Fatal(err)
-	}
-
-	// 文件权限 0600 且可由 LoadRoot 恢复。
-	st, err := os.Stat(statePath)
+	got, err := SafePath(base, "sub/file.txt")
 	if err != nil {
-		t.Fatalf("状态文件未写入: %v", err)
+		t.Fatalf("SafePath: %v", err)
 	}
-	// Windows 的 os.Chmod 只能控制只读位，无法表达 0600。
-	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
-		t.Errorf("状态文件权限 = %o, want 600", st.Mode().Perm())
+	if rel, ok := WorkspaceRel(base, got); !ok || rel != filepath.Join("sub", "file.txt") {
+		t.Errorf("WorkspaceRel = %q, %v", rel, ok)
 	}
-	loaded := LoadRoot(a, Options{StatePath: statePath, DataDir: filepath.Join(base, "data")})
-	wantC, _ := CanonicalDir(c)
-	wantB, _ := CanonicalDir(b)
-	wantA, _ := CanonicalDir(a)
-	if loaded.Current() != wantC {
-		t.Errorf("恢复的当前目录 = %q, want %q", loaded.Current(), wantC)
-	}
-	recent := loaded.Recent()
-	if len(recent) != 2 || recent[0] != wantB || recent[1] != wantA {
-		t.Errorf("恢复的最近目录 = %v, want [%q %q]", recent, wantB, wantA)
-	}
-
-	// 最近目录上限 8。
-	dirs := []string{a, b, c}
-	for i := 0; i < 10; i++ {
-		d := filepath.Join(base, "extra-"+string(rune('0'+i)))
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		dirs = append(dirs, d)
-		if err := r.Switch(d); err != nil {
-			t.Fatal(err)
-		}
-	}
-	data, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved State
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if len(saved.Recent) != recentLimit {
-		t.Errorf("持久化 recent 数 = %d, want %d", len(saved.Recent), recentLimit)
-	}
-	if saved.WorkDir != saved.Recent[0] {
-		t.Errorf("recent 首位应为当前目录: workDir=%q recent=%v", saved.WorkDir, saved.Recent)
-	}
-}
-
-func TestLoadRootFallsBackOnInvalidPersistedDir(t *testing.T) {
-	base := t.TempDir()
-	statePath := filepath.Join(base, "workspace.json")
-	fallback := filepath.Join(base, "fallback")
-	dataDir := filepath.Join(base, "data")
-	insideData := filepath.Join(dataDir, "sub")
-	for _, d := range []string{fallback, insideData} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	payload, _ := json.Marshal(State{
-		WorkDir: insideData,
-		Recent:  []string{insideData, filepath.Join(base, "missing"), fallback},
-	})
-	if err := os.WriteFile(statePath, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	root := LoadRoot(fallback, Options{StatePath: statePath, DataDir: dataDir})
-	wantFallback, _ := CanonicalDir(fallback)
-	if root.Current() != wantFallback {
-		t.Errorf("当前目录 = %q, want fallback %q", root.Current(), wantFallback)
-	}
-	for _, d := range append([]string{root.Current()}, root.Recent()...) {
-		if strings.HasPrefix(d, insideData) || d == insideData {
-			t.Errorf("过滤后不应包含数据目录内路径: %v", root.Recent())
-		}
-	}
-
-	// 损坏文件同理回退。
-	if err := os.WriteFile(statePath, []byte("{broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	root = LoadRoot(fallback, Options{StatePath: statePath, DataDir: dataDir})
-	if root.Current() != wantFallback {
-		t.Errorf("损坏状态文件应回退，got %q", root.Current())
-	}
-}
-
-func TestRootSwitchPersistenceFailureKeepsMemory(t *testing.T) {
-	base := t.TempDir()
-	a := filepath.Join(base, "a")
-	b := filepath.Join(base, "b")
-	for _, d := range []string{a, b} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	blocker := filepath.Join(base, "blocker")
-	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// 状态文件父路径是普通文件：目录创建失败，模拟持久化失败。
-	r := NewRoot(a, Options{StatePath: filepath.Join(blocker, "workspace.json")})
-	wantA, _ := CanonicalDir(a)
-	if err := r.Switch(b); err == nil {
-		t.Fatal("状态文件不可写时 Switch 应失败")
-	}
-	if got := r.Current(); got != wantA {
-		t.Errorf("持久化失败后 Current() = %q, want %q", got, wantA)
-	}
-	if recent := r.Recent(); len(recent) != 0 {
-		t.Errorf("持久化失败后 Recent() = %v, want 空", recent)
-	}
-}
-
-func TestRootSwitchCanonicalizesSymlink(t *testing.T) {
-	base := t.TempDir()
-	a := filepath.Join(base, "a")
-	real := filepath.Join(base, "real")
-	link := filepath.Join(base, "link")
-	for _, d := range []string{a, real} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("当前环境无法创建符号链接：%v", err)
-	}
-	r := NewRoot(a, Options{})
-	if err := r.Switch(link); err != nil {
-		t.Fatalf("Switch(link): %v", err)
-	}
-	wantReal, _ := CanonicalDir(real)
-	if got := r.Current(); got != wantReal {
-		t.Errorf("Current() = %q, want 解析后的真实路径 %q", got, wantReal)
-	}
-	if recent := r.Recent(); len(recent) != 1 {
-		t.Errorf("Recent() = %v, want 仅原目录（不重复记录链接路径）", recent)
+	if _, err := SafePath(base, "../escape.txt"); err == nil {
+		t.Errorf("越界路径应被拒绝")
 	}
 }

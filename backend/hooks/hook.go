@@ -124,11 +124,12 @@ type SubagentStopHook func(ev SubagentStopEvent) string
 
 // PermissionRequest 是一次需要用户决策的权限确认请求。
 type PermissionRequest struct {
-	Tool   string         // 触发确认的工具名
-	Reason string         // 触发原因（人类可读，如"执行命令"/"访问工作区外路径"）
-	Scope  string         // 审批对象键（展示用；记忆逻辑由 HookSystem 内部按闸门 scope 处理）
-	Input  map[string]any // 工具调用参数（供 UI 展示细节）
-	Ctx    context.Context
+	Tool      string         // 触发确认的工具名
+	Reason    string         // 触发原因（人类可读，如"执行命令"/"访问工作区外路径"）
+	Scope     string         // 审批对象键（展示用；记忆逻辑由 HookSystem 内部按闸门 scope 处理）
+	Input     map[string]any // 工具调用参数（供 UI 展示细节）
+	SessionID string         // 所属会话 ID（UI 按会话排队与切换）
+	Ctx       context.Context
 }
 
 // PermissionDecision 是权限确认的显式决策语义；拒绝是安全默认值。
@@ -152,8 +153,9 @@ type PermissionAsker func(ctx context.Context, req PermissionRequest) Permission
 // 它与权限确认是两件事，不能复用 PermissionAsker：
 // 权限决策会写入会话级审批记忆，而提问只回传一次答复。
 type UserQuestion struct {
-	Question string
-	Options  []string
+	Question  string
+	Options   []string
+	SessionID string
 }
 
 // UserAnswer 是一次提问的答复。Choice 与 Text 互斥：点选快捷选项填 Choice，
@@ -190,6 +192,15 @@ type HookSystem struct {
 // NewHookSystem 创建一个空的 HookSystem。可选日志器未注入时回退 slog.Default()。
 func NewHookSystem(loggers ...*slog.Logger) *HookSystem {
 	return &HookSystem{log: logkit.Or(loggers...), approvals: NewApprovalStore()}
+}
+
+// NewHookSystemWithApprovals 使用外部共享的会话级审批存储创建 HookSystem：
+// 每个会话运行时拥有独立 HookSystem（工作区/脚本 cwd 各自独立），但审批记忆按会话持久保留。
+func NewHookSystemWithApprovals(approvals *ApprovalStore, loggers ...*slog.Logger) *HookSystem {
+	if approvals == nil {
+		approvals = NewApprovalStore()
+	}
+	return &HookSystem{log: logkit.Or(loggers...), approvals: approvals}
 }
 
 // logger 返回注入的日志器；未注入时回退默认日志器。
@@ -302,6 +313,9 @@ func (h *HookSystem) AskUser(ctx context.Context, q UserQuestion) (UserAnswer, b
 	h.mu.Unlock()
 	if fn == nil {
 		return UserAnswer{Cancelled: true}, false
+	}
+	if q.SessionID == "" {
+		q.SessionID = h.CurrentSessionID()
 	}
 	ans := fn(ctx, q)
 	if ctx.Err() != nil {

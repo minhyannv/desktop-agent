@@ -105,18 +105,18 @@ func (c *SkillCatalog) ClearExternalSkills() {
 }
 
 // lookupLocked 按名称查找生效技能（用户 > 内置 > 外部）；调用方须持有读/写锁。
-// 返回技能、技能目录与来源。
-func (c *SkillCatalog) lookupLocked(name string) (Skill, string, skillSource, bool) {
+// 返回技能与技能目录。
+func (c *SkillCatalog) lookupLocked(name string) (Skill, string, bool) {
 	if s, ok := c.registry[name]; ok {
-		return s, filepath.Join(c.skillsDir, name), sourceUser, true
+		return s, filepath.Join(c.skillsDir, name), true
 	}
 	if b, ok := c.builtin[name]; ok {
-		return b.skill, b.dir, sourceBuiltin, true
+		return b.skill, b.dir, true
 	}
 	if es, ok := c.external[name]; ok {
-		return es.skill, es.dir, sourceExternal, true
+		return es.skill, es.dir, true
 	}
-	return Skill{}, "", sourceUser, false
+	return Skill{}, "", false
 }
 
 // effectiveNamesLocked 返回生效技能名及来源（同名低优先级被遮蔽），调用方须持有读/写锁。
@@ -313,7 +313,7 @@ func (c *SkillCatalog) listXMLWhere(keep func(name string, src skillSource) bool
 	var sb strings.Builder
 	sb.WriteString("<available_skills>\n")
 	for _, n := range names {
-		s, _, _, _ := c.lookupLocked(n)
+		s, _, _ := c.lookupLocked(n)
 		sb.WriteString("<skill>\n")
 		sb.WriteString("<name>\n")
 		sb.WriteString(html.EscapeString(n))
@@ -331,7 +331,7 @@ func (c *SkillCatalog) listXMLWhere(keep func(name string, src skillSource) bool
 func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	s, _, _, ok := c.lookupLocked(name)
+	s, _, ok := c.lookupLocked(name)
 	if !ok {
 		return nil, "", errcode.Errorf(errcode.ErrSkillNotFound, name)
 	}
@@ -349,7 +349,7 @@ func (c *SkillCatalog) LoadSkill(name string) (*Frontmatter, string, error) {
 // 文件大小不得超过 maxResourceSize。
 func (c *SkillCatalog) LoadResource(name, resourcePath string) ([]byte, error) {
 	c.mu.RLock()
-	_, skillRoot, _, ok := c.lookupLocked(name)
+	_, skillRoot, ok := c.lookupLocked(name)
 	disabled := c.isDisabled(name)
 	c.mu.RUnlock()
 	if !ok {
@@ -405,7 +405,7 @@ func isAllowedResourcePath(cleanPath string) bool {
 func (c *SkillCatalog) Get(name string) (Skill, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	s, _, _, ok := c.lookupLocked(name)
+	s, _, ok := c.lookupLocked(name)
 	return s, ok
 }
 

@@ -54,15 +54,17 @@ func TestPermissionDialogLongCommandActionsReachable(t *testing.T) {
 	marker := "TAIL_MARKER_MUST_BE_CLIPPED"
 	cmd := strings.Repeat(" echo 你好世界;", 3000) + marker
 	ch := make(chan backend.PermissionDecision, 1)
-	app.perm.pending = &backend.PermissionRequest{
-		Tool:   "bash",
-		Reason: "run command",
-		Input:  map[string]any{"command": cmd},
+	app.permPending[app.session.sessionID] = &pendingPermission{
+		req: backend.PermissionRequest{
+			Tool:   "bash",
+			Reason: "run command",
+			Input:  map[string]any{"command": cmd},
+		},
+		result: ch,
 	}
-	app.perm.result = ch
 	app.perm.open = true
 
-	detail := permInputDetail(app.perm.pending)
+	detail := permInputDetail(&app.permPending[app.session.sessionID].req)
 	if len(detail) > 16*1024+64 {
 		t.Fatalf("permInputDetail 未按上限截断: len=%d", len(detail))
 	}
@@ -88,7 +90,7 @@ func TestPermissionDialogLongCommandActionsReachable(t *testing.T) {
 	default:
 		t.Fatal("点击允许一次后应向等待中的回合投递决定")
 	}
-	if app.perm.pending != nil {
+	if app.permPending[app.session.sessionID] != nil {
 		t.Fatal("结算后 pending 应清空")
 	}
 }

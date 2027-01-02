@@ -2,158 +2,276 @@ package backend
 
 import (
 	"context"
+	"sort"
+	"time"
 
+	"desktop-agent/backend/agent"
 	"desktop-agent/backend/artifact"
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/errcode"
+	"desktop-agent/backend/session"
+	"desktop-agent/backend/worktree"
 )
 
-func (s *System) Submit(input string) bool {
+// Submit 向指定会话提交一次用户输入并异步执行回合。
+func (s *System) Submit(sessionID, input string) bool {
 	defer s.bumpStateVersion()
-	return s.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
-}
-
-// Steer 向当前运行中的回合插入引导消息（steering，见 TurnEngine.Steer）。
-func (s *System) Steer(input string) error {
-	defer s.bumpStateVersion()
-	return s.engine.SteerDisplay(s.expandSlashInput(input), input)
-}
-
-// SendQueuedNow 把当前回合排队中的插话立即作为下一回合发送。
-func (s *System) SendQueuedNow(displays []string) ([]string, error) {
-	defer s.bumpStateVersion()
-	return s.engine.SendQueuedNow(displays)
-}
-
-// SetPermissionAsker 注册权限确认通道（转发 hooks.HookSystem.SetAsker）。
-// fn 由回合 goroutine 阻塞调用，直至用户在 UI 完成决策；
-// 未注册时权限 hook 安全拒绝所有需确认的操作。
-func (s *System) SetPermissionAsker(fn PermissionAsker) { s.hooks.SetAsker(fn) }
-
-// SetUserAsker 注册用户提问通道（转发 hooks.HookSystem.SetUserAsker）。
-// fn 由回合 goroutine 阻塞调用，直至用户在 UI 点选或关闭弹窗；
-// 未注册时 ask_user 明确降级为「无法询问」，绝不阻塞无人值守回合。
-func (s *System) SetUserAsker(fn UserAsker) { s.hooks.SetUserAsker(fn) }
-
-// ContextUsage 返回当前上下文占用快照（token 估算 + 压缩状态）。
-func (s *System) ContextUsage() ContextUsage { return s.agent.ContextUsage() }
-
-// HistoryTurns 返回跨重启持久化的回合摘要（时间正序，最新在后）。
-func (s *System) HistoryTurns() []TurnSummary { return s.agent.HistoryTurns() }
-
-// ListSessions 返回全部会话元数据（按更新时间倒序，最新在前）。
-func (s *System) ListSessions() []SessionMeta { return s.agent.ListSessions() }
-
-// SessionID 返回后端当前会话 ID（删除当前会话后自动切换等场景的权威来源）。
-func (s *System) SessionID() string { return s.agent.SessionID() }
-
-// NewSession 新建一个空会话并切换过去（清空 agent 内存历史），返回新会话 ID。
-// 会话级审批记忆随之切到新会话名下（新会话没有任何已批准项）。
-// 回合进行中（含 Submit 已派发但 goroutine 尚未进入 Run 的窗口）返回空字符串。
-func (s *System) NewSession() string {
-	defer s.bumpStateVersion()
-
-	if s.engine != nil {
-		release, ok := s.engine.TryLockIdle()
-		if !ok {
-			return ""
-		}
-		defer release()
-	}
-	id := s.agent.NewSession()
-	if id != "" {
-		s.hooks.SetSession(id)
-	}
-	return id
-}
-
-// SwitchSession 切换当前会话：重置 agent 内部历史并加载目标会话；不存在返回 false。
-// 会话级审批记忆按会话隔离：目标会话此前批准过的对象仍然有效。
-func (s *System) SwitchSession(id string) bool {
-	defer s.bumpStateVersion()
-
-	if s.engine != nil {
-		release, ok := s.engine.TryLockIdle()
-		if !ok {
-			return false
-		}
-		defer release()
-	}
-	if !s.agent.SwitchSession(id) {
+	rt, err := s.runtimeFor(sessionID)
+	if err != nil {
+		s.logger().Warn("submit: runtime unavailable", "session", sessionID, "error", err)
 		return false
 	}
-	s.hooks.SetSession(id)
-	return true
+	return rt.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
 }
 
-// DeleteSession 删除会话目录与索引记录；删除当前会话时自动切到最近会话。不存在返回 false。
-// 被删会话的审批记忆一并丢弃。
-func (s *System) DeleteSession(id string) bool {
+// Steer 向指定运行中的会话回合插入引导消息（steering）。
+func (s *System) Steer(sessionID, input string) error {
 	defer s.bumpStateVersion()
+	rt, err := s.runtimeFor(sessionID)
+	if err != nil {
+		return errcode.New(errcode.ErrThereIsNoTurnInProgress)
+	}
+	return rt.engine.SteerDisplay(s.expandSlashInput(input), input)
+}
 
-	if s.engine != nil {
-		release, ok := s.engine.TryLockIdle()
-		if !ok {
-			return false
+// SendQueuedNow 把指定会话当前回合排队中的插话立即作为下一回合发送。
+func (s *System) SendQueuedNow(sessionID string, displays []string) ([]string, error) {
+	defer s.bumpStateVersion()
+	rt, err := s.runtimeFor(sessionID)
+	if err != nil {
+		return nil, errcode.New(errcode.ErrThereIsNoTurnInProgress)
+	}
+	return rt.engine.SendQueuedNow(displays)
+}
+
+// ContextUsage 返回指定会话的上下文占用快照。
+// 已有运行实例时直接读实时快照；尚未创建运行时的历史会话直接读会话索引中
+// 最后一次回合写入的 ContextTokens，再按当前会话模型的上下文窗口计算百分比。
+func (s *System) ContextUsage(sessionID string) ContextUsage {
+	if rt := s.peekRuntime(sessionID); rt != nil {
+		return rt.agent.ContextUsage()
+	}
+	if s.sessions == nil || sessionID == "" {
+		return ContextUsage{}
+	}
+	meta, ok := s.sessions.GetMeta(sessionID)
+	if !ok {
+		return ContextUsage{}
+	}
+	window := config.DefaultModelContextWindow
+	if s.cfg != nil {
+		if m, ok := s.cfg.SessionModelConfig(sessionID); ok && m.ContextWindow > 0 {
+			window = m.ContextWindow
 		}
-		defer release()
 	}
-	if !s.agent.DeleteSession(id) {
-		return false
+	return agent.ContextUsageFromTokens(meta.ContextTokens, window, false)
+}
+
+// HistoryTurns 返回指定会话跨重启持久化的回合摘要（时间正序，最新在后）。
+func (s *System) HistoryTurns(sessionID string) []TurnSummary {
+	if rt := s.peekRuntime(sessionID); rt != nil {
+		return rt.agent.HistoryTurns()
 	}
-	s.hooks.DropSession(id)
-	s.cfg.DropSessionModel(id)
+	if turns, ok := s.loadSessionFromStore(sessionID); ok {
+		return turns
+	}
+	return []TurnSummary{}
+}
+
+// loadSessionFromStore 从会话存储读取基线历史（不创建运行时）。
+func (s *System) loadSessionFromStore(sessionID string) ([]TurnSummary, bool) {
+	if s.sessions == nil || sessionID == "" {
+		return nil, false
+	}
+	if _, ok := s.sessions.GetMeta(sessionID); !ok {
+		return nil, false
+	}
+	_, turns := s.sessions.Load(sessionID)
+	return turns, true
+}
+
+// ListSessions 返回全部已绑定工作区的会话元数据（按更新时间倒序，最新在前）。
+func (s *System) ListSessions() []SessionMeta {
+	if s.sessions == nil {
+		return []SessionMeta{}
+	}
+	all := s.sessions.LoadIndex()
+	out := make([]SessionMeta, 0, len(all))
+	for _, m := range all {
+		if m.WorkDir == "" {
+			continue // 无兼容旧数据：未绑定工作目录的旧索引项不再展示
+		}
+		out = append(out, m)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+	return out
+}
+
+// NewSession 在工作区下创建新任务（空会话），Git 工作区按 isolate 决定是否创建 worktree。
+func (s *System) NewSession(workspaceID string, isolate bool) (SessionMeta, error) {
+	defer s.bumpStateVersion()
+	if s.registry == nil || s.sessions == nil {
+		return SessionMeta{}, errcode.New(errcode.ErrWorkspaceIsNotInitialized)
+	}
+	ws, ok := s.registry.Get(workspaceID)
+	if !ok {
+		return SessionMeta{}, errcode.New(errcode.ErrWorkspaceNotFound)
+	}
+	id := session.NewSessionID()
+	meta := SessionMeta{
+		ID:          id,
+		Title:       "",
+		UpdatedAt:   time.Now().Unix(),
+		WorkspaceID: ws.ID,
+		WorkDir:     ws.Path,
+	}
+	var worktreeInfo worktree.Info
+	hasWorktree := false
+	if isolate {
+		repoRoot, detectedGit := worktree.Detect(ws.Path)
+		if !detectedGit {
+			return SessionMeta{}, errcode.New(errcode.ErrWorkspaceIsNotAGitRepository)
+		}
+		info, err := worktree.Create(repoRoot, ws.Path, s.worktreeRoot, id, s.dataDir)
+		if err != nil {
+			return SessionMeta{}, err
+		}
+		worktreeInfo = info
+		hasWorktree = true
+		meta.WorkDir = info.WorkDir
+		meta.Worktree = &session.WorktreeMeta{
+			RepoRoot: info.RepoRoot,
+			Path:     info.Path,
+			Branch:   info.Branch,
+			BaseSHA:  info.BaseSHA,
+			Subdir:   info.Subdir,
+		}
+	}
+	if !s.sessions.Create(meta) {
+		if hasWorktree {
+			if err := worktree.Remove(worktreeInfo, true); err != nil {
+				s.logger().Warn("new session: rollback worktree failed", "session", id, "error", err)
+			}
+		}
+		return SessionMeta{}, errcode.New(errcode.ErrFailedToCreateSession)
+	}
+	s.logger().Info("session created", "id", id, "workspace", ws.ID, "workDir", meta.WorkDir, "isolated", isolate)
+	return meta, nil
+}
+
+// beginDelete 预检会话空闲并原子标记 deleting、摘除运行时，阻止并发提交/删除。
+// 若同一会话正在初始化运行时，先等待初始化完成后再检查是否空闲。
+func (s *System) beginDelete(id string) (*sessionRuntime, error) {
+	for {
+		s.runtimesMu.Lock()
+		if s.deleting[id] {
+			s.runtimesMu.Unlock()
+			return nil, errcode.New(errcode.ErrSessionDoesNotExist)
+		}
+		if init := s.runtimeInits[id]; init != nil {
+			s.runtimesMu.Unlock()
+			<-init.done
+			continue
+		}
+		rt := s.runtimes[id]
+		if rt != nil {
+			release, ok := rt.engine.TryLockIdle()
+			if !ok {
+				s.runtimesMu.Unlock()
+				return nil, errcode.New(errcode.ErrSessionHasRunningTask)
+			}
+			release()
+		}
+		if s.deleting == nil {
+			s.deleting = make(map[string]bool)
+		}
+		s.deleting[id] = true
+		if rt != nil {
+			delete(s.runtimes, id)
+		}
+		s.runtimesMu.Unlock()
+		return rt, nil
+	}
+}
+
+func (s *System) finishDelete(id string) {
+	s.runtimesMu.Lock()
+	delete(s.deleting, id)
+	s.runtimesMu.Unlock()
+}
+
+// abortDelete 回滚删除标记并恢复原运行时（worktree 删除失败时会话仍保留）。
+func (s *System) abortDelete(id string, rt *sessionRuntime) {
+	s.runtimesMu.Lock()
+	if rt != nil {
+		if s.runtimes == nil {
+			s.runtimes = make(map[string]*sessionRuntime)
+		}
+		s.runtimes[id] = rt
+	}
+	delete(s.deleting, id)
+	s.runtimesMu.Unlock()
+}
+
+// DeleteSession 删除会话记录、产物与 worktree（分支保留）。
+// 运行中拒绝删除；worktree 有未提交改动且 force=false 时拒绝删除；
+// worktree 删除失败时回滚删除标记并保留会话，避免出现「会话没了、目录还在」。
+func (s *System) DeleteSession(id string, force bool) error {
+	defer s.bumpStateVersion()
+	if s.sessions == nil {
+		return errcode.New(errcode.ErrSessionDoesNotExist)
+	}
+	meta, ok := s.sessions.GetMeta(id)
+	if !ok {
+		return errcode.New(errcode.ErrSessionDoesNotExist)
+	}
+	rt, err := s.beginDelete(id)
+	if err != nil {
+		return err
+	}
+	if info, ok := worktreeInfoFromMeta(meta); ok {
+		if err := worktree.Remove(info, force); err != nil {
+			s.abortDelete(id, rt)
+			return err
+		}
+	}
+	if rt != nil && rt.agent != nil {
+		rt.agent.EndSession("other")
+	}
+	s.sessions.DeleteIndex(id)
+	s.sessions.Remove(id)
+	s.dropApprovalStore(id)
+	if s.cfg != nil {
+		s.cfg.DropSessionModel(id)
+	}
 	if s.artifacts != nil {
 		_ = s.artifacts.DeleteSessionArtifacts(context.Background(), artifact.Info{SessionID: id})
 	}
-	s.hooks.SetSession(s.agent.SessionID())
-	return true
+	s.finishDelete(id)
+	return nil
 }
 
-// SessionModel 返回当前会话生效模型。
-func (s *System) SessionModel() string {
-	if s.agent == nil || s.cfg == nil {
+// SessionModel 返回指定会话生效模型（含会话覆盖；空 = 跟随全局当前模型）。
+func (s *System) SessionModel(sessionID string) string {
+	if s.cfg == nil {
 		return ""
 	}
-	return s.cfg.SessionModel(s.agent.SessionID())
+	return s.cfg.SessionModel(sessionID)
 }
 
-// SetSessionModel 设置当前会话的模型覆盖（空或等于全局当前模型则清除覆盖）。
-func (s *System) SetSessionModel(name string) error {
+// SetSessionModel 设置指定会话的模型覆盖（空或等于全局当前模型则清除覆盖）。
+func (s *System) SetSessionModel(sessionID, name string) error {
 	defer s.bumpStateVersion()
-
-	if s.agent == nil || s.cfg == nil {
+	if s.cfg == nil {
 		return errcode.Errorf(errcode.ErrAgentIsNotInitialized)
 	}
-	if err := s.cfg.SetSessionModel(s.agent.SessionID(), name); err != nil {
+	if err := s.cfg.SetSessionModel(sessionID, name); err != nil {
 		return err
 	}
-	s.agent.ApplyConfig()
-	s.logConfigUpdated("setSessionModel", "session", s.agent.SessionID(), "model", name)
-	return nil
-}
-
-// SetModelRouting 保存辅助模型、默认子代理模型与失败回退链。
-func (s *System) SetModelRouting(utility, subagent string, fallbacks []string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.cfg.SetModelRouting(utility, subagent, fallbacks); err != nil {
-		return err
+	if rt := s.peekRuntime(sessionID); rt != nil {
+		rt.agent.ApplyConfig()
 	}
-	s.agent.ApplyConfig()
-	s.logConfigUpdated("setModelRouting", "utility", utility, "subagent", subagent, "fallbacks", len(fallbacks))
-	return nil
-}
-
-// SetDefaultSubagentModel 保存默认子代理模型（子代理页内置默认子代理卡片使用），
-// 只更新该字段，辅助模型与失败回退链保持不变。
-func (s *System) SetDefaultSubagentModel(model string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.cfg.SetSubagentModel(model); err != nil {
-		return err
-	}
-	s.agent.ApplyConfig()
-	s.logConfigUpdated("setDefaultSubagentModel", "subagent", model)
+	s.logConfigUpdated("setSessionModel", "session", sessionID, "model", name)
 	return nil
 }
 
@@ -173,14 +291,21 @@ func (s *System) FetchModelList(entry ModelEntry) ([]string, error) {
 	return fetchModelList(s.ctx, entry)
 }
 
-// RenameSession 重命名会话标题（仅改索引元数据）。标题为空或会话不存在返回 false。
-func (s *System) RenameSession(id, title string) bool {
-	defer s.bumpStateVersion()
-
-	return s.agent.RenameSession(id, title)
+// ListTodos 返回指定会话的计划快照；无运行时读最后回合保存的 todo。
+func (s *System) ListTodos(sessionID string) []Todo {
+	if rt := s.peekRuntime(sessionID); rt != nil {
+		return rt.todos.Snapshot()
+	}
+	if turns, ok := s.loadSessionFromStore(sessionID); ok && len(turns) > 0 {
+		return append([]Todo(nil), turns[len(turns)-1].Todos...)
+	}
+	return []Todo{}
 }
 
-// ListTodos 返回 agent 当前计划快照（todo_write 写入的待办列表）。
-func (s *System) ListTodos() []Todo { return s.todos.Snapshot() }
-
-// ListCronJobs 返回全部 cron 任务（按 ID 排序）。
+// Cancel 请求中断指定会话当前进行中的回合（幂等；无回合时为空操作）。
+func (s *System) Cancel(sessionID string) {
+	defer s.bumpStateVersion()
+	if rt := s.peekRuntime(sessionID); rt != nil {
+		rt.engine.Cancel()
+	}
+}

@@ -26,25 +26,21 @@ func TestResolveUserDataDirUsesHomeUnchanged(t *testing.T) {
 	}
 }
 
-// 工作区等于 home（包含数据根）时，不改写数据目录，而是让工作区回退到
-// 与数据根隔离的临时工作区，保证文件工具默认无法访问 ~/.desktop-agent。
+// 工作区等于 home（包含数据根）时不得注册为工作区，否则文件工具可直接读到
+// ~/.desktop-agent 里的密钥与会话。
 func TestWorkspaceFallbackIsolatesContainingHome(t *testing.T) {
 	home := t.TempDir()
 	dataDir := resolveUserDataDir(home, nil)
-	root := workspace.LoadRoot(home, workspace.Options{DataDir: dataDir})
-	cur := root.Current()
-	if insideWorkspace(home, cur) {
-		t.Fatalf("工作区 %q 不应仍落在包含数据根的 home %q 内", cur, home)
+	reg := workspace.LoadRegistry(home, filepath.Join(dataDir, "workspaces.json"), dataDir)
+	if list := reg.List(); len(list) != 0 {
+		t.Fatalf("包含数据根的 home 不应被注册为工作区: %+v", list)
 	}
-	if cur == home {
-		t.Fatalf("工作区回退目录不能等于 home %q", home)
-	}
-	if !filepath.IsAbs(cur) {
-		t.Errorf("回退工作区应为绝对路径, got %q", cur)
+	if _, err := reg.Add(home, false); err == nil {
+		t.Fatal("包含数据根的目录应拒绝注册")
 	}
 }
 
-// 工作区是 home 的子目录时与数据根不重叠，工作区正常保留。
+// 工作区是 home 的子目录时与数据根不重叠，工作区正常注册并保留。
 func TestWorkspaceSubdirWithoutDataOverlapIsKept(t *testing.T) {
 	home := t.TempDir()
 	dataDir := resolveUserDataDir(home, nil)
@@ -52,8 +48,12 @@ func TestWorkspaceSubdirWithoutDataOverlapIsKept(t *testing.T) {
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	root := workspace.LoadRoot(workDir, workspace.Options{DataDir: dataDir})
-	got, err := workspace.CanonicalDir(root.Current())
+	reg := workspace.LoadRegistry(workDir, filepath.Join(dataDir, "workspaces.json"), dataDir)
+	ws, ok := reg.First()
+	if !ok {
+		t.Fatal("不重叠的目录应被注册为默认工作区")
+	}
+	got, err := workspace.CanonicalDir(ws.Path)
 	if err != nil {
 		t.Fatal(err)
 	}

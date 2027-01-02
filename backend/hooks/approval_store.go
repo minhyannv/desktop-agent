@@ -92,6 +92,9 @@ func (s *ApprovalStore) AskPermissionIf(req PermissionRequest, sessionScopes []s
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if req.SessionID == "" {
+		req.SessionID = s.SessionID()
+	}
 	if ctx.Err() != nil {
 		return PermissionDeny // Stop/Shutdown 已生效：不再弹窗，直接安全拒绝
 	}

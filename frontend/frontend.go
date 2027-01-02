@@ -13,7 +13,6 @@ import (
 	shell "github.com/oneo-me/onevra/source/shells/sidebar"
 
 	"desktop-agent/backend"
-	"desktop-agent/backend/safego"
 )
 
 // convEntry 是对话流中的一项：一个回合或一条系统提示。
@@ -55,12 +54,13 @@ type toolCall struct {
 	subs       []subStep          // 子代理进度步骤（在 task 卡下依次渲染）
 }
 
-// turnItem 是前端回合时间线的一项：用户输入、工具调用或系统提示。
+// turnItem 是前端回合时间线的一项：用户输入、思考过程、助手中间答复、工具调用或系统提示。
 // 工具项通过 toolIndex 指向 turnRecord.tools 中的稳定切片下标。
 type turnItem struct {
-	kind      string // user / tool / notice
+	kind      string // user / assistant / thinking / tool / notice
 	text      string
 	toolIndex int
+	collapsed bool // 思考过程块是否收起（默认展开，按块独立保存）
 }
 
 // turnSegmentState 保存一段工具组的折叠偏好；未手动操作时跟随回合运行态。
@@ -72,30 +72,62 @@ type turnSegmentState struct {
 // turnRecord 是一个用户请求对应的完整回合：有序时间线、工具步骤与最终回复。
 type turnRecord struct {
 	id                string
-	items             []turnItem // 按实际发生/生效顺序排列的用户输入、工具与系统提示
+	items             []turnItem // 按实际发生/生效顺序排列的用户输入、思考、助手答复、工具与系统提示
 	queued            []string   // 已接受但尚未写入时间线的补充输入（灰态排队中）
 	status            chat.Status
 	tools             []toolCall
 	segStates         []turnSegmentState // 每段工具组独立的折叠状态
 	errText           string
 	final             string         // 已定稿回复（markdown；多轮工具调用可累积多段）
-	thinking          string         // 已定稿思考内容（各轮以空行连接）
 	stream            string         // 当前 LLM 输出的未定稿增量（重试/换轮即丢弃）
 	reasoningStream   string         // 当前 LLM 输出的未定稿思考增量（重试/换轮即丢弃）
 	streamID          string         // stream 归属的 LLM 输出尝试 ID（正文与思考共用）
-	thinkingCollapsed bool           // 思考过程块是否收起（默认展开）
+	thinkingCollapsed bool           // 当前流式思考块的折叠状态（默认展开）
 	stopNote          string         // 用户中断提示（中性文案，区别于错误）
 	state             chat.TurnState // 最终回复区折叠状态，每回合独立保留
 	files             []string       // 首次用户输入的图片附件原始路径（实时与历史恢复均填充，供展示与重试恢复）
 }
 
-// workspaceState 是当前工作目录与切换弹窗状态（全部主线程读写）。
+// chatView 是单个会话的前端实时视图状态：每个会话各有一份，
+// 后台事件按 SessionID 写入对应视图，切换会话只是切换当前展示的视图。
+type chatView struct {
+	sessionID     string
+	entries       []convEntry             // 对话流：回合与系统提示
+	currentTurn   *turnRecord             // 当前活跃回合引用
+	handoffTurn   *turnRecord             // 排队消息“立即发送”的新回合
+	nextTurn      int                     // 回合 ID 分配器
+	nextTool      int                     // 工具调用 ID 分配器
+	conv          conversationScrollState // 对话滚动状态
+	ctxUsage      backend.ContextUsage    // 上下文占用快照
+	ctxMeter      chat.MeterState         // 上下文占用环弹层开关
+	todoExpanded  bool                    // 待办条是否展开
+	todos         []backend.Todo          // 计划快照
+	compactingNow bool                    // 压缩事件即时标志
+	loaded        bool                    // 是否已经从后端加载过历史
+}
+
+// newChatView 构造一个空的会话视图。
+func newChatView(id string) *chatView { return &chatView{sessionID: id} }
+
+// workspaceState 是工作区管理弹窗与新建任务弹窗状态（全部主线程读写）。
 type workspaceState struct {
-	current string   // 当前工作目录
-	recent  []string // 最近使用目录（最近在前，不含当前目录）
-	open    bool     // 切换弹窗是否打开（DialogBase 用）
-	err     string   // 切换失败原因（就地在弹窗展示）
-	busy    bool     // 后台切换进行中（防重复提交）
+	list           []backend.Workspace // 全部注册工作区
+	collapsed      bool                // 侧栏工作区列表是否折叠
+	collapsedTasks map[string]bool     // 各工作区下的任务列表是否折叠（工作区 ID → 折叠）
+	busy           bool                // 后台增删进行中
+
+	taskOpen    bool   // 新建任务弹窗是否打开
+	taskWS      string // 新建任务所属工作区 ID
+	taskIsolate bool   // 是否创建 worktree 隔离执行
+	taskErr     string // 新建任务失败原因
+	taskBusy    bool   // 创建任务进行中
+
+	diffOpen      bool   // worktree 差异弹窗开关
+	diffSessionID string // 查看差异的会话 ID
+	diffTitle     string // 差异弹窗标题
+	diffText      string // git status + diff 文本
+	diffErr       string // 差异读取失败原因
+	diffBusy      bool   // 差异/合并执行中
 }
 
 // cronPanelState：定时任务面板状态（任务快照、运行态、历史与新建/编辑草稿）。
@@ -105,13 +137,15 @@ type cronPanelState struct {
 	running     map[string]bool                    // 运行中任务（后端快照与事件/点击即时更新，按服务端版本水印协调）
 	expanded    map[string]bool                    // 运行历史展开态（jobID → 展开）
 	runView     cronRunDialogState                 // 执行记录详情弹窗（展示单次运行的完整输出/错误）
-	editDraft   map[string]*cronEditDraft          // 编辑草稿（jobID → 草稿；nil = 未展开编辑）
-	editErr     map[string]string                  // 编辑就地错误（jobID → 原因；校验失败不落盘）
-	createOpen  bool                               // 新建面板是否展开（默认折叠）
+	createOpen  bool                               // 新建弹窗开关
 	draftExpr   string                             // 新建：cron 表达式或执行时刻
 	draftPrompt string                             // 新建：触发内容
 	draftOpts   cronKindDraft                      // 新建：任务类型草稿
 	err         string                             // 创建失败原因（成功后清空）
+	editOpen    bool                               // 编辑弹窗开关
+	editID      string                             // 编辑中的任务 ID
+	editDraft   *cronEditDraft                     // 编辑草稿（单弹窗，同一时刻仅编辑一个任务）
+	editErr     string                             // 编辑错误（校验失败/保存失败不落盘）
 }
 
 // cronRunDialogState 是执行记录详情弹窗状态：记录打开状态、任务内容与单次运行记录。
@@ -219,7 +253,7 @@ type settingsState struct {
 	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
 	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 工具与服务 / 2 安全与隐私 / 3 界面与偏好 / 4 系统与维护
 	permSaving            bool                 // 审批模式下拉后台保存进行中
-	modelSaving           bool                 // 模型与路由后台保存进行中
+	modelSaving           bool                 // 模型配置后台保存进行中
 	instantSaving         map[string]bool      // 即时偏好后台保存进行中（按 key 防重入）
 	modelTest             map[uint64]string    // 模型连通性测试/拉取状态（稳定行 ID → 文本）
 	modelFetch            map[uint64][]string  // 拉取到的模型列表（稳定行 ID → 模型 ID）
@@ -237,9 +271,9 @@ type settingsState struct {
 	backupStatus          string
 	backupStatusOK        bool
 	backupBusy            bool
-	loaded                bool     // 草稿已从后端配置初始化（保存/重置后置 false 重建）
+	loaded                bool     // 草稿已从后端配置初始化（保存后按面板重建）
 	draft                 cfgDraft // 模型列表编辑草稿（BaseURL/APIKey 每模型独立必填）
-	status                string   // 保存/重置结果提示
+	status                string   // 保存结果提示
 	statusOK              bool     // true = 成功（强调色），false = 失败（危险色）
 	diagPath              string   // 最近一次日志导出的文件路径（设置页展示）
 	diagErr               string   // 最近一次日志导出的失败原因（成功时清空）
@@ -273,15 +307,13 @@ type settingsState struct {
 	hookEditIdx           int                        // 正在编辑的 hook 索引（hookEditing 为 true 时有效）
 	hookEdit              hookDraft                  // 编辑草稿
 	hookEditErr           string                     // 编辑校验/保存失败原因
-	perm                  backend.PermissionSettings // 工具审批配置快照（每 2 秒刷新；变化时重建下拉绑定）
+	perm                  backend.PermissionSettings // 工具审批配置快照（按需刷新；变化时重建下拉绑定）
 	permSel               selectSet                  // 审批模式下拉绑定（key：default / outside_workspace / 工具名）
 	permStatus            string                     // 审批模式保存回执
 	permStatusOK          bool
 	permCustomOpen        bool                // 按工具定制折叠区是否展开（默认只展示全局审批）
 	modelAdvanced         map[uint64]bool     // 模型高级参数折叠状态（稳定行 ID → 是否展开）
 	providerAdvanced      map[string]bool     // Provider 高级连接折叠状态（Provider id → 是否展开）
-	routingOpen           bool                // 「高级路由」折叠区是否展开
-	fallbackPick          uint64              // 「添加回退」下拉当前选中的模型行 ID
 	newProviderKind       string              // 「添加 Provider」下拉当前选中的模板
 	cfg                   *backend.ConfigInfo // 设置页配置快照缓存（避免每帧重建；保存/切模型后失效）
 	open                  bool                // 设置弹窗是否打开（全局浮层）
@@ -355,20 +387,28 @@ type marketAddState struct {
 	err    string
 }
 
-// permDialogState：权限确认对话框状态（回合 goroutine 与主线程的交接点）。
-type permDialogState struct {
-	pending *backend.PermissionRequest      // 待确认的权限请求（nil = 无；回合 goroutine 经 askPermission 置位）
-	open    bool                            // 对话框 open 状态（DialogBase 用）
-	result  chan backend.PermissionDecision // 决策通道（asker 阻塞等待；按钮/Esc 结算）
+// pendingPermission 是一次阻塞在用户决策上的权限请求（按会话归属）。
+type pendingPermission struct {
+	req    backend.PermissionRequest
+	result chan backend.PermissionDecision
 }
 
-// askUserDialogState：提问对话框状态（回合 goroutine 与主线程的交接点）。
+// pendingAsk 是一次阻塞在用户作答上的模型提问（按会话归属）。
+type pendingAsk struct {
+	q      backend.UserQuestion
+	result chan backend.UserAnswer
+	draft  string // 自由文本输入框的持久草稿
+	focus  uint64 // FocusBind 目标值；每次打开递增以请求输入框聚焦
+}
+
+// permDialogState：当前会话权限确认对话框的 open 状态（DialogBase 用）。
+type permDialogState struct {
+	open bool
+}
+
+// askUserDialogState：当前会话提问对话框的 open 状态（DialogBase 用）。
 type askUserDialogState struct {
-	pending *backend.UserQuestion   // 待作答的提问（nil = 无）
-	open    bool                    // 对话框 open 状态（DialogBase 用）
-	result  chan backend.UserAnswer // 答复通道（按钮/输入框/Esc/Stop 结算）
-	draft   string                  // 自由文本输入框的持久草稿
-	focus   uint64                  // FocusBind 目标值；每次打开递增以请求输入框聚焦
+	open bool
 }
 
 // sessionDraft 是单个会话尚未发送的输入区草稿：切会话时保留并恢复。
@@ -377,19 +417,14 @@ type sessionDraft struct {
 	files []string
 }
 
-// sessionState：会话状态 —— 会话列表、当前会话与历史抽屉（全部主线程
-// 读写；sessionID 以后端 SessionID() 为权威来源，经快照通道对齐）。
+// sessionState：会话状态 —— 会话列表、当前选中的会话与按会话草稿（全部主线程
+// 读写；sessionID 是前端当前查看的会话，后端并行执行不依赖它）。
 type sessionState struct {
-	sessions                              []backend.SessionMeta   // 会话列表（每 2 秒刷新，更新时间倒序）
-	drafts                                map[string]sessionDraft // 按会话保存未发送草稿与附件
-	searchState[backend.SessionSearchHit]                         // 全文搜索结果与搜索中状态
-	sessionID                             string                  // 当前会话 ID（以后端 SessionID() 为权威来源同步）
-	historyExpanded                       bool                    // 历史抽屉打开意图
-	historyOpen                           bool                    // DialogBase 的 open 指针（Esc / 遮罩点击自动置 false）
-	search                                string                  // 历史抽屉搜索词（全文搜索标题与消息，忽略大小写）
-	renameOpen                            bool                    // 重命名浮层开关
-	renameID                              string                  // 待重命名会话 ID
-	renameTitle                           string                  // 重命名草稿
+	sessions  []backend.SessionMeta   // 会话列表（按需刷新，更新时间倒序）
+	drafts    map[string]sessionDraft // 按会话保存未发送草稿与附件
+	sessionID string                  // 当前查看的会话 ID
+	running   map[string]bool         // 运行中会话（事件与提交即时更新）
+	unread    map[string]bool         // 后台会话完成后的未读提示
 }
 
 // noticeState：全局提示条状态（showNotice 置位、noticeBar 渲染，
@@ -403,10 +438,10 @@ type noticeState struct {
 // modelState：模型选择状态（全部主线程读写；models/activeModel 每轮
 // 快照从 Config() 同步，选择器切换经 syncConfigNow 即时回读）。
 type modelState struct {
-	models        []backend.ModelEntry // 全部可切换模型（每 2 秒从 Config() 同步）
+	models        []backend.ModelEntry // 全部可切换模型（配置变更时从 Config() 同步）
 	defaultModel  string               // 全局默认模型名（设置页「默认模型」，新会话使用）
 	activeModel   string               // 当前会话生效模型名（输入框左下角选择器显示）
-	subagentModel string               // 默认子代理模型（空=跟随默认模型；子代理页默认子代理配置）
+	subagentModel string               // 默认子代理模型（子代理页默认子代理配置）
 	modelPicker   chat.PickerState     // 模型选择器 popover 状态（跨帧保留）
 }
 
@@ -415,7 +450,6 @@ type modelState struct {
 type snapshotsState struct {
 	modelHealth     []backend.ModelHealthInfo  // 模型健康状态
 	userCommands    []backend.UserCommandInfo  // 用户自定义斜杠命令
-	todos           []backend.Todo             // agent 计划快照（每 2 秒刷新）
 	tools           []backend.ToolInfo         // 内置工具快照
 	mcps            []backend.MCPServerStatus  // MCP 服务器状态快照
 	skills          []backend.SkillEntry       // 技能快照
@@ -456,7 +490,7 @@ type listStates struct {
 }
 
 // chatApp 持有 UI 的全部状态，只在主线程（视图构建 / win.Update 回调）读写。
-// 面板与浮层状态按子结构分组，顶层只留对话核心与轮询运行必需字段。
+// 面板与浮层状态按子结构分组，顶层只留对话核心与快照/事件运行必需字段。
 // 回合事件从回合 goroutine 经 win.Update 回到主线程；全部 map 在 newChatApp 初始化。
 type chatApp struct {
 	backend Backend
@@ -469,40 +503,32 @@ type chatApp struct {
 	commandEdit  skillEditState // 用户斜杠命令编辑器状态
 	soul         soulState      // 人格设定（SOUL.md）页面状态
 
-	nav        string       // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "subagents" | "plugins" | "soul" | "memory" | "commands" | "settings"
-	navForPoll atomic.Value // 后台轮询用的 nav 镜像（存 string），避免与主线程读写 nav 产生竞争
+	nav string // 当前选中的面板："chat" | "cron" | "tools" | "skills" | "subagents" | "plugins" | "soul" | "memory" | "commands" | "settings"
 	// 已应用快照的最大服务端版本号：服务端版本更小的旧快照直接丢弃（采信与并发关系由服务端版本表达）。
 	appliedVersion   uint64
 	snapshotFetching atomic.Bool // 单飞：上一轮后台拉取未结束时跳过本轮
 	snapshotRerun    atomic.Bool // 拉取进行中收到新请求：完成后立即补拉一轮
 
-	md           markdown.Options       // markdown 渲染选项（跨帧保留解析缓存）
-	conv         chat.ConversationState // 对话滚动状态（回到底部/跟随）
-	ctxUsage     backend.ContextUsage   // 上下文占用快照（每 2 秒刷新，压缩事件即时提示）
-	ctxMeter     chat.MeterState        // 上下文占用环弹层开关
-	todoExpanded bool                   // 对话页内嵌待办条是否展开（默认收起）
-	importing    bool                   // 技能压缩包导入进行中（文件框+解包后台执行）
-	pluginBusy   bool                   // 插件/市场操作进行中（防重复提交）
-	pluginErrors map[string]string      // 插件/市场条目操作失败信息（按条目 key 展示在卡片内）
+	md           markdown.Options     // markdown 渲染选项（跨帧保留解析缓存）
+	chat         *chatView            // 当前查看会话的视图（事件处理期间临时指向目标会话）
+	chats        map[string]*chatView // 全部会话的前端实时视图（按会话 ID）
+	importing    bool                 // 技能压缩包导入进行中（文件框+解包后台执行）
+	pluginBusy   bool                 // 插件/市场操作进行中（防重复提交）
+	pluginErrors map[string]string    // 插件/市场条目操作失败信息（按条目 key 展示在卡片内）
 
-	entries     []convEntry // 对话流：回合与系统提示
-	draft       string      // 输入框内容
-	currentTurn *turnRecord // 当前活跃回合引用：回合结束才清空，失败/取消后收尾事件仍能归属
-	handoffTurn *turnRecord // 排队消息「立即发送」的新回合：已展示，等待旧回合 TurnEnd 后接管事件
-	nextTurn    int         // 回合 ID 分配器
-	nextTool    int         // 工具调用 ID 分配器
+	draft string // 当前会话输入框内容
 
-	compactingNow bool // 压缩事件即时标志（不等 2 秒轮询也能显示「正在压缩」）
-
-	session      sessionState       // 会话列表、当前会话与历史抽屉
-	workspace    workspaceState     // 当前工作目录、最近目录与切换弹窗状态
-	notice       noticeState        // 全局提示条
-	model        modelState         // 模型选择器
-	snapshots    snapshotsState     // 后台数据快照（applyStateSnapshots 落地）
-	confirm      confirmState       // 危险操作二次确认
-	lists        listStates         // 各面板列表滚动与搜索过滤
-	perm         permDialogState    // 权限确认对话框状态
-	askUser      askUserDialogState // 提问对话框状态
+	session      sessionState                  // 会话列表、当前查看会话与历史抽屉
+	workspace    workspaceState                // 工作区列表与管理/新建任务弹窗
+	notice       noticeState                   // 全局提示条
+	model        modelState                    // 模型选择器
+	snapshots    snapshotsState                // 后台数据快照（applyStateSnapshots 落地）
+	confirm      confirmState                  // 危险操作二次确认
+	lists        listStates                    // 各面板列表滚动与搜索过滤
+	perm         permDialogState               // 当前会话权限确认对话框 open 状态
+	askUser      askUserDialogState            // 当前会话提问对话框 open 状态
+	permPending  map[string]*pendingPermission // 按会话待确认权限请求
+	askPending   map[string]*pendingAsk        // 按会话待作答题问
 	cron         cronPanelState
 	toolPanel    toolsPanelState
 	settings     settingsState
@@ -525,17 +551,22 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 		backend:      bk,
 		nav:          "chat",
 		pluginErrors: map[string]string{},
+		chats:        map[string]*chatView{},
+		permPending:  map[string]*pendingPermission{},
+		askPending:   map[string]*pendingAsk{},
 		// 代码块按行换行展示，无需横向滚动即可读全一行。
 		md: markdown.Options{WrapCode: true},
 		cron: cronPanelState{
 			running:   map[string]bool{},
 			runs:      map[string][]backend.CronRunRecord{},
 			expanded:  map[string]bool{},
-			editDraft: map[string]*cronEditDraft{},
-			editErr:   map[string]string{},
 			draftOpts: defaultCronKindDraft(),
 		},
-		session: sessionState{drafts: map[string]sessionDraft{}},
+		session: sessionState{
+			drafts:  map[string]sessionDraft{},
+			running: map[string]bool{},
+			unread:  map[string]bool{},
+		},
 		toolPanel: toolsPanelState{
 			tab:   "builtin",
 			mcp:   map[string]*mcpRuntime{},
@@ -563,6 +594,7 @@ func newChatApp(bk Backend, loggers ...*slog.Logger) *chatApp {
 			break
 		}
 	}
+	app.chat = newChatView("")
 	return app
 }
 
@@ -576,28 +608,22 @@ func Run(bk Backend) error {
 	app.model.models, app.model.defaultModel = cfg.Models, cfg.ActiveModel
 	app.model.subagentModel = cfg.SubagentModel
 	app.model.activeModel = cfg.ActiveModel
-	if cfg.SessionModel != "" {
-		app.model.activeModel = cfg.SessionModel
-	}
-	app.workspace.current = cfg.WorkDir
-	if app.workspace.recent = bk.RecentWorkspaces(); app.workspace.recent == nil {
-		app.workspace.recent = []string{}
-	}
-	app.restoreHistory()
-	app.navForPoll.Store("chat")
+	app.initFromBackend()
 
 	// 二实例启动转交到此进程：唤起主窗口（即使已隐藏到托盘）。
 	mygo.App.OnSecondInstance(func([]string, string) { app.handleSecondInstance() })
 
 	mygo.App.WhenReady(func() {
 		app.sh = shell.NewShell(shell.ShellOptions{
-			Title:    "Desktop Agent",
-			Width:    1080,
-			Height:   740,
-			StateKey: "desktop-agent-main",
-			Left:     app.leftNav,
-			Content:  app.view,
-			Theme:    contentTheme,
+			Title:        "Desktop Agent",
+			Width:        1080,
+			Height:       740,
+			StateKey:     "desktop-agent-main",
+			LeftWidth:    260,
+			LeftMinWidth: 220,
+			Left:         app.leftNav,
+			Content:      app.view,
+			Theme:        contentTheme,
 		})
 		app.win = app.sh.Window()
 		// 订阅回合事件：回合 goroutine → win.Update → 主线程状态。
@@ -615,22 +641,19 @@ func Run(bk Backend) error {
 			}
 		})
 		app.setupDesktopIntegration()
-		safego.Go("ui.poller", func() { app.statePoller() })
-		app.pollSnapshotsAsync() // 启动即拉一次首屏快照，不等第一个 2 秒 tick
+		app.pollSnapshotsAsync() // 启动拉一次首屏快照
 	})
 	return mygo.App.Run()
 }
 
-// setNav 切换面板：同步更新后台轮询镜像，并立即补拉一次该页快照，
-// 避免切页后最多等 2 秒才看到内容。只在 UI 主线程调用。
+// setNav 切换面板并立即按新页面拉一次快照，避免切页后内容滞后。只在 UI 主线程调用。
 func (a *chatApp) setNav(id string) {
 	a.nav = id
-	a.navForPoll.Store(id)
 	a.pollSnapshotsAsync()
 }
 
 // syncConfigNow 配置变更后立即同步模型列表与选中项，并用一次带新序号的
-// 补拉压过在途的旧轮询快照（否则刚切换的那一下可能被旧值闪回）。
+// 补拉压过在途的旧快照（否则刚切换的那一下可能被旧值闪回）。
 // 仅在 UI 主线程调用；窗口未就绪时跳过补拉，同步部分仍然生效。
 func (a *chatApp) syncConfigNow() {
 	cfg := a.backend.Config()
@@ -639,13 +662,14 @@ func (a *chatApp) syncConfigNow() {
 	a.model.subagentModel = cfg.SubagentModel
 	a.applySessionModel(cfg.ActiveModel)
 	a.settings.cfg = nil // 设置页快照缓存失效（「当前模型」行要反映新值）
+	a.refreshSessionUsage(a.session.sessionID)
 	a.pollSnapshotsAsync()
 }
 
-// currentNav 返回后台轮询可读的当前面板（无数据竞争）。
+// currentNav 返回当前面板（只在 UI 主线程调用）。
 func (a *chatApp) currentNav() string {
-	if v, ok := a.navForPoll.Load().(string); ok {
-		return v
+	if a.nav == "" {
+		return "chat"
 	}
-	return "chat"
+	return a.nav
 }

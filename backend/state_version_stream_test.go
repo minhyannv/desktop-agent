@@ -13,7 +13,7 @@ func TestStreamDeltaEventsDoNotBumpStateVersion(t *testing.T) {
 	var got AgentEvent
 	sys.SetOnEvent(func(ev AgentEvent) { got = ev })
 
-	sys.agent.Emit(agent.AgentEvent{Kind: agent.EventTextDelta, StreamID: "s1", Text: "tok1"})
+	sys.emitEvent(agent.AgentEvent{Kind: agent.EventTextDelta, StreamID: "s1", Text: "tok1"})
 	v1 := sys.StateVersion()
 	if v1 != v0 {
 		t.Fatalf("EventTextDelta 不应推进全局 StateVersion: before=%d after=%d", v0, v1)
@@ -22,13 +22,13 @@ func TestStreamDeltaEventsDoNotBumpStateVersion(t *testing.T) {
 		t.Fatalf("流式事件仍应携带当前版本号供参考: got=%d want=%d", got.Version, v1)
 	}
 
-	sys.agent.Emit(agent.AgentEvent{Kind: agent.EventReasoningDelta, StreamID: "s1", Text: "think"})
+	sys.emitEvent(agent.AgentEvent{Kind: agent.EventReasoningDelta, StreamID: "s1", Text: "think"})
 	if gotV := sys.StateVersion(); gotV != v1 {
 		t.Fatalf("EventReasoningDelta 也不应推进 StateVersion: before=%d after=%d", v1, gotV)
 	}
 
 	// 改变可观察状态的事件仍然推进版本并带新版本号。
-	sys.agent.Emit(agent.AgentEvent{Kind: agent.EventTurnEnd})
+	sys.emitEvent(agent.AgentEvent{Kind: agent.EventTurnEnd})
 	if gotV := sys.StateVersion(); gotV <= v1 || got.Version != gotV {
 		t.Fatalf("状态变更事件应推进 StateVersion 并携带新版本: stateV=%d ev.Version=%d v1=%d", gotV, got.Version, v1)
 	}

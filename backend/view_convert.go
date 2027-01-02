@@ -12,14 +12,15 @@ import (
 
 func toAgentEvent(e agent.AgentEvent) AgentEvent {
 	return AgentEvent{
-		Kind:     string(e.Kind),
-		Tool:     e.Tool,
-		Text:     e.Text,
-		Detail:   e.Detail,
-		Status:   e.Status,
-		StreamID: e.StreamID,
-		RunID:    e.RunID,
-		CallID:   e.CallID,
+		Kind:      string(e.Kind),
+		Tool:      e.Tool,
+		Text:      e.Text,
+		Detail:    e.Detail,
+		Status:    e.Status,
+		StreamID:  e.StreamID,
+		RunID:     e.RunID,
+		CallID:    e.CallID,
+		SessionID: e.SessionID,
 	}
 }
 
@@ -48,15 +49,16 @@ func (p permissionPolicy) OutsideWorkspaceMode() hooks.PermissionMode {
 
 func toCronJob(j cron.CronJob) CronJob {
 	view := CronJob{
-		ID:       j.ID,
-		Kind:     string(j.Kind),
-		Cron:     j.Cron,
-		Prompt:   j.Prompt,
-		Model:    j.Model,
-		State:    string(j.State),
-		LastRun:  j.LastRun,
-		RunCount: j.RunCount,
-		NextRun:  j.NextRun,
+		ID:          j.ID,
+		Kind:        string(j.Kind),
+		Cron:        j.Cron,
+		Prompt:      j.Prompt,
+		Model:       j.Model,
+		WorkspaceID: j.WorkspaceID,
+		State:       string(j.State),
+		LastRun:     j.LastRun,
+		RunCount:    j.RunCount,
+		NextRun:     j.NextRun,
 	}
 	if j.OnceAt != nil {
 		view.OnceAt = *j.OnceAt
@@ -74,10 +76,11 @@ func toCronJobs(js []cron.CronJob) []CronJob {
 
 func fromJobSpec(spec JobSpec) cron.JobSpec {
 	return cron.JobSpec{
-		Kind:   cron.Kind(spec.Kind),
-		Cron:   spec.Cron,
-		OnceAt: spec.OnceAt,
-		Prompt: spec.Prompt,
-		Model:  spec.Model,
+		Kind:        cron.Kind(spec.Kind),
+		Cron:        spec.Cron,
+		OnceAt:      spec.OnceAt,
+		Prompt:      spec.Prompt,
+		Model:       spec.Model,
+		WorkspaceID: spec.WorkspaceID,
 	}
 }

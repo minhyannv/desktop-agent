@@ -268,11 +268,9 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 	defer s.bumpStateVersion()
 
 	// 回合或定时任务运行中拒绝导入：导入会改权限/模型/hooks/工作配置，不能中途热换活动回合的策略。
-	if s.engine != nil {
-		release, ok := s.engine.TryLockIdle()
-		if !ok {
-			return nil, errcode.Errorf(errcode.ErrATurnIsRunningWaitForItToFinishBeforeImportingABackup)
-		}
+	if release, ok := s.allRuntimesIdle(); !ok {
+		return nil, errcode.Errorf(errcode.ErrATurnIsRunningWaitForItToFinishBeforeImportingABackup)
+	} else {
 		defer release()
 	}
 	if s.cronR != nil && len(s.cronR.RunningJobs()) > 0 {
@@ -315,9 +313,7 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 		if err := s.cfg.ApplyBackup(cfgRaw); err != nil {
 			return nil, err
 		}
-		if s.agent != nil {
-			s.agent.ApplyConfig()
-		}
+		s.applyConfigToRuntimes()
 	}
 
 	// 2. 记忆（单份文本：备份中存在时整份覆盖，导入失败记警告不中断）
@@ -429,9 +425,7 @@ func (s *System) ImportBackup(path string) (*BackupImportSummary, error) {
 			return summary, errcode.Errorf(errcode.ErrFailedToImportCronTasks, err)
 		}
 	}
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logger().Info("backup imported", "path", path, "warnings", len(summary.Warnings))
 	return summary, nil
 }

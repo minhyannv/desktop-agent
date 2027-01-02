@@ -32,14 +32,14 @@ func chatCompletionJSON(content string) string {
 func buildRunTestAgent(t *testing.T, llmURL string) *Agent {
 	t.Helper()
 	dataDir := t.TempDir()
-	return buildRunTestAgentIn(t, llmURL, dataDir, workspace.NewRoot(dataDir, workspace.Options{}))
+	return buildRunTestAgentIn(t, llmURL, dataDir, workspace.Static(dataDir))
 }
 
 // buildRunTestAgentWith 同 buildRunTestAgent，并返回可继续配置的配置中心与 Hook 系统。
 func buildRunTestAgentWith(t *testing.T, llmURL string) (*Agent, *config.Config, *hooks.HookSystem) {
 	t.Helper()
 	dataDir := t.TempDir()
-	return buildRunTestAgentInParts(t, llmURL, dataDir, workspace.NewRoot(dataDir, workspace.Options{}))
+	return buildRunTestAgentInParts(t, llmURL, dataDir, workspace.Static(dataDir))
 }
 
 // buildRunTestAgentIn 用指定数据根与工作区 Provider 构造最小可跑 Agent。

@@ -1,11 +1,30 @@
 package backend
 
+import "desktop-agent/backend/errcode"
+
 func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
 
+// validateCronWorkspace 校验定时任务显式绑定的工作区存在且非空。
+func (s *System) validateCronWorkspace(workspaceID string) error {
+	if workspaceID == "" {
+		return errcode.New(errcode.ErrNoWorkspaceFound)
+	}
+	if s.registry == nil {
+		return errcode.New(errcode.ErrWorkspaceIsNotInitialized)
+	}
+	if _, ok := s.registry.Get(workspaceID); !ok {
+		return errcode.New(errcode.ErrWorkspaceNotFound)
+	}
+	return nil
+}
+
 // CreateCronJob 手动创建一个定时任务（调度定义非法时返回错误）。
-// 面板与 LLM 工具共用同一套语义。
+// 面板与 LLM 工具共用同一套语义；任务必须显式绑定一个工作区。
 func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
 	defer s.bumpStateVersion()
+	if err := s.validateCronWorkspace(spec.WorkspaceID); err != nil {
+		return CronJob{}, err
+	}
 
 	job, err := s.cron.Schedule(fromJobSpec(spec))
 	if err != nil {
@@ -21,6 +40,9 @@ func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
 // 定义非法或任务不存在返回错误。
 func (s *System) UpdateCronJob(id string, spec JobSpec) error {
 	defer s.bumpStateVersion()
+	if err := s.validateCronWorkspace(spec.WorkspaceID); err != nil {
+		return err
+	}
 
 	if _, err := s.cron.Reschedule(id, fromJobSpec(spec)); err != nil {
 		s.logger().Warn("cron update failed", "id", id, "kind", spec.Kind, "error", err)
@@ -47,6 +69,7 @@ func (s *System) CronRuns(jobID string) []CronRunRecord { return s.cronR.Runs(jo
 // RunCronNow 手动触发一次定时任务（与到点触发同一执行路径）。
 // 返回是否获准执行：任务不存在、已在执行中或执行器已关闭都返回 false，
 // 前端据此区分「已触发」与「未触发」，不会把被拒绝的请求显示成已启动。
+// 手动运行是额外执行：不改变调度状态与原定时刻，但计入最近运行时间与运行次数。
 func (s *System) RunCronNow(jobID string) bool {
 	defer s.bumpStateVersion()
 
@@ -57,8 +80,10 @@ func (s *System) RunCronNow(jobID string) bool {
 	accepted, reason := s.cronR.TryStart(job)
 	if !accepted {
 		s.logger().Info("cron manual run refused", "id", jobID, "reason", reason)
+		return false
 	}
-	return accepted
+	s.cron.RecordManualRun(jobID)
+	return true
 }
 
 // CronRunning 返回正在执行的定时任务 ID 集合（运行态权威来源；

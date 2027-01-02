@@ -26,34 +26,32 @@ func TestModelPickerMarksMissingActiveModel(t *testing.T) {
 func TestSessionSwitchClearsStaleModelOverride(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2"}}
-	fake.sessionID = "s1"
-	fake.cfg.SessionModel = "m2"
-	app.session.sessionID = "s1"
-	app.applySessionModel(fake.cfg.ActiveModel)
+	fake.sessions = []backend.SessionMeta{
+		{ID: "s1", WorkspaceID: "ws-1", WorkDir: "/work/default"},
+		{ID: "s2", WorkspaceID: "ws-1", WorkDir: "/work/default"},
+		{ID: "s3", WorkspaceID: "ws-1", WorkDir: "/work/default"},
+	}
+	fake.sessionModels = map[string]string{"s1": "m2", "s3": "m2"}
+	app.refreshSessions()
+	app.openSessionByID("s1")
 	if app.model.activeModel != "m2" {
 		t.Fatalf("有覆盖的会话应显示 m2，got %q", app.model.activeModel)
 	}
 
-	// 切到没有覆盖的会话（按钮/刷新路径）
-	fake.sessionID = "s2"
-	fake.cfg.SessionModel = ""
-	app.refreshSessions()
+	// 切到没有覆盖的会话
+	app.openSessionByID("s2")
 	if app.model.activeModel != "m1" {
 		t.Errorf("切到无覆盖会话后应回落到默认模型 m1，got %q", app.model.activeModel)
 	}
 
-	// 切到有覆盖的会话再经轮询路径切走（syncSessionID）
-	fake.cfg.SessionModel = "m2"
-	fake.sessionID = "s3"
-	app.refreshSessions()
+	// 切到有覆盖的会话再切走
+	app.openSessionByID("s3")
 	if app.model.activeModel != "m2" {
 		t.Fatalf("s3 应显示 m2，got %q", app.model.activeModel)
 	}
-	fake.cfg.SessionModel = ""
-	fake.sessionID = "s4"
-	app.syncSessionID("s4")
+	app.openSessionByID("s2")
 	if app.model.activeModel != "m1" {
-		t.Errorf("轮询切换会话后也应回落到默认模型 m1，got %q", app.model.activeModel)
+		t.Errorf("切回无覆盖会话后也应回落到默认模型 m1，got %q", app.model.activeModel)
 	}
 }
 
@@ -113,8 +111,8 @@ func TestAttachmentSubmitFailureSurfacesReason(t *testing.T) {
 	if app.draft != "看这张图" || len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/big.png" {
 		t.Errorf("失败应保留草稿与附件: draft=%q files=%v", app.draft, app.pendingFiles)
 	}
-	if len(app.entries) != 0 || app.currentTurn != nil {
-		t.Errorf("失败应回滚 Waiting 回合卡: entries=%d current=%v", len(app.entries), app.currentTurn)
+	if len(app.chat.entries) != 0 || app.chat.currentTurn != nil {
+		t.Errorf("失败应回滚 Waiting 回合卡: entries=%d current=%v", len(app.chat.entries), app.chat.currentTurn)
 	}
 }
 
@@ -125,8 +123,8 @@ func TestAttachmentSubmitBusyRollsBack(t *testing.T) {
 	app.draft = "图"
 	app.pendingFiles = []string{"/tmp/a.png"}
 	app.send()
-	if len(fake.submitted) != 0 || len(app.entries) != 0 || app.currentTurn != nil {
-		t.Errorf("忙时不应提交或留下回合卡: submitted=%v entries=%d", fake.submitted, len(app.entries))
+	if len(fake.submitted) != 0 || len(app.chat.entries) != 0 || app.chat.currentTurn != nil {
+		t.Errorf("忙时不应提交或留下回合卡: submitted=%v entries=%d", fake.submitted, len(app.chat.entries))
 	}
 	if !strings.Contains(app.notice.notice, "上一回合尚未结束") || app.draft != "图" || len(app.pendingFiles) != 1 {
 		t.Errorf("忙时应提示原因并保留草稿/附件: notice=%q draft=%q files=%v", app.notice.notice, app.draft, app.pendingFiles)
@@ -145,9 +143,9 @@ func TestAttachmentSubmitSuccess(t *testing.T) {
 	if app.draft != "" || len(app.pendingFiles) != 0 {
 		t.Errorf("成功后应清空草稿与附件: draft=%q files=%v", app.draft, app.pendingFiles)
 	}
-	if len(app.entries) != 1 || app.entries[0].turn == nil || app.entries[0].turn.status != chat.Waiting ||
-		len(app.entries[0].turn.files) != 1 || app.entries[0].turn.files[0] != "/tmp/ok.png" {
-		t.Fatalf("应留下带附件的 Waiting 回合卡: %+v", app.entries)
+	if len(app.chat.entries) != 1 || app.chat.entries[0].turn == nil || app.chat.entries[0].turn.status != chat.Waiting ||
+		len(app.chat.entries[0].turn.files) != 1 || app.chat.entries[0].turn.files[0] != "/tmp/ok.png" {
+		t.Fatalf("应留下带附件的 Waiting 回合卡: %+v", app.chat.entries)
 	}
 	if app.submitting {
 		t.Error("完成后 submitting 应复位")
@@ -157,15 +155,18 @@ func TestAttachmentSubmitSuccess(t *testing.T) {
 // 带附件后台提交期间切换会话：已成功提交的内容不得在旧会话里以「未发送草稿」残留。
 func TestAttachmentSubmitAfterSessionSwitchClearsOldDraft(t *testing.T) {
 	app, fake := newTestApp("chat")
-	fake.sessionID = "s-old"
-	app.session.sessionID = "s-old"
+	fake.sessions = []backend.SessionMeta{
+		{ID: "s-old", WorkspaceID: "ws-1", WorkDir: "/work/default"},
+		{ID: "s-new", WorkspaceID: "ws-1", WorkDir: "/work/default"},
+	}
+	app.refreshSessions()
+	app.openSessionByID("s-old")
 	app.draft = "看图"
 	app.pendingFiles = []string{"/tmp/a.png"}
 	tr := app.appendTurn("看图", chat.Waiting)
 
 	// 模拟后台读图期间用户切到新会话：旧草稿被暂存进 drafts["s-old"]。
-	fake.sessionID = "s-new"
-	app.syncSessionID("s-new")
+	app.openSessionByID("s-new")
 	if app.draft != "" || len(app.pendingFiles) != 0 {
 		t.Fatalf("切到新会话后输入区应清空: draft=%q files=%v", app.draft, app.pendingFiles)
 	}
@@ -179,8 +180,7 @@ func TestAttachmentSubmitAfterSessionSwitchClearsOldDraft(t *testing.T) {
 	}
 
 	// 切回旧会话：不应恢复出已发送的文字与附件。
-	fake.sessionID = "s-old"
-	app.syncSessionID("s-old")
+	app.openSessionByID("s-old")
 	if app.draft != "" || len(app.pendingFiles) != 0 {
 		t.Errorf("切回旧会话不应恢复已发送草稿: draft=%q files=%v", app.draft, app.pendingFiles)
 	}

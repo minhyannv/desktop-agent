@@ -13,18 +13,6 @@ func NormalizeModelConfig(m ModelEntry) (ModelEntry, error) {
 	return config.NormalizeModelConfig(m)
 }
 
-// ValidAPIKind 报告 API 协议类型是否合法。
-func ValidAPIKind(kind string) bool { return config.ValidAPIKind(kind) }
-
-// ValidReasoningEffort 报告思考强度取值是否合法。
-func ValidReasoningEffort(s string) bool { return config.ValidReasoningEffort(s) }
-
-// ValidResponseFormat 报告响应格式取值是否合法。
-func ValidResponseFormat(s string) bool { return config.ValidResponseFormat(s) }
-
-// ValidToolChoice 报告工具选择取值是否合法。
-func ValidToolChoice(s string) bool { return config.ValidToolChoice(s) }
-
 // ValidSubagentName 报告子代理名称是否符合命名规则。
 func ValidSubagentName(name string) bool { return config.ValidSubagentName(name) }
 

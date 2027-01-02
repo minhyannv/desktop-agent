@@ -221,8 +221,11 @@ func (a *chatApp) marketAddDialog(c *ui.Context) {
 	frameDialog(c, &st.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("添加插件市场"), func() { st.open = false })
-			components.TextBox(c, &st.source, components.TextBoxOptions{}).
-				Placeholder(trText("例如 ./my-marketplace 或 owner/repo")).FillWidth()
+			ui.Column(c).FillWidth().Gap(space4).Children(func() {
+				formFieldLabel(c, trText("市场来源"), true, fontSmall, 0)
+				components.TextBox(c, &st.source, components.TextBoxOptions{}).
+					Placeholder(trText("例如 ./my-marketplace 或 owner/repo")).FillWidth()
+			})
 			if st.err != "" {
 				components.Text(c, st.err).FontSize(fontCaption).TextColor(t.Danger).Selectable()
 			}

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,57 +44,6 @@ func TestModelIDUsedInRequest(t *testing.T) {
 	ag.Run(context.Background(), "hi")
 	if gotModel != "api-model-id" {
 		t.Errorf("request model = %q, want api-model-id", gotModel)
-	}
-}
-
-func TestModelFallbackOnFailure(t *testing.T) {
-	var primaryHits, backupHits atomic.Int32
-	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		primaryHits.Add(1)
-		http.Error(w, `{"error":"bad key"}`, http.StatusUnauthorized)
-	}))
-	defer primary.Close()
-	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		backupHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, chatCompletionJSON("from-backup"))
-	}))
-	defer backup.Close()
-	ag, cfg, _ := buildRunTestAgentWith(t, primary.URL)
-	if err := cfg.SetModels([]config.ModelConfig{
-		{Name: "primary", BaseURL: primary.URL, APIKey: "bad"},
-		{Name: "backup", BaseURL: backup.URL, APIKey: "good"},
-	}, "primary"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.SetModelRouting("", "", []string{"backup"}); err != nil {
-		t.Fatal(err)
-	}
-	ag.ApplyConfig()
-	ag.llm.disableStreamingFor("primary")
-	ag.llm.disableStreamingFor("backup")
-	ag.bindSession(session.NewSessionID(), nil, nil)
-	ag.Run(context.Background(), "hi")
-	turns := ag.HistoryTurns()
-	if len(turns) != 1 || turns[0].Result != "done" || turns[0].Final != "from-backup" {
-		t.Fatalf("fallback turn = %+v", turns)
-	}
-	if primaryHits.Load() == 0 || backupHits.Load() == 0 {
-		t.Errorf("hits primary=%d backup=%d", primaryHits.Load(), backupHits.Load())
-	}
-	health := ag.health.Snapshot(cfg.LLMInfo().Models)
-	found := false
-	for _, h := range health {
-		if h.Name == "primary" {
-			found = true
-			// 401 属于非瞬态错误：应触发回退但不计入冷却/健康失败计数。
-			if h.Failures != 0 || h.Unavailable || h.LastError != "" {
-				t.Errorf("permanent error should not cool model health: %+v", h)
-			}
-		}
-	}
-	if !found {
-		t.Error("primary missing from health")
 	}
 }
 
@@ -171,19 +119,23 @@ func TestAnthropicThinkingSignatureReplay(t *testing.T) {
 	if len(persisted) != 2 {
 		t.Fatalf("persisted = %+v", persisted)
 	}
-	converted, _ := convertAnthropicMessages(persisted)
+	converted, _, err := buildAnthropicMessages(persisted)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(converted) != 2 {
 		t.Fatalf("converted = %+v", converted)
 	}
-	blocks, _ := converted[1].(map[string]any)["content"].([]any)
+	blocks := converted[1].Content
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %+v", blocks)
 	}
-	thinking, _ := blocks[0].(map[string]any)
-	if thinking["type"] != "thinking" || thinking["thinking"] != "think" || thinking["signature"] != "sig-1" {
-		t.Errorf("thinking block = %+v", thinking)
+	thinking, ok := blocks[0].(anthropicThinkingBlock)
+	if !ok || thinking.Type != "thinking" || thinking.Thinking != "think" || thinking.Signature != "sig-1" {
+		t.Errorf("thinking block = %+v", blocks[0])
 	}
-	if text, _ := blocks[1].(map[string]any); text["type"] != "text" || text["text"] != "answer" {
+	text, ok := blocks[1].(anthropicTextBlock)
+	if !ok || text.Type != "text" || text.Text != "answer" {
 		t.Errorf("text block = %+v", blocks[1])
 	}
 }
@@ -488,10 +440,10 @@ func TestSubagentRawProtocolSystemPromptNotDuplicated(t *testing.T) {
 // 模型为空时回退路由 SubagentModel，未配置时使用默认提示且权限默认不开放。
 func TestDefaultSubagentConfigRuntime(t *testing.T) {
 	cfg := config.LoadConfigFrom(t.TempDir() + "/config.json")
-	if err := cfg.SetModelsAndRouting([]config.ModelConfig{
+	if err := cfg.SetModelsAndSubagentModel([]config.ModelConfig{
 		{Name: "active", BaseURL: "https://x/v1", APIKey: "k"},
 		{Name: "sub", BaseURL: "https://x/v1", APIKey: "k"},
-	}, "active", "", "", nil); err != nil {
+	}, "active", ""); err != nil {
 		t.Fatal(err)
 	}
 	ag := NewAgent(Params{Cfg: cfg})
@@ -518,10 +470,10 @@ func TestDefaultSubagentConfigRuntime(t *testing.T) {
 		t.Errorf("默认子代理轮次上限 = %d, want 7", got)
 	}
 	ag0 := NewAgent(Params{Cfg: config.LoadConfigFrom(t.TempDir() + "/config0.json")})
-	if p0 := ag0.subagentSystemPrompt(); !strings.Contains(p0, config.DefaultSubagentPrompt) {
+	if p0 := ag0.subagentSystemPromptFor(ag0.defaultSubagentDef()); !strings.Contains(p0, config.DefaultSubagentPrompt) {
 		t.Errorf("未配置默认提示时应使用内置通用提示:\n%s", p0)
 	}
-	prompt := ag.subagentSystemPrompt()
+	prompt := ag.subagentSystemPromptFor(ag.defaultSubagentDef())
 	if !strings.HasPrefix(prompt, "你是团队默认子代理。") || strings.Contains(prompt, "You are a capable AI assistant") {
 		t.Errorf("默认提示应作为基础提示本身（不再拼接另一段固定身份说明）:\n%s", prompt)
 	}

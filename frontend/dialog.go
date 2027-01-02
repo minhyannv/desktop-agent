@@ -15,12 +15,18 @@ import (
 )
 
 // askPermission 处理一次权限确认请求（回合 goroutine 调用，阻塞直至用户决策）。
-// 状态置位经 win.Update 切到主线程渲染对话框，随后等待 perm.result 的决策；
-// 并行工具批（最多 4 个工具同时执行）里的多个审批请求由 ApprovalStore 的容量 1
-// FIFO 排队依次送达这里，因此同一时刻只会有一个未决弹窗；直接拒绝仅是防御性兜底。
+// 请求按 req.SessionID 归入对应会话的待决表：
+//   - 当前正在查看的会话：直接弹出阻断式权限对话框；
+//   - 后台会话：不自动切换视图，仅侧栏角标 + 系统通知；用户点击后切到该会话，弹窗随即出现。
+//
+// 每个会话同一时刻最多一条待决权限（后端 ApprovalStore 已按会话串行）；ctx 取消时按拒绝唤醒。
 func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionRequest) backend.PermissionDecision {
 	if a.win == nil {
 		return backend.PermissionDeny
+	}
+	sessionID := req.SessionID
+	if sessionID == "" {
+		sessionID = a.session.sessionID
 	}
 	ch := make(chan backend.PermissionDecision, 1)
 	a.win.Update(func() {
@@ -28,69 +34,89 @@ func (a *chatApp) askPermission(ctx context.Context, req backend.PermissionReque
 			ch <- backend.PermissionDeny
 			return
 		}
-		if a.perm.pending != nil {
+		if a.permPending == nil {
+			a.permPending = map[string]*pendingPermission{}
+		}
+		if _, exists := a.permPending[sessionID]; exists {
 			ch <- backend.PermissionDeny
 			return
 		}
-		a.perm.pending = &req
-		a.perm.result = ch
-		a.perm.open = true
-		a.notifyPermissionRequest(req)
+		copied := req
+		a.permPending[sessionID] = &pendingPermission{req: copied, result: ch}
+		if sessionID == a.session.sessionID {
+			a.perm.open = true
+		}
+		a.notifyPermissionRequest(copied)
 	})
 	select {
 	case dec := <-ch:
 		return dec
 	case <-ctx.Done():
-		// Stop/Shutdown：撤回弹窗并唤醒回合 goroutine，绝不让它悬挂在 channel 上。
-		// 清 state 前比对通道身份，避免误撤后来新回合的弹窗。
+		// Stop/Shutdown/删除会话：撤回该会话待决弹窗并唤醒回合 goroutine，绝不让它悬挂在 channel 上。
 		if a.win != nil {
 			a.win.Update(func() {
-				if a.perm.result == ch {
-					a.perm.pending = nil
-					a.perm.result = nil
-					a.perm.open = false
-				}
+				a.removePendingPermission(sessionID, ch)
 			})
 		}
 		return backend.PermissionDeny
 	}
 }
 
-// resolvePermission 结算当前权限确认（主线程）：
-// 清理待决状态并唤醒阻塞的回合 goroutine（决策经 perm.result 通道回传）。
-func (a *chatApp) resolvePermission(dec backend.PermissionDecision) {
-	req := a.perm.pending
-	ch := a.perm.result
-	if req == nil || ch == nil {
+// removePendingPermission 移除指定通道对应的待决权限（比对通道身份，避免误删后续请求）。
+func (a *chatApp) removePendingPermission(sessionID string, ch chan backend.PermissionDecision) {
+	p := a.permPending[sessionID]
+	if p == nil || p.result != ch {
 		return
 	}
-	a.perm.pending = nil
-	a.perm.result = nil
-	a.perm.open = false
+	delete(a.permPending, sessionID)
+	if sessionID == a.session.sessionID {
+		a.perm.open = false
+	}
+}
 
-	ch <- dec
+// resolvePermission 结算当前会话的权限确认（主线程）：清理待决状态并唤醒阻塞的回合 goroutine。
+func (a *chatApp) resolvePermission(dec backend.PermissionDecision) {
+	a.resolvePermissionFor(a.session.sessionID, dec)
+}
+
+// resolvePermissionFor 结算指定会话待决的权限确认。
+func (a *chatApp) resolvePermissionFor(sessionID string, dec backend.PermissionDecision) {
+	p := a.permPending[sessionID]
+	if p == nil {
+		return
+	}
+	delete(a.permPending, sessionID)
+	if sessionID == a.session.sessionID {
+		a.perm.open = false
+	}
+	p.result <- dec
 }
 
 // askUserQuestion 处理一次模型提问（回合 goroutine 调用，阻塞直至用户答复）。
-// 与权限确认分开：这里没有「本会话允许」语义，关闭弹窗只表示未作答。
-// win 为 nil 仅出现在单测/窗口未就绪时，直接置位不走 UI 线程。
+// 与权限确认一样按 q.SessionID 归属：后台会话只记角标并通知，切到该会话后才显示提问弹窗。
 func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) backend.UserAnswer {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	sessionID := q.SessionID
+	if sessionID == "" {
+		sessionID = a.session.sessionID
+	}
 	ch := make(chan backend.UserAnswer, 1)
 	setPending := func() {
-		if a.askUser.pending != nil {
+		if a.askPending == nil {
+			a.askPending = map[string]*pendingAsk{}
+		}
+		if _, exists := a.askPending[sessionID]; exists {
 			ch <- backend.UserAnswer{Cancelled: true}
 			return
 		}
 		copied := q
 		copied.Options = append([]string(nil), q.Options...)
-		a.askUser.pending = &copied
-		a.askUser.result = ch
-		a.askUser.open = true
-		a.askUser.draft = "" // 每次提问都从空草稿开始，不残留上一次的输入
-		a.askUser.focus++    // 请求输入框聚焦（FocusBind 目标值递增）
+		a.askPending[sessionID] = &pendingAsk{q: copied, result: ch, focus: 1}
+		if sessionID == a.session.sessionID {
+			a.askUser.open = true
+		}
 		a.notifyUserQuestion(copied)
 	}
 	if a.win != nil {
@@ -103,15 +129,7 @@ func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) b
 	case ans := <-ch:
 		return ans
 	case <-ctx.Done():
-		// Stop/Shutdown：撤回弹窗并唤醒回合 goroutine。比对通道身份，
-		// 避免误撤后来新回合刚弹出的提问。
-		clear := func() {
-			if a.askUser.result == ch {
-				a.askUser.pending = nil
-				a.askUser.result = nil
-				a.askUser.open = false
-			}
-		}
+		clear := func() { a.removePendingAsk(sessionID, ch) }
 		if a.win != nil {
 			a.win.Update(clear)
 		} else {
@@ -121,22 +139,36 @@ func (a *chatApp) askUserQuestion(ctx context.Context, q backend.UserQuestion) b
 	}
 }
 
-// resolveUserQuestion 结算当前提问（主线程）：清待决状态并把答复回传回合 goroutine。
-func (a *chatApp) resolveUserQuestion(ans backend.UserAnswer) {
-	if a.askUser.pending == nil || a.askUser.result == nil {
+// removePendingAsk 移除指定答复通道对应的待决提问。
+func (a *chatApp) removePendingAsk(sessionID string, ch chan backend.UserAnswer) {
+	p := a.askPending[sessionID]
+	if p == nil || p.result != ch {
 		return
 	}
-	ch := a.askUser.result
-	a.askUser.pending = nil
-	a.askUser.result = nil
-	a.askUser.open = false
-	ch <- ans
+	delete(a.askPending, sessionID)
+	if sessionID == a.session.sessionID {
+		a.askUser.open = false
+	}
 }
 
-// submitAskUserText 用输入框内容结算一次提问；空白输入忽略，避免误触
-// 把空答复当成有效回答回传模型。
+// resolveUserQuestion 结算当前会话的提问（主线程）：清待决状态并把答复回传回合 goroutine。
+func (a *chatApp) resolveUserQuestion(ans backend.UserAnswer) {
+	p := a.askPending[a.session.sessionID]
+	if p == nil {
+		return
+	}
+	delete(a.askPending, a.session.sessionID)
+	a.askUser.open = false
+	p.result <- ans
+}
+
+// submitAskUserText 用当前会话提问的输入框内容结算；空白输入忽略，避免误触把空答复回传模型。
 func (a *chatApp) submitAskUserText() {
-	text := strings.TrimSpace(a.askUser.draft)
+	p := a.askPending[a.session.sessionID]
+	if p == nil {
+		return
+	}
+	text := strings.TrimSpace(p.draft)
 	if text == "" {
 		return
 	}
@@ -220,13 +252,20 @@ func dialogBodyMaxHeight(c *ui.Context) float32 {
 
 // formDialogCard 渲染表单弹窗内的分组卡片：统一表面、边框与内边距，
 // 让不同配置分组在视觉上清晰分层（子代理配置使用）。
-func formDialogCard(c *ui.Context, title, caption string, body func()) {
+func formDialogCard(c *ui.Context, title string, required bool, caption string, body func()) {
 	t := c.Theme()
 	ui.Box(c).FillWidth().Padding(space14, space16).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space10).Children(func() {
 		if title != "" || caption != "" {
 			ui.Column(c).FillWidth().Gap(space2).Children(func() {
 				if title != "" {
-					components.Text(c, title).FontSize(fontBody).Bold().TextColor(t.Text)
+					if required {
+						ui.Row(c).Gap(space2).AlignItems(ui.Center).Children(func() {
+							components.Text(c, "*").FontSize(fontBody).TextColor(t.Danger)
+							components.Text(c, title).FontSize(fontBody).Bold().TextColor(t.Text)
+						})
+					} else {
+						components.Text(c, title).FontSize(fontBody).Bold().TextColor(t.Text)
+					}
 				}
 				if caption != "" {
 					components.Text(c, caption).FontSize(fontCaption).TextColor(t.TextMuted)
@@ -237,10 +276,27 @@ func formDialogCard(c *ui.Context, title, caption string, body func()) {
 	})
 }
 
+// formFieldLabel 统一渲染字段标签：必填项在文字前加红色星号。
+// width 为 0 时按内容自适应；行内标签可传入固定宽度保持输入框对齐。
+func formFieldLabel(c *ui.Context, label string, required bool, fontSize, width float32) {
+	render := func() {
+		if required {
+			components.Text(c, "*").FontSize(fontSize).TextColor(c.Theme().Danger)
+		}
+		components.Text(c, label).FontSize(fontSize).TextColor(c.Theme().TextMuted)
+	}
+	row := ui.Row(c).Gap(space2).AlignItems(ui.Center)
+	if width > 0 {
+		row.Width(width).Children(render)
+		return
+	}
+	row.Children(render)
+}
+
 // formFieldColumn 渲染纵向字段列：上方字段名、中间输入控件、下方说明提示。
-func formFieldColumn(c *ui.Context, label, hint string, field func()) {
+func formFieldColumn(c *ui.Context, label string, required bool, hint string, field func()) {
 	ui.Column(c).Gap(space4).Grow(1).MinWidth(180).Children(func() {
-		components.Text(c, label).FontSize(fontSmall).TextColor(c.Theme().TextMuted)
+		formFieldLabel(c, label, required, fontSmall, 0)
 		field()
 		if hint != "" {
 			components.Text(c, hint).FontSize(fontCaption).TextColor(c.Theme().TextMuted)
@@ -319,7 +375,7 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 				a.resolveConfirm(false)
 			})
 			// 正文限高滚动，底部操作按钮固定在弹窗外层不随正文推出屏幕。
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Children(func() {
 				components.Text(c, req.body).FillWidth().FontSize(fontSmall).TextColor(c.Theme().Text).Selectable()
 			})
@@ -344,10 +400,16 @@ func (a *chatApp) confirmDialog(c *ui.Context) {
 // 决策两档：允许一次 / 本会话允许（当前会话内同一审批对象不再询问）。
 // 无论配置为每次审批还是本会话审批，弹窗都同时提供这两档。
 func (a *chatApp) permissionDialog(c *ui.Context) {
-	req := a.perm.pending
-	if req == nil {
+	pending := a.permPending[a.session.sessionID]
+	if pending == nil {
+		a.perm.open = false
 		return
 	}
+	// 对话框只属于当前查看的会话；后台会话的待决请求只体现为侧栏角标与通知。
+	if !a.perm.open {
+		a.perm.open = true
+	}
+	req := &pending.req
 	t := c.Theme()
 	dlg := frameDialog(c, &a.perm.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
@@ -355,7 +417,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 				a.resolvePermission(backend.PermissionDeny)
 			})
 			// 限高滚动正文：长 bash 脚本/长路径在内部滚动查看，底部按钮始终可见。
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
 				components.Text(c, trText("工具 ")+req.Tool+trText("：")+trBackendText(req.Reason)).
 					FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
@@ -383,7 +445,7 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 		})
 	})
 	// 用户真实 Esc / 背景点击关闭（Dismissed 通知）：按拒绝结算，回合 goroutine 不悬挂。
-	if dlg.Dismissed() && a.perm.pending != nil {
+	if dlg.Dismissed() && a.permPending[a.session.sessionID] != nil {
 		a.resolvePermission(backend.PermissionDeny)
 	}
 }
@@ -392,10 +454,15 @@ func (a *chatApp) permissionDialog(c *ui.Context) {
 // 一个自由文本输入框。选项只是快捷方式，用户总能自己作答。
 // Esc / 背景点击视为未作答，避免回合 goroutine 悬挂等待。
 func (a *chatApp) userQuestionDialog(c *ui.Context) {
-	q := a.askUser.pending
-	if q == nil {
+	pending := a.askPending[a.session.sessionID]
+	if pending == nil {
+		a.askUser.open = false
 		return
 	}
+	if !a.askUser.open {
+		a.askUser.open = true
+	}
+	q := &pending.q
 	t := c.Theme()
 	dlg := frameDialog(c, &a.askUser.open, dialogMD, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
@@ -403,7 +470,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 				a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 			})
 			// 问题与选项放限高滚动区；输入框与发送按钮固定在底部不被推出可视区。
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Gap(space10).Children(func() {
 				components.Text(c, q.Question).FillWidth().FontSize(fontSmall).TextColor(t.Text).Selectable()
 				if len(q.Options) > 0 {
@@ -422,15 +489,15 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 			if len(q.Options) > 0 {
 				placeholder = trText("或直接输入你的回答…")
 			}
-			input := components.TextBox(c.Key("ask-user-input"), &a.askUser.draft,
+			input := components.TextBox(c.Key("ask-user-input"), &pending.draft,
 				components.TextBoxOptions{}).
 				Placeholder(placeholder).
-				FocusBind(&a.askUser.focus, a.askUser.focus)
+				FocusBind(&pending.focus, pending.focus)
 			submitted := input.Submitted()
 			dialogActions(c, dialogAction{
 				label:    trText("发送"),
 				variant:  components.ButtonPrimary,
-				disabled: strings.TrimSpace(a.askUser.draft) == "",
+				disabled: strings.TrimSpace(pending.draft) == "",
 				onClick:  func() { submitted = true },
 			})
 			if submitted {
@@ -438,7 +505,7 @@ func (a *chatApp) userQuestionDialog(c *ui.Context) {
 			}
 		})
 	})
-	if dlg.Dismissed() && a.askUser.pending != nil {
+	if dlg.Dismissed() && a.askPending[a.session.sessionID] != nil {
 		a.resolveUserQuestion(backend.UserAnswer{Cancelled: true})
 	}
 }
@@ -479,6 +546,7 @@ type formDialogOptions struct {
 	renderFields    func(*ui.Context) // 自定义字段区（nil = 只渲染正文框）
 	body            *string           // 多行正文绑定
 	bodyLabel       string            // 正文区标签
+	bodyRequired    bool              // 正文是否必填：true 时标签前展示红色星号
 	bodyPlaceholder string            // 正文占位文案
 	errMsg          string            // 就地错误（空 = 不渲染）
 	saving          bool              // 保存进行中：禁用保存按钮并展示进行态
@@ -501,13 +569,13 @@ func (a *chatApp) formDialog(c *ui.Context, opts formDialogOptions) {
 			dialogHeader(c, opts.title, close)
 			// 正文（字段 + 编辑框 + 报错）放进限高滚动区，底部按钮固定在滚动区外：
 			// 小窗口或超长报错文本都不会把「取消/保存」挤出可视区域。
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				MaxHeight(dialogBodyMaxHeight(c)).Gap(sectionGap).Children(func() {
 				if opts.renderFields != nil {
 					opts.renderFields(c)
 				}
 				ui.Column(c).FillWidth().Gap(space6).Children(func() {
-					components.Text(c, opts.bodyLabel).FontSize(fontSmall).TextColor(t.TextMuted)
+					formFieldLabel(c, opts.bodyLabel, opts.bodyRequired, fontSmall, 0)
 					components.TextBox(c, opts.body, components.TextBoxOptions{Multiline: true}).
 						Placeholder(opts.bodyPlaceholder).Height(220)
 				})

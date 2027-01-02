@@ -22,35 +22,27 @@ import (
 // 流式优先：增量经 EventTextDelta 上报，成功后以 EventTextCommit 定稿；每次尝试换新 StreamID，前端据此丢弃失败轮预览。
 // 端点不支持流式时永久降级为非流式 New，当次仍用非流式补齐，不丢这一轮。
 func (a *Agent) callLLM(ctx context.Context, st *turnState, system string, requestMessages []openai.ChatCompletionMessageParamUnion, toolDefs []openai.ChatCompletionToolUnionParam) (*openai.ChatCompletion, error) {
-	candidates := a.modelCandidates(st)
-	var lastErr error
-	for _, cand := range candidates {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		resp, err := a.callLLMWithCandidate(ctx, st, cand, system, requestMessages, toolDefs)
-		if err == nil {
-			a.health.RecordModelSuccess(cand.cfg.Name)
-			if cand.cfg.Name != st.model {
-				// 回退仅作用于本次请求：不改写回合绑定，下一轮仍从主模型重新评估候选链。
-				a.logger().Info("model fallback succeeded", "from", st.model, "to", cand.cfg.Name)
-			}
-			return resp, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil || recovery.IsPromptTooLongErr(err) {
-			return nil, err
-		}
-		// 只有瞬态错误（429/5xx/超时）计入冷却，配置/鉴权类错误不污染模型健康度。
-		if recovery.IsTransient(err) {
-			a.health.RecordModelFailure(cand.cfg.Name, err.Error())
-		}
-		a.logger().Warn("model call failed", "model", cand.cfg.Name, "error", err)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	if lastErr == nil {
-		lastErr = errNoModel
+	cand := modelCandidate{cfg: st.modelConfig, client: st.client}
+	if cand.client.Options == nil {
+		cand.client = NewModelClient(cand.cfg)
 	}
-	return nil, lastErr
+	resp, err := a.callLLMWithCandidate(ctx, st, cand, system, requestMessages, toolDefs)
+	if err == nil {
+		a.health.RecordModelSuccess(cand.cfg.Name)
+		return resp, nil
+	}
+	// 只有瞬态错误（429/5xx/超时）计入冷却，配置/鉴权类错误不污染模型健康度。
+	if recovery.IsTransient(err) {
+		a.health.RecordModelFailure(cand.cfg.Name, err.Error())
+	}
+	a.logger().Warn("model call failed", "model", cand.cfg.Name, "error", err)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, err
 }
 
 // callLLMWithCandidate 对单个候选模型发起请求（流式优先，失败降级非流式）。
@@ -313,7 +305,7 @@ func (a *Agent) commitModelOutput(st *turnState, streamID string, resp *openai.C
 	if resp != nil && len(resp.Choices) > 0 && resp.Choices[0].FinishReason != "length" {
 		if text := strings.TrimSpace(reasoning); text != "" {
 			a.Emit(AgentEvent{Kind: EventReasoningCommit, StreamID: streamID, Text: text})
-			st.thinking = append(st.thinking, text)
+			st.appendThinking(text)
 		}
 	}
 	a.commitStreamText(st, streamID, resp)
@@ -380,24 +372,12 @@ func compactCallerFor(cfg config.ModelConfig, client openai.Client) compact.Chat
 	return compact.ClientChatCompletion(client)
 }
 
-// compactTarget 返回上下文压缩使用的模型目标：配置了辅助模型时使用辅助模型，
-// 否则沿用当前回合绑定的模型。模型未显式配置思考强度时强制关闭思考以节省 token；
+// compactTarget 返回上下文压缩使用的模型目标：沿用当前回合绑定的模型。
+// 模型未显式配置思考强度时强制关闭思考以节省 token；
 // 配置了思考强度时按模型选项发送。
 func (a *Agent) compactTarget(st *turnState) (compact.ChatCompletionFunc, string, []option.RequestOption) {
 	cfg := st.modelConfig
 	client := st.client
-	if a.cfg != nil {
-		if utilName := a.cfg.ModelRoutingInfo().UtilityModel; utilName != "" {
-			info := a.cfg.LLMInfo()
-			for _, m := range info.Models {
-				if m.Name == utilName && !m.Disabled {
-					cfg = m
-					client = NewModelClient(m)
-					break
-				}
-			}
-		}
-	}
 	opts := modelRequestOptions(cfg, false)
 	if strings.TrimSpace(cfg.ReasoningEffort) == "" {
 		opts = append(reasoningSuppressOpts(), opts...)

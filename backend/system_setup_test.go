@@ -11,7 +11,6 @@ import (
 	"desktop-agent/backend/memory"
 	"desktop-agent/backend/plan"
 	"desktop-agent/backend/skill"
-	"desktop-agent/backend/workspace"
 )
 
 // 组装根的 setup* 函数都接受 dataDir / workDir / cfg 参数，不碰全局 logger
@@ -19,31 +18,34 @@ import (
 // 这里不测 Setup() 本体：它调 logger.Init → slog.SetDefault，是全局副作用。
 
 // TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools 锁住共享工具表的边界：
-// 内置工具必须齐全，而 spawn_subagent / memory_write 是主 Agent 专属，由
-// registerMainOnlyTools 后加，setupTools 阶段不得出现。
+// 共享表只放跨会话共用的能力；工作区文件/bash 工具由每个 Agent 按自身工作区
+// 注册，spawn_subagent / memory_write / ask_user 属主 Agent 实例专属，
+// setupTools 阶段都不得出现。
 // web_fetch 属共享表：cron 子代理无人值守时同样可以抓公开网页。
 func TestSetupToolsBuildsSharedPoolWithoutMainOnlyTools(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
+	reg := setupTools(plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
 
 	for _, name := range []string{
-		"bash", "read_file", "write_file", "edit_file", "glob", "grep",
-		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact", "web_fetch", "web_search",
-		"get_current_time", "send_email",
+		"todo_write", "load_skill", "list_skills", "load_skill_resource", "compact",
+		"web_fetch", "web_search", "get_current_time", "send_email",
 	} {
 		if reg.Get(name) == nil {
 			t.Errorf("共享工具表缺少 %q", name)
 		}
 	}
-	for _, name := range []string{"spawn_subagent", "memory_write", "memory_read"} {
+	for _, name := range []string{
+		"bash", "read_file", "write_file", "edit_file", "glob", "grep",
+		"spawn_subagent", "memory_write", "memory_read", "ask_user",
+	} {
 		if reg.Get(name) != nil {
-			t.Errorf("%q 不该由 setupTools 注册（属主 Agent 专属）", name)
+			t.Errorf("%q 不该由 setupTools 注册（属 Agent 实例专属或按工作区绑定）", name)
 		}
 	}
-	if got := len(reg.Names()); got != 15 {
-		t.Errorf("共享工具数 = %d, want 15；新增内置工具需同步更新本用例", got)
+	if got := len(reg.Names()); got != 9 {
+		t.Errorf("共享工具数 = %d, want 9；新增内置工具需同步更新本用例", got)
 	}
 }
 
@@ -53,7 +55,7 @@ func TestSetupToolsWebSearchReadsLiveConfig(t *testing.T) {
 	dir := t.TempDir()
 	catalog := skill.NewSkillCatalog(filepath.Join(dir, "skills"))
 	cfg := config.LoadConfigFrom(filepath.Join(dir, "config.json"))
-	reg := setupTools(workspace.NewRoot(dir, workspace.Options{}), plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
+	reg := setupTools(plan.NewStore(), catalog, configToolPorts{cfg: cfg}, nil)
 	tool := reg.Get("web_search")
 	if tool == nil {
 		t.Fatal("共享工具表缺少 web_search")

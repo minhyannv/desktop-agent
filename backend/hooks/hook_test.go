@@ -203,6 +203,28 @@ func TestPermissionHookModes(t *testing.T) {
 		}
 	})
 
+	t.Run("策略拒绝：不弹窗直接短路且不受会话许可影响", func(t *testing.T) {
+		h, asked := recordingHook(PermissionAllowOnce)
+		h.Approvals().Allow("bash")
+		out, _ := runHook(h, fakePolicy{toolModes: map[string]PermissionMode{"bash": ModeDeny}}, t.TempDir(), "bash", map[string]any{"command": "ls"})
+		if !strings.Contains(out, "approval policy") {
+			t.Fatalf("策略拒绝应回填策略原因，got %q", out)
+		}
+		if len(*asked) != 0 {
+			t.Fatalf("策略拒绝不应弹窗，got %d 次", len(*asked))
+		}
+	})
+
+	t.Run("策略拒绝在无人值守下同样直接拒绝", func(t *testing.T) {
+		h, asked := recordingHook(PermissionAllowOnce)
+		hook := NewPermissionHook(h.Approvals(), fakePolicy{toolModes: map[string]PermissionMode{"bash": ModeDeny}})
+		tc := &ToolCallCtx{Name: "bash", Unattended: true, Ctx: context.Background(),
+			Input: map[string]any{"command": "ls"}}
+		if out := hook(tc); !strings.Contains(out, "approval policy") || len(*asked) != 0 {
+			t.Fatalf("策略拒绝应直接拒绝且不弹窗，out=%q asked=%d", out, len(*asked))
+		}
+	})
+
 	t.Run("策略未注入时按每次审批", func(t *testing.T) {
 		h, asked := recordingHook(PermissionAllowOnce)
 		out, _ := runHook(h, nil, t.TempDir(), "read_file", map[string]any{"path": "a.txt"})
@@ -320,6 +342,22 @@ func TestPermissionHookOutsideWorkspace(t *testing.T) {
 		dir := t.TempDir()
 		if out, _ := runHook(h, policy, dir, "read_file", map[string]any{"path": outsidePath(dir)}); out == "" {
 			t.Fatal("越界被拒应短路")
+		}
+	})
+
+	t.Run("越界策略拒绝：工具免审批也直接拒绝且不置位许可", func(t *testing.T) {
+		h, asked := recordingHook(PermissionAllowOnce)
+		policy := fakePolicy{toolModes: map[string]PermissionMode{"read_file": ModeAllow}, outside: ModeDeny}
+		dir := t.TempDir()
+		out, tc := runHook(h, policy, dir, "read_file", map[string]any{"path": outsidePath(dir)})
+		if !strings.Contains(out, "approval policy") || !strings.Contains(out, "工作区外路径") {
+			t.Fatalf("越界策略拒绝应回填越界原因，got %q", out)
+		}
+		if len(*asked) != 0 {
+			t.Fatalf("越界策略拒绝不应弹窗，got %d 次", len(*asked))
+		}
+		if tc.OutsideApproved {
+			t.Error("越界策略拒绝不应置位 OutsideApproved")
 		}
 	})
 }

@@ -267,20 +267,6 @@ func disabledToolMessage(name string) string {
 	return fmt.Sprintf("Permission denied: tool %q is disabled in Settings", name)
 }
 
-// subToolDefinitions 按工具开关导出子代理的工具定义。
-// 子代理不走 assembleToolPool，禁用工具不进入其工具表。
-func (a *Agent) subToolDefinitions() []openai.ChatCompletionToolUnionParam {
-	defs := make([]openai.ChatCompletionToolUnionParam, 0, len(a.subTools.Names()))
-	for _, name := range a.subTools.Names() {
-		tool := a.subTools.Get(name)
-		if tool == nil || !a.toolEnabled(name) {
-			continue
-		}
-		defs = append(defs, tool.Definition())
-	}
-	return defs
-}
-
 // RegisterTool 向本 Agent 的克隆工具表追加工具（如 task 工具）。
 // 不影响创建它的共享注册表，也不影响其他 Agent。
 func (a *Agent) RegisterTool(t tools.Tool) { a.tools.Register(t) }

@@ -14,6 +14,8 @@ import (
 	"desktop-agent/backend/skill"
 	"desktop-agent/backend/tools"
 	"desktop-agent/backend/usercommand"
+	"desktop-agent/backend/workspace"
+	"desktop-agent/backend/worktree"
 )
 
 // 本文件是门面暴露的全部视图类型与协议常量。
@@ -27,15 +29,19 @@ type ContextUsage = agent.ContextUsage
 // Todo 是计划面板展示的一条待办。
 type Todo = plan.Todo
 
+// Workspace 是注册工作区视图。
+type Workspace = workspace.Workspace
+
 // TurnStep 是回合内一次工具调用的持久化摘要（重启后恢复工具卡）。
 type TurnStep = session.TurnStep
 
-// TurnItem 是回合时间线中的一项（用户输入/助手中间答复/工具步骤/系统提示）。
+// TurnItem 是回合时间线中的一项（用户输入/助手中间答复/思考过程/工具步骤/系统提示）。
 type TurnItem = session.TurnItem
 
 const (
 	TurnItemKindUser      = session.TurnItemKindUser
 	TurnItemKindAssistant = session.TurnItemKindAssistant
+	TurnItemKindThinking  = session.TurnItemKindThinking
 	TurnItemKindTool      = session.TurnItemKindTool
 	TurnItemKindNotice    = session.TurnItemKindNotice
 )
@@ -46,8 +52,11 @@ type TurnSummary = session.TurnSummary
 // SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
 type SessionMeta = session.SessionMeta
 
-// SessionSearchHit 是会话全文搜索命中。
-type SessionSearchHit = session.SearchHit
+// WorktreeMeta 是隔离会话的 git worktree 绑定信息。
+type WorktreeMeta = session.WorktreeMeta
+
+// WorktreeStatus 是隔离任务合并前的状态快照。
+type WorktreeStatus = worktree.Status
 
 // UserCommand / UserCommandInfo 是用户自定义斜杠命令。
 type UserCommand = usercommand.Command
@@ -155,15 +164,16 @@ type UserAsker = hooks.UserAsker
 
 // AgentEvent 是前后端交互的统一事件协议。
 type AgentEvent struct {
-	Kind     string // 事件类型（Event* 常量）
-	Tool     string // 相关工具/对象名
-	Text     string // 人类可读描述
-	Detail   string // 补充细节
-	Status   string // 状态标记
-	StreamID string // 流式输出标识
-	RunID    string // 子代理运行标识
-	CallID   string // 工具调用 ID（并行调用配对）
-	Version  uint64 // 事件发出时的后端单调状态版本（供前端对齐事件与快照新旧）
+	Kind      string // 事件类型（Event* 常量）
+	Tool      string // 相关工具/对象名
+	Text      string // 人类可读描述
+	Detail    string // 补充细节
+	Status    string // 状态标记
+	StreamID  string // 流式输出标识
+	RunID     string // 子代理运行标识
+	CallID    string // 工具调用 ID（并行调用配对）
+	SessionID string // 事件所属会话 ID（多任务并行路由）
+	Version   uint64 // 事件发出时的后端单调状态版本（供前端对齐事件与快照新旧）
 }
 
 const (
@@ -175,6 +185,7 @@ const (
 	EventTurnEnd         = string(agent.EventTurnEnd)
 	EventCronFire        = string(agent.EventCronFire)
 	EventCronEnd         = string(agent.EventCronEnd)
+	EventMCPChanged      = string(agent.EventMCPChanged)
 	EventCompactStart    = string(agent.EventCompactStart)
 	EventCompactEnd      = string(agent.EventCompactEnd)
 	EventTextDelta       = string(agent.EventTextDelta)
@@ -197,6 +208,7 @@ const (
 
 // 工具审批模式（与 config.json 的 permissions 段取值一致）。
 const (
+	PermissionModeDeny    = config.PermissionDeny    // 拒绝
 	PermissionModeAsk     = config.PermissionAsk     // 每次审批
 	PermissionModeSession = config.PermissionSession // 本会话审批一次
 	PermissionModeAllow   = config.PermissionAllow   // 无需审批
@@ -218,16 +230,17 @@ type PermissionSettings struct {
 
 // CronJob 定时任务视图。
 type CronJob struct {
-	ID       string
-	Kind     string    // once | recurring
-	Cron     string    // 周期任务的 cron 表达式
-	OnceAt   time.Time // 一次性任务的绝对执行时刻
-	Prompt   string
-	Model    string // 可选：任务指定模型（空=跟随当前模型）
-	State    string // active | paused | completed | missed
-	LastRun  time.Time
-	RunCount int
-	NextRun  time.Time
+	ID          string
+	Kind        string    // once | recurring
+	Cron        string    // 周期任务的 cron 表达式
+	OnceAt      time.Time // 一次性任务的绝对执行时刻
+	Prompt      string
+	Model       string // 可选：任务指定模型（空=跟随当前模型）
+	WorkspaceID string // 必填：绑定的工作区 ID
+	State       string // active | paused | completed | missed
+	LastRun     time.Time
+	RunCount    int
+	NextRun     time.Time
 }
 
 // 定时任务调度类型与生命周期状态（供 UI 判定）。
@@ -245,33 +258,20 @@ const (
 
 // JobSpec 是创建/编辑定时任务的输入。
 type JobSpec struct {
-	Kind   string    // once | recurring
-	Cron   string    // Kind=recurring 时的 cron 表达式
-	OnceAt time.Time // Kind=once 时的绝对执行时刻
-	Prompt string
-	Model  string // 可选：任务指定模型（空=跟随当前模型）
-}
-
-// ParseSkillMD 解析 SKILL.md，返回技能视图（指令正文在 Instructions 字段）。
-func ParseSkillMD(content []byte) (Skill, error) {
-	fm, body, err := skill.ParseSKILLMD(content)
-	if err != nil {
-		return Skill{}, err
-	}
-	return Skill{
-		Frontmatter:  *fm,
-		Content:      string(content),
-		Instructions: body,
-	}, nil
+	Kind        string    // once | recurring
+	Cron        string    // Kind=recurring 时的 cron 表达式
+	OnceAt      time.Time // Kind=once 时的绝对执行时刻
+	Prompt      string
+	Model       string // 可选：任务指定模型（空=跟随当前模型）
+	WorkspaceID string // 必填：绑定的工作区 ID
 }
 
 // ConfigInfo 是 UI 设置页与输入框模型选择器共用的配置快照。
 type ConfigInfo struct {
-	Models               []ModelEntry // 全部可切换模型
-	ActiveModel          string       // 当前选中模型名
-	Version              string       // 应用版本（构建时注入，缺省 dev）
-	GoVersion            string       // Go 运行时版本
-	WorkDir              string
+	Models               []ModelEntry    // 全部可切换模型
+	ActiveModel          string          // 当前选中模型名
+	Version              string          // 应用版本（构建时注入，缺省 dev）
+	GoVersion            string          // Go 运行时版本
 	ConfigPath           string          // 配置文件路径
 	SensitiveWordPath    string          // 自定义敏感词库路径（真实绝对路径）
 	SMTP                 SMTPConfig      // send_email 工具使用的 SMTP 配置（密码原样回显供设置页编辑，界面掩码显示）
@@ -284,11 +284,8 @@ type ConfigInfo struct {
 	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
 	LoadDegraded   bool
 	DegradedReason string
-	Theme          string   // 界面主题：system/light/dark
-	Language       string   // 界面语言：zh/en
-	KeychainKind   string   // 模型密钥存储类型：system / file
-	UtilityModel   string   // 辅助/压缩模型（空=当前模型）
-	SubagentModel  string   // 默认子代理模型（空=当前模型）
-	FallbackModels []string // 失败回退模型链
-	SessionModel   string   // 当前会话生效模型（含会话覆盖）
+	Theme          string // 界面主题：system/light/dark
+	Language       string // 界面语言：zh/en
+	KeychainKind   string // 模型密钥存储类型：system / file
+	SubagentModel  string // 默认子代理模型（空=当前模型）
 }

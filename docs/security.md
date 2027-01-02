@@ -7,7 +7,7 @@
 | 路径 | 内容 |
 |------|------|
 | `config.json` | 配置：模型列表（模型 Key 以钥匙串引用标记为主）/ MCP 服务器 / 工具与技能开关 / 审批策略 / SMTP / 联网搜索 / 敏感词 / 时区 / 脚本 hooks / 自定义子代理（0600，仍含 SMTP 密码等私有字段） |
-| `workspace.json` | 当前工作区目录与最近使用目录（最近在前、上限 8 项；0600 原子写） |
+| `workspaces.json` | 多工作区注册表（路径、名称、是否 Git；启动时自动纳入启动目录；0600 原子写）；每个会话的 `workDir`/`workspaceId` 记录在会话索引中 |
 | `.sessions/` | 主会话增量日志 `session.jsonl` 与索引（每行一条消息/回合记录；turn 摘要含纯用户输入 `prompt`、附件原始路径 `attachments` 与显式消息下标 `msgIndex`，被压缩移出的回合记 `-1`，重启恢复的权威数据源） |
 | `.cron-sessions/` | 定时任务会话库（与主会话分库，互不串会话） |
 | `.memory/MEMORY.md` | 跨会话记忆文件：整份纯文本自由书写，无分节/标题/元数据，0600 原子写，可直接编辑；保存空内容（或删除最后一条旧数据）后文件移除 |
@@ -33,7 +33,7 @@
 - 数据目录隔离：数据根固定为 `~/.desktop-agent`，不随启动目录变化，也不自动迁移既有数据；若启动工作区或显式选择的工作区包含数据根（含符号链接/junction 重叠），工作区改用系统临时目录下的隔离目录，工作区切换也拒绝位于数据目录内或包含数据目录的路径，防止文件工具读到配置中的 API Key、会话与记忆。
 - 文件与搜索工具路径经 `safePath` / `ResolvePath` 双重校验：词法越界检查 + 对已存在最长祖先 `EvalSymlinks` + 逐段 `Readlink`（junction 同样拦截），确认真实路径仍在工作区内，阻止链接逃逸；`read_file` 只 Open 一次，Stat 与读取走同一 fd，读取上限 +1 字节兜底防止内容暴涨撑爆内存；glob 与技能资源读取另有上限。
 - 子进程环境（bash、MCP stdio、脚本 hook、市场拉取使用的 git）经 `safeenv` 过滤：凭据类变量（secret/token/password/api_key 等）与带凭据的代理配置不继承到子进程，用户显式为 MCP 服务器配置的环境变量除外。
-- 工作区切换不走 `os.Chdir`：共享工作区容器为并发回合与定时任务提供一致的目录快照，运行期间持有共享锁、切换取独占锁，因此回合或 cron 执行中不能切换；目标目录经 `filepath.Abs` + `filepath.EvalSymlinks` 规范化并要求真实存在且为目录，持久化失败时内存状态保持不变。
+- 多工作区与会话隔离不走 `os.Chdir`：每个会话运行时绑定创建时的 `workDir` 快照，同一工作区多个会话可并行且互不影响；Git 工作区可选为任务创建独立 worktree（分支 `task/<sessionId>`，目录位于独立 worktree 根目录），worktree 路径删除前校验必须属于该仓库 git worktree 登记表；切换/移除工作区要求无运行中任务，移除前拒绝仍绑定定时任务的工作区。工作区路径经 `filepath.Abs` + `filepath.EvalSymlinks` 规范化并要求真实存在且为目录，持久化失败时内存状态保持不变。
 - 权限模型三层：bash 硬拒绝与 `rm -rf` 根/家目录检查不可配置；工具审批与越界审批按配置逐闸门判定，越界检测覆盖文件工具与 `grep` 的路径参数以及 bash 的 `cp`/`mv`/重定向目标。bash 越界为静态检查而非沙箱，`cd` 后相对写入与解释器内联代码属已知边界。
 - 脚本 hook 隔离：内置安全 hook 始终先执行；脚本改写工具参数后强制重跑内置权限/硬拒绝检查；`cmd.exe` 调用禁用 AutoRun 与延迟展开并对参数做双层转义，`%`/换行等无法安全承载的输入在配置校验期即拒绝；用户脚本 hooks 统一经 `hooks.NormalizeScriptHookConfig` 校验/规范化（含 Windows shell 参数检查）。输出与捕获有界，超时/取消默认 fail-closed。
 - 网络外发统一受约束：`web_fetch` / `web_search` 与插件市场 Git 代理共用 `backend/netguard` 客户端，仅允许公网 http/https 与 80/443，禁止代理与连接复用，拨号层按解析 IP 拒绝回环、私网、链路本地（含云元数据）与保留网段，重定向逐跳校验；插件市场 Git 来源只接受 http/https（拒绝 ssh/git/scp、`file://`/`ext::`、内嵌凭据），clone 前解析主机并拒绝非公网地址，Git 子进程经本地受约束代理拨号（复用 netguard 固定公网 IP 并关闭 HTTP 重定向）；MCP 的 HTTP/SSE 连接与 OAuth 元数据/令牌请求使用独立受约束客户端，允许用户显式配置的 loopback/私网地址以兼容本地 MCP，但拨号层按解析 IP 拒绝链路本地（含云元数据）、CGNAT、组播、未指定与保留网段，禁用环境代理，重定向最多 10 跳且仅允许 http/https、禁止 https→http 降级；MCP 外部返回内容有文本/描述/schema 与工具数量上限。

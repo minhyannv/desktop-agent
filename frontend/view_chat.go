@@ -41,15 +41,20 @@ var suggestions = []string{
 }
 
 // chatView 渲染对话面板：会话栏、回合流（或欢迎页）、待办条与 Composer 输入区。
+// 未选择任务（没有当前会话）时不渲染对话与输入区，只引导先选工作区或新建任务。
 func (a *chatApp) chatView(c *ui.Context) {
+	if !a.hasSession(a.session.sessionID) {
+		a.noSessionView(c)
+		return
+	}
 	pageLayout(c, func() {
 		a.sessionBar(c)
-		if len(a.entries) == 0 && !a.runningNow() {
+		if len(a.chat.entries) == 0 && !a.runningNow() {
 			a.welcome(c)
 		} else {
-			chat.Conversation(c, &a.conv, trText("回到底部"), func(c *ui.Context) {
-				for i := range a.entries {
-					e := a.entries[i]
+			a.conversation(c, func(c *ui.Context) {
+				for i := range a.chat.entries {
+					e := a.chat.entries[i]
 					if e.turn != nil {
 						a.turnView(c, e.turn)
 					} else {
@@ -63,8 +68,58 @@ func (a *chatApp) chatView(c *ui.Context) {
 		a.slashHint(c)
 		a.composer(c)
 	})
-	// 历史抽屉是覆盖全窗口的浮层，与页面主体分离渲染，不塞进页头操作行。
-	a.historyDrawer(c)
+}
+
+// noSessionView 渲染未选择任务时的内容区引导：对话必须归属于工作区下的某个任务。
+func (a *chatApp) noSessionView(c *ui.Context) {
+	t := c.Theme()
+	pageLayout(c, func() {
+		ui.Column(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(space10).Children(func() {
+			if len(a.workspace.list) == 0 {
+				components.Icon(c, lucide.Folder()).Size(28, 28).TextColor(t.TextMuted)
+				components.Text(c, trText("先添加本机工作区")).FontSize(fontPage).Bold()
+				if components.Button(c, trText("+ 添加工作区"), components.ButtonPrimary).Clicked() {
+					if a.rejectOtherOrdinaryDialog(dialogWorkspace) {
+						return
+					}
+					a.pickWorkspace()
+				}
+				return
+			}
+			components.Icon(c, lucide.SquareTerminal()).Size(24, 24).TextColor(t.TextMuted)
+			components.Text(c, trText("选择或新建任务")).FontSize(fontPage).Bold()
+			components.Text(c, trText("在左侧工作区点击 + 新建任务")).FontSize(fontSmall).TextColor(t.TextMuted)
+		})
+	})
+}
+
+// workspaceLocation 在输入框底部模型选择器右侧弱化展示当前任务所属工作区的文件夹名：
+// 悬浮显示完整路径，不提供点击复制等额外交互。隔离任务仍归属原工作区。
+func (a *chatApp) workspaceLocation(c *ui.Context) {
+	meta := a.sessionByID(a.session.sessionID)
+	if meta == nil {
+		return
+	}
+	path := ""
+	for _, ws := range a.workspace.list {
+		if ws.ID == meta.WorkspaceID && ws.Path != "" {
+			path = ws.Path
+			break
+		}
+	}
+	if path == "" {
+		path = meta.WorkDir
+	}
+	if path == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).Key("workspace-location").AlignItems(ui.Center).Gap(space4).MinWidth(0).
+		Tooltip(trText("工作区路径：") + path).Children(func() {
+		components.Icon(c, lucide.Folder()).Size(12, 12).Shrink(0).TextColor(t.TextMuted)
+		components.Text(c, workspaceBase(path)).FontSize(fontCaption).TextColor(t.TextMuted).
+			SingleLine().Ellipsis("…")
+	})
 }
 
 // welcome 渲染空会话欢迎页：图标 + 标题 + 建议提问按钮（点击即发送）。
@@ -116,7 +171,8 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 			seg++
 			toolIdxs = nil
 		}
-		for _, it := range items {
+		for i := range items {
+			it := items[i]
 			switch it.kind {
 			case backend.TurnItemKindUser:
 				flushTools()
@@ -129,6 +185,11 @@ func (a *chatApp) turnView(c *ui.Context, tr *turnRecord) {
 					continue
 				}
 				a.renderUserBubble(c, it.text, files)
+			case backend.TurnItemKindThinking:
+				flushTools()
+				if it.text != "" && i < len(tr.items) {
+					a.renderTurnThinking(c, &tr.items[i].collapsed, false, it.text)
+				}
 			case backend.TurnItemKindAssistant:
 				flushTools()
 				if it.text != "" {
@@ -307,20 +368,16 @@ func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
 		}
 		body += tr.stream
 	}
-	reasoning := tr.thinking
-	if tr.reasoningStream != "" {
-		if reasoning != "" {
-			reasoning += "\n\n"
-		}
-		reasoning += tr.reasoningStream
-	}
+	// 已定稿的思考内容已按时间线位置渲染；最终区只承载当前轮尚未定稿的流式思考与正文。
+	reasoning := tr.reasoningStream
 	if body != "" || reasoning != "" {
 		rendered := body
 		shownReasoning := reasoning
+		streamingReasoning := tr.reasoningStream != ""
 		opts.Final = func(c *ui.Context) {
 			ui.Column(c).FillWidth().MinWidth(0).Gap(space10).Children(func() {
 				if shownReasoning != "" {
-					renderTurnThinking(c, tr, shownReasoning)
+					a.renderTurnThinking(c, &tr.thinkingCollapsed, streamingReasoning, shownReasoning)
 				}
 				if rendered != "" {
 					markdown.View(c, rendered, &a.md)
@@ -358,26 +415,28 @@ func (a *chatApp) renderTurnFinal(c *ui.Context, tr *turnRecord) {
 }
 
 // renderTurnThinking 渲染模型思考过程（可折叠）：标题行带状态与收起/展开入口，
-// 展开时在弱化背景块中展示思考全文。默认展开，折叠状态按回合独立保存。
-func renderTurnThinking(c *ui.Context, tr *turnRecord, text string) {
+// 展开时在弱化背景块中展示思考全文。默认展开，流式与定稿块各自保存折叠状态。
+func (a *chatApp) renderTurnThinking(c *ui.Context, collapsed *bool, streaming bool, text string) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().MinWidth(0).Gap(space6).Children(func() {
 		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(space6).Children(func() {
 			components.Icon(c, lucide.Lightbulb()).Size(13, 13).Shrink(0).TextColor(t.TextMuted)
 			components.Text(c, trText("思考过程")).FontSize(fontCaption).Bold().TextColor(t.TextMuted)
-			if tr.reasoningStream != "" {
+			if streaming {
 				components.Text(c, trText("思考中…")).FontSize(fontCaption).TextColor(t.Accent)
 			}
 			ui.Box(c).Grow(1)
 			toggle := trText("收起")
-			if tr.thinkingCollapsed {
+			if *collapsed {
 				toggle = trText("展开")
 			}
 			if btn := components.Button(c, toggle, components.ButtonGhost); btn.Clicked() {
-				tr.thinkingCollapsed = !tr.thinkingCollapsed
+				*collapsed = !*collapsed
+				// 新回合位于底部时展开/收起不把刚点击的标题行顶走。
+				a.chat.conv.list.HoldPlace()
 			}
 		})
-		if !tr.thinkingCollapsed {
+		if !*collapsed {
 			ui.Box(c).FillWidth().MinWidth(0).Padding(space8, space12).Radius(radiusSM).
 				Background(t.Background.Mix(t.Text, .03)).
 				BorderWidth(0, 0, 0, 2).BorderColor(t.Border).Children(func() {

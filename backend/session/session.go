@@ -33,22 +33,23 @@ type TurnStep struct {
 }
 
 // TurnItem 是回合时间线中的一项，按实际发生/生效顺序排列。
-// Kind 决定使用 Text（用户原始输入/助手中间答复/系统提示）还是 Step（工具步骤）。
+// Kind 决定使用 Text（用户原始输入/助手中间答复/思考过程/系统提示）还是 Step（工具步骤）。
 type TurnItem struct {
-	Kind string    `json:"kind"`           // user / assistant / tool / notice
-	Text string    `json:"text,omitempty"` // 用户原始输入、助手中间答复或系统提示
+	Kind string    `json:"kind"`           // user / assistant / thinking / tool / notice
+	Text string    `json:"text,omitempty"` // 用户原始输入、助手中间答复、思考过程或系统提示
 	Step *TurnStep `json:"step,omitempty"` // 工具调用步骤（含输出与状态）
 }
 
 const (
 	TurnItemKindUser      = "user"
 	TurnItemKindAssistant = "assistant"
+	TurnItemKindThinking  = "thinking"
 	TurnItemKindTool      = "tool"
 	TurnItemKindNotice    = "notice"
 )
 
 // TurnSummary 是一个已完成回合的持久化摘要（UI 重启恢复对话展示）。
-// Items 按时间顺序保存本回合的用户输入、助手中间答复、工具步骤与系统提示；
+// Items 按时间顺序保存本回合的用户输入、思考过程、助手中间答复、工具步骤与系统提示；
 // 运行中补充在模型实际消费它的安全点写入时间线，前端按同一顺序分段渲染。
 // 最终答复保存在 Final。
 // Final 是 UI 展示主字段，Result/Error 记录回合结束状态。
@@ -58,11 +59,10 @@ type TurnSummary struct {
 	Items       []TurnItem `json:"items"`                 // 回合有序时间线（不含附件展示标记；注入来源回合为来源标记）
 	Attachments []string   `json:"attachments,omitempty"` // 本回合图片附件原始文件路径（供重试恢复与文件名展示）
 
-	Final    string      `json:"final"`              // 最后一条助手文本
-	Result   string      `json:"result,omitempty"`   // 回合结束状态：done / error / cancelled / max_tokens
-	Error    string      `json:"error,omitempty"`    // 错误信息（成功为空）
-	Thinking string      `json:"thinking,omitempty"` // 回合内模型输出的思考内容（各轮以空行连接）
-	Todos    []plan.Todo `json:"todos"`              // 回合结束时的计划快照（空数组表示计划已清空）
+	Final  string      `json:"final"`            // 最后一条助手文本
+	Result string      `json:"result,omitempty"` // 回合结束状态：done / error / cancelled / max_tokens
+	Error  string      `json:"error,omitempty"`  // 错误信息（成功为空）
+	Todos  []plan.Todo `json:"todos"`            // 回合结束时的计划快照（空数组表示计划已清空）
 }
 
 // UserTexts 按时间线顺序返回本回合的全部用户原始输入。
@@ -98,12 +98,27 @@ func (t TurnSummary) NoticeTexts() []string {
 	return out
 }
 
-// SessionMeta 是会话索引中的一项：ID、标题与最后更新时间。
+// WorktreeMeta 描述一个隔离会话的 git worktree 绑定。
+type WorktreeMeta struct {
+	RepoRoot string `json:"repoRoot"`         // 主仓库根目录
+	Path     string `json:"path"`             // worktree 根目录
+	Branch   string `json:"branch"`           // 任务分支
+	BaseSHA  string `json:"baseSha"`          // 创建时的基准提交
+	Subdir   string `json:"subdir,omitempty"` // 工作区在仓库内的相对子目录
+}
+
+// SessionMeta 是会话索引中的一项：ID、标题、所属工作区与执行目录。
 type SessionMeta struct {
-	ID          string `json:"id"`                    // 会话唯一标识
-	Title       string `json:"title"`                 // 会话标题（首个回合 prompt 截断，或用户手动重命名）
-	TitleManual bool   `json:"titleManual,omitempty"` // 用户手动重命名过：自动标题更新不再覆盖
-	UpdatedAt   int64  `json:"updatedAt"`             // 最后更新时间（Unix 秒）
+	ID          string        `json:"id"`                    // 会话唯一标识
+	Title       string        `json:"title"`                 // 会话标题（首个回合 prompt 截断，或用户手动重命名）
+	TitleManual bool          `json:"titleManual,omitempty"` // 用户手动重命名过：自动标题更新不再覆盖
+	UpdatedAt   int64         `json:"updatedAt"`             // 最后更新时间（Unix 秒）
+	WorkspaceID string        `json:"workspaceId,omitempty"` // 所属工作区 ID
+	WorkDir     string        `json:"workDir,omitempty"`     // 会话实际执行目录（工作区或 worktree）
+	Worktree    *WorktreeMeta `json:"worktree,omitempty"`    // 非 nil 表示该会话运行在独立 worktree 中
+	// ContextTokens 是最后一次完成回合时估算的上下文占用 token 数（消息 + 固定开销）。
+	// 尚无运行实例的历史会话直接读索引恢复展示，无需解析 session.jsonl。
+	ContextTokens int `json:"contextTokens,omitempty"`
 }
 
 const (
@@ -323,7 +338,7 @@ type Store struct {
 	mu   sync.Mutex
 	ioMu sync.Mutex
 	log  *slog.Logger // 注入日志器
-	// index 是 index.json 的内存快照。UI 每 2 秒轮询会话列表，每次读文件既慢又会与写侧争用，写入成功后同步更新缓存。
+	// index 是 index.json 的内存快照。UI 列表/冷会话占用读取频繁，每次读文件既慢又会与写侧争用，写入成功后同步更新缓存。
 	index       []SessionMeta
 	indexLoaded bool
 	// 加载失败、损坏时内存里是空状态，写回去等于覆盖用户原有数据。
@@ -458,23 +473,24 @@ func (s *Store) loadIndexMuLocked() []SessionMeta {
 
 // writeIndexMuLocked 落盘会话索引（0600 + 原子写），成功后同步内存缓存（调用方须持 s.mu，不得获取 ioMu）。
 // 写前按 UpdatedAt 倒序重排：索引约定最新会话在前（LoadIndex/恢复最近会话依赖顺序）。
-// 写失败时保留旧缓存，下次读取仍反映磁盘上的真实内容。
-func (s *Store) writeIndexMuLocked(metas []SessionMeta) {
+// 写失败时保留旧缓存并返回 false，调用方可据此回滚本次创建。
+func (s *Store) writeIndexMuLocked(metas []SessionMeta) bool {
 	if s.indexDegraded {
 		s.logger().Error("session: index load degraded, refuse to overwrite index.json")
-		return
+		return false
 	}
 	sort.SliceStable(metas, func(i, j int) bool { return metas[i].UpdatedAt > metas[j].UpdatedAt })
 	data, err := json.MarshalIndent(metas, "", "  ")
 	if err != nil {
-		return
+		return false
 	}
 	if err := fileutil.WriteFile(filepath.Join(s.dir, "index.json"), data); err != nil {
 		s.logger().Warn("session: index persist failed", "error", err)
-		return
+		return false
 	}
 	s.index = append([]SessionMeta(nil), metas...)
 	s.indexLoaded = true
+	return true
 }
 
 // updateMetaMuLocked 查找并修改指定会话的索引元数据，找到即落盘。
@@ -492,9 +508,44 @@ func (s *Store) updateMetaMuLocked(id string, fn func(*SessionMeta)) bool {
 	return false
 }
 
-// UpdateIndex 更新一个会话的标题、更新时间并落盘，索引缺失时补一条。
+// Create 在索引中登记一个新会话元数据（已存在返回 false）。
+func (s *Store) Create(meta SessionMeta) bool {
+	if !validSessionID(meta.ID) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing := s.loadIndexMuLocked()
+	for _, m := range existing {
+		if m.ID == meta.ID {
+			return false
+		}
+	}
+	if meta.UpdatedAt == 0 {
+		meta.UpdatedAt = time.Now().Unix()
+	}
+	metas := append(append([]SessionMeta(nil), existing...), meta)
+	return s.writeIndexMuLocked(metas)
+}
+
+// GetMeta 返回指定会话的索引元数据。
+func (s *Store) GetMeta(id string) (SessionMeta, bool) {
+	if !validSessionID(id) {
+		return SessionMeta{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.loadIndexMuLocked() {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return SessionMeta{}, false
+}
+
+// UpdateIndex 更新一个会话的标题、更新时间、上下文占用并落盘，索引缺失时补一条。
 // 自动标题随首回合内容刷新，用户手动重命名过的标题保持不变。
-func (s *Store) UpdateIndex(id, title string) {
+func (s *Store) UpdateIndex(id, title string, contextTokens int) {
 	if !validSessionID(id) {
 		return
 	}
@@ -506,9 +557,10 @@ func (s *Store) UpdateIndex(id, title string) {
 			m.Title = title
 		}
 		m.UpdatedAt = now
+		m.ContextTokens = contextTokens
 	}) {
 		metas := append(append([]SessionMeta(nil), s.loadIndexMuLocked()...),
-			SessionMeta{ID: id, Title: title, UpdatedAt: now})
+			SessionMeta{ID: id, Title: title, UpdatedAt: now, ContextTokens: contextTokens})
 		s.writeIndexMuLocked(metas)
 	}
 }
@@ -801,140 +853,4 @@ func (s *Store) Remove(id string) {
 	delete(s.sessionDegraded, id)
 	s.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(s.dir, id))
-}
-
-// SearchHit 是会话全文搜索的一条命中。
-type SearchHit struct {
-	SessionID string `json:"sessionId"`
-	Title     string `json:"title"`
-	UpdatedAt int64  `json:"updatedAt"`
-	TurnIndex int    `json:"turnIndex"` // -1 表示命中标题
-	Field     string `json:"field"`     // prompt / final / error / thinking / tool / notice / title
-	Snippet   string `json:"snippet"`
-}
-
-// searchSnippet 在文本中查找 query（大小写不敏感），返回命中附近的 UTF-8 安全片段。
-// 逐 rune 折叠大小写建立映射后再查找，避免 strings.ToLower 改变字节/rune 数量
-// （如 'İ'）导致命中偏移切坏原文或错位。
-func searchSnippet(text, lowerQuery string, maxRunes int) (string, bool) {
-	if lowerQuery == "" {
-		return "", false
-	}
-	runes := []rune(text)
-	// 记录折叠后字符串每个 rune 起止位置映射，以及每个原 rune 是否参与折叠。
-	foldedRunes := make([]rune, 0, len(runes))
-	origIndex := make([]int, 0, len(runes)) // foldedRunes[i] → 原文 rune 索引
-	for idx, r := range runes {
-		lower := strings.ToLower(string(r))
-		for _, lr := range lower {
-			foldedRunes = append(foldedRunes, lr)
-			origIndex = append(origIndex, idx)
-		}
-	}
-	folded := string(foldedRunes)
-	byteIdx := strings.Index(folded, lowerQuery)
-	if byteIdx < 0 {
-		return "", false
-	}
-	// 找到命中起点对应的原文 rune 索引。
-	hitRune := 0
-	seenBytes := 0
-	for i, r := range foldedRunes {
-		if seenBytes >= byteIdx {
-			hitRune = origIndex[i]
-			break
-		}
-		seenBytes += len(string(r))
-	}
-	start := hitRune - maxRunes/3
-	if start < 0 {
-		start = 0
-	}
-	end := start + maxRunes
-	if end > len(runes) {
-		end = len(runes)
-	}
-	snippet := strings.TrimSpace(string(runes[start:end]))
-	if start > 0 {
-		snippet = "…" + snippet
-	}
-	if end < len(runes) {
-		snippet = snippet + "…"
-	}
-	return snippet, true
-}
-
-// Search 在全部会话的标题与回合内容中做大小写不敏感的全文搜索，
-// 返回按会话更新时间倒序排列的命中（最多 limit 条，limit<=0 时默认 50）。
-// turnsForSearch 只读取并解析会话的回合摘要，不反序列化全部 messages（可能含大量工具输出与 base64 图片），
-// 也不写入 s.cache：全文检索不应为读 turns 付出解码全部消息和撑爆缓存的代价；偶发读失败只跳过该会话、不标记降级。
-func (s *Store) turnsForSearch(id string) []TurnSummary {
-	if !validSessionID(id) || s.degradedSession(id) {
-		return nil
-	}
-	s.ioMu.Lock()
-	defer s.ioMu.Unlock()
-	data, err := os.ReadFile(filepath.Join(s.dir, id, sessionLogName))
-	if err != nil {
-		return nil
-	}
-	parsed, err := parseSessionLog(data)
-	if err != nil {
-		return nil
-	}
-	return parsed.turnSummaries
-}
-
-func (s *Store) Search(query string, limit int) []SearchHit {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return []SearchHit{}
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	lowerQuery := strings.ToLower(query)
-	metas := s.LoadIndex()
-	out := make([]SearchHit, 0)
-	for _, meta := range metas {
-		if len(out) >= limit {
-			break
-		}
-		if snippet, ok := searchSnippet(meta.Title, lowerQuery, 80); ok {
-			out = append(out, SearchHit{SessionID: meta.ID, Title: meta.Title, UpdatedAt: meta.UpdatedAt, TurnIndex: -1, Field: "title", Snippet: snippet})
-			if len(out) >= limit {
-				break
-			}
-		}
-		turns := s.turnsForSearch(meta.ID)
-		for ti := len(turns) - 1; ti >= 0 && len(out) < limit; ti-- {
-			t := turns[ti]
-			type field struct{ name, text string }
-			fields := make([]field, 0, 4+len(t.Items))
-			for _, it := range t.Items {
-				switch it.Kind {
-				case TurnItemKindUser:
-					fields = append(fields, field{"prompt", it.Text})
-				case TurnItemKindAssistant:
-					fields = append(fields, field{"assistant", it.Text})
-				case TurnItemKindNotice:
-					fields = append(fields, field{"notice", it.Text})
-				case TurnItemKindTool:
-					if it.Step != nil {
-						fields = append(fields, field{"tool", it.Step.Action + " " + it.Step.Detail + "\n" + it.Step.Output})
-					}
-				}
-			}
-			fields = append(fields, field{"final", t.Final}, field{"error", t.Error}, field{"thinking", t.Thinking})
-			for _, f := range fields {
-				if snippet, ok := searchSnippet(f.text, lowerQuery, 80); ok {
-					out = append(out, SearchHit{SessionID: meta.ID, Title: meta.Title, UpdatedAt: meta.UpdatedAt, TurnIndex: ti, Field: f.name, Snippet: snippet})
-					if len(out) >= limit {
-						break
-					}
-				}
-			}
-		}
-	}
-	return out
 }

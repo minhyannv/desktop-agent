@@ -9,11 +9,11 @@ import (
 	"desktop-agent/backend/hooks"
 )
 
-// 门面只做 DTO 转换与通道转发；这里锁住 UI 注入的 UserAsker 能到达 hooks，
+// 门面只做 DTO 转换与通道转发；这里锁住 UI 注入的 UserAsker 能到达运行时 Hook，
 // 且 hooks 的 UserQuestion/UserAnswer 语义在转换中不丢。
 
 func TestSetUserAskerReachesHookSystem(t *testing.T) {
-	sys := &System{hooks: hooks.NewHookSystem()}
+	sys := &System{}
 	var got hooks.UserQuestion
 	sys.SetUserAsker(func(_ context.Context, q UserQuestion) UserAnswer {
 		got = hooks.UserQuestion{Question: q.Question, Options: append([]string(nil), q.Options...)}
@@ -21,10 +21,7 @@ func TestSetUserAskerReachesHookSystem(t *testing.T) {
 	})
 
 	q := hooks.UserQuestion{Question: "选哪个？", Options: []string{"甲", "乙"}}
-	ans, ok := sys.hooks.AskUser(context.Background(), q)
-	if !ok {
-		t.Fatal("门面转发的 UserAsker 未生效")
-	}
+	ans := sys.invokeUserAsker(context.Background(), q)
 	if ans.Cancelled || ans.Choice != "乙" {
 		t.Errorf("答复 = %+v, want 选择乙", ans)
 	}

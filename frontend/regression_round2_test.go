@@ -21,8 +21,8 @@ func TestRetryRestoresPendingFiles(t *testing.T) {
 	if len(fake.submitted) != 1 {
 		t.Fatalf("首次提交次数 = %d", len(fake.submitted))
 	}
-	tr := app.entries[0].turn
-	app.currentTurn = nil
+	tr := app.chat.entries[0].turn
+	app.chat.currentTurn = nil
 	tr.status = chat.Failed
 	tr.errText = "网络错误"
 

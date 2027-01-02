@@ -14,10 +14,8 @@ import (
 // 连接参数（地址、密钥、协议等）归属 Provider，模型只管自己的名称、ID 与生成参数。
 // 字段所见即所得：初始化带入当前值（含密钥，界面掩码显示），提交时空值即最终值。
 type cfgDraft struct {
-	providers    []providerDraft
-	models       []modelDraftRow
-	utilityRow   uint64   // 辅助/压缩模型行 ID（0=跟随默认模型）
-	fallbackRows []uint64 // 回退模型链：模型行 ID，按尝试顺序排列
+	providers []providerDraft
+	models    []modelDraftRow
 }
 
 // providerDraft 是一组共享连接参数的 Provider 草稿。
@@ -95,7 +93,7 @@ var apiKindOptions = []components.NativeSelectOption[string]{
 // responseFormatOptions 返回响应格式下拉选项；渲染期求值，随界面语言切换。
 func responseFormatOptions() []components.NativeSelectOption[string] {
 	return []components.NativeSelectOption[string]{
-		{Value: "", Label: trText("默认")},
+		{Value: "", Label: trText("默认（不指定）")},
 		{Value: "text", Label: "text"},
 		{Value: "json_object", Label: "json_object"},
 	}
@@ -104,7 +102,7 @@ func responseFormatOptions() []components.NativeSelectOption[string] {
 // toolChoiceOptions 返回工具选择下拉选项；渲染期求值，随界面语言切换。
 func toolChoiceOptions() []components.NativeSelectOption[string] {
 	return []components.NativeSelectOption[string]{
-		{Value: "", Label: trText("默认")},
+		{Value: "", Label: trText("默认（不指定）")},
 		{Value: "auto", Label: "auto"},
 		{Value: "none", Label: "none"},
 		{Value: "required", Label: "required"},
@@ -136,7 +134,7 @@ func providerAddOptionsFor(providers []providerDraft) []components.NativeSelectO
 // reasoningEffortOptions 返回思考强度下拉选项；渲染期求值，随界面语言切换。
 func reasoningEffortOptions() []components.NativeSelectOption[string] {
 	return []components.NativeSelectOption[string]{
-		{Value: "", Label: trText("默认")},
+		{Value: "", Label: trText("默认（跟随模型）")},
 		{Value: "none", Label: trText("关闭思考")},
 		{Value: "minimal", Label: trText("极低")},
 		{Value: "low", Label: trText("低")},
@@ -239,7 +237,7 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 			stop:             strings.Join(m.Stop, ", "),
 			responseFormat:   m.ResponseFormat,
 			toolChoice:       m.ToolChoice,
-			reasoningBudget:  formatOptionalIntPtr(m.ReasoningBudget),
+			reasoningBudget:  formatOptionalPositiveIntPtr(m.ReasoningBudget),
 			keychain:         m.Keychain,
 			current:          m.Name == cfg.ActiveModel,
 		})
@@ -252,40 +250,11 @@ func (a *chatApp) initModelDraft(cfg backend.ConfigInfo) {
 		models:    rows,
 	}
 	a.ensureModelRowIDs()
-	// 路由引用按「模型名称」映射为行 ID（之后改名不影响引用，删行时同步清理）；
-	// 配置加载时后端已清理失效引用，这里找不到的忽略。
-	nameToID := make(map[string]uint64, len(rows))
-	for _, r := range a.settings.draft.models {
-		if name := strings.TrimSpace(r.name); name != "" {
-			if _, ok := nameToID[name]; !ok {
-				nameToID[name] = r.id
-			}
-		}
-	}
-	a.settings.draft.utilityRow = nameToID[strings.TrimSpace(cfg.UtilityModel)]
-	for _, raw := range cfg.FallbackModels {
-		id := nameToID[strings.TrimSpace(raw)]
-		if id == 0 {
-			continue
-		}
-		dup := false
-		for _, seen := range a.settings.draft.fallbackRows {
-			if seen == id {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			a.settings.draft.fallbackRows = append(a.settings.draft.fallbackRows, id)
-		}
-	}
 	// 重建草稿时清空按行异步状态（旧行 ID 不回收，在途回包会因找不到行被丢弃）。
 	a.settings.modelTest = map[uint64]string{}
 	a.settings.modelFetch = map[uint64][]string{}
 	a.settings.modelAdvanced = map[uint64]bool{}
 	a.settings.providerAdvanced = map[string]bool{}
-	a.settings.routingOpen = false
-	a.settings.fallbackPick = 0
 	a.settings.modelActions.reset()
 	if a.settings.newProviderKind == "" {
 		a.settings.newProviderKind = providerPresets[0].ID
@@ -330,15 +299,14 @@ func (a *chatApp) modelActionCurrent(id, seq uint64) bool {
 	return a.settings.modelActions.current(id, seq)
 }
 
-func (a *chatApp) applyModelTestResult(id, seq uint64, status string) bool {
+func (a *chatApp) applyModelTestResult(id, seq uint64, status string) {
 	if !a.modelActionCurrent(id, seq) {
-		return false
+		return
 	}
 	if a.settings.modelTest == nil {
 		a.settings.modelTest = map[uint64]string{}
 	}
 	a.settings.modelTest[id] = status
-	return true
 }
 
 func (a *chatApp) applyModelFetchResult(id, seq uint64, ids []string, status string) bool {
@@ -376,133 +344,6 @@ func (a *chatApp) currentDraftName() string {
 		return a.settings.draft.models[0].name
 	}
 	return ""
-}
-
-// routingRowName 返回草稿中指定行 ID 的模型名称（已去首尾空白）；不存在返回空串。
-func (a *chatApp) routingRowName(id uint64) string {
-	if id == 0 {
-		return ""
-	}
-	for _, r := range a.settings.draft.models {
-		if r.id == id {
-			return strings.TrimSpace(r.name)
-		}
-	}
-	return ""
-}
-
-// fallbackRowNames 按顺序返回回退链引用的模型名称（跳过已失效或未命名的行）。
-func (a *chatApp) fallbackRowNames() []string {
-	out := make([]string, 0, len(a.settings.draft.fallbackRows))
-	for _, id := range a.settings.draft.fallbackRows {
-		if name := a.routingRowName(id); name != "" {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
-// routingModelOptions 返回辅助模型下拉选项：0 = 跟随默认模型，其后是各个模型行。
-// 未填写名称的行置灰但仍显示当前选中标签，避免改名/清空后下拉显示空白。
-func (a *chatApp) routingModelOptions() []components.NativeSelectOption[uint64] {
-	defaultName := strings.TrimSpace(a.currentDraftName())
-	followLabel := trText("跟随默认模型")
-	if defaultName != "" {
-		followLabel += trText("（") + defaultName + trText("）")
-	}
-	opts := make([]components.NativeSelectOption[uint64], 0, len(a.settings.draft.models)+1)
-	opts = append(opts, components.NativeSelectOption[uint64]{Value: 0, Label: followLabel})
-	for _, r := range a.settings.draft.models {
-		name := strings.TrimSpace(r.name)
-		label := name
-		if label == "" {
-			label = trText("（未填写名称）")
-		}
-		opts = append(opts, components.NativeSelectOption[uint64]{
-			Value:    r.id,
-			Label:    label,
-			Disabled: name == "",
-		})
-	}
-	return opts
-}
-
-// fallbackCandidateOptions 返回可加入回退链的模型行：已填写名称、不是默认模型、尚未在回退链中。
-func (a *chatApp) fallbackCandidateOptions() []components.NativeSelectOption[uint64] {
-	inFallback := make(map[uint64]bool, len(a.settings.draft.fallbackRows))
-	for _, id := range a.settings.draft.fallbackRows {
-		inFallback[id] = true
-	}
-	defaultName := strings.TrimSpace(a.currentDraftName())
-	opts := make([]components.NativeSelectOption[uint64], 0, len(a.settings.draft.models))
-	for _, r := range a.settings.draft.models {
-		name := strings.TrimSpace(r.name)
-		if name == "" || r.current || inFallback[r.id] {
-			continue
-		}
-		if defaultName != "" && name == defaultName {
-			continue
-		}
-		opts = append(opts, components.NativeSelectOption[uint64]{Value: r.id, Label: name})
-	}
-	return opts
-}
-
-// routingSummary 汇总折叠状态下的高级路由：辅助模型未指定时显示「跟随默认」，回退链按顺序用箭头连接。
-func (a *chatApp) routingSummary() string {
-	util := trText("跟随默认")
-	if name := a.routingRowName(a.settings.draft.utilityRow); name != "" {
-		util = name
-	}
-	fb := trText("未设置")
-	if names := a.fallbackRowNames(); len(names) > 0 {
-		fb = strings.Join(names, " → ")
-	}
-	return trText("辅助 ") + util + trText(" · 回退 ") + fb
-}
-
-// addFallbackRow 把指定模型行追加到回退链末尾（忽略默认模型、未命名、重复或无效行）。
-func (a *chatApp) addFallbackRow(id uint64) {
-	if id == 0 {
-		return
-	}
-	idx := a.modelRowIndex(id)
-	if idx < 0 {
-		return
-	}
-	r := a.settings.draft.models[idx]
-	name := strings.TrimSpace(r.name)
-	if name == "" {
-		return
-	}
-	if defaultName := strings.TrimSpace(a.currentDraftName()); r.current || defaultName == name {
-		return
-	}
-	for _, fb := range a.settings.draft.fallbackRows {
-		if fb == id {
-			return
-		}
-	}
-	a.settings.draft.fallbackRows = append(a.settings.draft.fallbackRows, id)
-}
-
-// removeFallbackRow 从回退链移除指定位置的一项。
-func (a *chatApp) removeFallbackRow(i int) {
-	rows := a.settings.draft.fallbackRows
-	if i < 0 || i >= len(rows) {
-		return
-	}
-	a.settings.draft.fallbackRows = append(rows[:i], rows[i+1:]...)
-}
-
-// moveFallbackRow 把回退链中的一项上移/下移（delta=-1/+1）。
-func (a *chatApp) moveFallbackRow(i, delta int) {
-	rows := a.settings.draft.fallbackRows
-	j := i + delta
-	if i < 0 || i >= len(rows) || j < 0 || j >= len(rows) {
-		return
-	}
-	rows[i], rows[j] = rows[j], rows[i]
 }
 
 // addProvider 追加一个 Provider 分组并附带一行空白模型草稿；
@@ -578,7 +419,6 @@ func (a *chatApp) addModelRow(providerID string) {
 }
 
 // removeModelRow 删除一行；删掉默认模型行时把「默认」标记移到第一行。
-// 其他模型对它的路由引用同步清理（辅助模型回到跟随默认，回退链移出该项）。
 // 某 Provider 的最后一行被删掉时同时移除该 Provider 分组及其折叠状态。
 func (a *chatApp) removeModelRow(i int) {
 	if i < 0 || i >= len(a.settings.draft.models) {
@@ -590,16 +430,6 @@ func (a *chatApp) removeModelRow(i int) {
 	if removed.current && len(a.settings.draft.models) > 0 {
 		a.settings.draft.models[0].current = true
 	}
-	if a.settings.draft.utilityRow == removedID {
-		a.settings.draft.utilityRow = 0
-	}
-	kept := a.settings.draft.fallbackRows[:0]
-	for _, fb := range a.settings.draft.fallbackRows {
-		if fb != removedID {
-			kept = append(kept, fb)
-		}
-	}
-	a.settings.draft.fallbackRows = kept
 	delete(a.settings.modelTest, removedID)
 	delete(a.settings.modelFetch, removedID)
 	delete(a.settings.modelAdvanced, removedID)
@@ -690,8 +520,7 @@ func modelAdvancedSummary(r modelDraftRow) string {
 	return strings.Join(parts, " · ")
 }
 
-// setCurrentRow 把「默认模型」标记移到指定行；该行若在回退链中则同步移出
-// （默认模型不能是自己的回退项，后端校验也会跳过）。
+// setCurrentRow 把「默认模型」标记移到指定行。
 // 名称未填的行不能作为默认模型：保存校验会拦，但标记先行会让用户
 // 误以为设置成功（「● 默认模型」亮了），这里提前不给点。
 func (a *chatApp) setCurrentRow(i int) {
@@ -704,14 +533,53 @@ func (a *chatApp) setCurrentRow(i int) {
 	for j := range a.settings.draft.models {
 		a.settings.draft.models[j].current = j == i
 	}
-	id := a.settings.draft.models[i].id
-	kept := a.settings.draft.fallbackRows[:0]
-	for _, fb := range a.settings.draft.fallbackRows {
-		if fb != id {
-			kept = append(kept, fb)
+}
+
+// buildModelConnectionEntry 只收集测试连接/拉取模型列表所需的 Provider 连接信息：
+// 不要求模型名称、模型 ID 或模型参数填写完整；先拉取模型列表再选 ID 是正常流程。
+func buildModelConnectionEntry(r modelDraftRow, p providerDraft) (backend.ModelEntry, string) {
+	rawName := strings.TrimSpace(r.name)
+	rawModelID := strings.TrimSpace(r.modelID)
+	entry := backend.ModelEntry{
+		Provider:   p.id,
+		Name:       rawName,
+		ModelID:    rawModelID,
+		BaseURL:    p.baseURL,
+		APIKey:     p.apiKey,
+		APIKind:    p.apiKind,
+		APIVersion: p.apiVersion,
+		ProxyURL:   p.proxyURL,
+	}
+	timeout, msg := parseOptionalInt(p.timeoutSeconds, "timeoutSeconds")
+	if msg != "" {
+		return backend.ModelEntry{}, msg
+	}
+	if timeout != nil {
+		entry.TimeoutSeconds = *timeout
+	}
+	headers, msg := parseHeadersText(p.headers)
+	if msg != "" {
+		return backend.ModelEntry{}, msg
+	}
+	entry.Headers = headers
+	// 复用配置规范化校验 Provider 字段（地址/密钥/代理/超时/请求头），但用占位名称绕过名称必填。
+	probe := entry
+	if strings.TrimSpace(probe.Name) == "" {
+		probe.Name = p.label
+		if strings.TrimSpace(probe.Name) == "" {
+			probe.Name = p.id
 		}
 	}
-	a.settings.draft.fallbackRows = kept
+	if strings.TrimSpace(probe.ModelID) == "" {
+		probe.ModelID = probe.Name
+	}
+	normalized, err := backend.NormalizeModelConfig(probe)
+	if err != nil {
+		return backend.ModelEntry{}, trErr(err)
+	}
+	normalized.Name = rawName
+	normalized.ModelID = rawModelID
+	return normalized, ""
 }
 
 // buildModelEntryFromRow 把单行模型草稿及其 Provider 解析为后端条目：

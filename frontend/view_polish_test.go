@@ -21,20 +21,18 @@ func expectLabel(t *testing.T, tt *ui.Tester, text string, want bool) {
 	}
 }
 
-func TestWorkspaceDialogRecentListIsBounded(t *testing.T) {
+func TestWorkspaceSidebarHandlesManyWorkspaces(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.workspace.open = true
-	app.workspace.current = "/work/current"
 	for i := 0; i < 30; i++ {
-		app.workspace.recent = append(app.workspace.recent, "/very/long/path/to/recent/dir/"+strings.Repeat("x", 20)+string(rune('a'+i%26))+"/"+string(rune('0'+i%10)))
+		app.workspace.list = append(app.workspace.list, backend.Workspace{
+			ID:   "ws-long-" + string(rune('a'+i%26)),
+			Name: strings.Repeat("x", 20) + string(rune('0'+i%10)),
+			Path: "/very/long/path/to/recent/dir/" + strings.Repeat("y", 20) + "/" + string(rune('a'+i%26)),
+		})
 	}
-	tt := ui.NewTester(app.view, 1000, 700)
-	if err := tt.Click("关闭"); err != nil {
-		t.Fatalf("最近目录很多时弹窗仍应限高并保持关闭按钮可点: %v", err)
-	}
-	if app.workspace.open {
-		t.Fatal("点击关闭应关闭工作目录弹窗")
-	}
+	nav := ui.NewTester(app.leftNav, 320, 700)
+	expectLabel(t, nav, "添加工作区", true)
+	expectLabel(t, nav, app.workspace.list[1].Name, true)
 }
 
 func TestWorkspaceBase(t *testing.T) {
@@ -56,7 +54,7 @@ func TestWorkspaceBase(t *testing.T) {
 
 func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.workspace.current = "/work/demo"
+	app.workspace.list = []backend.Workspace{{ID: "ws-1", Name: "demo", Path: "/work/demo"}}
 	app.cron.jobs = []backend.CronJob{{ID: "j1"}, {ID: "j2"}, {ID: "j3"}, {ID: "j4"}, {ID: "j5"}, {ID: "j6"}, {ID: "j7"}}
 	app.cron.running = map[string]bool{"j1": true, "j2": true, "j3": true}
 	app.snapshots.tools = []backend.ToolInfo{
@@ -77,38 +75,56 @@ func TestSidebarUsesCollaborationHeadingAndMeaningfulBadges(t *testing.T) {
 
 	nav := ui.NewTester(app.leftNav, 320, 640)
 	expectLabel(t, nav, "工作区", true)
+	foundAdd := false
+	for _, info := range nav.AccessAll() {
+		if strings.Contains(info.Name+" "+info.Description, "添加工作区") {
+			foundAdd = true
+		}
+	}
+	if !foundAdd {
+		t.Fatal("侧栏顶部应有添加工作区按钮")
+	}
 	expectLabel(t, nav, "demo", true)
-	expectLabel(t, nav, "协作", true)
-	expectLabel(t, nav, "指令", true)
+	expectLabel(t, nav, "自动化", false)
+	for _, label := range []string{"定时任务", "工具", "技能", "插件", "子代理", "人格", "记忆", "指令"} {
+		expectLabel(t, nav, label, true)
+	}
+	// 工作区/任务列表是最常用入口，放在最上方；全局菜单在其下方并用标题/分隔线明确区分。
+	wsRect, _ := nav.Find("工作区")
+	cmdRect, _ := nav.Find("指令")
+	if wsRect.Y >= cmdRect.Y {
+		t.Errorf("工作区应位于全局菜单上方: 工作区=%+v 指令=%+v", wsRect, cmdRect)
+	}
 	expectLabel(t, nav, "命令", false)
 	expectLabel(t, nav, "工作目录", false)
-	// 只显示动态告警/活动徽标：运行中定时任务 3 个、连接失败的 MCP 2 个；静态总数一律不占徽标。
+	// 只显示运行中的定时任务数；工具、技能等配置项和连接失败的 MCP 均不占徽标。
 	expectLabel(t, nav, "3", true)
-	expectLabel(t, nav, "2", true)
-	for _, absent := range []string{"4", "5", "6", "7", "9"} {
+	expectLabel(t, nav, "2", false)
+	for _, absent := range []string{"2", "4", "5", "6", "7", "9"} {
 		expectLabel(t, nav, absent, false)
 	}
 }
 
-// 设置是弹窗动作而非页面菜单：底部用独立图标按钮呈现（不占整行、不改变页面选中），
-// 与上方「对话 / 工具 / 技能…」导航入口清晰区分。
+// 设置是弹窗动作而非页面菜单：固定在侧栏导航底部并带分隔线，不参与页面选中态。
 func TestSidebarSeparatesSettingsActionFromNavigation(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.workspace.current = "/work/demo"
-	label := "设置 (" + acceleratorLabel("CmdOrCtrl+,") + ")"
 	nav := ui.NewTester(app.leftNav, 320, 640)
-	r, ok := nav.Find(label)
+	r, ok := nav.Find("设置")
 	if !ok {
-		t.Fatalf("侧栏底部应有设置入口（label=%q），texts=%v", label, nav.Texts())
+		t.Fatalf("侧栏底部应有设置入口，texts=%v", nav.Texts())
 	}
-	if r.W > 48 {
-		t.Errorf("设置入口应是底部工具图标按钮，不应渲染成整行菜单项: rect=%+v", r)
+	toolRect, okTool := nav.Find("工具")
+	if !okTool {
+		t.Fatal("导航栏应有工具入口")
 	}
-	if err := nav.Click(label); err != nil {
+	if r.Y <= toolRect.Y {
+		t.Errorf("设置入口应固定在导航栏底部: settings=%+v tool=%+v", r, toolRect)
+	}
+	if err := nav.Click("设置"); err != nil {
 		t.Fatalf("点击设置入口: %v", err)
 	}
 	if !app.settings.open {
-		t.Fatal("点击底部设置工具按钮应打开设置弹窗")
+		t.Fatal("点击设置入口应打开设置弹窗")
 	}
 	if app.nav != "chat" {
 		t.Errorf("打开设置不应切换当前导航页: nav=%q", app.nav)
@@ -116,11 +132,11 @@ func TestSidebarSeparatesSettingsActionFromNavigation(t *testing.T) {
 }
 
 // 上下文占用不再独占输入框下方一行，而是作为紧凑环塞进 Composer 尾槽、
-// 紧挨发送按钮左侧；精确 token 与百分比放到悬浮提示和点击弹层里。
+// 紧挨发送按钮左侧；精确 token、上下文窗口大小与百分比放到悬浮提示和点击弹层里。
 func TestContextMeterInlineBeforeSend(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.ctxUsage = backend.ContextUsage{Tokens: 12340, Percent: 25}
-	label := "上下文 ~12.3k tokens（25%）"
+	app.chat.ctxUsage = backend.ContextUsage{Tokens: 12340, ContextWindow: 65536, Percent: 25}
+	label := "上下文 ~12.3k / 64k tokens（25%）"
 	tt := ui.NewTester(app.view, 900, 700)
 	meter, ok := tt.Find(label)
 	if !ok {
@@ -148,25 +164,57 @@ func TestContextMeterInlineBeforeSend(t *testing.T) {
 	}
 	tt = ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "上下文占用", true)
-	expectLabel(t, tt, "~12.3k tokens（25%）", true)
+	expectLabel(t, tt, "~12.3k / 64k tokens（25%）", true)
 
-	app.ctxMeter.Open = false
-	app.compactingNow = true
+	app.chat.ctxMeter.Open = false
+	app.chat.compactingNow = true
 	tt = ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "正在压缩上下文… 上下文 ~12.3k tokens（25%）", true)
+	expectLabel(t, tt, "正在压缩上下文… 上下文 ~12.3k / 64k tokens（25%）", true)
+}
+
+// 新会话尚未产生上下文占用时，输入框也应一直显示上下文占用环与窗口大小。
+func TestContextMeterAlwaysVisibleOnNewSession(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.chat.ctxUsage = backend.ContextUsage{}
+	tt := ui.NewTester(app.view, 900, 700)
+	if _, ok := tt.Find("上下文 0 / 64k tokens（0%）"); !ok {
+		t.Fatalf("新会话也应显示上下文占用环，texts=%v", tt.Texts())
+	}
+	app.chat.ctxMeter.Open = true
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "0 / 64k tokens（0%）", true)
+}
+
+// 模型选择器只展示模型名称/能力，不再重复展示上下文窗口大小（该信息归属上下文占用环）。
+func TestModelPickerDoesNotShowContextWindow(t *testing.T) {
+	app, _ := newTestApp("chat")
+	app.model.models = []backend.ModelEntry{{Name: "m1", Vision: true, ContextWindow: 65536}}
+	app.model.defaultModel = "m1"
+	app.model.activeModel = "m1"
+	tt := ui.NewTester(app.view, 900, 700)
+	if err := tt.Click("模型：m1"); err != nil {
+		t.Fatalf("点击模型选择器: %v", err)
+	}
+	tt = ui.NewTester(app.view, 900, 700)
+	if tt.HasText("64k · 视觉") || tt.HasText("64k视觉") {
+		t.Errorf("模型选择器不应展示上下文窗口，texts=%v", tt.Texts())
+	}
+	if !tt.HasText("视觉") {
+		t.Errorf("模型选择器应保留能力标识，texts=%v", tt.Texts())
+	}
 }
 
 func TestNoticeToastDoesNotShiftLayout(t *testing.T) {
 	app, _ := newTestApp("chat")
 	before := ui.NewTester(app.view, 1000, 700)
-	r0, ok := before.Find("新建对话")
+	r0, ok := before.Find("对话")
 	if !ok {
-		t.Fatalf("对话页应显示新建对话按钮，texts=%v", before.Texts())
+		t.Fatalf("对话页应正常渲染，texts=%v", before.Texts())
 	}
 
 	app.showNotice("已保存测试配置", true)
 	after := ui.NewTester(app.view, 1000, 700)
-	r1, ok := after.Find("新建对话")
+	r1, ok := after.Find("对话")
 	if !ok {
 		t.Fatalf("提示出现后页面仍应正常渲染，texts=%v", after.Texts())
 	}
@@ -497,19 +545,26 @@ func TestCronRunningAccentAndPausedManualRun(t *testing.T) {
 	app, _ := newTestApp("cron")
 	app.cron.jobs = []backend.CronJob{{
 		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
-		Prompt: "总结昨天的进展", State: backend.CronStatePaused,
+		Prompt: "总结昨天的进展", State: backend.CronStatePaused, WorkspaceID: "ws-1",
 	}}
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "立即运行", true)
-	expectLabel(t, tt, "启用", true)
-	expectLabel(t, tt, "新建任务", true)
-	if err := tt.Click("新建任务"); err != nil {
-		t.Fatalf("点击新建任务: %v", err)
+	expectLabel(t, tt, "启用 总结昨天的进展", true)
+	expectLabel(t, tt, "已停用", false)
+	// 页面只有一个主入口按钮「新建定时任务」；Tester 会把同一个按钮的无障碍标签和文本各计入一次。
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "新建定时任务"); n != 2 {
+		t.Fatalf("定时任务页应只有一个新建按钮，实际出现 %d 次; texts=%v", n, tt.Texts())
+	}
+	if err := tt.Click("新建定时任务"); err != nil {
+		t.Fatalf("点击新建定时任务: %v", err)
 	}
 	if !app.cron.createOpen {
-		t.Fatal("点击新建任务应展开创建面板")
+		t.Fatal("点击新建定时任务应打开新建弹窗")
 	}
-	expectLabel(t, tt, "新建任务", true)
+	tt = ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "保存", true)
+	expectLabel(t, tt, "任务工作区", true)
+	expectLabel(t, tt, "取消", true)
 	expectLabel(t, tt, "收起", false)
 }
 
@@ -550,7 +605,7 @@ func TestRunningComposerInsertsSteeringMessage(t *testing.T) {
 func TestSteerKeepsIntermediateAssistantReply(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart, Text: "原始问题"})
-	tr := app.currentTurn
+	tr := app.chat.currentTurn
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, Text: "第一段答复"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnInput, Text: "插话补充"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, Text: "第二段最终回答"})
@@ -573,6 +628,7 @@ func TestSteerKeepsIntermediateAssistantReply(t *testing.T) {
 
 func TestQueuedMessageSendNowButton(t *testing.T) {
 	app, fake := newTestApp("chat")
+	useTestSession(app, fake, "s-queue")
 	old := app.appendTurn("旧问题", chat.Running)
 	if err := app.steerTurn("排队消息"); err != nil {
 		t.Fatalf("Steer: %v", err)
@@ -584,16 +640,16 @@ func TestQueuedMessageSendNowButton(t *testing.T) {
 	if err := tt.Click("立即发送"); err != nil {
 		t.Fatalf("点击立即发送: %v", err)
 	}
-	if len(fake.queuedTakeCalls) != 1 || len(fake.queuedTakeCalls[0]) != 1 || fake.queuedTakeCalls[0][0] != "排队消息" {
+	if len(fake.queuedTakeCalls) != 1 || fake.queuedTakeCalls[0][1] != "排队消息" {
 		t.Fatalf("SendQueuedNow 调用 = %v", fake.queuedTakeCalls)
 	}
 	if len(old.queued) != 0 {
 		t.Fatalf("旧回合排队列表应移除已发送条目: %v", old.queued)
 	}
-	if app.currentTurn != old || app.handoffTurn == nil || app.handoffTurn.status != chat.Waiting {
-		t.Fatalf("新回合应等待旧回合结束再接管: current=%p handoff=%+v", app.currentTurn, app.handoffTurn)
+	if app.chat.currentTurn != old || app.chat.handoffTurn == nil || app.chat.handoffTurn.status != chat.Waiting {
+		t.Fatalf("新回合应等待旧回合结束再接管: current=%p handoff=%+v", app.chat.currentTurn, app.chat.handoffTurn)
 	}
-	newTr := app.handoffTurn
+	newTr := app.chat.handoffTurn
 	if got := testUserTexts(newTr); len(got) != 1 || got[0] != "排队消息" {
 		t.Fatalf("新回合用户输入 = %v", got)
 	}
@@ -602,8 +658,8 @@ func TestQueuedMessageSendNowButton(t *testing.T) {
 	if old.status != chat.Cancelled {
 		t.Errorf("旧回合状态 = %v, want Cancelled", old.status)
 	}
-	if app.currentTurn != newTr || app.handoffTurn != nil {
-		t.Fatalf("旧回合结束后应由新回合接管: current=%p handoff=%p", app.currentTurn, app.handoffTurn)
+	if app.chat.currentTurn != newTr || app.chat.handoffTurn != nil {
+		t.Fatalf("旧回合结束后应由新回合接管: current=%p handoff=%p", app.chat.currentTurn, app.chat.handoffTurn)
 	}
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart})
 	if newTr.status != chat.Running {
@@ -665,10 +721,10 @@ func TestRestoreHistoryRestoresSteers(t *testing.T) {
 		Result: "done",
 	}}
 	app.restoreHistory()
-	if len(app.entries) != 1 || app.entries[0].turn == nil {
-		t.Fatalf("恢复条目 = %+v", app.entries)
+	if len(app.chat.entries) != 1 || app.chat.entries[0].turn == nil {
+		t.Fatalf("恢复条目 = %+v", app.chat.entries)
 	}
-	got := testUserTexts(app.entries[0].turn)
+	got := testUserTexts(app.chat.entries[0].turn)
 	if len(got) != 2 || got[0] != "问题" || got[1] != "运行中补充的约束" {
 		t.Fatalf("恢复的用户输入 = %q", got)
 	}

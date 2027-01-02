@@ -127,10 +127,6 @@ func (o *mcpOAuth) Close() {
 	})
 }
 
-func oauthInteractionRequiredMessage(name string) string {
-	return errcode.Errorf(errcode.ErrMcpServerRequiresOAuthAuthorization, name).Error()
-}
-
 // newMCPOAuth 按服务器配置构建 OAuth 处理器；非 OAuth 配置返回 (nil, nil)。
 // 交互模式下启动 127.0.0.1 临时回调监听并在授权完成后关闭；后台模式不启动监听，
 // 也不允许触发浏览器授权。

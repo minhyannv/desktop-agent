@@ -3,15 +3,13 @@ package frontend
 import (
 	"reflect"
 	"strings"
-	"time"
 
 	"desktop-agent/backend"
 	"desktop-agent/backend/safego"
 )
 
-// pollSnapshotsAsync 后台按当前面板拉取一份服务端版本一致的状态快照并回主线程应用：
-// setNav 切页补拉、syncConfigNow 配置同步、statePoller 定时轮询与
-// cron 事件即时刷新共用这一条快照通道。
+// pollSnapshotsAsync 按需在后台拉取一份服务端版本一致的状态快照并回主线程应用：
+// 切页、配置同步、操作完成与定时任务/事件后刷新共用这一条快照通道。
 // 快照新旧与本地乐观态先后关系一律由服务端状态版本号判定（见 applyStateSnapshots）。
 // 只在 UI 主线程调用；窗口未就绪（测试路径）时静默跳过。
 func (a *chatApp) pollSnapshotsAsync() {
@@ -19,9 +17,8 @@ func (a *chatApp) pollSnapshotsAsync() {
 	if win == nil {
 		return
 	}
-	// 单飞：快照包含多个文件读取（运行历史等），慢盘/大量任务时
-	// 2 秒 tick 会不断叠加 goroutine 与重复 IO。上一轮未完成时记下补拉请求，
-	// 完成后在 UI 主线程立即再拉一轮，避免切页/保存刷新被丢掉。
+	// 单飞：快照包含多个文件读取（运行历史等），并发请求时记下补拉标记，
+	// 上一轮完成后在 UI 主线程立即补拉，避免切页/保存刷新被丢掉。
 	if !a.snapshotFetching.CompareAndSwap(false, true) {
 		a.snapshotRerun.Store(true)
 		return
@@ -51,54 +48,13 @@ func (a *chatApp) finishSnapshotFetch() {
 	}
 }
 
-// minimizedPollEvery 是窗口最小化时的降频间隔（tick 数，2 秒 tick 下约 16 秒）。
-const minimizedPollEvery = 8
-
-// pollAllowed 根据窗口可见/最小化状态决定本轮是否拉快照：
-// 隐藏（托盘/后台）暂停轮询，恢复可见后的下一 tick 立即补拉；
-// 最小化仍可见但降频到每 minimizedPollEvery 个 tick 一次。
-func pollAllowed(visible, minimized bool, skip *int) bool {
-	if !visible {
-		*skip = 0
-		return false
-	}
-	if !minimized {
-		*skip = 0
-		return true
-	}
-	*skip++
-	if *skip < minimizedPollEvery {
-		return false
-	}
-	*skip = 0
-	return true
-}
-
-// statePoller 每 2 秒刷新一次状态快照（后台只读拉取，写回 UI 状态
-// 统一经 win.Update 回到主线程）。窗口隐藏时暂停、最小化时降频，
-// 避免后台持续读取快照与文件。
-func (a *chatApp) statePoller() {
-	t := time.NewTicker(2 * time.Second)
-	defer t.Stop()
-	skip := 0
-	for range t.C {
-		win := a.win
-		if win == nil || !pollAllowed(win.IsVisible(), win.IsMinimized(), &skip) {
-			continue
-		}
-		// 轮询在后台 goroutine 触发；把快照发起切回 UI 主线程，
-		// 避免后台读取主线程维护的配置/会话代际。
-		win.Update(func() { a.pollSnapshotsAsync() })
-	}
-}
-
-// stateSnapshots 一次轮询拉取的状态快照（按当前页面裁剪）。
+// stateSnapshots 一次按需刷新拉取的状态快照（按当前页面裁剪）。
 // 切片/映射字段为 nil 表示本轮未拉取，applyStateSnapshots 沿用缓存；
 // 空结果必须归一化为非 nil 空切片，才能清掉已删除的条目。
+// 会话私有实时状态（待办、上下文占用）不走全局快照，由会话事件与打开会话路径单独刷新。
 type stateSnapshots struct {
 	version          uint64 // 采到一致快照时的服务端状态版本
 	inconsistent     bool   // 连续多次撞上并发写入未采到一致快照：本轮跳过应用
-	todos            []backend.Todo
 	jobs             []backend.CronJob
 	cronRuns         map[string][]backend.CronRunRecord // nil = 本次未拉取，沿用缓存
 	cronRunning      map[string]bool
@@ -117,10 +73,7 @@ type stateSnapshots struct {
 	memoryEnabledSet bool
 	soul             string
 	soulSet          bool
-	ctxUsage         backend.ContextUsage
-	ctxUsageSet      bool
 	sessions         []backend.SessionMeta
-	sessionID        string
 	perm             backend.PermissionSettings // 工具审批配置
 	userCommands     []backend.UserCommandInfo
 	modelHealth      []backend.ModelHealthInfo
@@ -155,10 +108,10 @@ func (a *chatApp) fetchStateSnapshots(nav string) stateSnapshots {
 
 // collectStateSnapshots 按当前页面拉取一次字段集合（一致性核对由 fetchStateSnapshots 包裹）。
 // 按当前页面只拉必要数据：
-//   - 侧栏徽标与列表依赖的 jobs/tools/mcps/perm 等纯内存态每轮都取（mcps 供全局 MCP 失败徽标）；
-//   - 对话页补 todos/上下文占用/会话列表；记忆页补记忆摘要；
+//   - 侧栏徽标与列表依赖的 jobs/tools/mcps/perm 等纯内存态按需刷新时取（mcps 供全局 MCP 失败徽标）；
+//   - 对话页补会话列表与斜杠命令；记忆页补记忆摘要；
 //   - 运行历史是「每个任务读一次文件」的重操作，只在定时任务页或有任务正在运行时拉取；
-//   - Config() 不进入周期轮询：模型/工作区变更由 UI 保存/切换路径即时同步。
+//   - Config() 不进入快照：模型/工作区变更由 UI 保存/切换路径即时同步。
 func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 	jobs := a.backend.ListCronJobs()
 	cronRunning := a.backend.CronRunning()
@@ -177,11 +130,7 @@ func (a *chatApp) collectStateSnapshots(nav string) stateSnapshots {
 	}
 	switch nav {
 	case "chat":
-		sn.todos = nonNilSlice(a.backend.ListTodos())
-		sn.ctxUsage = a.backend.ContextUsage()
-		sn.ctxUsageSet = true
 		sn.sessions = nonNilSlice(a.backend.ListSessions())
-		sn.sessionID = a.backend.SessionID()
 		sn.slashCommands = nonNilSlice(a.backend.ListSlashCommands())
 	case "plugins":
 		sn.plugins = nonNilSlice(a.backend.ListPlugins())
@@ -266,23 +215,26 @@ func (a *chatApp) applyCronSnapshot(sn stateSnapshots) {
 	}
 }
 
-// applySessionSnapshot 应用待办、上下文占用与会话快照；
-// 这些数据都归属当前会话，本地会话变更后的旧版本快照不得覆盖。
+// applySessionSnapshot 应用会话列表快照；本地会话变更后的旧版本快照不得覆盖。
 func (a *chatApp) applySessionSnapshot(sn stateSnapshots) {
 	if !a.domains.session.allows(sn.version) {
 		return
 	}
-	a.domains.session.clear()
-	if sn.todos != nil {
-		a.snapshots.todos = sn.todos
-	}
-	if sn.ctxUsageSet {
-		a.ctxUsage = sn.ctxUsage
-	}
 	if sn.sessions != nil {
 		a.session.sessions = sn.sessions
 	}
-	a.syncSessionID(sn.sessionID)
+	a.domains.session.clear()
+}
+
+// refreshMCPServers 读取最新 MCP 服务器状态并校正开关图（事件驱动，不拉其他无关状态）。
+func (a *chatApp) refreshMCPServers() {
+	mcps := nonNilSlice(a.backend.ListMCPServers())
+	version := a.backend.StateVersion()
+	if !reflect.DeepEqual(a.snapshots.mcps, mcps) {
+		a.snapshots.mcps = mcps
+	}
+	a.rebuildMCPToggles(mcps, version)
+	a.domains.mcp.markCommitted(version)
 }
 
 // applyToolSnapshots 应用内置工具、MCP 与技能快照；内容未变化时跳过重建以保持开关指针稳定。
@@ -343,7 +295,7 @@ func (a *chatApp) applySubagentSnapshot(sn stateSnapshots) {
 }
 
 // applyMemorySnapshot 应用整份记忆快照：首次载入或本地草稿与已保存内容一致时同步，
-// 草稿有未保存修改时保留草稿，避免轮询冲掉用户输入（与人格页同口径）。
+// 草稿有未保存修改时保留草稿，避免刷新冲掉用户输入（与人格页同口径）。
 func (a *chatApp) applyMemorySnapshot(sn stateSnapshots) {
 	if !sn.memorySet {
 		return
@@ -356,7 +308,7 @@ func (a *chatApp) applyMemorySnapshot(sn stateSnapshots) {
 }
 
 // applySoulSnapshot 应用人格设定快照：首次载入或本地草稿与已保存内容一致时同步，
-// 草稿有未保存修改时保留草稿，避免轮询冲掉用户输入。
+// 草稿有未保存修改时保留草稿，避免刷新冲掉用户输入。
 func (a *chatApp) applySoulSnapshot(sn stateSnapshots) {
 	if !sn.soulSet {
 		return

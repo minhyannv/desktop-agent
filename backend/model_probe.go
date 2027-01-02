@@ -83,15 +83,10 @@ func probeHTTPClient(entry ModelEntry) *http.Client {
 }
 
 // probeModel 测试模型连通性：优先 GET /models，不支持时回退最小生成请求。
+// 不要求填写模型名称：连接测试只验证地址与密钥，只有在端点不支持 /models 时才需要模型 ID。
 func probeModel(ctx context.Context, entry ModelEntry) error {
-	if strings.TrimSpace(entry.Name) == "" {
-		return errcode.Errorf(errcode.ErrModelNameIsRequired)
-	}
 	if strings.TrimSpace(entry.APIKey) == "" {
 		return errcode.Errorf(errcode.ErrModelIsMissingAnApiKey3)
-	}
-	if strings.TrimSpace(entry.ModelID) == "" {
-		entry.ModelID = entry.Name
 	}
 	hc := probeHTTPClient(entry)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelProbeEndpoint(entry, "models"), nil)
@@ -114,6 +109,9 @@ func probeModel(ctx context.Context, entry ModelEntry) error {
 		return ctx.Err()
 	}
 
+	if strings.TrimSpace(entry.RequestModel()) == "" {
+		return errcode.Errorf(errcode.ErrModelIdRequiredToTestConnection)
+	}
 	kind := strings.ToLower(strings.TrimSpace(entry.APIKind))
 	var path string
 	var payload map[string]any

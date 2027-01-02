@@ -4,16 +4,18 @@ import (
 	"encoding/json"
 
 	"desktop-agent/backend/compact"
+	"desktop-agent/backend/config"
 
 	"github.com/openai/openai-go/v3"
 )
 
 // ContextUsage 是一次上下文占用的只读快照。
 type ContextUsage struct {
-	Tokens     int  // 估算 token 数（历史消息 + 固定开销的 JSON 序列化字节数 / 4）
-	Percent    int  // 相对自动压缩阈值的百分比（0-100+）
-	NearLimit  bool // 是否接近压缩阈值（阈值 80% 以上）
-	Compacting bool // 是否正在执行上下文压缩
+	Tokens        int  // 估算 token 数（历史消息 + 固定开销的 JSON 序列化字节数 / 4）
+	ContextWindow int  // 当前生效的上下文窗口 token 数（未配置时为默认窗口）
+	Percent       int  // 相对上下文窗口的百分比（0-100+）
+	NearLimit     bool // 是否接近窗口上限（窗口 80% 以上）
+	Compacting    bool // 是否正在执行上下文压缩
 }
 
 // contextOverheadBytes 估算每次请求固定携带、不属于对话历史的开销：
@@ -45,19 +47,33 @@ func (a *Agent) refreshFixedContextOverhead() {
 	a.setFixedContextOverhead(a.systemPrompt(), defs)
 }
 
-// contextLimitBytes 返回当前模型的自动压缩字节阈值（含固定开销的总预算）：
-// 模型声明了 contextWindow（tokens）时按 60% 窗口折算为 JSON 字节（4 字节/token），
-// 未声明时沿用 compact.ContextLimit。
-func (a *Agent) contextLimitBytes() int {
-	if a.cfg != nil {
-		if w := a.currentLLMInfo().Active.ContextWindow; w > 0 {
-			limit := int(int64(w) * 4 * 60 / 100)
-			if limit > 0 {
-				return limit
-			}
-		}
+// contextWindowCompactPercent 是模型上下文窗口的自动压缩触发比例：
+// 达到窗口的 90% 时触发，与主流 Agent 的 80%~90% 策略接近。
+const contextWindowCompactPercent = 90
+
+// effectiveContextWindow 返回当前生效的上下文窗口：模型已声明则用声明值，
+// 未声明（<=0）时使用默认窗口 65536。
+func effectiveContextWindow(w int) int {
+	if w > 0 {
+		return w
 	}
-	return compact.ContextLimit
+	return config.DefaultModelContextWindow
+}
+
+// contextWindowTokens 返回当前生效的上下文窗口 token 数：模型已声明则用声明值，
+// 未声明（<=0）时使用默认窗口 65536。
+func (a *Agent) contextWindowTokens() int {
+	if a.cfg == nil {
+		return config.DefaultModelContextWindow
+	}
+	return effectiveContextWindow(a.currentLLMInfo().Active.ContextWindow)
+}
+
+// contextLimitBytes 返回当前模型的自动压缩字节阈值（含固定开销的总预算）：
+// 按生效上下文窗口的 90% 折算为 JSON 字节（4 字节/token）。
+func (a *Agent) contextLimitBytes() int {
+	w := a.contextWindowTokens()
+	return int(int64(w) * 4 * contextWindowCompactPercent / 100)
 }
 
 // messagesOverContextLimit 判断对话历史是否超出「阈值 − 固定开销」后的可用预算。
@@ -73,15 +89,32 @@ func (a *Agent) messagesOverContextLimit(msgs []openai.ChatCompletionMessagePara
 }
 
 // ContextUsage 返回当前上下文占用快照：对话历史 + 固定开销（system prompt + 工具定义）。
+// Percent 统一按上下文窗口计算，保证「已用 / 窗口（百分比）」分子分母与百分比一致；
+// 自动压缩仍独立按窗口 90% 触发。
 func (a *Agent) ContextUsage() ContextUsage {
-	// 与压缩触发条件同口径（历史估算 + 固定开销 > 阈值）：
-	// 口径偏差会让 Percent 在压缩触发前后出现不可解释的跳变。
+	return ContextUsageFromTokens(a.contextTokens(), a.contextWindowTokens(), a.compacting.Load())
+}
+
+// contextTokens 返回当前占用估算 token 数（消息 + 固定开销，向上取整）。
+func (a *Agent) contextTokens() int {
 	used := compact.EstimateSize(a.msgsSnapshot()) + int(a.fixedContextBytes.Load())
-	limit := a.contextLimitBytes()
+	return (used + 3) / 4
+}
+
+// ContextUsageFromTokens 由已估算的 token 数与上下文窗口构造只读快照。
+// 供冷会话从会话索引恢复占用展示，口径与 Agent.ContextUsage 一致。
+func ContextUsageFromTokens(tokens, window int, compacting bool) ContextUsage {
+	if tokens < 0 {
+		tokens = 0
+	}
+	if window <= 0 {
+		window = config.DefaultModelContextWindow
+	}
 	usage := ContextUsage{
-		Tokens:     (used + 3) / 4,
-		Percent:    used * 100 / limit,
-		Compacting: a.compacting.Load(),
+		Tokens:        tokens,
+		ContextWindow: window,
+		Percent:       tokens * 100 / window,
+		Compacting:    compacting,
 	}
 	usage.NearLimit = usage.Percent >= 80
 	return usage

@@ -23,16 +23,16 @@ English | [简体中文](README.md)
 
 - **Native streaming UI** — drawn in pure Go (`mygo` + `onevra`), no WebView and no cgo. Streaming failures are retried without leaving partial text, and endpoints without streaming support fall back to plain requests.
 - **Full agent loop** — 27 built-in tools across file/exec, artifacts, skills/memory, collaboration/context, network and scheduled tasks; multiple tool calls in one turn run concurrently and results are written back in order. MCP (stdio / sse / http) tools are registered dynamically as `mcp__{server}__{tool}`.
-- **Persistent sessions** — conversation history (including failed turns, tool steps, plan snapshots, reasoning and steering) is stored on disk and restored on restart; title and full-text search, Markdown export and image input (up to 8 images, 10MB each).
+- **Persistent sessions** — multiple workspaces each keep their own task list, and multiple sessions can run concurrently in the same workspace; conversation history (including failed turns, tool steps, plan snapshots, reasoning and steering) is stored on disk and restored on restart, with Markdown export and image input (up to 8 images, 10MB each).
 - **Versioned artifacts** — the model can save text or workspace files as per-session artifacts; saving the same name increments the version and keeps history under `artifacts/` in the data directory.
 - **Context compaction & error recovery** — a four-stage compaction pipeline (offload large results, trim, placeholder, LLM summary) plus exponential backoff for transient errors and `max_tokens` limit escalation with bounded continuation.
 - **Memory & persona** — plain Markdown files: cross-session memory (`.memory/MEMORY.md`, 8KB cap) and persona (`SOUL.md`, 4KB cap), both editable in the UI.
 - **Skills & plugins** — strict agentskills.io `SKILL.md` parsing with a bundled `skill-creator`; plugins contain skills only and can be installed from official or custom marketplaces with staged replace and rollback.
 - **Named subagents** — user-defined subagents with explicit tool / skill / MCP allow-lists (empty by default), optional model override, non-recursive.
-- **Scheduled tasks** — cron and one-shot tasks with admission control, overlap skipping, timeouts and run history; unattended runs auto-reject tools that require approval.
+- **Scheduled tasks** — cron and one-shot tasks explicitly bound to a workspace, with admission control, overlap skipping, timeouts and run history; unattended runs auto-reject tools that require approval.
 - **Permissions & hooks** — hard deny rules, per-tool approval (once / session / allow) and out-of-workspace approval, plus scriptable hooks for 8 lifecycle events.
-- **Multiple providers** — OpenAI Chat Completions / Responses, Anthropic Messages and Azure OpenAI; API keys live in the system keychain (fallback: 0600 `secrets.json`); session-level model switching, helper model and fallback chain.
-- **Desktop integration** — single-instance lock, tray, global quick-ask hotkey, system notifications, theme and UI language (简体中文 / English), config/data backup and switchable workspace.
+- **Multiple providers** — OpenAI Chat Completions / Responses, Anthropic Messages and Azure OpenAI; API keys live in the system keychain (fallback: 0600 `secrets.json`); session-level model switching and model health status.
+- **Desktop integration** — single-instance lock, tray, global quick-ask hotkey, system notifications, theme and UI language (简体中文 / English), config/data backup and multi-workspace management (workspace paths are validated against symlinks/junctions; Git workspaces can isolate tasks in per-task git worktrees with confirmation before merging and auto-commit of uncommitted changes).
 
 ## Installation
 

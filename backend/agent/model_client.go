@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -239,43 +237,6 @@ type modelCandidate struct {
 	client openai.Client
 }
 
-// modelCandidates 构造当前回合的候选模型链：主模型 + 配置的回退模型，
-// 跳过处于冷却期且仍有其它可用候选的模型。
-func (a *Agent) modelCandidates(st *turnState) []modelCandidate {
-	primary := modelCandidate{cfg: st.modelConfig, client: st.client}
-	if primary.client.Options == nil {
-		primary.client = NewModelClient(primary.cfg)
-	}
-	all := []modelCandidate{primary}
-	if a.cfg != nil {
-		info := a.cfg.LLMInfo()
-		for _, name := range a.cfg.ModelRoutingInfo().FallbackModels {
-			if name == primary.cfg.Name {
-				continue
-			}
-			for _, m := range info.Models {
-				if m.Name == name && !m.Disabled {
-					all = append(all, modelCandidate{cfg: m, client: NewModelClient(m)})
-					break
-				}
-			}
-		}
-	}
-	if a.cfg == nil {
-		return all
-	}
-	usable := make([]modelCandidate, 0, len(all))
-	for _, c := range all {
-		if !a.health.IsModelUnavailable(c.cfg.Name) {
-			usable = append(usable, c)
-		}
-	}
-	if len(usable) == 0 {
-		return all[:1] // 全部冷却时仍尝试主模型
-	}
-	return usable
-}
-
 // streamDisabled 按模型名记录端点不支持流式。
 func (m *ModelSelector) streamDisabledFor(name string) bool {
 	m.mu.Lock()
@@ -292,15 +253,5 @@ func (m *ModelSelector) disableStreamingFor(name string) {
 	m.streamDisabled[name] = true
 }
 
-// errNoModel 表示没有可用模型候选。
-var errNoModel = errors.New("no available model")
-
-// requestModel 返回候选实际请求的模型 ID。
+// candidateModel 返回候选实际请求的模型 ID。
 func candidateModel(c modelCandidate) string { return c.cfg.RequestModel() }
-
-func formatModelError(model string, err error) error {
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("model %s: %w", model, err)
-}

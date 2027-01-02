@@ -113,7 +113,7 @@ func (t *TodoWriteTool) Execute(args string) (string, ToolStatus) {
 		return "Error: todo store unavailable", ToolStatusError
 	}
 
-	// 写入外部可读存储（跨回合留存，UI 计划面板轮询读取）
+	// 写入外部可读存储（跨回合留存，UI 计划面板在工具完成事件后刷新）
 	t.store.Set(append([]plan.Todo(nil), todos...))
 	if t.onWrite != nil {
 		t.onWrite()

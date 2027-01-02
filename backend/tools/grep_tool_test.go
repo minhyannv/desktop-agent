@@ -32,7 +32,7 @@ func setupGrepWorkspace(t *testing.T) string {
 
 func TestGrepSearchesContentWithLineNumbers(t *testing.T) {
 	dir := setupGrepWorkspace(t)
-	g := NewGrepTool(workspace.NewRoot(dir, workspace.Options{}))
+	g := NewGrepTool(workspace.Static(dir))
 
 	out, st := g.Execute(`{"pattern":"TODO"}`)
 	if st != ToolStatusSuccess {
@@ -85,7 +85,7 @@ func TestGrepSkipsBinaryAndSymlinkEscapes(t *testing.T) {
 	symlinkOrSkip(t, filepath.Join(outside, "secret.txt"), filepath.Join(dir, "linkfile.txt"))
 	symlinkOrSkip(t, outside, filepath.Join(dir, "linkdir"))
 
-	g := NewGrepTool(workspace.NewRoot(dir, workspace.Options{}))
+	g := NewGrepTool(workspace.Static(dir))
 	out, st := g.Execute(`{"pattern":"needle"}`)
 	if st != ToolStatusSuccess {
 		t.Fatalf("搜索失败: %s %q", st, out)
@@ -133,7 +133,7 @@ func TestGrepAndGlobSkipDependencyAndBuildDirs(t *testing.T) {
 	mk("target/out.txt", "needle in target\n")
 	mk("pkg/__pycache__/a.py", "needle in pycache\n")
 
-	root := workspace.NewRoot(dir, workspace.Options{})
+	root := workspace.Static(dir)
 	out, st := NewGrepTool(root).Execute(`{"pattern":"needle"}`)
 	if st != ToolStatusSuccess || out != "src/main.go:1:needle in source" {
 		t.Errorf("默认搜索应只命中源码: %s %q", st, out)
@@ -161,7 +161,7 @@ func TestGrepOutsidePermissionAndValidation(t *testing.T) {
 	if err := os.WriteFile(outsideFile, []byte("secret needle\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	g := NewGrepTool(workspace.NewRoot(dir, workspace.Options{}))
+	g := NewGrepTool(workspace.Static(dir))
 
 	if out, st := g.Execute(`{"pattern":"needle","path":"../` + filepath.Base(outsideFile) + `"}`); st != ToolStatusError {
 		t.Errorf("未授权越界应报错: %s %q", st, out)
@@ -198,7 +198,7 @@ func TestGrepBoundsResultsAndLongLines(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(sb.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	g := NewGrepTool(workspace.NewRoot(dir, workspace.Options{}))
+	g := NewGrepTool(workspace.Static(dir))
 
 	out, st := g.Execute(`{"pattern":"^match line$","max_results":10}`)
 	if st != ToolStatusSuccess || len(strings.Split(out, "\n")) > 12 || !strings.Contains(out, "已截断") {

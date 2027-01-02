@@ -62,7 +62,7 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 		}
 
 		a.lists.subagentList.Key = func(i int) any { return rows[i].key }
-		components.List(c, &a.lists.subagentList, len(rows), func(i int) {
+		scrollList(c, &a.lists.subagentList, len(rows), func(i int) {
 			if rows[i].def == nil {
 				a.defaultSubagentCard(c)
 				return
@@ -72,12 +72,16 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 	})
 }
 
-// subagentModelBadge 渲染卡片上的模型徽标：模型失效时追加「未配置」并使用警告色。
+// subagentModelBadge 渲染卡片上的模型徽标：未配置或停用时使用警告色并标注原因。
 func (a *chatApp) subagentModelBadge(c *ui.Context, model string) {
+	model = strings.TrimSpace(model)
 	label := trText("模型：") + model
 	tone := components.BadgeNeutral
-	if !modelConfigured(a.model.models, model) {
-		label += trText("（未配置）")
+	if model == "" {
+		label = trText("模型：") + trText("未配置")
+		tone = components.BadgeWarning
+	} else if suffix := modelUnavailableSuffix(a.model.models, model); suffix != "" {
+		label += suffix
 		tone = components.BadgeWarning
 	}
 	components.Badge(c, label, components.BadgeOptions{Tone: tone})
@@ -101,7 +105,11 @@ func (a *chatApp) defaultSubagentSnapshot() backend.SubagentDef {
 		d.Prompt = backend.DefaultSubagentPrompt
 	}
 	if strings.TrimSpace(d.Model) == "" {
-		d.Model = a.model.subagentModel
+		if m := strings.TrimSpace(a.model.subagentModel); m != "" {
+			d.Model = m
+		} else {
+			d.Model = a.defaultSelectableModel()
+		}
 	}
 	return d
 }
@@ -119,7 +127,7 @@ func (a *chatApp) defaultSubagentCard(c *ui.Context) {
 			if model := strings.TrimSpace(d.Model); model != "" {
 				a.subagentModelBadge(c, model)
 			} else {
-				components.Badge(c, trText("模型：跟随默认模型"), components.BadgeOptions{Tone: components.BadgeNeutral})
+				a.subagentModelBadge(c, "")
 			}
 			ui.Box(c).Grow(1)
 			if btn := components.Button(c, trText("编辑配置"), components.ButtonGhost); btn.Clicked() {
@@ -253,7 +261,7 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 			if d.Model != "" {
 				a.subagentModelBadge(c, d.Model)
 			} else {
-				components.Badge(c, trText("模型：跟随默认模型"), components.BadgeOptions{Tone: components.BadgeNeutral})
+				a.subagentModelBadge(c, "")
 			}
 			ui.Box(c).Grow(1)
 			if btn := components.Button(c, trText("编辑"), components.ButtonGhost).Disabled(a.subagentBusy); btn.Clicked() {
@@ -471,18 +479,6 @@ func (a *chatApp) subagentSkillConfigured(name string) bool {
 		}
 	}
 	return false
-}
-
-// formatSubagentRefs 拼接引用列表；失效项追加「（未配置）」标注（与模型未配置标注一致）。
-func formatSubagentRefs(names []string, configured func(string) bool) string {
-	parts := make([]string, len(names))
-	for i, name := range names {
-		parts[i] = name
-		if !configured(name) {
-			parts[i] += trText("（未配置）")
-		}
-	}
-	return strings.Join(parts, trText("、"))
 }
 
 func cloneSubagentView(d backend.SubagentDef) backend.SubagentDef {

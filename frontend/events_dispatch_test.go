@@ -25,6 +25,7 @@ var allKnownEventKinds = []string{
 	backend.EventTurnEnd,
 	backend.EventCronFire,
 	backend.EventCronEnd,
+	backend.EventMCPChanged,
 	backend.EventSubStart,
 	backend.EventSubTurn,
 	backend.EventSubToolStart,
@@ -64,10 +65,10 @@ func TestHandleEventNoticeKindsProduceSystemLines(t *testing.T) {
 	for _, kind := range []string{
 		backend.EventCompactStart, backend.EventCompactEnd,
 	} {
-		before := len(app.entries)
+		before := len(app.chat.entries)
 		app.handleEvent(backend.AgentEvent{Kind: kind})
-		if len(app.entries) != before+1 {
-			t.Errorf("%s 应追加 1 条系统行, got %d 条新增", kind, len(app.entries)-before)
+		if len(app.chat.entries) != before+1 {
+			t.Errorf("%s 应追加 1 条系统行, got %d 条新增", kind, len(app.chat.entries)-before)
 		}
 	}
 }

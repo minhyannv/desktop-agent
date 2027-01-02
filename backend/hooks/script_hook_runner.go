@@ -52,7 +52,7 @@ func RegisterScriptHooks(h *HookSystem, provider ScriptHookProvider, ws workspac
 		payload.Output = clipped
 		payload.ToolResponse = clipped
 		payload.OutputTruncated = truncated
-		return runPostToolScripts(log, ctx, provider, payload, output)
+		return runPostToolScripts(log, ctx, provider, payload)
 	})
 	h.RegisterStop(func(ctx context.Context, lastAssistantMessage string, stopHookActive bool) string {
 		payload := scriptHookPayload(h, ScriptEventStop)
@@ -185,7 +185,7 @@ func runPreToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHoo
 
 // runPostToolScripts 并发执行 PostToolUse 脚本并按配置顺序合并结果：
 // 输出替换以后配置的脚本为准；附加上下文、反馈按配置顺序累积。
-func runPostToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput, original string) PostToolUseResult {
+func runPostToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHookProvider, payload scriptHookInput) PostToolUseResult {
 	configs := matchingScripts(log, provider(), payload)
 	if len(configs) == 0 {
 		return PostToolUseResult{}
@@ -204,11 +204,9 @@ func runPostToolScripts(log *slog.Logger, ctx context.Context, provider ScriptHo
 	}
 	wg.Wait()
 	var merged PostToolUseResult
-	current := original
 	for _, r := range results {
 		if r.OutputUpdated {
-			current = r.Output
-			merged.Output = current
+			merged.Output = r.Output
 			merged.OutputUpdated = true
 		}
 		merged.AdditionalContext = appendNonEmptyStrings(merged.AdditionalContext, r.AdditionalContext...)

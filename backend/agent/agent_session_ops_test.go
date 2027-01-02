@@ -39,9 +39,12 @@ func TestTurnSummaryPersistsStructuredAttachmentsAndCleanPrompt(t *testing.T) {
 	ag := &Agent{sessions: store, todos: plan.NewStore()}
 	ag.bindSession("s-att", nil, nil)
 
-	// 非视觉模型图片降级后缀下，展示 prompt 仍为用户原始输入。
+	// 展示 prompt 保持用户原始输入，附件路径写入回合摘要。
 	atts := []Attachment{{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA", Path: "/tmp/pic.png"}}
-	um, _ := buildUserMessage("看看这张图", atts, false)
+	um, _, err := buildUserMessage("看看这张图", atts, true)
+	if err != nil {
+		t.Fatalf("buildUserMessage: %v", err)
+	}
 	st := &turnState{status: turnDone, attachments: attachmentPaths(atts)}
 	ag.msgsAppend(um)
 	ag.saveSession(st, "看看这张图")

@@ -36,13 +36,6 @@ func (g *requestGuard[K]) next(key K) uint64 {
 	return g.seq[key]
 }
 
-func (g *requestGuard[K]) invalidate(key K) {
-	if g.seq == nil {
-		g.seq = make(map[K]uint64)
-	}
-	g.seq[key]++
-}
-
 func (g *requestGuard[K]) current(key K, token uint64) bool {
 	return g.seq[key] == token
 }

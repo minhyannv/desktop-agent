@@ -424,11 +424,12 @@ func (m *MCPManager) connect(name string, interactive bool) string {
 	registered := false
 	defer func() {
 		m.mu.Lock()
-		if m.connecting[name] == attempt {
-			delete(m.connecting, name)
-		}
-		if !registered {
-			attempt.cancel()
+		if registered {
+			if m.connecting[name] == attempt {
+				delete(m.connecting, name)
+			}
+		} else {
+			m.discardAttemptLocked(name, attempt)
 		}
 		m.mu.Unlock()
 	}()

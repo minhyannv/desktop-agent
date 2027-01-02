@@ -41,17 +41,18 @@ const (
 
 // CronJob 表示一个定时调度任务。
 type CronJob struct {
-	ID     string     `json:"id"`               // 任务唯一标识
-	Kind   Kind       `json:"kind"`             // 调度类型：once / recurring
-	Cron   string     `json:"cron,omitempty"`   // 周期任务的 cron 表达式（5 字段）
-	OnceAt *time.Time `json:"onceAt,omitempty"` // 一次性任务的绝对执行时刻
-	Prompt string     `json:"prompt"`           // 触发时注入的提示
-	Model  string     `json:"model,omitempty"`  // 可选：任务指定模型（空=跟随当前模型）
-	State  State      `json:"state"`            // 调度生命周期状态
+	ID          string     `json:"id"`               // 任务唯一标识
+	Kind        Kind       `json:"kind"`             // 调度类型：once / recurring
+	Cron        string     `json:"cron,omitempty"`   // 周期任务的 cron 表达式（5 字段）
+	OnceAt      *time.Time `json:"onceAt,omitempty"` // 一次性任务的绝对执行时刻
+	Prompt      string     `json:"prompt"`           // 触发时注入的提示
+	Model       string     `json:"model,omitempty"`  // 可选：任务指定模型（空=跟随当前模型）
+	WorkspaceID string     `json:"workspaceId"`      // 绑定的工作区 ID（必填）
+	State       State      `json:"state"`            // 调度生命周期状态
 
 	// —— 运行统计（随任务定义一起持久化，不参与状态判定）——
-	LastRun  time.Time `json:"lastRun,omitempty"` // 最近一次触发时间
-	RunCount int       `json:"runCount"`          // 累计触发次数
+	LastRun  time.Time `json:"lastRun,omitempty"` // 最近一次实际运行时间（含手动触发）
+	RunCount int       `json:"runCount"`          // 累计运行次数（含手动触发）
 
 	// NextRun 是下次触发时刻，仅快照时计算、不落盘
 	// （计划随时可改，落盘值只会在改动后变陈旧）。
@@ -62,11 +63,12 @@ type CronJob struct {
 // JobSpec 是创建/编辑任务的输入（面板与 create_schedule_task 工具共用）。
 // 执行策略（超时）不在此列：它属于全局配置；是否发邮件由任务内容经工具决定。
 type JobSpec struct {
-	Kind   Kind      // 调度类型
-	Cron   string    // Kind=recurring 时的 cron 表达式
-	OnceAt time.Time // Kind=once 时的绝对执行时刻
-	Prompt string    // 触发时注入的提示
-	Model  string    // 可选：任务指定模型（空=跟随当前模型）
+	Kind        Kind      // 调度类型
+	Cron        string    // Kind=recurring 时的 cron 表达式
+	OnceAt      time.Time // Kind=once 时的绝对执行时刻
+	Prompt      string    // 触发时注入的提示
+	Model       string    // 可选：任务指定模型（空=跟随当前模型）
+	WorkspaceID string    // 必填：绑定的工作区 ID
 }
 
 // FireHandle 是调度器向执行器申请一次触发的回执。
@@ -341,6 +343,7 @@ func applySpec(job *CronJob, spec JobSpec) {
 	job.Kind = spec.Kind
 	job.Prompt = spec.Prompt
 	job.Model = strings.TrimSpace(spec.Model)
+	job.WorkspaceID = strings.TrimSpace(spec.WorkspaceID)
 	job.Cron = ""
 	job.OnceAt = nil
 	if spec.Kind == KindOnce {
@@ -669,6 +672,24 @@ func (cs *CronScheduler) SetPaused(jobID string, paused bool) bool {
 		return false
 	}
 	return true
+}
+
+// RecordManualRun 记录一次已获准的手动立即运行：只更新最近运行时间与累计运行次数，
+// 不改变任务调度状态、原定执行时刻或启停状态（手动运行是额外执行，不消耗一次性计划）。
+// 任务不存在时静默忽略；落盘失败与到点触发一致，仅告警不改回内存统计。
+func (cs *CronScheduler) RecordManualRun(jobID string) {
+	cs.lock.Lock()
+	defer cs.lock.Unlock()
+	job, ok := cs.jobs[jobID]
+	if !ok {
+		return
+	}
+	job.LastRun = time.Now()
+	job.RunCount++
+	cs.jobs[jobID] = job
+	if err := cs.saveJobsLocked(); err != nil {
+		cs.logger().Warn("cron: failed to persist manual run stats", "job", jobID, "error", err)
+	}
 }
 
 // Start 装配到点准入与任务删除回调并启动调度循环。

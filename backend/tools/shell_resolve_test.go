@@ -71,7 +71,7 @@ func TestResolveBashHonorsOverride(t *testing.T) {
 // bash 工具在 shell 不可用时返回明确错误（而非落入 PATH 上的其它 bash）。
 func TestBashToolReportsUnavailableShell(t *testing.T) {
 	t.Setenv(bashPathEnv, filepath.Join(t.TempDir(), "no-such-bash"))
-	b := NewBashTool(workspace.NewRoot(t.TempDir(), workspace.Options{}))
+	b := NewBashTool(workspace.Static(t.TempDir()))
 	out, st := b.Execute(`{"command":"echo hi"}`)
 	if st != ToolStatusError || !strings.Contains(out, bashPathEnv) {
 		t.Errorf("shell 不可用时的工具返回 = (%s, %q)", st, out)

@@ -51,20 +51,12 @@ func (b *stderrBuf) tail() string {
 	return string(b.data)
 }
 
-// buildTransport 按配置构建 MCP 传输层（stdio / sse / http 三分支），返回传输、stderr 缓冲与错误。
+// buildTransportWithOAuth 按配置构建 MCP 传输层（stdio / sse / http 三分支），返回传输、stderr 缓冲与错误。
 // stdio 分支接管子进程 stderr 用于失败诊断，父环境打底后合并用户配置环境变量。
 // sse / http 分支经 RoundTripper 把配置的 Headers 注入每个请求，无 stderr 缓冲。
 // ctx 为管理器生命周期 ctx（非握手超时）：ctx 结束时回收 stdio 子进程，避免父进程退出后遗留孤儿。
-func buildTransport(ctx context.Context, cfg config.MCPServerConfig, name string, loggers ...*slog.Logger) (mcp.Transport, *stderrBuf, error) {
-	if config.NormalizeMCPAuthType(cfg.AuthType) == config.MCPAuthOAuth {
-		return nil, nil, errcode.Errorf(errcode.ErrMcpServerOAuthRequiresHandler, name)
-	}
-	return buildTransportWithOAuth(ctx, cfg, name, nil, loggers...)
-}
-
-// buildTransportWithOAuth 与 buildTransport 相同，但允许为远程传输注入 OAuth 处理器：
-// http 使用 StreamableClientTransport 自带的 OAuthHandler；sse 通过 oauthRoundTripper
-// 注入 Bearer 并在 401/403 后授权重试一次。
+// oauth 非空时：http 使用 StreamableClientTransport 自带的 OAuthHandler；
+// sse 通过 oauthRoundTripper 注入 Bearer 并在 401/403 后授权重试一次。
 func buildTransportWithOAuth(ctx context.Context, cfg config.MCPServerConfig, name string, oauth *mcpOAuth, loggers ...*slog.Logger) (mcp.Transport, *stderrBuf, error) {
 	log := logkit.Or(loggers...)
 	switch cfg.Transport {

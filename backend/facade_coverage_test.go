@@ -2,9 +2,11 @@ package backend
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"desktop-agent/backend/agent"
 	"desktop-agent/backend/artifact"
@@ -22,74 +24,81 @@ import (
 
 // newFacadeTestSystem 按 Setup 的装配顺序构造一个完整 System（跳过全局 logger
 // 初始化、调度循环与 MCP 自动重连，避免测试间全局副作用），用于门面行为测试。
-func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
+func newFacadeTestSystem(t *testing.T, seed func(*session.Store, workspace.Workspace)) *System {
 	t.Helper()
-	dataDir := t.TempDir()
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	workDir := filepath.Join(base, "work")
+	for _, d := range []string{dataDir, workDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir))
-	ws := workspace.NewRoot(t.TempDir(), workspace.Options{
-		StatePath: filepath.Join(dataDir, "workspace.json"),
-		DataDir:   dataDir,
-	})
+	registry := workspace.LoadRegistry(workDir, filepath.Join(dataDir, "workspaces.json"), dataDir)
+	wsItem, ok := registry.First()
+	if !ok {
+		t.Fatal("测试系统缺少默认工作区")
+	}
 	catalog := setupSkills(dataDir, cfg)
 	memSys := memory.NewMemorySystem(filepath.Join(dataDir, ".memory"))
+	memSys.SetEnabled(cfg.MemoryEnabled())
 	soulStore := soul.NewStore(dataDir)
 	artifactSvc := artifact.NewService(filepath.Join(dataDir, "artifacts"))
 	todoStore := plan.NewStore()
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg})
+	toolReg := setupTools(todoStore, catalog, configToolPorts{cfg: cfg})
 	cronScheduler := setupCron(dataDir, toolReg)
 	mcpManager := mcp.NewMCPManager(cfg, context.Background())
 	swSvc := setupSensitiveWord(dataDir, cfg)
-	hookSys := setupHooks(cfg, swSvc, ws)
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"))
 	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"))
 	if seed != nil {
-		seed(sessions)
+		seed(sessions, wsItem)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	mainAgent := agent.NewAgent(agent.Params{
+	plugins := plugin.NewManager(dataDir)
+	health := config.NewModelHealthTracker()
+	userSubagents := &userSubagentCatalog{cfg: cfg}
+	template := agent.NewAgent(agent.Params{
 		Cfg:       cfg,
 		Tools:     toolReg,
-		Hooks:     hookSys,
+		Hooks:     buildHooks(cfg, swSvc, workspace.Static("")),
 		Catalog:   catalog,
 		Memory:    memSys,
 		Soul:      soulStore,
-		Workspace: ws,
+		Workspace: workspace.Static(""),
 		DataDir:   dataDir,
 		Artifacts: artifactSvc,
 		MCP:       mcpManager,
 		Todos:     todoStore,
 		Sessions:  sessions,
+		Subagents: userSubagents,
+		Health:    health,
 	})
-	askUser := func(ctx context.Context, question string, options []string) (string, bool, bool) {
-		ans, ok := hookSys.AskUser(ctx, hooks.UserQuestion{
-			Question: question,
-			Options:  append([]string(nil), options...),
-		})
-		return ans.Choice, ans.Cancelled, ok
+	attachMainOnlyTools(template, memSys, func(context.Context, string, []string) (string, bool, bool) {
+		return "", false, false
+	})
+	sys := &System{
+		cfg: cfg, ctx: ctx, cancel: cancel, registry: registry,
+		worktreeRoot: filepath.Join(base, "worktrees"), dataDir: dataDir,
+		tools: toolReg, cron: cronScheduler, mcp: mcpManager, plugins: plugins,
+		skills: catalog, memory: memSys, artifacts: artifactSvc, soul: soulStore,
+		sessions: sessions, cronSessions: cronSessions, userSubagents: userSubagents,
+		sw: swSvc, modelHealth: health, template: template,
+		runtimes:  make(map[string]*sessionRuntime),
+		approvals: make(map[string]*hooks.ApprovalStore),
 	}
-	registerMainOnlyTools(toolReg, mainAgent, memSys, askUser)
-	mainAgent.Start()
-	hookSys.SetSession(mainAgent.SessionID())
 	cronRunner := cron.NewRunner(
-		newAgentCronExecutor(agent.Params{
-			Cfg: cfg, Tools: toolReg, Catalog: catalog, Memory: memSys, Soul: soulStore,
-			Workspace: ws, DataDir: dataDir, Artifacts: artifactSvc, MCP: mcpManager, Sessions: cronSessions,
-		}, swSvc),
+		newAgentCronExecutor(sys),
 		ctx, filepath.Join(dataDir, "cron-runs"),
-		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
+		cron.WithEventSink(cronEventSink{emit: sys.emitEvent}),
 		cron.WithJobAlive(func(id string) bool {
 			_, ok := cronScheduler.GetJob(id)
 			return ok
 		}),
 	)
+	sys.cronR = cronRunner
 	cronScheduler.Start(cronRunner.Fire, cronRunner.RemoveJob)
-	sys := &System{
-		cfg: cfg, ctx: ctx, cancel: cancel, ws: ws, dataDir: dataDir,
-		tools: toolReg, agent: mainAgent, hooks: hookSys, cron: cronScheduler,
-		mcp: mcpManager, todos: todoStore, skills: catalog, memory: memSys, artifacts: artifactSvc, soul: soulStore,
-		cronR: cronRunner, sw: swSvc, plugins: plugin.NewManager(dataDir),
-	}
-	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
 	t.Cleanup(func() {
 		cronScheduler.Stop()
 		mcpManager.CloseAll()
@@ -101,18 +110,20 @@ func newFacadeTestSystem(t *testing.T, seed func(*session.Store)) *System {
 
 func TestFacadeSessionLifecycle(t *testing.T) {
 	const seedID = "s-seed"
-	sys := newFacadeTestSystem(t, func(store *session.Store) {
+	sys := newFacadeTestSystem(t, func(store *session.Store, ws workspace.Workspace) {
 		if err := store.Save(seedID, nil, []TurnSummary{{
 			Items: []TurnItem{{Kind: TurnItemKindUser, Text: "你好"}}, Final: "你好！", Result: "done",
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		store.UpdateIndex(seedID, "旧标题")
+		if !store.Create(SessionMeta{ID: seedID, Title: "旧标题", UpdatedAt: time.Now().Unix(), WorkspaceID: ws.ID, WorkDir: ws.Path}) {
+			t.Fatal("创建测试会话索引失败")
+		}
 	})
-	if sys.SessionID() != seedID {
-		t.Fatalf("应恢复最近会话 %q, got %q", seedID, sys.SessionID())
+	if metas := sys.ListSessions(); len(metas) != 1 || metas[0].ID != seedID {
+		t.Fatalf("会话列表 = %+v", metas)
 	}
-	if turns := sys.HistoryTurns(); len(turns) != 1 || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "你好" {
+	if turns := sys.HistoryTurns(seedID); len(turns) != 1 || len(turns[0].UserTexts()) != 1 || turns[0].UserTexts()[0] != "你好" {
 		t.Errorf("历史回合 = %+v", turns)
 	}
 	exportPath := filepath.Join(t.TempDir(), "session.md")
@@ -120,56 +131,43 @@ func TestFacadeSessionLifecycle(t *testing.T) {
 		t.Errorf("ExportSession: %v", err)
 	}
 
-	if !sys.RenameSession(seedID, "  新标题  ") {
-		t.Fatal("重命名已存在会话应成功")
+	wsID := sys.Workspaces()[0].ID
+	meta, err := sys.NewSession(wsID, false)
+	if err != nil || meta.ID == "" || meta.ID == seedID {
+		t.Fatalf("NewSession = (%+v, %v)", meta, err)
 	}
-	if metas := sys.ListSessions(); len(metas) != 1 || metas[0].Title != "新标题" {
-		t.Errorf("重命名后索引 = %+v", metas)
+	if again, err := sys.NewSession(wsID, false); err != nil || again.ID == meta.ID {
+		t.Fatalf("应可创建第二个并行会话: (%+v, %v)", again, err)
 	}
-	if sys.RenameSession(seedID, "   ") || sys.RenameSession("missing", "x") {
-		t.Error("空标题或不存在的会话应重命名失败")
+	if err := sys.DeleteSession(meta.ID, false); err != nil {
+		t.Fatalf("删除空闲会话应成功: %v", err)
 	}
-
-	newID := sys.NewSession()
-	if newID == "" || newID == seedID || sys.SessionID() != newID {
-		t.Fatalf("NewSession = %q, SessionID = %q", newID, sys.SessionID())
+	if err := sys.DeleteSession(meta.ID, false); err == nil {
+		t.Error("重复删除应返回错误")
 	}
-	if !sys.SwitchSession(seedID) || sys.SessionID() != seedID {
-		t.Error("切换回已存在会话应成功")
+	if err := sys.DeleteSession(seedID, false); err != nil {
+		t.Fatalf("删除 seed 会话应成功: %v", err)
 	}
-	if sys.SwitchSession("missing") {
-		t.Error("切换到不存在会话应失败")
-	}
-	if !sys.DeleteSession(seedID) {
-		t.Fatal("删除当前会话应成功")
-	}
-	if sys.DeleteSession(seedID) {
-		t.Error("重复删除应返回 false")
-	}
-	if len(sys.ListSessions()) != 0 {
-		t.Errorf("删除后索引应为空: %+v", sys.ListSessions())
-	}
-	if sys.SessionID() == "" || sys.SessionID() == seedID {
-		t.Errorf("删除当前会话后应切到新会话: %q", sys.SessionID())
+	for _, m := range sys.ListSessions() {
+		if m.ID == seedID || m.ID == meta.ID {
+			t.Errorf("删除后索引仍包含已删会话: %+v", m)
+		}
 	}
 }
 
 func TestFacadeConfigAndPermissions(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
 	cfg := sys.Config()
-	if cfg.Version != Version || cfg.ConfigPath == "" || cfg.WorkDir == "" {
+	if cfg.Version != Version || cfg.ConfigPath == "" {
 		t.Errorf("Config 快照缺少基础字段: %+v", cfg)
 	}
 
 	models := []ModelEntry{{Name: "m1", BaseURL: "https://api.example.test/v1", APIKey: "sk-test"}}
-	if err := sys.SaveModels(models, "m1"); err != nil {
-		t.Fatalf("SaveModels: %v", err)
+	if err := sys.SaveModelsAndSubagentModel(models, "m1", ""); err != nil {
+		t.Fatalf("SaveModelsAndSubagentModel: %v", err)
 	}
-	if err := sys.SetActiveModel("m1"); err != nil {
-		t.Errorf("SetActiveModel: %v", err)
-	}
-	if err := sys.SetActiveModel("missing"); err == nil {
-		t.Error("切换到不存在的模型应报错")
+	if err := sys.SaveModelsAndSubagentModel(models, "missing", ""); err == nil {
+		t.Error("保存不存在的当前模型应报错")
 	}
 	if err := sys.SetSMTP(SMTPConfig{Host: "smtp.example.test", Port: 587}); err != nil {
 		t.Errorf("SetSMTP: %v", err)
@@ -220,12 +218,12 @@ func TestFacadeConfigAndPermissions(t *testing.T) {
 	if err := sys.SetScriptHooks([]ScriptHookConfig{{Event: "bogus", Command: "echo"}}); err == nil {
 		t.Error("非法事件应校验失败")
 	}
-	if got := sys.ContextUsage(); got.Tokens < 0 || got.Percent < 0 {
+	if got := sys.ContextUsage(sys.Workspaces()[0].ID); got.Tokens < 0 || got.Percent < 0 {
 		t.Errorf("ContextUsage 异常: %+v", got)
 	}
 	sys.SetOnEvent(func(AgentEvent) {})
 	sys.SetOnEvent(nil)
-	sys.Cancel()
+	sys.Cancel("")
 }
 
 func TestFacadeMemorySkillsAndMCP(t *testing.T) {
@@ -304,23 +302,27 @@ func TestFacadeMemorySkillsAndMCP(t *testing.T) {
 
 func TestFacadeCronCRUD(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
-	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "每小时一次"})
+	wsID := sys.Workspaces()[0].ID
+	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "每小时一次", WorkspaceID: wsID})
 	if err != nil {
 		t.Fatalf("CreateCronJob: %v", err)
 	}
 	if job.ID == "" || job.Cron != "0 * * * *" {
 		t.Errorf("创建结果 = %+v", job)
 	}
-	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "bad", Prompt: "x"}); err == nil {
+	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "bad", Prompt: "x", WorkspaceID: wsID}); err == nil {
 		t.Error("非法 cron 表达式应报错")
+	}
+	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x"}); err == nil {
+		t.Error("未绑定工作区的任务应拒绝创建")
 	}
 	if jobs := sys.ListCronJobs(); len(jobs) != 1 || jobs[0].ID != job.ID {
 		t.Errorf("ListCronJobs = %+v", jobs)
 	}
-	if err := sys.UpdateCronJob(job.ID, JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "改过"}); err != nil {
+	if err := sys.UpdateCronJob(job.ID, JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "改过", WorkspaceID: wsID}); err != nil {
 		t.Errorf("UpdateCronJob: %v", err)
 	}
-	if err := sys.UpdateCronJob("missing", JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "x"}); err == nil {
+	if err := sys.UpdateCronJob("missing", JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "x", WorkspaceID: wsID}); err == nil {
 		t.Error("更新不存在任务应报错")
 	}
 	if !sys.PauseCronJob(job.ID, true) {

@@ -22,57 +22,56 @@ func TestCronRunsFetchedOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
-// 按页面裁剪快照数据：非当前页的较重数据不拉取，避免每 2 秒读记忆库等；
-// 对话页补会话/待办/上下文，工具页补 MCP，记忆页补记忆摘要。
+// 按页面裁剪快照数据：非当前页的较重数据不拉取，避免无谓读记忆库等；
+// 会话待办与上下文占用不再走全局快照（由会话事件/打开会话路径按需刷新）。
 func TestSnapshotsScopedByPage(t *testing.T) {
 	app, fake := newTestApp("chat")
 	_ = app.fetchStateSnapshots("chat")
-	if fake.todoCalls != 1 || fake.sessionCalls != 1 {
-		t.Errorf("对话页应拉取待办与会话，todo=%d session=%d", fake.todoCalls, fake.sessionCalls)
+	if fake.todoCalls != 0 || fake.sessionCalls != 1 {
+		t.Errorf("对话页应只拉会话、不轮询待办，todo=%d session=%d", fake.todoCalls, fake.sessionCalls)
 	}
-	// MCP 纯内存状态每轮拉取供全局侧栏失败徽标使用；记忆列表较重只在记忆页拉取。
+	// MCP 纯内存状态供全局侧栏失败徽标使用；记忆列表较重只在记忆页拉取。
 	if fake.mcpListCalls != 1 || fake.memoryCalls != 0 {
 		t.Errorf("对话页应拉取 MCP 状态、不拉记忆，mcp=%d memory=%d", fake.mcpListCalls, fake.memoryCalls)
 	}
 	if fake.configCalls != 0 {
-		t.Errorf("任何页面的轮询都不应调用 Config()，calls=%d", fake.configCalls)
+		t.Errorf("页面刷新不应调用 Config()，calls=%d", fake.configCalls)
 	}
 
 	_ = app.fetchStateSnapshots("tools")
-	if fake.mcpListCalls != 2 || fake.todoCalls != 1 || fake.sessionCalls != 1 || fake.memoryCalls != 0 {
+	if fake.mcpListCalls != 2 || fake.todoCalls != 0 || fake.sessionCalls != 1 || fake.memoryCalls != 0 {
 		t.Errorf("工具页不额外多拉记忆/会话：mcp=%d todo=%d session=%d memory=%d",
 			fake.mcpListCalls, fake.todoCalls, fake.sessionCalls, fake.memoryCalls)
 	}
 
 	_ = app.fetchStateSnapshots("memory")
-	if fake.memoryCalls != 1 || fake.mcpListCalls != 3 || fake.todoCalls != 1 {
+	if fake.memoryCalls != 1 || fake.mcpListCalls != 3 || fake.todoCalls != 0 {
 		t.Errorf("记忆页只补记忆摘要：memory=%d mcp=%d todo=%d",
 			fake.memoryCalls, fake.mcpListCalls, fake.todoCalls)
 	}
 }
 
-// 窗口隐藏暂停轮询；最小化按固定 tick 间隔降频；恢复正常后立即轮询。
-func TestPollAllowedVisibilityPolicy(t *testing.T) {
-	skip := 0
-	if pollAllowed(false, false, &skip) {
-		t.Fatal("隐藏时不应轮询")
+// 会话上下文占用由回合事件按需刷新，不再依赖全局快照轮询。
+func TestSessionUsageRefreshedByTurnEvents(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.ctxUsage = backend.ContextUsage{Tokens: 1280, ContextWindow: 8192, Percent: 15}
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolEnd, SessionID: app.session.sessionID, Tool: "read_file"})
+	if app.chat.ctxUsage.Tokens != 1280 || fake.ctxUsageCalls == 0 {
+		t.Fatalf("tool_end 后应刷新当前会话占用: usage=%+v calls=%d", app.chat.ctxUsage, fake.ctxUsageCalls)
 	}
-	if !pollAllowed(true, false, &skip) {
-		t.Fatal("可见且非最小化应立即轮询")
+}
+
+// MCP 后台异步连接/重连完成事件只刷新 MCP 状态，不触发整页快照。
+func TestMCPChangedEventRefreshesMCPSnapshot(t *testing.T) {
+	app, fake := newTestApp("chat")
+	fake.mcps = []backend.MCPServerStatus{{Name: "srv", Connected: true, Enabled: true}}
+	beforeSession := fake.sessionCalls
+	app.handleEvent(backend.AgentEvent{Kind: backend.EventMCPChanged, Tool: "srv"})
+	if len(app.snapshots.mcps) != 1 || app.snapshots.mcps[0].Name != "srv" {
+		t.Fatalf("mcp_changed 应刷新 MCP 状态: %+v", app.snapshots.mcps)
 	}
-	for i := 1; i < minimizedPollEvery; i++ {
-		if pollAllowed(true, true, &skip) {
-			t.Fatalf("最小化第 %d tick 不应轮询", i)
-		}
-	}
-	if !pollAllowed(true, true, &skip) {
-		t.Fatal("最小化到降频间隔应轮询一次")
-	}
-	if !pollAllowed(true, false, &skip) {
-		t.Fatal("从最小化恢复可见应立即轮询")
-	}
-	if pollAllowed(false, false, &skip) {
-		t.Fatal("隐藏应重置跳过后暂停")
+	if fake.sessionCalls != beforeSession {
+		t.Fatalf("mcp_changed 不应刷新其他域: sessionCalls=%d want %d", fake.sessionCalls, beforeSession)
 	}
 }
 
@@ -131,8 +130,8 @@ func TestCronEndNeverAddsSystemLine(t *testing.T) {
 	app, _ := newTestApp("chat")
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventCronEnd, Tool: "j1",
 		Status: "completed", Text: "项目进度正常", Detail: "耗时 3s"})
-	if len(app.entries) != 0 {
-		t.Fatalf("cron_end 不应进对话流（通知走邮件），entries = %d", len(app.entries))
+	if len(app.chat.entries) != 0 {
+		t.Fatalf("cron_end 不应进对话流（通知走邮件），entries = %d", len(app.chat.entries))
 	}
 }
 
@@ -210,13 +209,13 @@ func TestTogglePointerStable(t *testing.T) {
 	}
 }
 
-// 旧快照后到时不得覆盖新快照（切页补拉与定时轮询两个 goroutine 并发）。
+// 旧快照后到时不得覆盖新快照（切页补拉与操作后刷新可能并发）。
 func TestStaleSnapshotIgnored(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.applyStateSnapshots(stateSnapshots{version: 5, todos: []backend.Todo{{Content: "new"}}})
-	app.applyStateSnapshots(stateSnapshots{version: 4, todos: []backend.Todo{{Content: "old"}}})
-	if len(app.snapshots.todos) != 1 || app.snapshots.todos[0].Content != "new" {
-		t.Errorf("旧快照覆盖了新值，todos = %+v", app.snapshots.todos)
+	app.applyStateSnapshots(stateSnapshots{version: 5, sessions: []backend.SessionMeta{{ID: "new"}}})
+	app.applyStateSnapshots(stateSnapshots{version: 4, sessions: []backend.SessionMeta{{ID: "old"}}})
+	if len(app.session.sessions) != 1 || app.session.sessions[0].ID != "new" {
+		t.Errorf("旧快照覆盖了新值，sessions = %+v", app.session.sessions)
 	}
 }
 

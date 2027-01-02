@@ -6,16 +6,19 @@ import "github.com/egoist/mygo/ui"
 type ordinaryDialogID string
 
 const (
-	dialogSettings  ordinaryDialogID = "settings"
-	dialogSkill     ordinaryDialogID = "skill"
-	dialogCommand   ordinaryDialogID = "command"
-	dialogSubagent  ordinaryDialogID = "subagent"
-	dialogMCPAdd    ordinaryDialogID = "mcpAdd"
-	dialogMCPEdit   ordinaryDialogID = "mcpEdit"
-	dialogMarketAdd ordinaryDialogID = "marketAdd"
-	dialogWorkspace ordinaryDialogID = "workspace"
-	dialogRename    ordinaryDialogID = "rename"
-	dialogCronRun   ordinaryDialogID = "cronRun"
+	dialogSettings     ordinaryDialogID = "settings"
+	dialogSkill        ordinaryDialogID = "skill"
+	dialogCommand      ordinaryDialogID = "command"
+	dialogSubagent     ordinaryDialogID = "subagent"
+	dialogMCPAdd       ordinaryDialogID = "mcpAdd"
+	dialogMCPEdit      ordinaryDialogID = "mcpEdit"
+	dialogMarketAdd    ordinaryDialogID = "marketAdd"
+	dialogWorkspace    ordinaryDialogID = "workspace"
+	dialogNewTask      ordinaryDialogID = "newTask"
+	dialogWorktreeDiff ordinaryDialogID = "worktreeDiff"
+	dialogCronRun      ordinaryDialogID = "cronRun"
+	dialogCronCreate   ordinaryDialogID = "cronCreate"
+	dialogCronEdit     ordinaryDialogID = "cronEdit"
 )
 
 // ordinaryDialogEntry 把弹窗的开关指针与渲染函数绑定在一张表中：
@@ -29,15 +32,17 @@ type ordinaryDialogEntry struct {
 // ordinaryDialogs 返回全部普通弹窗的入口（顺序即渲染顺序）。
 func (a *chatApp) ordinaryDialogs() []ordinaryDialogEntry {
 	return []ordinaryDialogEntry{
-		{dialogRename, &a.session.renameOpen, (*chatApp).renameSessionDialog},
 		{dialogCronRun, &a.cron.runView.open, (*chatApp).cronRunDialog},
+		{dialogCronCreate, &a.cron.createOpen, (*chatApp).cronCreateDialog},
+		{dialogCronEdit, &a.cron.editOpen, (*chatApp).cronEditDialog},
 		{dialogSkill, &a.skillEdit.open, (*chatApp).skillDialog},
 		{dialogCommand, &a.commandEdit.open, (*chatApp).commandDialog},
 		{dialogSubagent, &a.subagentEdit.open, (*chatApp).subagentDialog},
 		{dialogMCPAdd, &a.toolPanel.addOpen, (*chatApp).mcpAddDialog},
 		{dialogMCPEdit, &a.toolPanel.editOpen, (*chatApp).mcpEditDialog},
 		{dialogMarketAdd, &a.marketAdd.open, (*chatApp).marketAddDialog},
-		{dialogWorkspace, &a.workspace.open, (*chatApp).workspaceDialog},
+		{dialogNewTask, &a.workspace.taskOpen, (*chatApp).newTaskDialog},
+		{dialogWorktreeDiff, &a.workspace.diffOpen, (*chatApp).worktreeDiffDialog},
 		{dialogSettings, &a.settings.open, (*chatApp).settingsDialog},
 	}
 }

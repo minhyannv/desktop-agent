@@ -60,6 +60,46 @@ func TestOneShotKeepsDefinitionAfterFire(t *testing.T) {
 	}
 }
 
+// 手动立即运行计入最近运行时间与运行次数，但不改变任务状态、原定时刻与调度注册；
+// 已完成的一次性任务补跑后仍保持已完成。
+func TestRecordManualRunKeepsScheduleState(t *testing.T) {
+	dir := t.TempDir()
+	cs := NewCronScheduler(dir)
+	job, err := cs.Schedule(onceSpec("手动补跑"))
+	if err != nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+	before, _ := cs.GetJob(job.ID)
+	cs.RecordManualRun(job.ID)
+	got, _ := cs.GetJob(job.ID)
+	if got.RunCount != 1 || got.LastRun.IsZero() {
+		t.Fatalf("手动运行应更新统计: count=%d last=%v", got.RunCount, got.LastRun)
+	}
+	if got.State != StateActive || got.OnceAt == nil || !got.OnceAt.Equal(*before.OnceAt) {
+		t.Fatalf("手动运行不应改变状态或原定时刻: %+v", got)
+	}
+	if _, active := cs.gjobs[job.ID]; !active {
+		t.Fatal("未到点的一次性任务手动运行后仍应保留调度")
+	}
+
+	cs.onFire = func(CronJob) FireHandle { return FireHandle{Accepted: true} }
+	cs.fire(job.ID, cs.gens[job.ID])
+	completed, _ := cs.GetJob(job.ID)
+	if completed.State != StateCompleted || completed.RunCount != 2 {
+		t.Fatalf("到点触发后状态/次数不符: %+v", completed)
+	}
+	cs.RecordManualRun(job.ID)
+	afterManual, _ := cs.GetJob(job.ID)
+	if afterManual.State != StateCompleted || afterManual.RunCount != 3 {
+		t.Fatalf("已完成任务手动补跑应只累计统计并保持终态: %+v", afterManual)
+	}
+	reloaded := NewCronScheduler(dir)
+	reloadedJob, ok := reloaded.GetJob(job.ID)
+	if !ok || reloadedJob.RunCount != 3 || reloadedJob.LastRun.IsZero() {
+		t.Fatalf("手动运行统计应落盘: ok=%v %+v", ok, reloadedJob)
+	}
+}
+
 // 停用即从活跃调度注销；启用时按定义重新注册。
 func TestSetPausedUnregistersSchedule(t *testing.T) {
 	cs := NewCronScheduler(t.TempDir())

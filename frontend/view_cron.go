@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"desktop-agent/backend"
@@ -47,7 +48,8 @@ func cronStatusBadge(kind cronJobStatusKind) (string, components.BadgeTone) {
 	case cronStatusRunning:
 		return trText("运行中"), components.BadgeAccent
 	case cronStatusPaused:
-		return trText("已停用"), components.BadgeNeutral
+		// 停用状态由开关直接表达，不再重复展示徽标。
+		return "", components.BadgeNeutral
 	case cronStatusCompleted:
 		return trText("已完成"), components.BadgeSuccess
 	case cronStatusMissed:
@@ -57,31 +59,26 @@ func cronStatusBadge(kind cronJobStatusKind) (string, components.BadgeTone) {
 	}
 }
 
-// cronJobActionsSet 是卡片操作条的按钮显示集。
+// cronJobActionsSet 是卡片操作条中「立即运行/停止」的按钮显示集。
 type cronJobActionsSet struct {
 	cancelRun bool // 「停止」：运行中
-	runNow    bool // 「立即运行」：空闲且未停用
-	enable    bool // 「启用」：已停用（后端 SetPaused(false) 即恢复调度）
-	pause     bool // 「停用」：未停用（运行中也可停：只影响后续调度）
+	runNow    bool // 「立即运行」：空闲
 }
 
-// cronJobActions 从任务快照与运行态推导可用操作（与渲染解耦，可表驱动测试）。
-// 主操作互斥：一个任务同一时刻只显示其中一个。已停用任务也可以手动立即运行
-// （后端 RunCronNow 只按任务 ID 执行，不改变启停状态）。
-func cronJobActions(j backend.CronJob, running bool) cronJobActionsSet {
-	acts := cronJobActionsSet{}
+// cronJobActions 从任务运行态推导操作：同一时刻只显示「立即运行」或「停止」。
+// 手动立即运行只是按定义额外执行一次，不改调度状态，因此已完成/已错过的一次性任务
+// 同样可以手动补跑；已停用任务手动运行也不会自动启用。
+func cronJobActions(_ backend.CronJob, running bool) cronJobActionsSet {
 	if running {
-		acts.cancelRun = true
-	} else if j.State == backend.CronStateActive || j.State == backend.CronStatePaused {
-		acts.runNow = true
+		return cronJobActionsSet{cancelRun: true}
 	}
-	switch j.State {
-	case backend.CronStatePaused:
-		acts.enable = true
-	case backend.CronStateActive:
-		acts.pause = true
-	}
-	return acts
+	return cronJobActionsSet{runNow: true}
+}
+
+// cronJobCanToggle 报告任务是否支持启用/停用：仅活跃与手动停用状态可切换，
+// 一次性任务触发后的终态（已完成/已错过）不再提供启停。
+func cronJobCanToggle(j backend.CronJob) bool {
+	return j.State == backend.CronStateActive || j.State == backend.CronStatePaused
 }
 
 // cronJobsOrdered 返回渲染顺序：运行中的任务置顶，其余保持原序（稳定排序）。
@@ -97,9 +94,9 @@ func cronJobsOrdered(jobs []backend.CronJob, running map[string]bool) []backend.
 	return ordered
 }
 
-// cronView 渲染定时任务面板：页头 + 折叠的新建面板 + 任务卡片列表。
-// 创建走后端校验（表达式/超时非法就地展示原因），删除/触发即时生效；
-// 运行历史来自 cron 独立会话执行的落盘记录（经快照通道刷新）。
+// cronView 渲染定时任务面板：页头 + 任务卡片列表。
+// 新建与编辑都走统一表单弹窗；创建走后端校验（表达式/超时非法就地展示原因），
+// 删除/触发即时生效；运行历史来自 cron 独立会话执行的落盘记录（经快照通道刷新）。
 // 运行中的任务置顶：列表长了也能一眼看到正在执行的那个。
 // 定时任务通常只有个位数，一屏就能看完，因此不设搜索框（省掉一整行）。
 func (a *chatApp) cronView(c *ui.Context) {
@@ -108,31 +105,26 @@ func (a *chatApp) cronView(c *ui.Context) {
 
 	widePageLayout(c, func() {
 		a.cronHeader(c, len(a.cron.jobs))
-		if a.cron.createOpen {
-			a.cronCreatePanel(c)
-		}
 		if len(jobs) == 0 {
-			emptyState(c, lucide.AlarmClock(), trText("暂无定时任务"), trText("点「新建任务」，或在对话里让 Agent 创建。"),
-				trText("新建任务"), func() { a.cron.createOpen = true })
+			emptyState(c, lucide.AlarmClock(), trText("暂无定时任务"),
+				trText("点右上角「新建定时任务」，或在对话里让 Agent 创建。"), "", nil)
 			return
 		}
-		components.List(c, &a.lists.cronList, len(jobs), func(i int) {
+		scrollList(c, &a.lists.cronList, len(jobs), func(i int) {
 			a.cronJobCard(c, jobs[i])
 		}).Grow(1).Gap(space10)
 	})
 }
 
-// cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建任务」。
-// 按钮文案固定不随面板展开改名（语义稳定）；面板展开时按钮禁用，由面板内「取消」收起。
+// cronHeader 渲染页头：标题 + 任务计数，右侧是唯一的主按钮「新建定时任务」。
 func (a *chatApp) cronHeader(c *ui.Context, count int) {
 	subtitle := fmt.Sprintf(trText("%d 个任务"), count)
 	if len(a.cron.running) > 0 {
 		subtitle += fmt.Sprintf(trText(" · %d 个运行中"), len(a.cron.running))
 	}
 	pageHeader(c, trText("定时任务"), subtitle, func() {
-		if btn := components.Button(c, trText("新建任务"), components.ButtonPrimary).
-			Disabled(a.cron.createOpen); btn.Clicked() {
-			a.cron.createOpen = true
+		if btn := components.Button(c, trText("新建定时任务"), components.ButtonPrimary); btn.Clicked() {
+			a.openCronCreateDialog()
 		}
 	})
 }
@@ -150,9 +142,9 @@ func cronJobScheduleText(j backend.CronJob) string {
 }
 
 // cronJobCard 渲染单个任务卡片：压缩成两行信息 + 标题行右侧操作按钮。
-// ① 标题行：状态圆点 + 任务内容（单行省略，悬浮看全文）+ 状态徽标 + 操作按钮
-// （立即运行/停止、启用/停用、执行历史、⋯）；
-// ② 元信息行：人话调度、下次运行、已运行次数、模型（未配置时警示色）。
+// ① 标题行：状态圆点 + 任务内容（单行省略，悬浮看全文）+ 状态徽标 + 启停开关 +
+// 操作按钮（立即运行/停止、执行历史、⋯），状态与开关紧邻；
+// ② 元信息行：人话调度、下次运行、最近运行时间、模型（未配置时警示色）。
 // 运行历史与编辑表单仍按需展开在卡片下方，默认不占高度。
 func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 	t := c.Theme()
@@ -179,13 +171,16 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				}
 				components.Badge(c, badge, opts).Shrink(0)
 			}
+			if cronJobCanToggle(j) {
+				a.cronPauseSwitch(c, j)
+			}
 			ui.Row(c).Shrink(0).Gap(space2).AlignItems(ui.Center).Children(func() {
 				a.cronJobActionButtons(c, j, acts)
 				a.cronOverflowMenu(c, j)
 			})
 		})
 
-		// ② 元信息行：时钟图标与标题状态点左对齐，调度、下次、次数、模型按需换行。
+		// ② 元信息行：时钟图标与标题状态点左对齐，调度、下次、运行时间、模型按需换行。
 		ui.Row(c).FillWidth().Wrap().Gap(space6).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.Clock()).Size(13, 13).TextColor(t.TextMuted)
 			components.Text(c, cronJobScheduleText(j)).FontSize(fontCaption).FontWeight(500)
@@ -194,31 +189,58 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 					components.Text(c, trText("· 下次 ")+s).FontSize(fontCaption).TextColor(t.TextMuted)
 				}
 			}
-			if j.RunCount > 0 {
-				components.Text(c, fmt.Sprintf(trText("· 已运行 %d 次"), j.RunCount)).
+			if !j.LastRun.IsZero() {
+				components.Text(c, trText("· 最近运行")+" "+j.LastRun.Format("2006-01-02 15:04")).
 					FontSize(fontCaption).TextColor(t.TextMuted)
 			}
-			if j.Model != "" {
-				components.Text(c, trText("·")).FontSize(fontCaption).TextColor(t.TextMuted)
-				label := trText("模型 ") + j.Model
-				color := t.TextMuted
-				if !modelConfigured(a.model.models, j.Model) {
-					label += trText("（未配置）")
-					color = t.Warning
-				}
-				components.Text(c, label).FontSize(fontCaption).TextColor(color)
+			// 工作区绑定展示在元信息行：卡片上直接可见任务归属的目录。
+			components.Text(c, trText("·")).FontSize(fontCaption).TextColor(t.TextMuted)
+			wsLabel, wsPath, wsMissing := a.cronWorkspaceMeta(j.WorkspaceID)
+			wsColor := t.TextMuted
+			if wsMissing {
+				wsColor = t.Warning
 			}
+			wsText := components.Text(c, trText("工作区")+" "+wsLabel).FontSize(fontCaption).TextColor(wsColor)
+			if wsPath != "" {
+				wsText.Tooltip(wsPath)
+			}
+			components.Text(c, trText("·")).FontSize(fontCaption).TextColor(t.TextMuted)
+			model := strings.TrimSpace(j.Model)
+			modelLabel := trText("模型 ") + model
+			modelColor := t.TextMuted
+			if model == "" {
+				modelLabel = trText("模型 ") + trText("未配置")
+				modelColor = t.Warning
+			} else if suffix := modelUnavailableSuffix(a.model.models, model); suffix != "" {
+				modelLabel += suffix
+				modelColor = t.Warning
+			}
+			components.Text(c, modelLabel).FontSize(fontCaption).TextColor(modelColor)
 		})
 
-		if a.cron.editDraft[j.ID] != nil {
-			a.cronEditForm(c, j)
-		}
 		a.cronRunHistory(c, j)
 	})
 }
 
+// cronWorkspaceMeta 返回任务绑定工作区的展示名、路径与异常标记。
+// 空绑定或已删除的工作区以警示色显示，避免任务静默跑错/无法执行却看不出来。
+func (a *chatApp) cronWorkspaceMeta(id string) (label, path string, missing bool) {
+	if strings.TrimSpace(id) == "" {
+		return trText("未绑定"), "", true
+	}
+	ws := a.workspaceByID(id)
+	if ws == nil {
+		return trText("不存在"), "", true
+	}
+	label = ws.Name
+	if label == "" {
+		label = workspaceBase(ws.Path)
+	}
+	return label, ws.Path, false
+}
+
 // cronJobActionButtons 渲染标题行右侧的高频操作：
-// 运行中显示「停止」，空闲显示「立即运行」，另有「启用/停用」与「执行历史」；
+// 运行中显示「停止」，空闲显示「立即运行」，另有启停开关与「执行历史」；
 // 统一用紧凑文字按钮保证可读性，低频的编辑/删除收在「⋯」菜单里。
 func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cronJobActionsSet) {
 	if acts.cancelRun {
@@ -244,30 +266,6 @@ func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cr
 			}
 		}
 	}
-	// 启停即时生效并落盘；本地乐观更新，轮询以后端快照为准覆盖。
-	if acts.enable {
-		if btn := components.Button(c, trText("启用"), components.ButtonOutline); btn.Clicked() {
-			if a.backend.PauseCronJob(j.ID, false) {
-				a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-					u.State = backend.CronStateActive
-				})
-				a.pollSnapshotsAsync()
-			} else {
-				a.showNotice(trText("启用失败：任务可能已被删除"), false)
-			}
-		}
-	} else if acts.pause {
-		if btn := components.Button(c, trText("停用"), components.ButtonGhost); btn.Clicked() {
-			if a.backend.PauseCronJob(j.ID, true) {
-				a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-					u.State = backend.CronStatePaused
-				})
-				a.pollSnapshotsAsync()
-			} else {
-				a.showNotice(trText("停用失败：任务可能已被删除"), false)
-			}
-		}
-	}
 	if len(a.cron.runs[j.ID]) > 0 {
 		label := trText("执行历史")
 		if a.cron.expanded[j.ID] {
@@ -276,6 +274,40 @@ func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cr
 		if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
 			a.cron.expanded[j.ID] = !a.cron.expanded[j.ID]
 		}
+	}
+}
+
+// cronPauseSwitch 渲染启停开关（右开 = 启用，左关 = 停用）。
+// 拨动后即时落盘并本地乐观更新，后端快照刷新以后端返回为准覆盖；失败时控件随快照回落。
+func (a *chatApp) cronPauseSwitch(c *ui.Context, j backend.CronJob) {
+	on := j.State != backend.CronStatePaused
+	label := trText("启用 ") + clipText(j.Prompt, 20)
+	// 提示描述点击后的动作：关闭时提示启用，开启时提示关闭。
+	hint := trText("点击关闭")
+	if !on {
+		hint = trText("点击启用")
+	}
+	sw := ui.Switch(c, &on).Label(label).Shrink(0)
+	components.Tooltip(c, sw, hint)
+	if !sw.Changed() {
+		return
+	}
+	paused := !on
+	if a.backend.PauseCronJob(j.ID, paused) {
+		next := backend.CronStateActive
+		if paused {
+			next = backend.CronStatePaused
+		}
+		a.updateJobLocal(j.ID, func(u *backend.CronJob) {
+			u.State = next
+		})
+		a.pollSnapshotsAsync()
+		return
+	}
+	if paused {
+		a.showNotice(trText("停用失败：任务可能已被删除"), false)
+	} else {
+		a.showNotice(trText("启用失败：任务可能已被删除"), false)
 	}
 }
 
@@ -298,8 +330,8 @@ func cronStatusDotColor(t *ui.Theme, kind cronJobStatusKind) ui.Color {
 // 编辑任务（全字段表单）与删除任务（红色项，仍走二次确认）。
 func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 	cardMenuButton(c, func(m *ui.Menu) {
-		if m.Item(trText("编辑任务")).Chosen() && a.cron.editDraft[j.ID] == nil {
-			a.cron.editDraft[j.ID] = newCronEditDraft(j)
+		if m.Item(trText("编辑任务")).Chosen() {
+			a.openCronEditDialog(j)
 		}
 		if it := m.Item(trText("删除任务")).Danger(); it.Chosen() {
 			name := cronJobScheduleText(j)
@@ -313,7 +345,9 @@ func (a *chatApp) cronOverflowMenu(c *ui.Context, j backend.CronJob) {
 								break
 							}
 						}
-						delete(a.cron.editDraft, j.ID)
+						if a.cron.editOpen && a.cron.editID == j.ID {
+							a.cancelCronEdit()
+						}
 						delete(a.cron.expanded, j.ID)
 						a.clearCronRunState(j.ID)
 						a.pollSnapshotsAsync()
@@ -338,26 +372,19 @@ func (a *chatApp) cronRunHistory(c *ui.Context, j backend.CronJob) {
 	n := min(len(runs), maxRuns)
 	ui.Box(c).FillWidth().Height(1).Background(t.Border)
 	ui.Column(c).FillWidth().Gap(space6).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			components.Text(c, fmt.Sprintf(trText("最近 %d 次执行"), n)).
-				FontSize(fontCaption).Bold().TextColor(t.TextMuted)
-			ui.Box(c).Grow(1)
-			components.Text(c, trText("点击查看输出")).
-				FontSize(fontCaption).TextColor(t.TextMuted)
-		})
 		for _, r := range runs[:n] {
 			run := r
 			key := fmt.Sprintf("cron-run-%s-%d-%s", j.ID, run.StartedAt.UnixNano(), run.Status)
 			ui.Box(c).Key(key).FillWidth().Radius(radiusSM).
 				Background(t.Background.Mix(t.Text, .03)).Children(func() {
-				summary := cronRunStatusText(run.Status) + " · " + run.StartedAt.Format("01-02 15:04:05") + " · " +
+				summary := cronRunStatusText(run.Status) + " · " + run.StartedAt.Format("2006-01-02 15:04:05") + " · " +
 					run.Duration.Truncate(time.Second).String()
 				btn := ui.ButtonBase(c).Label(summary).FillWidth().MinWidth(0).
 					Padding(space8, space10).Background(ui.Color{}).AlignItems(ui.Center).Gap(space8)
 				btn.Children(func() {
 					components.Badge(c, cronRunStatusText(run.Status),
 						components.BadgeOptions{Tone: cronRunTone(run.Status)}).Shrink(0)
-					components.Text(c, run.StartedAt.Format("01-02 15:04:05")).
+					components.Text(c, run.StartedAt.Format("2006-01-02 15:04:05")).
 						FontSize(fontCaption).TextColor(t.TextMuted)
 					components.Text(c, run.Duration.Truncate(time.Second).String()).
 						FontSize(fontCaption).TextColor(t.TextMuted)
@@ -400,7 +427,7 @@ func (a *chatApp) cronRunDialog(c *ui.Context) {
 			})
 			ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusSM).
 				Background(t.Background.Mix(t.Text, .03)).Border(1, t.Border).Children(func() {
-				scrollView(c, components.ScrollViewOptions{}).
+				scrollView(c).
 					FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Children(func() {
 					ui.Column(c).FillWidth().Gap(space8).Children(func() {
 						if st.run.Output != "" {
@@ -416,9 +443,21 @@ func (a *chatApp) cronRunDialog(c *ui.Context) {
 					})
 				})
 			})
-			dialogActions(c, dialogAction{
-				label: trText("关闭"), variant: components.ButtonPrimary, onClick: closeDialog,
-			})
+			dialogActions(c,
+				dialogAction{
+					label: trText("复制结果"), variant: components.ButtonSecondary, onClick: func() {
+						body := st.run.Output
+						if st.run.Error != "" {
+							if body != "" {
+								body += "\n"
+							}
+							body += trBackendText(st.run.Error)
+						}
+						a.copyText(body, trText("已复制执行结果"))
+					},
+				},
+				dialogAction{label: trText("关闭"), variant: components.ButtonPrimary, onClick: closeDialog},
+			)
 		})
 	})
 }
@@ -434,7 +473,7 @@ func (a *chatApp) clearCronRunState(id string) {
 }
 
 // updateJobLocal 乐观更新本地任务快照行（启停/编辑即时生效，
-// 轮询以后端快照为准覆盖）。任务已不在列表时静默跳过。
+// 快照刷新以后端返回为准覆盖）。任务已不在列表时静默跳过。
 func (a *chatApp) updateJobLocal(id string, fn func(*backend.CronJob)) {
 	for i := range a.cron.jobs {
 		if a.cron.jobs[i].ID == id {

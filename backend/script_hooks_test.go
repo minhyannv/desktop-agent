@@ -56,10 +56,9 @@ func TestSetupHooksWiresConfiguredScriptHooks(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	ws := workspace.NewRoot(dir, workspace.Options{})
+	ws := workspace.Static(dir)
 
 	for name, h := range map[string]*hooks.HookSystem{
-		"setupHooks": setupHooks(cfg, nil, ws, nil),
 		"buildHooks": buildHooks(cfg, nil, ws, nil),
 	} {
 		if got := h.TriggerUserPromptSubmit("please BLOCK_ME").BlockReason; got != "blocked by configured script" {

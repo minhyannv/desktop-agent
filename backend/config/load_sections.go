@@ -79,9 +79,7 @@ func decodeFileConfigSections(data []byte, defaults fileConfig) (fileConfig, []l
 	record(decodeSection(raw, "theme", false, &f.Theme))
 	record(decodeSection(raw, "language", false, &f.Language))
 	record(decodeSection(raw, "memoryEnabled", false, &f.MemoryEnabled))
-	record(decodeSection(raw, "utilityModel", false, &f.UtilityModel))
 	record(decodeSection(raw, "subagentModel", false, &f.SubagentModel))
-	record(decodeSection(raw, "fallbackModels", false, &f.FallbackModels))
 	record(decodeSection(raw, "sessionModels", false, &f.SessionModels))
 	return f, failures, nil
 }

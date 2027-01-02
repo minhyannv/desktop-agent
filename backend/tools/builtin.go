@@ -12,7 +12,7 @@ func providerDir(p workspace.Provider) string {
 
 // RegisterWorkspaceTools 注册所有基于工作区路径的内置工具。
 // 主对话与子代理共用同一份基线清单，避免两处手工维护产生漂移。
-// workDir 提供当前工作区目录，切换后路径工具与 bash 自动跟随。
+// workDir 提供会话所属工作区目录，路径工具与 bash 均以它为边界。
 func RegisterWorkspaceTools(reg *ToolRegistry, workDir workspace.Provider) {
 	reg.Register(NewBashTool(workDir))
 	reg.Register(NewReadFileTool(workDir))

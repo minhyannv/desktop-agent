@@ -106,14 +106,14 @@ func TestBuildTransportValidation(t *testing.T) {
 		{"不支持的传输", config.MCPServerConfig{Transport: "bogus"}, errcode.ErrMcpServerUsesUnsupportedTransport},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := buildTransport(ctx, tc.cfg, "srv")
+			_, _, err := buildTransportWithOAuth(ctx, tc.cfg, "srv", nil)
 			var coded *errcode.Error
 			if !errors.As(err, &coded) || coded.Code() != tc.want {
 				t.Fatalf("err = %v, want code %q", err, tc.want)
 			}
 		})
 	}
-	if tr, stderr, err := buildTransport(ctx, config.MCPServerConfig{Transport: config.TransportHTTP, URL: "http://example.test/mcp"}, "srv"); err != nil || tr == nil || stderr != nil {
+	if tr, stderr, err := buildTransportWithOAuth(ctx, config.MCPServerConfig{Transport: config.TransportHTTP, URL: "http://example.test/mcp"}, "srv", nil); err != nil || tr == nil || stderr != nil {
 		t.Errorf("合法 http 配置应成功: tr=%v stderr=%v err=%v", tr, stderr, err)
 	}
 }

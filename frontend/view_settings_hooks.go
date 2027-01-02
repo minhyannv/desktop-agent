@@ -86,7 +86,7 @@ func (a *chatApp) hooksPanel(c *ui.Context) {
 		for i, cfg := range a.settings.hooksDraft {
 			a.hookCard(c, i, cfg)
 		}
-		statusLine(c, a.settings.hooksStatus, a.settings.hooksStatusOK, false)
+		statusLine(c, a.settings.hooksStatus, a.settings.hooksStatusOK)
 	})
 }
 
@@ -169,15 +169,15 @@ func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, action
 		Background(t.Background.Mix(t.Text, .04)).Gap(controlGap).Children(func() {
 		components.Text(c, title).FontSize(fontBody).Bold()
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, trText("事件")).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+			formFieldLabel(c, trText("事件"), true, fontSmall, 110)
 			components.NativeSelect(c, &draft.event, hookEventOptions()).Trigger.Label(trText("Hook 事件"))
 		})
-		settingsField(c, trText("命令"), &draft.command, trText("可执行文件路径或命令（shell 模式为命令字符串）"), false,
+		settingsField(c, trText("命令"), true, &draft.command, trText("可执行文件路径或命令（shell 模式为命令字符串）"), false,
 			trText("默认直接 exec 启动，不经过 shell；开启 Shell 后交给系统 shell 执行"))
-		settingsField(c, trText("参数"), &draft.args, trText("空格分隔，含空格用引号"), false,
+		settingsField(c, trText("参数"), false, &draft.args, trText("空格分隔，含空格用引号"), false,
 			trText("传给可执行文件的参数；shell 模式下逐项加引号追加到命令后"))
 		if placeholder, tip := hookMatcherHint(draft.event); placeholder != "" {
-			settingsField(c, trText("匹配"), &draft.matcher, placeholder, false, tip)
+			settingsField(c, trText("匹配"), false, &draft.matcher, placeholder, false, tip)
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
 			components.Text(c, "Shell").FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
@@ -191,7 +191,7 @@ func (a *chatApp) hookForm(c *ui.Context, title string, draft *hookDraft, action
 			components.NativeSelect(c, &draft.onFailure, hookFailureOptions()).Trigger.Label(trText("Hook 失败策略"))
 			components.Text(c, trText("退出码 2 始终拦截")).FontSize(fontCaption).TextColor(t.TextMuted)
 		})
-		settingsField(c, trText("超时(秒)"), &draft.timeout,
+		settingsField(c, trText("超时(秒)"), false, &draft.timeout,
 			fmt.Sprintf(trText("默认 %d，最大 %d"), backend.ScriptHookDefaultTimeoutSeconds, backend.ScriptHookMaxTimeoutSeconds), false,
 			trText("超过该秒数终止脚本，并按失败策略处理"))
 		if errText != "" {

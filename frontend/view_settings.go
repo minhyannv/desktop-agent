@@ -33,10 +33,9 @@ func settingsCard(c *ui.Context, children func()) {
 // settingsField 渲染设置面板一行「标签 + 输入框」：
 // secret 时密码框；tip 非空时挂悬浮提示（把长说明从正文收进来）。
 // 窄窗口下输入框允许换到下一行。
-func settingsField(c *ui.Context, label string, value *string, placeholder string, secret bool, tip string) {
-	t := c.Theme()
+func settingsField(c *ui.Context, label string, required bool, value *string, placeholder string, secret bool, tip string) {
 	ui.Row(c).FillWidth().Wrap().Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, label).FontSize(fontSmall).TextColor(t.TextMuted).Width(110)
+		formFieldLabel(c, label, required, fontSmall, 110)
 		box := components.TextBox(c, value, components.TextBoxOptions{}).Placeholder(placeholder)
 		if secret {
 			box = box.Password() // Key 输入不明文显示
@@ -61,7 +60,7 @@ func settingsRow(c *ui.Context, label, value string) {
 // 右侧操作按钮；窄窗口允许换行。
 func settingsActionRow(c *ui.Context, status string, ok bool, actions func()) {
 	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(controlGap).Children(func() {
-		statusLine(c, status, ok, false)
+		statusLine(c, status, ok)
 		ui.Box(c).Grow(1)
 		if actions != nil {
 			actions()
@@ -74,9 +73,8 @@ func setStatus(text *string, ok *bool, msg string, success bool) {
 	*text, *ok = msg, success
 }
 
-// statusLine 渲染一行保存回执：成功用 Success 色、失败用危险色；空文案不占位，
-// grow 为 true 时占满剩余宽度（操作行内右对齐的场景）。
-func statusLine(c *ui.Context, text string, ok bool, grow bool) {
+// statusLine 渲染一行保存回执：成功用 Success 色、失败用危险色；空文案不占位。
+func statusLine(c *ui.Context, text string, ok bool) {
 	if text == "" {
 		return
 	}
@@ -85,10 +83,7 @@ func statusLine(c *ui.Context, text string, ok bool, grow bool) {
 	if !ok {
 		color = t.Danger
 	}
-	txt := components.Text(c, text).FontSize(fontCaption).TextColor(color)
-	if grow {
-		txt.Grow(1)
-	}
+	components.Text(c, text).FontSize(fontCaption).TextColor(color)
 }
 
 // openSettings 打开设置弹窗：标记草稿需从后端重建（刷新密钥等），并置 open。
@@ -103,9 +98,6 @@ func (a *chatApp) openSettings() {
 	}
 	if a.rejectOtherOrdinaryDialog(dialogSettings) {
 		return
-	}
-	if a.session.historyExpanded {
-		a.session.historyExpanded = false // 设置与历史抽屉不同时叠层
 	}
 	a.settings.cfg = nil
 	a.settings.loaded = false
@@ -176,7 +168,7 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
 				trText("模型"), trText("工具与服务"), trText("安全与隐私"), trText("界面与偏好"), trText("系统与维护"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
 				switch a.settings.tab {
 				case 0: // 模型
@@ -219,9 +211,6 @@ func cloneCfgDraft(d cfgDraft) cfgDraft {
 	}
 	if d.models != nil {
 		out.models = append([]modelDraftRow{}, d.models...)
-	}
-	if d.fallbackRows != nil {
-		out.fallbackRows = append([]uint64{}, d.fallbackRows...)
 	}
 	return out
 }
@@ -300,6 +289,12 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 	}
 }
 
+// modelsDraftDirty 报告模型与服务商草稿相对最近一次保存/载入是否有改动。
+func (a *chatApp) modelsDraftDirty() bool {
+	b := &a.settings.baseline
+	return b.recorded["models"] && !reflect.DeepEqual(a.settings.draft, b.models)
+}
+
 // settingsDirty 报告是否存在尚未显式保存的表单草稿（主题/时区/开关/审批下拉已即时落盘，不参与脏拦截）。
 func (a *chatApp) settingsDirty() bool {
 	b := &a.settings.baseline
@@ -307,7 +302,7 @@ func (a *chatApp) settingsDirty() bool {
 		return false
 	}
 	changed := func(panel string, diff bool) bool { return b.recorded[panel] && diff }
-	if changed("models", !reflect.DeepEqual(a.settings.draft, b.models)) {
+	if a.modelsDraftDirty() {
 		return true
 	}
 	if changed("smtp", a.settings.smtpDraft != b.smtp || a.settings.smtpPortDraft != b.smtpPort) {
@@ -324,7 +319,7 @@ func (a *chatApp) settingsDirty() bool {
 }
 
 // initCfgDraft 从后端配置快照重建设置页草稿。
-// panels 为空 = 全量重建（首次打开 / 用户点重置）；否则只重建指定面板，
+// panels 为空 = 全量重建（首次打开设置）；否则只重建指定面板，
 // 保存一个面板时不能把其它面板尚未保存的编辑内容一起冲掉。
 func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	if len(panels) == 0 {

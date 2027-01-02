@@ -90,7 +90,9 @@ func inferProviderID(m backend.ModelEntry) string {
 	}
 	return "custom"
 }
-func formatOptionalIntPtr(v *int) string {
+
+// formatOptionalPositiveIntPtr 仅对正整数指针输出文本；nil 或非正值返回空串。
+func formatOptionalPositiveIntPtr(v *int) string {
 	if v == nil || *v <= 0 {
 		return ""
 	}

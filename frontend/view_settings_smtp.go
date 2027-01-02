@@ -20,16 +20,16 @@ func (a *chatApp) smtpPanel(c *ui.Context) {
 		components.Text(c, trText("邮件发送")).FontSize(fontBody).Bold()
 		components.Text(c, trText("供 send_email 使用，全部留空保存可清除配置。")).
 			FontSize(fontCaption).TextColor(c.Theme().TextMuted)
-		settingsField(c, trText("SMTP 服务器"), &a.settings.smtpDraft.Host, trText("如 smtp.qq.com"), false, "")
-		settingsField(c, trText("端口"), &a.settings.smtpPortDraft, trText("465 或 587"), false,
+		settingsField(c, trText("SMTP 服务器"), true, &a.settings.smtpDraft.Host, trText("如 smtp.qq.com"), false, "")
+		settingsField(c, trText("端口"), false, &a.settings.smtpPortDraft, trText("465 或 587"), false,
 			trText("465 = 隐式 TLS；其余端口走 STARTTLS"))
-		settingsField(c, trText("账号"), &a.settings.smtpDraft.User, trText("通常是完整邮箱地址"), false, "")
-		settingsField(c, trText("密码/授权码"), &a.settings.smtpDraft.Password,
+		settingsField(c, trText("账号"), true, &a.settings.smtpDraft.User, trText("通常是完整邮箱地址"), false, "")
+		settingsField(c, trText("密码/授权码"), true, &a.settings.smtpDraft.Password,
 			trText("当前：")+maskKey(a.settings.smtpDraft.Password)+trText("（框内即最终值）"), true,
 			trText("QQ / 163 等邮箱通常用「授权码」而非登录密码"))
-		settingsField(c, trText("发件人"), &a.settings.smtpDraft.From, trText("留空则使用账号作为发件人"), false, "")
-		settingsField(c, trText("测试收件人"), &a.settings.smtpTestTo, "me@example.com", false,
-			trText("填写后点「发送测试邮件」验证当前草稿，不必先保存"))
+		settingsField(c, trText("发件人"), false, &a.settings.smtpDraft.From, trText("留空则使用账号作为发件人"), false, "")
+		settingsField(c, trText("测试收件人"), true, &a.settings.smtpTestTo, "me@example.com", false,
+			trText("发送测试时必填；当前草稿验证无需先保存"))
 		settingsActionRow(c, a.settings.smtpStatus, a.settings.smtpStatusOK, func() {
 			// 发信是网络 IO（可能阻塞数秒）：后台执行，进行中禁用按钮。
 			testLabel := trText("发送测试邮件")

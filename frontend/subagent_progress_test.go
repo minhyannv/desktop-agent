@@ -11,10 +11,10 @@ import (
 // 子代理事件序列：progress 挂到触发它的 task 卡下，sub_end 收敛起始行。
 func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+	app.chat.entries = append(app.chat.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "并行处理"}}, status: chat.Running,
 	}})
-	app.currentTurn = app.entries[0].turn
+	app.chat.currentTurn = app.chat.entries[0].turn
 
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: `{"description":"做个事"}`})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-1", Text: "做个事"})
@@ -23,7 +23,7 @@ func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolEnd, Tool: "spawn_subagent", RunID: "sub-1", Text: "文件内容"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "spawn_subagent", RunID: "sub-1", Status: "completed", Text: "已完成"})
 
-	tr := app.entries[0].turn
+	tr := app.chat.entries[0].turn
 	if len(tr.tools) != 1 || tr.tools[0].runID != "sub-1" {
 		t.Fatalf("task 卡未绑定 runID: tools=%+v", tr.tools)
 	}
@@ -45,10 +45,10 @@ func TestSubagentProgressAttachedToTaskCard(t *testing.T) {
 // 同回合两次 task：各自的 sub_* 事件不能串到另一张卡。
 func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+	app.chat.entries = append(app.chat.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "两件事"}}, status: chat.Running,
 	}})
-	app.currentTurn = app.entries[0].turn
+	app.chat.currentTurn = app.chat.entries[0].turn
 
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "A"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-A", Text: "任务A"})
@@ -58,7 +58,7 @@ func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-B", Text: "任务B"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubTurn, Tool: "spawn_subagent", RunID: "sub-B", Detail: "第 2/30 轮", Text: "B 进度"})
 
-	tr := app.entries[0].turn
+	tr := app.chat.entries[0].turn
 	if len(tr.tools) != 2 {
 		t.Fatalf("工具卡 = %d, want 2", len(tr.tools))
 	}
@@ -76,17 +76,17 @@ func TestSubagentEventsDoNotCrossRuns(t *testing.T) {
 // 回合中断时子步骤不得永久停在 Running。
 func TestFinishTurnSettlesSubagentSteps(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+	app.chat.entries = append(app.chat.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "长任务"}}, status: chat.Running,
 	}})
-	app.currentTurn = app.entries[0].turn
+	app.chat.currentTurn = app.chat.entries[0].turn
 
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "长任务"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-1", Text: "长任务"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolStart, Tool: "spawn_subagent", RunID: "sub-1", Detail: "bash sleep"})
 
 	app.finishTurn()
-	subs := app.entries[0].turn.tools[0].subs
+	subs := app.chat.entries[0].turn.tools[0].subs
 	for i, ss := range subs {
 		if ss.status == chat.Running {
 			t.Errorf("子步骤 %d 仍在 Running: %+v", i, ss)
@@ -99,10 +99,10 @@ func TestSubagentProgressSettlesInEnglishUI(t *testing.T) {
 	t.Cleanup(func() { setUILang("zh") })
 	setUILang("en")
 	app, _ := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+	app.chat.entries = append(app.chat.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "并行处理"}}, status: chat.Running,
 	}})
-	app.currentTurn = app.entries[0].turn
+	app.chat.currentTurn = app.chat.entries[0].turn
 
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventToolStart, Tool: "spawn_subagent", Detail: "做个事"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubStart, Tool: "spawn_subagent", RunID: "sub-1", Text: "做个事"})
@@ -110,7 +110,7 @@ func TestSubagentProgressSettlesInEnglishUI(t *testing.T) {
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubToolEnd, Tool: "spawn_subagent", RunID: "sub-1", Text: "文件内容"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventSubEnd, Tool: "spawn_subagent", RunID: "sub-1", Status: "completed", Text: "已完成"})
 
-	subs := app.entries[0].turn.tools[0].subs
+	subs := app.chat.entries[0].turn.tools[0].subs
 	if len(subs) != 2 {
 		t.Fatalf("子步骤数 = %d, want 2", len(subs))
 	}
@@ -127,10 +127,10 @@ func TestSubagentProgressSettlesInEnglishUI(t *testing.T) {
 // 完成后「task 工具行」可点开查看子代理步骤，步骤作为 task 活动行的展开内容呈现。
 func TestSubagentProgressReopensAfterCompletion(t *testing.T) {
 	app, _ := newTestApp("chat")
-	app.entries = append(app.entries, convEntry{turn: &turnRecord{
+	app.chat.entries = append(app.chat.entries, convEntry{turn: &turnRecord{
 		id: "turn-1", items: []turnItem{{kind: backend.TurnItemKindUser, text: "任务"}}, status: chat.Completed, final: "完成",
 	}})
-	tr := app.entries[0].turn
+	tr := app.chat.entries[0].turn
 	tr.tools = []toolCall{{
 		id: "tool-1", action: "spawn_subagent", detail: "做事", status: chat.Completed,
 		runID: "sub-1", output: "摘要",

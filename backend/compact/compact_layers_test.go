@@ -46,7 +46,7 @@ func TestMicroOnlyCompactsOldLargeToolResults(t *testing.T) {
 		openai.ToolMessage(long, "c5"),
 		openai.ToolMessage(long, "c6"),
 	}
-	out := Micro(msgs)
+	out := MicroWithArchive(msgs, "", nil)
 
 	for _, i := range []int{1, 3} {
 		if !strings.Contains(toolContent(out[i]), "compacted") {

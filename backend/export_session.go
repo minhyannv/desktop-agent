@@ -9,7 +9,7 @@ import (
 )
 
 // FormatSessionMarkdown 把会话回合摘要渲染为可读 Markdown。
-// 标题、用户输入、工具调用、系统提示按回合时间线顺序展开，随后是思考过程与最终回复；
+// 标题、用户输入、思考过程、工具调用、系统提示按回合时间线顺序展开，最后是最终回复；
 // 失败/取消回合一并保留原因，便于复盘。
 func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 	title = strings.TrimSpace(title)
@@ -30,6 +30,12 @@ func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 			case TurnItemKindAssistant:
 				if s := strings.TrimSpace(it.Text); s != "" {
 					b.WriteString("### 助手\n\n")
+					b.WriteString(s)
+					b.WriteString("\n\n")
+				}
+			case TurnItemKindThinking:
+				if s := strings.TrimSpace(it.Text); s != "" {
+					b.WriteString("### 思考过程\n\n")
 					b.WriteString(s)
 					b.WriteString("\n\n")
 				}
@@ -57,11 +63,6 @@ func FormatSessionMarkdown(title string, turns []TurnSummary) string {
 				b.WriteString("\n")
 			}
 		}
-		if th := strings.TrimSpace(t.Thinking); th != "" {
-			b.WriteString("### 思考过程\n\n")
-			b.WriteString(th)
-			b.WriteString("\n\n")
-		}
 		if f := strings.TrimSpace(t.Final); f != "" {
 			b.WriteString("### 助手\n\n")
 			b.WriteString(f)
@@ -85,13 +86,15 @@ func (s *System) ExportSession(id, path string) error {
 	if path == "" {
 		return errcode.Errorf(errcode.ErrNoExportPathSpecified)
 	}
-	title, turns, ok := s.agent.SessionTurns(id)
+	meta, ok := s.sessions.GetMeta(id)
 	if !ok {
 		return errcode.Errorf(errcode.ErrSessionDoesNotExist)
 	}
+	turns := s.HistoryTurns(id)
 	if len(turns) == 0 {
 		return errcode.Errorf(errcode.ErrThisSessionHasNoTurnsToExport)
 	}
+	title := meta.Title
 	if err := fileutil.WriteFile(path, []byte(FormatSessionMarkdown(title, turns))); err != nil {
 		s.logger().Warn("export session: write markdown failed", "path", path, "error", err)
 		return errcode.Errorf(errcode.ErrFailedToSaveSessionFile, err)

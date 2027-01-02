@@ -41,7 +41,7 @@ func (a *chatApp) mcpServersPanel(c *ui.Context) {
 	}
 	// 服务器与逐工具开关数量可增长，用 List 获得滚动与虚拟化；Grow(1) 占满剩余高度。
 	a.lists.mcpList.Key = func(i int) any { return mcps[i].Name }
-	components.List(c, &a.lists.mcpList, len(mcps), func(i int) {
+	scrollList(c, &a.lists.mcpList, len(mcps), func(i int) {
 		a.mcpServerCard(c, mcps[i])
 	}).Grow(1).Gap(space8)
 }
@@ -198,7 +198,7 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 		draft.authType = backend.MCPAuthNone
 	}
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("传输")).FontSize(fontCaption).TextColor(t.TextMuted)
+		formFieldLabel(c, trText("传输"), true, fontCaption, 0)
 		sel := components.NativeSelect(c, &draft.transport,
 			[]components.NativeSelectOption[string]{
 				{Value: "stdio", Label: trText("stdio（本地）")},
@@ -207,17 +207,19 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 			})
 		sel.Trigger.Label(trText("传输"))
 		if showName {
+			formFieldLabel(c, trText("名称"), true, fontCaption, 0)
 			components.TextBox(c, &draft.name, components.TextBoxOptions{}).
 				Placeholder(trText("名称")).Grow(1).MinWidth(160)
 		}
 	})
 	if remote {
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			formFieldLabel(c, trText("URL"), true, fontCaption, 0)
 			components.TextBox(c, &draft.url, components.TextBoxOptions{}).
 				Placeholder(trText("服务器 URL（如 http://localhost:3000/mcp）")).Grow(1).MinWidth(200)
 		})
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, trText("认证")).FontSize(fontCaption).TextColor(t.TextMuted)
+			formFieldLabel(c, trText("认证"), false, fontCaption, 0)
 			if draft.authType == "" {
 				draft.authType = backend.MCPAuthNone
 			}
@@ -238,9 +240,11 @@ func (a *chatApp) mcpDraftFields(c *ui.Context, draft *mcpServerDraft, showName 
 				Grow(1).MinWidth(200).Height(56)
 		})
 	} else {
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
+			formFieldLabel(c, trText("命令"), true, fontCaption, 0)
 			components.TextBox(c, &draft.cmd, components.TextBoxOptions{}).
 				Placeholder(trText("命令（如 npx）")).Width(160)
+			formFieldLabel(c, trText("参数"), false, fontCaption, 0)
 			components.TextBox(c, &draft.args, components.TextBoxOptions{}).
 				Placeholder(trText("参数（空格分隔，含空格用引号）")).
 				Grow(1).MinWidth(200)
@@ -286,7 +290,7 @@ func (a *chatApp) mcpAddDialog(c *ui.Context) {
 	frameDialog(c, &a.toolPanel.addOpen, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("新增 MCP 服务器"), closeDialog)
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
 				a.mcpDraftFields(c, &a.toolPanel.draft, true)
 				if a.toolPanel.draftErr != "" {
@@ -313,7 +317,7 @@ func (a *chatApp) mcpEditDialog(c *ui.Context) {
 	dlg := frameDialog(c, &a.toolPanel.editOpen, dialogLG, func() {
 		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
 			dialogHeader(c, trText("编辑 MCP 服务器 · ")+name, a.cancelMCPEdit)
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
 				a.mcpDraftFields(c, &a.toolPanel.editDraft, false)
 				if a.toolPanel.editErr != "" {

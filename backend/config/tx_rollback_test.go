@@ -81,17 +81,17 @@ func TestConfigSaveFailureRollsBackAllInstantSettings(t *testing.T) {
 	}
 }
 
-// SetModelsAndRouting 原子性：路由非法时密钥与模型均不动；Get 失败中止；写盘失败回滚模型/路由/密钥存储。
-func TestSetModelsAndRoutingAtomicityAndSecretRollback(t *testing.T) {
+// SetModelsAndSubagentModel 原子性：默认子代理模型非法时密钥与模型均不动；Get 失败中止；写盘失败回滚模型/角色/密钥存储。
+func TestSetModelsAndSubagentModelAtomicityAndSecretRollback(t *testing.T) {
 	c := testConfig(t)
 	secrets := &fakeSecrets{data: map[string]string{"model:m1": "sk-old-1"}}
 	c.SetSecretStore(secrets)
-	origUtility := c.ModelRoutingInfo().UtilityModel
+	origSubagent := c.DefaultSubagentModel()
 
-	// 1) 非法路由（utility 指向不存在模型）：应在写密钥前拒绝，无密钥副作用、内存不变。
-	err := c.SetModelsAndRouting([]ModelConfig{{Name: "m1", BaseURL: "https://m1/v1", APIKey: "sk-new-1"}}, "m1", "ghost-model", "", nil)
+	// 1) 非法默认子代理模型：应在写密钥前拒绝，无密钥副作用、内存不变。
+	err := c.SetModelsAndSubagentModel([]ModelConfig{{Name: "m1", BaseURL: "https://m1/v1", APIKey: "sk-new-1"}}, "m1", "ghost-model")
 	if err == nil {
-		t.Fatal("路由指向不存在模型应报错")
+		t.Fatal("默认子代理模型指向不存在模型应报错")
 	}
 	if len(secrets.setKeys) != 0 || secrets.data["model:m1"] != "sk-old-1" || c.LLMInfo().Model != "m1" {
 		t.Fatalf("校验失败不应产生密钥写入或内存改动: setKeys=%v model=%v", secrets.setKeys, c.LLMInfo().Model)
@@ -108,17 +108,17 @@ func TestSetModelsAndRoutingAtomicityAndSecretRollback(t *testing.T) {
 	}
 	secrets.getErr = nil
 
-	// 3) 密钥写入成功但 config.json 落盘失败：回滚原密钥（Set 恢复而非 Delete 误删），清理新增密钥并回滚内存路由。
+	// 3) 密钥写入成功但 config.json 落盘失败：回滚原密钥（Set 恢复而非 Delete 误删），清理新增密钥并回滚内存配置。
 	badTarget := filepath.Join(t.TempDir(), "as-dir")
 	if err := os.Mkdir(badTarget, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	c.path = badTarget
 	secrets.setKeys = nil
-	err = c.SetModelsAndRouting([]ModelConfig{
+	err = c.SetModelsAndSubagentModel([]ModelConfig{
 		{Name: "m1", BaseURL: "https://m1/v1", APIKey: "sk-new-1"},
 		{Name: "m2", BaseURL: "https://m2/v1", APIKey: "sk-new-2"},
-	}, "m1", "m2", "", nil)
+	}, "m1", "m2")
 	if err == nil {
 		t.Fatal("目标路径是目录时落盘应失败")
 	}
@@ -128,8 +128,8 @@ func TestSetModelsAndRoutingAtomicityAndSecretRollback(t *testing.T) {
 	if _, exists := secrets.data["model:m2"]; exists {
 		t.Fatal("新增的 model:m2 密钥在回滚时应被 Delete 清理")
 	}
-	if c.ModelRoutingInfo().UtilityModel != origUtility {
-		t.Fatalf("落盘失败后路由应回滚为原值 %q，got %q", origUtility, c.ModelRoutingInfo().UtilityModel)
+	if c.DefaultSubagentModel() != origSubagent {
+		t.Fatalf("落盘失败后默认子代理模型应回滚为原值 %q，got %q", origSubagent, c.DefaultSubagentModel())
 	}
 	if len(c.models) != 2 || c.models[0].APIKey != "sk-1" {
 		t.Fatalf("落盘失败后内存模型列表应回滚为初始 m1(sk-1)/m2，got %+v", c.models)

@@ -15,7 +15,7 @@ func TestBashToolReportsExitCodeWithOutput(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("环境无 bash")
 	}
-	b := NewBashTool(workspace.NewRoot("", workspace.Options{}))
+	b := NewBashTool(workspace.Static(""))
 	out, status := b.run(context.Background(), `echo "compile failed"; exit 3`)
 	if status != ToolStatusError {
 		t.Fatalf("非零退出码应报 error，got %q (out=%q)", status, out)

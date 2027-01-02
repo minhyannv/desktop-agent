@@ -116,9 +116,15 @@ func TestFacadeSlashExpansionKeepsRawDisplayPrompt(t *testing.T) {
 		t.Fatalf("SaveUserCommand: %v", err)
 	}
 	spy := &displaySpyAgent{done: make(chan struct{})}
-	sys.engine = NewTurnEngine(TurnDeps{Ctx: context.Background(), Agent: spy})
+	meta, err := sys.NewSession(sys.Workspaces()[0].ID, false)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	sys.runtimes[meta.ID] = &sessionRuntime{
+		engine: NewTurnEngine(TurnDeps{Ctx: context.Background(), Agent: spy}),
+	}
 
-	if !sys.Submit("/hello prod") {
+	if !sys.Submit(meta.ID, "/hello prod") {
 		t.Fatal("Submit 应成功派发")
 	}
 	select {
@@ -129,7 +135,7 @@ func TestFacadeSlashExpansionKeepsRawDisplayPrompt(t *testing.T) {
 	if spy.gotInput != "Deploy prod" || spy.gotDisplay != "/hello prod" {
 		t.Errorf("提交展开/展示输入 = (%q, %q), want (Deploy prod, /hello prod)", spy.gotInput, spy.gotDisplay)
 	}
-	if err := sys.Steer("/hello staging"); err != nil {
+	if err := sys.Steer(meta.ID, "/hello staging"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
 	if spy.steerInput != "Deploy staging" || spy.steerDisp != "/hello staging" {
@@ -137,8 +143,14 @@ func TestFacadeSlashExpansionKeepsRawDisplayPrompt(t *testing.T) {
 	}
 	// 未命中指令原样传递。
 	spy2 := &displaySpyAgent{done: make(chan struct{})}
-	sys.engine = NewTurnEngine(TurnDeps{Ctx: context.Background(), Agent: spy2})
-	if !sys.Submit("/unknown args") {
+	meta2, err := sys.NewSession(sys.Workspaces()[0].ID, false)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	sys.runtimes[meta2.ID] = &sessionRuntime{
+		engine: NewTurnEngine(TurnDeps{Ctx: context.Background(), Agent: spy2}),
+	}
+	if !sys.Submit(meta2.ID, "/unknown args") {
 		t.Fatal("未命中指令也应正常派发")
 	}
 	select {
@@ -165,11 +177,11 @@ func TestUIAndModelPreferences(t *testing.T) {
 	}
 	// 模型能力字段持久化与回读。
 	ok := true
-	if err := sys.SaveModels([]ModelEntry{{
+	if err := sys.SaveModelsAndSubagentModel([]ModelEntry{{
 		Name: "vision-model", BaseURL: "https://example.com/v1", APIKey: "k",
 		ContextWindow: 128000, Vision: true, SupportsTools: &ok,
-	}}, "vision-model"); err != nil {
-		t.Fatalf("SaveModels: %v", err)
+	}}, "vision-model", ""); err != nil {
+		t.Fatalf("SaveModelsAndSubagentModel: %v", err)
 	}
 	m := sys.Config().Models[0]
 	if m.ContextWindow != 128000 || !m.Vision || m.SupportsTools == nil || !*m.SupportsTools {
@@ -182,39 +194,39 @@ func TestUIAndModelPreferences(t *testing.T) {
 	}
 }
 
-func TestModelRoutingSessionModelAndCronModel(t *testing.T) {
+func TestModelSelectionSessionModelAndCronModel(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
-	if err := sys.SaveModels([]ModelEntry{
+	if err := sys.SaveModelsAndSubagentModel([]ModelEntry{
 		{Name: "a", BaseURL: "https://a/v1", APIKey: "ka"},
 		{Name: "b", BaseURL: "https://b/v1", APIKey: "kb"},
-	}, "a"); err != nil {
+	}, "a", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := sys.SetSessionModel("b"); err != nil {
+	meta, err := sys.NewSession(sys.Workspaces()[0].ID, false)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if err := sys.SetSessionModel(meta.ID, "b"); err != nil {
 		t.Fatalf("SetSessionModel: %v", err)
 	}
-	if got := sys.SessionModel(); got != "b" {
+	if got := sys.SessionModel(meta.ID); got != "b" {
 		t.Errorf("SessionModel = %q, want b", got)
 	}
-	if err := sys.SetModelRouting("b", "b", []string{"b"}); err != nil {
-		t.Fatalf("SetModelRouting: %v", err)
-	}
 	cfg := sys.Config()
-	if cfg.UtilityModel != "b" || cfg.SubagentModel != "b" || len(cfg.FallbackModels) != 1 || cfg.FallbackModels[0] != "b" {
-		t.Errorf("Config routing = %+v", cfg)
+	if cfg.SubagentModel != "b" && cfg.SubagentModel != "" {
+		t.Errorf("Config subagent model = %+v", cfg)
 	}
-	// 默认子代理模型单独保存：只改该字段，辅助模型与回退链保持不变；未知模型拒绝。
-	if err := sys.SetDefaultSubagentModel("a"); err != nil {
-		t.Fatalf("SetDefaultSubagentModel: %v", err)
+	if err := sys.SaveModelsAndSubagentModel([]ModelEntry{
+		{Name: "a", BaseURL: "https://a/v1", APIKey: "ka"},
+		{Name: "b", BaseURL: "https://b/v1", APIKey: "kb"},
+	}, "a", "b"); err != nil {
+		t.Fatalf("SaveModelsAndSubagentModel: %v", err)
 	}
-	cfg = sys.Config()
-	if cfg.SubagentModel != "a" || cfg.UtilityModel != "b" || len(cfg.FallbackModels) != 1 || cfg.FallbackModels[0] != "b" {
-		t.Errorf("Config routing after subagent model change = %+v", cfg)
+	if got := sys.Config().SubagentModel; got != "b" {
+		t.Errorf("Config subagent model = %q, want b", got)
 	}
-	if err := sys.SetDefaultSubagentModel("missing"); err == nil {
-		t.Error("unknown default subagent model should fail")
-	}
-	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x", Model: "b"})
+	wsID := sys.Workspaces()[0].ID
+	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x", Model: "b", WorkspaceID: wsID})
 	if err != nil {
 		t.Fatalf("CreateCronJob: %v", err)
 	}
@@ -256,10 +268,10 @@ func TestSaveModelsInvalidDoesNotMutateKeychain(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
 	secretPath := filepath.Join(t.TempDir(), "secrets.json")
 	sys.secrets = keychain.NewFileStore(secretPath)
-	err := sys.SaveModels([]ModelEntry{
+	err := sys.SaveModelsAndSubagentModel([]ModelEntry{
 		{Name: "dup", BaseURL: "https://a/v1", APIKey: "secret-1"},
 		{Name: "dup", BaseURL: "https://b/v1", APIKey: "secret-2"},
-	}, "dup")
+	}, "dup", "")
 	if err == nil {
 		t.Fatal("duplicate model names should fail")
 	}

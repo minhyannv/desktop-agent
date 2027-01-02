@@ -174,7 +174,6 @@ const (
 	ErrFailedToWriteEmail                                                                                             Code = "failed_to_write_email"
 	ErrFailedToWriteKeychainFile                                                                                      Code = "failed_to_write_keychain_file"
 	ErrFailedToWriteSystemKeychain                                                                                    Code = "failed_to_write_system_keychain"
-	ErrFallbackModelDoesNotExistOrIsDisabled                                                                          Code = "fallback_model_does_not_exist_or_is_disabled"
 	ErrFileExceedsMbLimit                                                                                             Code = "file_exceeds_mb_limit"
 	ErrFileExceedsTheMbSingleFileLimit                                                                                Code = "file_exceeds_the_mb_single_file_limit"
 	ErrFileInBackupIsTooLarge                                                                                         Code = "file_in_backup_is_too_large"
@@ -404,7 +403,6 @@ const (
 	ErrUrlIsEmpty                                                                                                     Code = "url_is_empty"
 	ErrUrlIsMissingAHost                                                                                              Code = "url_is_missing_a_host"
 	ErrUrlMustNotContainAUsernamePassword                                                                             Code = "url_must_not_contain_a_username_password"
-	ErrUtilityModelDoesNotExistOrIsDisabled                                                                           Code = "utility_model_does_not_exist_or_is_disabled"
 	ErrWebFetchCannotParseUrl                                                                                         Code = "web_fetch_cannot_parse_url"
 	ErrWebFetchFailedToReadResponse                                                                                   Code = "web_fetch_failed_to_read_response"
 	ErrWebFetchRequestFailed                                                                                          Code = "web_fetch_request_failed"
@@ -1109,10 +1107,6 @@ var catalog = map[Code]message{
 	ErrFailedToWriteSystemKeychain: {
 		zh: "写入系统钥匙串失败: %s",
 		en: "Failed to write system keychain: %s",
-	},
-	ErrFallbackModelDoesNotExistOrIsDisabled: {
-		zh: "回退模型 %q 不存在或已停用",
-		en: "Fallback model %q does not exist or is disabled",
 	},
 	ErrFileExceedsMbLimit: {
 		zh: "文件超过 %dMB 上限",
@@ -2030,10 +2024,6 @@ var catalog = map[Code]message{
 		zh: "URL 不允许带用户名密码",
 		en: "URL must not contain a username/password",
 	},
-	ErrUtilityModelDoesNotExistOrIsDisabled: {
-		zh: "辅助模型 %q 不存在或已停用",
-		en: "Utility model %q does not exist or is disabled",
-	},
 	ErrWebFetchCannotParseUrl: {
 		zh: "web_fetch: URL 无法解析: %w",
 		en: "web_fetch: cannot parse URL: %w",
@@ -2277,7 +2267,6 @@ var catalogCodes = []Code{
 	ErrFailedToWriteEmail,
 	ErrFailedToWriteKeychainFile,
 	ErrFailedToWriteSystemKeychain,
-	ErrFallbackModelDoesNotExistOrIsDisabled,
 	ErrFileExceedsMbLimit,
 	ErrFileExceedsTheMbSingleFileLimit,
 	ErrFileInBackupIsTooLarge,
@@ -2507,7 +2496,6 @@ var catalogCodes = []Code{
 	ErrUrlIsEmpty,
 	ErrUrlIsMissingAHost,
 	ErrUrlMustNotContainAUsernamePassword,
-	ErrUtilityModelDoesNotExistOrIsDisabled,
 	ErrWebFetchCannotParseUrl,
 	ErrWebFetchFailedToReadResponse,
 	ErrWebFetchRequestFailed,

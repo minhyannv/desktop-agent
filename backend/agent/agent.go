@@ -156,7 +156,7 @@ func (a *Agent) currentWorkDir() string {
 func NewAgent(p Params) *Agent {
 	llm := p.Cfg.LLMInfo()
 	if p.Workspace == nil {
-		p.Workspace = workspace.NewRoot("", workspace.Options{})
+		p.Workspace = workspace.Static("")
 	}
 
 	a := &Agent{
@@ -214,11 +214,13 @@ func NewAgent(p Params) *Agent {
 	}
 	a.todos = p.Todos
 
-	// 每个 Agent 克隆共享工具集并注册绑定本 Agent 存储的 todo_write。
+	// 每个 Agent 克隆共享工具集并注册绑定本 Agent 存储的 todo_write 与
+	// 绑定本会话工作区的文件/bash 工具（共享基础表不再绑定任何全局工作区）。
 	// 分发层统一按工具名分派。
 	a.tools = bindAgentTools(p.Tools, p.Todos, func() {
 		a.roundsSinceTodo.Store(0)
 	})
+	tools.RegisterWorkspaceTools(a.tools, p.Workspace)
 	// spawn_subagent 在共享表里注册是为了让 cron Agent 也能派发子代理，
 	// 但共享实例绑定了创建它的那个 Agent。这里一律覆盖为「绑定本 Agent」的
 	// 实例：否则定时任务的子代理会跑在主 Agent 的 hooks / 事件通道 / ctx 上，

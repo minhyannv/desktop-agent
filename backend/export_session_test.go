@@ -6,14 +6,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
-	"desktop-agent/backend/agent"
-	"desktop-agent/backend/config"
-	"desktop-agent/backend/memory"
-	"desktop-agent/backend/plan"
 	"desktop-agent/backend/session"
-	"desktop-agent/backend/skill"
-	"desktop-agent/backend/tools"
 	"desktop-agent/backend/workspace"
 )
 
@@ -21,15 +16,15 @@ func TestFormatSessionMarkdownIncludesTurnDetails(t *testing.T) {
 	turns := []TurnSummary{{
 		Items: []TurnItem{
 			{Kind: TurnItemKindUser, Text: "帮我看看日志"},
+			{Kind: TurnItemKindThinking, Text: "先检查最近日志"},
 			{Kind: TurnItemKindNotice, Text: "上下文已压缩"},
 			{Kind: TurnItemKindTool, Step: &TurnStep{
 				Action: "read_file", Detail: "app.log", Output: "line1\nline2", Status: "completed",
 			}},
 			{Kind: TurnItemKindUser, Text: "重点看昨天"},
 		},
-		Final:    "日志里是超时错误。",
-		Thinking: "先检查最近日志",
-		Result:   "done",
+		Final:  "日志里是超时错误。",
+		Result: "done",
 	}, {
 		Items:  []TurnItem{{Kind: TurnItemKindUser, Text: "再跑一次"}},
 		Result: "error",
@@ -47,54 +42,42 @@ func TestFormatSessionMarkdownIncludesTurnDetails(t *testing.T) {
 		}
 	}
 	i1 := strings.Index(md, "帮我看看日志")
+	iThink := strings.Index(md, "### 思考过程")
 	iNotice := strings.Index(md, "> 系统提示：上下文已压缩")
 	iTool := strings.Index(md, "### 工具调用")
 	i2 := strings.Index(md, "重点看昨天")
 	iFinal := strings.Index(md, "### 助手")
-	if !(i1 < iNotice && iNotice < iTool && iTool < i2 && i2 < iFinal) {
-		t.Errorf("导出未按时间线顺序排列: %d %d %d %d %d\n%s", i1, iNotice, iTool, i2, iFinal, md)
+	if !(i1 < iThink && iThink < iNotice && iNotice < iTool && iTool < i2 && i2 < iFinal) {
+		t.Errorf("导出未按时间线顺序排列: %d %d %d %d %d %d\n%s", i1, iThink, iNotice, iTool, i2, iFinal, md)
 	}
 	if got := FormatSessionMarkdown("", nil); !strings.Contains(got, "# 未命名会话") {
 		t.Errorf("空标题应回退未命名会话: %q", got)
 	}
 }
 
-// newExportTestSystem 用给定会话存储构造 System（启动后按索引恢复最近会话）。
-func newExportTestSystem(t *testing.T, dataDir string, store *session.Store) *System {
-	t.Helper()
-	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
-	mem := memory.NewMemorySystem(filepath.Join(dataDir, "memory"))
-	t.Cleanup(mem.Close)
-	ag := agent.NewAgent(agent.Params{
-		Cfg:       cfg,
-		Tools:     tools.NewToolRegistry(),
-		Catalog:   skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
-		Memory:    mem,
-		Workspace: workspace.NewRoot(t.TempDir(), workspace.Options{}),
-		DataDir:   dataDir,
-		Todos:     plan.NewStore(),
-		Sessions:  store,
-	})
-	ag.Start()
-	return &System{dataDir: dataDir, agent: ag}
-}
-
-// newSessionExportSystem 构造一个带预置会话历史的 System，返回 System 与会话 ID。
-func newSessionExportSystem(t *testing.T, dataDir string) (*System, string) {
+// newSessionExportSystem 构造带预置会话历史的导出测试 System，返回 System 与会话 ID。
+func newSessionExportSystem(t *testing.T, dataDir string, seed func(*session.Store, workspace.Workspace)) (*System, string) {
 	t.Helper()
 	store := session.NewStore(filepath.Join(dataDir, "sessions"))
-	id := session.NewSessionID()
-	turns := []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "你好"}}, Final: "你好！", Result: "done"}}
-	if err := store.Save(id, nil, turns); err != nil {
-		t.Fatal(err)
-	}
-	store.UpdateIndex(id, "问候")
-	return newExportTestSystem(t, dataDir, store), id
+	ws := workspace.Workspace{ID: "ws-test", Path: t.TempDir()}
+	seed(store, ws)
+	id := store.LoadIndex()[0].ID
+	return &System{dataDir: dataDir, sessions: store}, id
 }
 
 func TestExportSessionWritesToChosenPath(t *testing.T) {
 	dataDir := t.TempDir()
-	s, id := newSessionExportSystem(t, dataDir)
+	var wantID string
+	s, id := newSessionExportSystem(t, dataDir, func(store *session.Store, ws workspace.Workspace) {
+		wantID = session.NewSessionID()
+		if err := store.Save(wantID, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "你好"}}, Final: "你好！", Result: "done"}}); err != nil {
+			t.Fatal(err)
+		}
+		store.Create(SessionMeta{ID: wantID, Title: "问候", UpdatedAt: time.Now().Unix(), WorkspaceID: ws.ID, WorkDir: ws.Path})
+	})
+	if id != wantID {
+		t.Fatalf("会话 ID = %q, want %q", id, wantID)
+	}
 	path := filepath.Join(t.TempDir(), "nested", "我的会话.md")
 	if err := s.ExportSession(id, path); err != nil {
 		t.Fatalf("ExportSession: %v", err)
@@ -120,26 +103,18 @@ func TestExportSessionWritesToChosenPath(t *testing.T) {
 func TestExportSessionHistoryAndErrors(t *testing.T) {
 	dataDir := t.TempDir()
 	store := session.NewStore(filepath.Join(dataDir, "sessions"))
+	ws := workspace.Workspace{ID: "ws-test", Path: t.TempDir()}
 	oldID := session.NewSessionID()
 	if err := store.Save(oldID, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "旧对话"}}, Final: "旧回复", Result: "done"}}); err != nil {
 		t.Fatal(err)
 	}
-	store.UpdateIndex(oldID, "旧会话")
+	store.Create(SessionMeta{ID: oldID, Title: "旧会话", UpdatedAt: time.Now().Unix() - 10, WorkspaceID: ws.ID, WorkDir: ws.Path})
 	newID := session.NewSessionID()
 	if err := store.Save(newID, nil, []TurnSummary{{Items: []TurnItem{{Kind: TurnItemKindUser, Text: "新对话"}}, Final: "新回复", Result: "done"}}); err != nil {
 		t.Fatal(err)
 	}
-	store.UpdateIndex(newID, "新会话")
-	s := newExportTestSystem(t, dataDir, store)
-	if s.SessionID() != newID {
-		// 同一秒内写入索引时更新时间相同，恢复顺序不保证；显式切到新会话再验收。
-		if !s.agent.SwitchSession(newID) {
-			t.Fatalf("切换到新会话失败")
-		}
-	}
-	if s.SessionID() != newID {
-		t.Fatalf("当前会话 = %q, want %q", s.SessionID(), newID)
-	}
+	store.Create(SessionMeta{ID: newID, Title: "新会话", UpdatedAt: time.Now().Unix(), WorkspaceID: ws.ID, WorkDir: ws.Path})
+	s := &System{dataDir: dataDir, sessions: store}
 
 	// 非当前的历史会话也能按 ID 导出。
 	path := filepath.Join(t.TempDir(), "old.md")
@@ -164,9 +139,12 @@ func TestExportSessionHistoryAndErrors(t *testing.T) {
 func TestExportSessionEmptyReturnsError(t *testing.T) {
 	dataDir := t.TempDir()
 	store := session.NewStore(filepath.Join(dataDir, "sessions"))
-	s := newExportTestSystem(t, dataDir, store)
+	ws := workspace.Workspace{ID: "ws-test", Path: t.TempDir()}
+	id := session.NewSessionID()
+	store.Create(SessionMeta{ID: id, Title: "空会话", UpdatedAt: time.Now().Unix(), WorkspaceID: ws.ID, WorkDir: ws.Path})
+	s := &System{dataDir: dataDir, sessions: store}
 	path := filepath.Join(t.TempDir(), "empty.md")
-	if err := s.ExportSession(s.SessionID(), path); err == nil {
+	if err := s.ExportSession(id, path); err == nil {
 		t.Error("空会话应返回错误")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

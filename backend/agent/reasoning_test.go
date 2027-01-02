@@ -125,8 +125,53 @@ func TestRunPersistsReasoningAndEmitsCommit(t *testing.T) {
 		t.Errorf("ReasoningCommit = %q, want 先分析问题", commitText)
 	}
 	turns := ag.HistoryTurns()
-	if len(turns) != 1 || turns[0].Thinking != "先分析问题" || turns[0].Final != "最终答案" {
-		t.Errorf("回合摘要未保存思考/正文: %+v", turns)
+	if len(turns) != 1 || len(turns[0].Items) != 2 || turns[0].Items[0].Kind != session.TurnItemKindUser ||
+		turns[0].Items[1].Kind != session.TurnItemKindThinking || turns[0].Items[1].Text != "先分析问题" ||
+		turns[0].Final != "最终答案" {
+		t.Errorf("回合摘要未按时间线保存思考/正文: %+v", turns)
+	}
+}
+
+// TestRunPersistsThinkingBeforeEachToolRound 断言多轮工具调用时，每轮思考按发生顺序
+// 排在对应工具之前，而不是统一堆在最终回复区（避免工具调用展示在思考前面）。
+func TestRunPersistsThinkingBeforeEachToolRound(t *testing.T) {
+	call := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call++
+		w.Header().Set("Content-Type", "application/json")
+		if call == 1 {
+			fmt.Fprint(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m",`+
+				`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant",`+
+				`"reasoning_content":"先想第一步","tool_calls":[{"id":"tc1","type":"function",`+
+				`"function":{"name":"noop","arguments":"{}"}}]}}],"usage":{}}`)
+			return
+		}
+		fmt.Fprint(w, `{"id":"c2","object":"chat.completion","created":1,"model":"m",`+
+			`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant",`+
+			`"reasoning_content":"看到结果再想","content":"完成"}}],"usage":{}}`)
+	}))
+	defer srv.Close()
+
+	ag := buildRunTestAgent(t, srv.URL)
+	ag.bindSession(session.NewSessionID(), nil, nil)
+	ag.Run(context.Background(), "查一下")
+
+	turns := ag.HistoryTurns()
+	if len(turns) != 1 {
+		t.Fatalf("回合数 = %d", len(turns))
+	}
+	items := turns[0].Items
+	if len(items) != 4 {
+		t.Fatalf("时间线长度 = %d, items=%+v", len(items), items)
+	}
+	if items[0].Kind != session.TurnItemKindUser ||
+		items[1].Kind != session.TurnItemKindThinking || items[1].Text != "先想第一步" ||
+		items[2].Kind != session.TurnItemKindTool ||
+		items[3].Kind != session.TurnItemKindThinking || items[3].Text != "看到结果再想" {
+		t.Errorf("思考应按轮次排在对应工具前后: %+v", items)
+	}
+	if turns[0].Final != "完成" {
+		t.Errorf("最终回复 = %q", turns[0].Final)
 	}
 }
 

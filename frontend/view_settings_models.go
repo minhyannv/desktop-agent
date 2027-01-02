@@ -14,23 +14,19 @@ import (
 // modelPanelIntent 收集本帧渲染期间触发的模型面板动作，渲染结束后统一执行：
 // 立即模式 UI 遍历草稿切片时不能就地增删元素，推迟到渲染结束再改更安全。
 type modelPanelIntent struct {
-	addProvider      string // 待添加的 Provider 模板 kind（空 = 无）
-	addModel         string // 待添加模型行的 Provider id（空 = 无）
-	removeModel      int    // 待删除模型行下标（-1 = 无）
-	setCurrent       int    // 待设为默认模型的行下标（-1 = 无）
-	addFallback      bool
-	removeFallback   int // -1 = 无
-	moveFallbackUp   int // -1 = 无
-	moveFallbackDown int // -1 = 无
+	addProvider string // 待添加的 Provider 模板 kind（空 = 无）
+	addModel    string // 待添加模型行的 Provider id（空 = 无）
+	removeModel int    // 待删除模型行下标（-1 = 无）
+	setCurrent  int    // 待设为默认模型的行下标（-1 = 无）
 }
 
 // newModelPanelIntent 返回初始化为「无动作」的意图集合（索引字段为 -1）。
 func newModelPanelIntent() *modelPanelIntent {
-	return &modelPanelIntent{removeModel: -1, setCurrent: -1, removeFallback: -1, moveFallbackUp: -1, moveFallbackDown: -1}
+	return &modelPanelIntent{removeModel: -1, setCurrent: -1}
 }
 
-// modelsPanel 渲染「模型与服务商」设置面板：Provider 卡片（共享连接参数 + 模型行）
-// 与高级路由折叠区；渲染结束后统一应用本帧收集到的动作。
+// modelsPanel 渲染「模型与服务商」设置面板：Provider 卡片（共享连接参数 + 模型行）。
+// 渲染结束后统一应用本帧收集到的动作。
 func (a *chatApp) modelsPanel(c *ui.Context) {
 	intent := newModelPanelIntent()
 	a.ensureModelRowIDs()
@@ -61,7 +57,6 @@ func (a *chatApp) modelsPanel(c *ui.Context) {
 			components.Text(c, trText("尚未添加模型")).
 				FontSize(fontCaption).TextColor(c.Theme().TextMuted)
 		}
-		a.modelsPanelRouting(c, intent)
 		a.modelsPanelActions(c)
 	})
 	a.applyModelPanelIntent(intent)
@@ -101,10 +96,10 @@ func (a *chatApp) providerCard(c *ui.Context, pi int, intent *modelPanelIntent, 
 		})
 		// Provider 级连接参数：同一 Provider 下的所有模型共享。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, trText("地址")).FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
+			formFieldLabel(c, trText("地址"), false, fontCaption, 40)
 			components.TextBox(c, &p.baseURL, components.TextBoxOptions{}).
 				Placeholder(trText("API Base URL，如 https://api.openai.com/v1")).Grow(1).MinWidth(220)
-			components.Text(c, trText("密钥")).FontSize(fontCaption).TextColor(t.TextMuted).Width(40)
+			formFieldLabel(c, trText("密钥"), true, fontCaption, 40)
 			components.TextBox(c, &p.apiKey, components.TextBoxOptions{}).
 				Placeholder(trText("该 Provider 的 API Key")).Password().Grow(1).MinWidth(170)
 		})
@@ -174,10 +169,10 @@ func (a *chatApp) modelRowCard(c *ui.Context, i int, intent *modelPanelIntent, h
 	ui.Box(c.Key(r.id)).FillWidth().Padding(space10, space12).Radius(radiusSM).Border(1, t.Border).Gap(space6).Children(func() {
 		// 模型名称与模型 ID：全部由用户手填，不做预设自动填充。
 		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, trText("模型名称")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+			formFieldLabel(c, trText("模型名称"), true, fontCaption, 64)
 			components.TextBox(c, &r.name, components.TextBoxOptions{}).
-				Placeholder(trText("显示名称（下拉/路由中显示）")).Width(190)
-			components.Text(c, trText("模型 ID")).FontSize(fontCaption).TextColor(t.TextMuted).Width(54)
+				Placeholder(trText("显示名称（下拉中显示）")).Width(190)
+			formFieldLabel(c, trText("模型 ID"), false, fontCaption, 54)
 			components.TextBox(c, &r.modelID, components.TextBoxOptions{}).
 				Placeholder(trText("API 的 model 参数")).Grow(1).MinWidth(190)
 		})
@@ -221,7 +216,7 @@ func (a *chatApp) modelRowCard(c *ui.Context, i int, intent *modelPanelIntent, h
 				for _, id := range fetched[:limit] {
 					id := id
 					if btn := components.Button(c, id, components.ButtonGhost); btn.Clicked() {
-						r.modelID = id
+						applyFetchedModelID(r, id)
 						delete(a.settings.modelFetch, rowID)
 					}
 				}
@@ -251,36 +246,94 @@ func (a *chatApp) modelRowCard(c *ui.Context, i int, intent *modelPanelIntent, h
 	})
 }
 
+// applyFetchedModelID 把拉取结果选中的模型 ID 写入当前行；
+// 模型名称留空时同步用该 ID 填充，已有自定义名称不覆盖。
+func applyFetchedModelID(r *modelDraftRow, id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	r.modelID = id
+	if strings.TrimSpace(r.name) == "" {
+		r.name = id
+	}
+}
+
+// advancedField 渲染一组紧凑的「参数名 + 控件」，标签按文字自然宽度排布，
+// 不再用固定宽标签造成短标签右侧大片空白。
+func advancedField(c *ui.Context, label string, control func()) {
+	t := c.Theme()
+	ui.Row(c).AlignItems(ui.Center).Gap(space6).Children(func() {
+		components.Text(c, label).FontSize(fontCaption).TextColor(t.TextMuted).SingleLine()
+		control()
+	})
+}
+
+// placeholderInputWidth 根据占位文案实测宽度计算输入框宽度，避免默认值提示被截断；
+// 额外计入 TextBox 左右内边距、边框与少量余量，同时不低于 minWidth。
+func placeholderInputWidth(c *ui.Context, placeholder string, minWidth float32) float32 {
+	t := c.Theme()
+	w, _ := c.MeasureText(0, ui.Span{Text: placeholder})
+	needed := w + t.Space(5) + 2 + t.Space(2)
+	if needed < minWidth {
+		return minWidth
+	}
+	return needed
+}
+
 // modelAdvancedFields 渲染模型行展开的高级参数：采样、输出、上下文与能力开关。
 func (a *chatApp) modelAdvancedFields(c *ui.Context, r *modelDraftRow) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("温度")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.temperature, components.TextBoxOptions{}).Placeholder(trText("默认")).Width(72)
-		components.Text(c, "Top P").FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.topP, components.TextBoxOptions{}).Placeholder(trText("默认")).Width(72)
-		components.Text(c, trText("最大 tokens")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.maxTokens, components.TextBoxOptions{}).Placeholder(trText("默认 8192")).Width(96)
-		components.Text(c, trText("种子")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.seed, components.TextBoxOptions{}).Placeholder(trText("默认")).Width(76)
+		tempHint := trText("默认 1")
+		advancedField(c, trText("温度"), func() {
+			components.TextBox(c, &r.temperature, components.TextBoxOptions{}).
+				Placeholder(tempHint).Width(placeholderInputWidth(c, tempHint, 84))
+		})
+		advancedField(c, "Top P", func() {
+			components.TextBox(c, &r.topP, components.TextBoxOptions{}).
+				Placeholder(tempHint).Width(placeholderInputWidth(c, tempHint, 84))
+		})
+		maxTokensHint := trText("默认 8192")
+		advancedField(c, trText("最大 tokens"), func() {
+			components.TextBox(c, &r.maxTokens, components.TextBoxOptions{}).
+				Placeholder(maxTokensHint).Width(placeholderInputWidth(c, maxTokensHint, 100))
+		})
+		seedHint := trText("默认随机")
+		advancedField(c, trText("种子"), func() {
+			components.TextBox(c, &r.seed, components.TextBoxOptions{}).
+				Placeholder(seedHint).Width(placeholderInputWidth(c, seedHint, 84))
+		})
 	})
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("频率惩罚")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.frequencyPenalty, components.TextBoxOptions{}).Placeholder(trText("默认")).Width(72)
-		components.Text(c, trText("存在惩罚")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.presencePenalty, components.TextBoxOptions{}).Placeholder(trText("默认")).Width(72)
-		components.Text(c, trText("思考")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		sel := components.NativeSelect(c, &r.reasoningEffort, reasoningEffortOptions())
-		sel.Trigger.Label(trText("思考强度 ") + r.name).Width(156)
+		penaltyHint := trText("默认 0")
+		advancedField(c, trText("频率惩罚"), func() {
+			components.TextBox(c, &r.frequencyPenalty, components.TextBoxOptions{}).
+				Placeholder(penaltyHint).Width(placeholderInputWidth(c, penaltyHint, 84))
+		})
+		advancedField(c, trText("存在惩罚"), func() {
+			components.TextBox(c, &r.presencePenalty, components.TextBoxOptions{}).
+				Placeholder(penaltyHint).Width(placeholderInputWidth(c, penaltyHint, 84))
+		})
+		advancedField(c, trText("思考"), func() {
+			sel := components.NativeSelect(c, &r.reasoningEffort, reasoningEffortOptions())
+			sel.Trigger.Label(trText("思考强度 ") + r.name).Width(156)
+		})
 	})
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("上下文窗口")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.contextWindow, components.TextBoxOptions{}).Placeholder(trText("默认")).Width(96)
-		components.Text(c, trText("并发上限")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.maxConcurrency, components.TextBoxOptions{}).Placeholder(trText("不限")).Width(72)
+		contextHint := trText("默认 65536")
+		advancedField(c, trText("上下文窗口"), func() {
+			components.TextBox(c, &r.contextWindow, components.TextBoxOptions{}).
+				Placeholder(contextHint).Width(placeholderInputWidth(c, contextHint, 100))
+		})
+		concurrencyHint := trText("默认不限")
+		advancedField(c, trText("并发上限"), func() {
+			components.TextBox(c, &r.maxConcurrency, components.TextBoxOptions{}).
+				Placeholder(concurrencyHint).Width(placeholderInputWidth(c, concurrencyHint, 88))
+		})
 	})
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("能力")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
+		components.Text(c, trText("能力")).FontSize(fontCaption).TextColor(t.TextMuted).SingleLine()
 		components.Switch(c, &r.vision, trText("支持图片输入"), components.SwitchOptions{HideLabel: true, Compact: true})
 		components.Text(c, trText("视觉输入")).FontSize(fontCaption).TextColor(t.TextMuted)
 		components.Switch(c, &r.supportsTools, trText("支持工具调用"), components.SwitchOptions{HideLabel: true, Compact: true})
@@ -289,115 +342,39 @@ func (a *chatApp) modelAdvancedFields(c *ui.Context, r *modelDraftRow) {
 		components.Text(c, trText("流式输出")).FontSize(fontCaption).TextColor(t.TextMuted)
 	})
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("停止词")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.stop, components.TextBoxOptions{}).Placeholder(trText("逗号分隔")).Width(160)
-	})
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("响应格式")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		sel := components.NativeSelect(c, &r.responseFormat, responseFormatOptions())
-		sel.Trigger.Label(trText("响应格式 ") + r.name).Width(130)
-		components.Text(c, trText("工具选择")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		sel2 := components.NativeSelect(c, &r.toolChoice, toolChoiceOptions())
-		sel2.Trigger.Label(trText("工具选择 ") + r.name).Width(120)
-		components.Text(c, trText("推理预算")).FontSize(fontCaption).TextColor(t.TextMuted).Width(64)
-		components.TextBox(c, &r.reasoningBudget, components.TextBoxOptions{}).Placeholder("tokens").Width(90)
-	})
-}
-
-// modelsPanelRouting 渲染高级路由折叠区：辅助模型与回退链（默认收起，
-// 默认子代理模型在子代理页的内置默认子代理卡片上配置）。
-func (a *chatApp) modelsPanelRouting(c *ui.Context, intent *modelPanelIntent) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("高级路由（可选）：")+a.routingSummary()).
-			FontSize(fontCaption).TextColor(t.TextMuted).Grow(1).MinWidth(0)
-		toggleLabel := trText("高级路由")
-		if a.settings.routingOpen {
-			toggleLabel = trText("收起高级路由")
-		}
-		if btn := components.Button(c, toggleLabel, components.ButtonGhost); btn.Clicked() {
-			a.settings.routingOpen = !a.settings.routingOpen
-		}
-	})
-	if !a.settings.routingOpen {
-		return
-	}
-	routingOpts := a.routingModelOptions()
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("辅助模型")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-		sel := components.NativeSelect(c, &a.settings.draft.utilityRow, routingOpts)
-		sel.Trigger.Label(trText("辅助模型")).Width(220)
-	})
-	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("回退链")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-	})
-	if len(a.settings.draft.fallbackRows) == 0 {
-		components.Text(c, trText("未设置回退模型")).FontSize(fontCaption).TextColor(t.TextMuted)
-	}
-	for k, id := range a.settings.draft.fallbackRows {
-		k, id := k, id
-		name := a.routingRowName(id)
-		if name == "" {
-			name = trText("（已失效的模型）")
-		}
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			components.Text(c, fmt.Sprintf("%d. %s", k+1, name)).
-				FontSize(fontCaption).Grow(1).MinWidth(0)
-			if btn := components.Button(c, trText("上移"), components.ButtonGhost).Disabled(k == 0); btn.Clicked() {
-				intent.moveFallbackUp = k
-			}
-			if btn := components.Button(c, trText("下移"), components.ButtonGhost).Disabled(k == len(a.settings.draft.fallbackRows)-1); btn.Clicked() {
-				intent.moveFallbackDown = k
-			}
-			if btn := components.Button(c, trText("移除"), components.ButtonGhost); btn.Clicked() {
-				intent.removeFallback = k
-			}
+		stopHint := trText("默认不设置")
+		advancedField(c, trText("停止词"), func() {
+			components.TextBox(c, &r.stop, components.TextBoxOptions{}).
+				Placeholder(stopHint).Width(placeholderInputWidth(c, stopHint, 160))
 		})
-	}
-	candidates := a.fallbackCandidateOptions()
-	if len(candidates) == 0 {
-		components.Text(c, trText("没有可添加的回退模型")).
-			FontSize(fontCaption).TextColor(t.TextMuted)
-		return
-	}
-	validPick := false
-	for _, o := range candidates {
-		if o.Value == a.settings.fallbackPick {
-			validPick = true
-			break
-		}
-	}
-	if !validPick {
-		a.settings.fallbackPick = candidates[0].Value
-	}
+	})
 	ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-		components.Text(c, trText("添加回退")).FontSize(fontCaption).TextColor(t.TextMuted).Width(80)
-		sel := components.NativeSelect(c, &a.settings.fallbackPick, candidates)
-		sel.Trigger.Label(trText("选择要添加的回退模型")).Width(200)
-		if btn := components.Button(c, trText("+ 添加回退"), components.ButtonOutline); btn.Clicked() {
-			intent.addFallback = true
-		}
+		advancedField(c, trText("响应格式"), func() {
+			sel := components.NativeSelect(c, &r.responseFormat, responseFormatOptions())
+			sel.Trigger.Label(trText("响应格式 ") + r.name).Width(130)
+		})
+		advancedField(c, trText("工具选择"), func() {
+			sel2 := components.NativeSelect(c, &r.toolChoice, toolChoiceOptions())
+			sel2.Trigger.Label(trText("工具选择 ") + r.name).Width(120)
+		})
+		reasoningHint := trText("默认不设")
+		advancedField(c, trText("推理预算"), func() {
+			components.TextBox(c, &r.reasoningBudget, components.TextBoxOptions{}).
+				Placeholder(reasoningHint).Width(placeholderInputWidth(c, reasoningHint, 100))
+		})
 	})
 }
 
-// modelsPanelActions 渲染模型面板底部操作行：重置与保存。
+// modelsPanelActions 渲染模型面板底部操作行：取消（丢弃未保存修改）与保存。
 func (a *chatApp) modelsPanelActions(c *ui.Context) {
 	settingsActionRow(c, a.settings.status, a.settings.statusOK, func() {
-		if btn := components.Button(c, trText("重置"), components.ButtonOutline); btn.Clicked() {
-			cfg := a.backend.Config()
-			a.settings.cfg = &cfg
-			a.initCfgDraft(cfg)
-			setStatus(&a.settings.status, &a.settings.statusOK, trText("已恢复为当前生效配置"), true)
+		if btn := components.Button(c, trText("取消"), components.ButtonOutline).
+			Disabled(a.settings.modelSaving || !a.modelsDraftDirty()); btn.Clicked() {
+			a.cancelModelChanges()
 		}
 		saveLabel := trText("保存")
 		if a.settings.modelSaving {
 			saveLabel = trText("保存中…")
-		}
-		// 保存后直接回到对话：完成「配模型 → 测试连通 → 开始对话」的引导闭环。
-		if len(a.settings.draft.models) > 0 {
-			if btn := components.Button(c, trText("开始对话"), components.ButtonOutline); btn.Clicked() {
-				a.leaveSettingsForChat()
-			}
 		}
 		if btn := components.Button(c, saveLabel, components.ButtonPrimary); btn.Disabled(a.settings.modelSaving).Clicked() {
 			a.saveConfig()
@@ -405,14 +382,17 @@ func (a *chatApp) modelsPanelActions(c *ui.Context) {
 	})
 }
 
-// leaveSettingsForChat 从设置回到对话页：还有未保存修改时先提示保存，避免静默丢弃草稿。
-func (a *chatApp) leaveSettingsForChat() {
-	if a.settingsDirty() {
-		a.showNotice(trText("还有未保存的修改，请先保存或重置后再开始对话"), false)
+// cancelModelChanges 放弃模型与服务商面板尚未保存的修改：
+// 重新读取已保存配置并只重建 models 草稿与基线，清掉旧回执和在途测试结果；
+// 不关闭设置弹窗，也不影响其它标签页尚未保存的草稿。
+func (a *chatApp) cancelModelChanges() {
+	if a.settings.modelSaving {
 		return
 	}
-	a.settings.open = false
-	a.setNav("chat")
+	cfg := a.backend.Config()
+	a.settings.cfg = &cfg
+	a.initCfgDraft(cfg, "models")
+	a.settings.status = ""
 }
 
 // applyModelPanelIntent 执行本帧收集到的模型面板动作（渲染结束后统一调用）。
@@ -427,15 +407,6 @@ func (a *chatApp) applyModelPanelIntent(intent *modelPanelIntent) {
 	}
 	if intent.addModel != "" {
 		a.addModelRow(intent.addModel)
-	}
-	if intent.removeFallback >= 0 {
-		a.removeFallbackRow(intent.removeFallback)
-	} else if intent.moveFallbackUp >= 0 {
-		a.moveFallbackRow(intent.moveFallbackUp, -1)
-	} else if intent.moveFallbackDown >= 0 {
-		a.moveFallbackRow(intent.moveFallbackDown, 1)
-	} else if intent.addFallback {
-		a.addFallbackRow(a.settings.fallbackPick)
 	}
 }
 
@@ -454,7 +425,7 @@ func (a *chatApp) testModelRow(i int) {
 		a.settings.modelTest[rowID] = trText("配置无效：未归属有效的 Provider")
 		return
 	}
-	entry, reason := buildModelEntryFromRow(rows[i], *p)
+	entry, reason := buildModelConnectionEntry(rows[i], *p)
 	if reason != "" {
 		a.settings.modelTest[rowID] = trText("配置无效：") + reason
 		return
@@ -487,7 +458,7 @@ func (a *chatApp) fetchModelsRow(i int) {
 		a.settings.modelTest[rowID] = trText("配置无效：未归属有效的 Provider")
 		return
 	}
-	entry, reason := buildModelEntryFromRow(rows[i], *p)
+	entry, reason := buildModelConnectionEntry(rows[i], *p)
 	if reason != "" {
 		a.settings.modelTest[rowID] = trText("配置无效：") + reason
 		return
@@ -524,22 +495,20 @@ func (a *chatApp) saveConfig() {
 		return
 	}
 	wantActive := a.currentDraftName()
-	utility := a.routingRowName(a.settings.draft.utilityRow)
-	// 默认子代理模型改在子代理页配置；保存模型/路由时原样保留已保存值，
+	// 默认子代理模型改在子代理页配置；保存模型时原样保留已保存值，
 	// 若本次删掉了该模型则清空，避免后端校验失败。
 	subagent := strings.TrimSpace(a.model.subagentModel)
 	if subagent != "" && !modelUsable(models, subagent) {
 		subagent = ""
 	}
-	fallbacks := a.fallbackRowNames()
 
 	a.settings.modelSaving = true
 	var saveErr error
 	var after backend.ConfigInfo
 	runAsync(a, "ui.saveModels", func() {
-		// 模型与路由一次原子保存：不会出现模型已落盘而路由保存失败的半截状态；
+		// 模型与默认子代理模型一次原子保存：不会出现模型已落盘而未保存完整的半截状态；
 		// keychain 与磁盘写均在后台执行，不在 UI 主线程卡窗口。
-		saveErr = a.backend.SaveModelsAndRouting(models, wantActive, utility, subagent, fallbacks)
+		saveErr = a.backend.SaveModelsAndSubagentModel(models, wantActive, subagent)
 		if saveErr == nil {
 			after = a.backend.Config()
 		}

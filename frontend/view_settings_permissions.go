@@ -12,7 +12,7 @@ import (
 )
 
 // permissionsPanel 渲染权限审批面板：工具审批（默认模式 + 按工具模式）与越界审批。
-// 两组独立可叠加：工具设为「无需审批」时，越界访问仍按边界模式确认。
+// 两组独立可叠加：任一闸门设为「拒绝」都会直接拒绝；工具设为「无需审批」时，越界访问仍按边界模式判定。
 // 修改即时保存，下一次工具调用按新值判定；可配置工具含内置工具与 MCP 工具。
 func (a *chatApp) permissionsPanel(c *ui.Context) {
 	t := c.Theme()
@@ -78,7 +78,7 @@ func (a *chatApp) permissionsPanel(c *ui.Context) {
 			}
 		})
 
-		statusLine(c, a.settings.permStatus, a.settings.permStatusOK, false)
+		statusLine(c, a.settings.permStatus, a.settings.permStatusOK)
 	})
 }
 
@@ -89,6 +89,7 @@ func permissionSelect(c *ui.Context, value *string, inherit bool) *components.Na
 		options = append(options, components.NativeSelectOption[string]{Value: "", Label: trText("跟随默认")})
 	}
 	options = append(options,
+		components.NativeSelectOption[string]{Value: backend.PermissionModeDeny, Label: trText("拒绝")},
 		components.NativeSelectOption[string]{Value: backend.PermissionModeAsk, Label: trText("每次审批")},
 		components.NativeSelectOption[string]{Value: backend.PermissionModeSession, Label: trText("本会话审批")},
 		components.NativeSelectOption[string]{Value: backend.PermissionModeAllow, Label: trText("无需审批")},

@@ -6,32 +6,29 @@ import "desktop-agent/backend"
 // 只覆盖测试实际用到或需要记录调用的方法，新增端口方法时无需逐个补桩。
 type noopBackend struct{}
 
-func (noopBackend) StateVersion() uint64                       { return 0 }
-func (noopBackend) Submit(string) bool                         { return false }
-func (noopBackend) SendQueuedNow([]string) ([]string, error)   { return nil, backend.ErrTurnBusy }
-func (noopBackend) SubmitWithFiles(string, []string) error     { return backend.ErrTurnBusy }
-func (noopBackend) Steer(string) error                         { return nil }
-func (noopBackend) Cancel()                                    {}
-func (noopBackend) ContextUsage() backend.ContextUsage         { return backend.ContextUsage{} }
-func (noopBackend) ModelHealth() []backend.ModelHealthInfo     { return nil }
-func (noopBackend) HistoryTurns() []backend.TurnSummary        { return nil }
-func (noopBackend) SetOnEvent(func(backend.AgentEvent))        {}
-func (noopBackend) SetPermissionAsker(backend.PermissionAsker) {}
-func (noopBackend) SetUserAsker(backend.UserAsker)             {}
-func (noopBackend) ListSessions() []backend.SessionMeta        { return nil }
-func (noopBackend) SessionID() string                          { return "" }
-func (noopBackend) NewSession() string                         { return "" }
-func (noopBackend) SwitchSession(string) bool                  { return false }
-func (noopBackend) RenameSession(string, string) bool          { return false }
-func (noopBackend) ExportSession(string, string) error         { return nil }
-func (noopBackend) DeleteSession(string) bool                  { return false }
-func (noopBackend) SearchSessions(string) []backend.SessionSearchHit {
-	return nil
+func (noopBackend) StateVersion() uint64       { return 0 }
+func (noopBackend) Submit(string, string) bool { return false }
+func (noopBackend) SendQueuedNow(string, []string) ([]string, error) {
+	return nil, backend.ErrTurnBusy
 }
-func (noopBackend) SessionModel() string            { return "" }
-func (noopBackend) SetSessionModel(string) error    { return nil }
-func (noopBackend) ListTodos() []backend.Todo       { return nil }
-func (noopBackend) ListCronJobs() []backend.CronJob { return nil }
+func (noopBackend) SubmitWithFiles(string, string, []string) error { return backend.ErrTurnBusy }
+func (noopBackend) Steer(string, string) error                     { return nil }
+func (noopBackend) Cancel(string)                                  {}
+func (noopBackend) ContextUsage(string) backend.ContextUsage       { return backend.ContextUsage{} }
+func (noopBackend) ModelHealth() []backend.ModelHealthInfo         { return nil }
+func (noopBackend) HistoryTurns(string) []backend.TurnSummary      { return nil }
+func (noopBackend) SetOnEvent(func(backend.AgentEvent))            {}
+func (noopBackend) SetPermissionAsker(backend.PermissionAsker)     {}
+func (noopBackend) SetUserAsker(backend.UserAsker)                 {}
+func (noopBackend) ListSessions() []backend.SessionMeta            { return nil }
+func (noopBackend) NewSession(string, bool) (backend.SessionMeta, error) {
+	return backend.SessionMeta{}, nil
+}
+func (noopBackend) DeleteSession(string, bool) error     { return nil }
+func (noopBackend) SessionModel(string) string           { return "" }
+func (noopBackend) SetSessionModel(string, string) error { return nil }
+func (noopBackend) ListTodos(string) []backend.Todo      { return nil }
+func (noopBackend) ListCronJobs() []backend.CronJob      { return nil }
 func (noopBackend) CreateCronJob(backend.JobSpec) (backend.CronJob, error) {
 	return backend.CronJob{}, nil
 }
@@ -68,14 +65,21 @@ func (noopBackend) ListUserCommands() []backend.UserCommandInfo   { return nil }
 func (noopBackend) GetUserCommand(string) (backend.UserCommand, bool) {
 	return backend.UserCommand{}, false
 }
-func (noopBackend) SaveUserCommand(string, string) error            { return nil }
-func (noopBackend) DeleteUserCommand(string) error                  { return nil }
-func (noopBackend) Config() backend.ConfigInfo                      { return backend.ConfigInfo{} }
-func (noopBackend) SwitchWorkspace(string) error                    { return nil }
-func (noopBackend) RecentWorkspaces() []string                      { return nil }
+func (noopBackend) SaveUserCommand(string, string) error { return nil }
+func (noopBackend) DeleteUserCommand(string) error       { return nil }
+func (noopBackend) Config() backend.ConfigInfo           { return backend.ConfigInfo{} }
+func (noopBackend) Workspaces() []backend.Workspace      { return nil }
+func (noopBackend) CreateWorkspace(string) (backend.Workspace, error) {
+	return backend.Workspace{}, nil
+}
+func (noopBackend) WorkspaceIsGit(string) bool          { return false }
+func (noopBackend) RemoveWorkspace(string) error        { return nil }
+func (noopBackend) WorktreeDiff(string) (string, error) { return "", nil }
+func (noopBackend) WorktreeStatus(string) (backend.WorktreeStatus, error) {
+	return backend.WorktreeStatus{}, nil
+}
+func (noopBackend) MergeWorktree(string) error                      { return nil }
 func (noopBackend) ExportLogs(string) error                         { return nil }
-func (noopBackend) SetActiveModel(string) error                     { return nil }
-func (noopBackend) SaveModels([]backend.ModelEntry, string) error   { return nil }
 func (noopBackend) SetSMTP(backend.SMTPConfig) error                { return nil }
 func (noopBackend) ScriptHooks() []backend.ScriptHookConfig         { return nil }
 func (noopBackend) SetScriptHooks([]backend.ScriptHookConfig) error { return nil }
@@ -108,11 +112,10 @@ func (noopBackend) ExportBackup(string) error { return nil }
 func (noopBackend) ImportBackup(string) (*backend.BackupImportSummary, error) {
 	return &backend.BackupImportSummary{}, nil
 }
-func (noopBackend) SaveModelsAndRouting([]backend.ModelEntry, string, string, string, []string) error {
+func (noopBackend) SaveModelsAndSubagentModel([]backend.ModelEntry, string, string) error {
 	return nil
 }
-func (noopBackend) SetModelRouting(string, string, []string) error { return nil }
-func (noopBackend) TestModel(backend.ModelEntry) error             { return nil }
+func (noopBackend) TestModel(backend.ModelEntry) error { return nil }
 func (noopBackend) FetchModelList(backend.ModelEntry) ([]string, error) {
 	return nil, nil
 }

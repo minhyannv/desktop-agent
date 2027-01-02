@@ -68,10 +68,10 @@ func TestDisabledToolBlockedAtExecution(t *testing.T) {
 	}
 	dir := t.TempDir()
 	a := &Agent{cfg: cfg, tools: tools.NewToolRegistry(), subTools: tools.NewToolRegistry()}
-	tools.RegisterWorkspaceTools(a.tools, workspace.NewRoot(dir, workspace.Options{}))
-	tools.RegisterWorkspaceTools(a.subTools, workspace.NewRoot(dir, workspace.Options{}))
+	tools.RegisterWorkspaceTools(a.tools, workspace.Static(dir))
+	tools.RegisterWorkspaceTools(a.subTools, workspace.Static(dir))
 
-	for _, def := range a.subToolDefinitions() {
+	for _, def := range subToolDefinitionsForTest(a) {
 		data, _ := json.Marshal(def)
 		if strings.Contains(string(data), `"bash"`) {
 			t.Error("子代理工具表仍含有已禁用的 bash")
@@ -204,4 +204,17 @@ func TestAskUserBatchRunsSerially(t *testing.T) {
 	if toolMsgs != 2 {
 		t.Errorf("两个 ask_user 都应有配对 tool 结果，got %d", toolMsgs)
 	}
+}
+
+// subToolDefinitionsForTest 按工具开关导出子代理工具表定义，供测试断言禁用与权限裁剪。
+func subToolDefinitionsForTest(a *Agent) []openai.ChatCompletionToolUnionParam {
+	defs := make([]openai.ChatCompletionToolUnionParam, 0, len(a.subTools.Names()))
+	for _, name := range a.subTools.Names() {
+		tool := a.subTools.Get(name)
+		if tool == nil || !a.toolEnabled(name) {
+			continue
+		}
+		defs = append(defs, tool.Definition())
+	}
+	return defs
 }

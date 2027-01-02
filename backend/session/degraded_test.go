@@ -37,6 +37,24 @@ func TestCorruptSessionRefusesOverwrite(t *testing.T) {
 	}
 }
 
+// 索引降级期间创建会话必须失败，避免上层误以为会话已落盘而继续创建 worktree/运行时。
+func TestCorruptIndexBlocksCreate(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	path := filepath.Join(dir, "index.json")
+	if err := os.WriteFile(path, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.LoadIndex()
+	if s.Create(SessionMeta{ID: "s-new", Title: "新会话"}) {
+		t.Fatal("索引降级时 Create 应返回 false")
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != "{bad" {
+		t.Errorf("损坏索引被覆盖: %q", data)
+	}
+}
+
 // 会话索引损坏时同样禁止写回（首次读取会缓存空索引，此后写索引会覆盖）。
 func TestCorruptIndexRefusesOverwrite(t *testing.T) {
 	dir := t.TempDir()
@@ -46,7 +64,7 @@ func TestCorruptIndexRefusesOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.LoadIndex()
-	s.UpdateIndex("c1", "标题")
+	s.UpdateIndex("c1", "标题", 0)
 	data, _ := os.ReadFile(path)
 	if string(data) != "{bad" {
 		t.Errorf("损坏索引被覆盖: %q", data)
@@ -57,7 +75,7 @@ func TestCorruptIndexRefusesOverwrite(t *testing.T) {
 	if err := s.RecoverIndex(); err != nil {
 		t.Fatalf("修复后应可恢复: %v", err)
 	}
-	s.UpdateIndex("c1", "标题")
+	s.UpdateIndex("c1", "标题", 0)
 	data, _ = os.ReadFile(path)
 	if string(data) == "[]" {
 		t.Error("恢复后索引写盘应生效")

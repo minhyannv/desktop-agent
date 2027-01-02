@@ -55,7 +55,7 @@ func TestAgentSoulInjectedIntoMainPromptButNotSubagent(t *testing.T) {
 		Hooks:     hooks.NewHookSystem(),
 		Catalog:   skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
 		Soul:      soul,
-		Workspace: workspace.NewRoot(dataDir, workspace.Options{}),
+		Workspace: workspace.Static(dataDir),
 		DataDir:   dataDir,
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
@@ -64,7 +64,7 @@ func TestAgentSoulInjectedIntoMainPromptButNotSubagent(t *testing.T) {
 	if got := ag.systemPrompt(); !strings.Contains(got, soul.text) {
 		t.Errorf("主系统提示未注入 SOUL:\n%s", got)
 	}
-	if got := ag.subagentSystemPrompt(); strings.Contains(got, soul.text) {
+	if got := ag.subagentSystemPromptFor(ag.defaultSubagentDef()); strings.Contains(got, soul.text) {
 		t.Errorf("子代理系统提示不应注入 SOUL:\n%s", got)
 	}
 	// 外部更新 SOUL 后，下一次刷新上下文即生效。

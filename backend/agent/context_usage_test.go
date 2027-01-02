@@ -41,8 +41,8 @@ func TestContextOverheadBytesCountsSystemAndTools(t *testing.T) {
 	}
 }
 
-// TestContextUsageIncludesFixedOverhead 断言 ContextUsage 把固定开销计入 Tokens/Percent，
-// 且与压缩阈值同口径；固定开销接近阈值时 NearLimit 应为 true。
+// TestContextUsageIncludesFixedOverhead 断言 ContextUsage 把固定开销计入 Tokens，
+// Percent 统一按上下文窗口计算；接近窗口 80% 时 NearLimit 为 true。
 func TestContextUsageIncludesFixedOverhead(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -59,37 +59,36 @@ func TestContextUsageIncludesFixedOverhead(t *testing.T) {
 	ag.ApplyConfig()
 
 	defs := []openai.ChatCompletionToolUnionParam{testOverheadToolDef("demo")}
-	system := strings.Repeat("s", 800)
+	system := strings.Repeat("s", 4000)
 	ag.setFixedContextOverhead(system, defs)
 	ag.msgsAppend(openai.UserMessage("hello"))
 
 	fixed := contextOverheadBytes(system, defs)
 	used := compact.EstimateSize(ag.msgsSnapshot()) + fixed
-	limit := int(int64(32768) * 4 * 60 / 100)
 	got := ag.ContextUsage()
 	if want := (used + 3) / 4; got.Tokens != want {
 		t.Errorf("Tokens=%d, want %d（历史 %d 字节 + 固定 %d 字节）", got.Tokens, want,
 			compact.EstimateSize(ag.msgsSnapshot()), fixed)
 	}
-	if want := used * 100 / limit; got.Percent != want {
-		t.Errorf("Percent=%d, want %d", got.Percent, want)
+	if want := got.Tokens * 100 / 32768; got.Percent != want {
+		t.Errorf("Percent=%d, want %d（按上下文窗口 32768 计算）", got.Percent, want)
 	}
-	if got.Percent <= compact.EstimateSize(ag.msgsSnapshot())*100/limit {
-		t.Errorf("Percent=%d 未计入固定开销", got.Percent)
+	if got.ContextWindow != 32768 {
+		t.Errorf("ContextWindow=%d, want 32768", got.ContextWindow)
 	}
 	if got.NearLimit {
 		t.Errorf("当前占比 %d%% 不应 NearLimit", got.Percent)
 	}
 
-	// 固定开销本身超过阈值 80%：Percent 应反映真实占用并进入 NearLimit。
-	ag.fixedContextBytes.Store(int64(limit*80/100 + 1))
+	// 固定开销本身超过窗口 80%：Percent 应反映真实占用并进入 NearLimit。
+	ag.fixedContextBytes.Store(int64(32768*4*80/100 + 4))
 	got = ag.ContextUsage()
 	if got.Percent < 80 || !got.NearLimit {
-		t.Errorf("固定开销超阈值 80%% 后 Percent=%d NearLimit=%v, want >=80 且 true", got.Percent, got.NearLimit)
+		t.Errorf("固定开销超窗口 80%% 后 Percent=%d NearLimit=%v, want >=80 且 true", got.Percent, got.NearLimit)
 	}
 }
 
-// TestContextUsageDefaultLimitWithoutWindow 断言未声明 contextWindow 时按 compact.ContextLimit 计算，
+// TestContextUsageDefaultLimitWithoutWindow 断言未声明 contextWindow 时按默认窗口 65536 计算，
 // 且固定开销同样计入。
 func TestContextUsageDefaultLimitWithoutWindow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,8 +98,9 @@ func TestContextUsageDefaultLimitWithoutWindow(t *testing.T) {
 	defer srv.Close()
 
 	ag := buildRunTestAgent(t, srv.URL)
-	if got := ag.contextLimitBytes(); got != compact.ContextLimit {
-		t.Fatalf("未声明 contextWindow 的阈值=%d, want %d", got, compact.ContextLimit)
+	defaultLimit := int(int64(config.DefaultModelContextWindow) * 4 * contextWindowCompactPercent / 100)
+	if got := ag.contextLimitBytes(); got != defaultLimit {
+		t.Fatalf("未配置 contextWindow 的阈值=%d, want %d", got, defaultLimit)
 	}
 	ag.setFixedContextOverhead("system", nil)
 	ag.msgsAppend(openai.UserMessage("hello"))
@@ -110,8 +110,11 @@ func TestContextUsageDefaultLimitWithoutWindow(t *testing.T) {
 	if want := (used + 3) / 4; got.Tokens != want {
 		t.Errorf("Tokens=%d, want %d", got.Tokens, want)
 	}
-	if want := used * 100 / compact.ContextLimit; got.Percent != want {
+	if want := got.Tokens * 100 / config.DefaultModelContextWindow; got.Percent != want {
 		t.Errorf("Percent=%d, want %d", got.Percent, want)
+	}
+	if got.ContextWindow != config.DefaultModelContextWindow {
+		t.Errorf("ContextWindow=%d, want %d", got.ContextWindow, config.DefaultModelContextWindow)
 	}
 }
 
@@ -132,8 +135,18 @@ func TestRunSetsFixedContextOverhead(t *testing.T) {
 	if after := ag.fixedContextBytes.Load(); after <= 0 {
 		t.Errorf("Run 后固定开销=%d, want >0", after)
 	}
-	if usage := ag.ContextUsage(); usage.Tokens <= compact.EstimateSize(ag.msgsSnapshot())/4 {
+	usage := ag.ContextUsage()
+	if usage.Tokens <= compact.EstimateSize(ag.msgsSnapshot())/4 {
 		t.Errorf("Run 后 ContextUsage.Tokens=%d 未包含固定开销", usage.Tokens)
+	}
+	var archived int
+	for _, meta := range ag.sessions.LoadIndex() {
+		if meta.ID == ag.currentSessionID() {
+			archived = meta.ContextTokens
+		}
+	}
+	if archived != usage.Tokens {
+		t.Errorf("会话索引 ContextTokens=%d, want %d", archived, usage.Tokens)
 	}
 }
 

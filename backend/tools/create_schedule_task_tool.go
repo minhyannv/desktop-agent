@@ -24,12 +24,20 @@ type createScheduleTaskParams struct {
 
 // CreateScheduleTaskTool 实现 create_schedule_task 工具。
 type CreateScheduleTaskTool struct {
-	scheduler *cron.CronScheduler
+	scheduler   *cron.CronScheduler
+	workspaceID string
 }
 
 // NewCreateScheduleTaskTool 创建 create_schedule_task 工具实例。
 func NewCreateScheduleTaskTool(cs *cron.CronScheduler) *CreateScheduleTaskTool {
 	return &CreateScheduleTaskTool{scheduler: cs}
+}
+
+// WithWorkspace 返回绑定指定工作区的副本；共享工具实例本身不被修改，可安全并发使用。
+func (t *CreateScheduleTaskTool) WithWorkspace(workspaceID string) *CreateScheduleTaskTool {
+	cp := *t
+	cp.workspaceID = strings.TrimSpace(workspaceID)
+	return &cp
 }
 
 // Name 返回工具名称。
@@ -77,12 +85,16 @@ func (t *CreateScheduleTaskTool) Execute(args string) (string, ToolStatus) {
 	if err != nil {
 		return toolError(err)
 	}
+	// 定时任务必须显式绑定工作区：工具实例未绑定工作区时拒绝创建，避免任务落回默认工作区。
+	if strings.TrimSpace(t.workspaceID) == "" {
+		return "Error: create_schedule_task requires a workspace context", ToolStatusError
+	}
 	// 空 prompt 直接拒绝：空提示注册出的任务到点只会让模型空转。
 	if strings.TrimSpace(a.Prompt) == "" {
 		return "Error: 'prompt' must be a non-empty prompt to run when the task fires", ToolStatusError
 	}
 
-	spec := cron.JobSpec{Prompt: a.Prompt, Model: strings.TrimSpace(a.Model)}
+	spec := cron.JobSpec{Prompt: a.Prompt, Model: strings.TrimSpace(a.Model), WorkspaceID: t.workspaceID}
 	switch cron.Kind(strings.TrimSpace(a.Kind)) {
 	case cron.KindOnce:
 		at, err := parseAtTime(a.At)

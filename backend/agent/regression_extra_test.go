@@ -176,9 +176,12 @@ func TestAppendContinuationPromptMergesUser(t *testing.T) {
 func TestAppendContinuationPromptMergesMultimodalUser(t *testing.T) {
 	ag := &Agent{}
 	ag.bindSession(session.NewSessionID(), nil, nil)
-	mm, _ := buildUserMessage("看这张图", []Attachment{
+	mm, _, err := buildUserMessage("看这张图", []Attachment{
 		{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA"},
 	}, true)
+	if err != nil {
+		t.Fatalf("buildUserMessage: %v", err)
+	}
 	ag.msgsAppend(mm)
 	ag.appendContinuationPrompt()
 	msgs := ag.msgsSnapshot()

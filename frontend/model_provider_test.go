@@ -211,133 +211,48 @@ func TestSettingsRendersProviderGroups(t *testing.T) {
 	expectLabel(t, tt, "下移", false)
 }
 
-// 路由与回退在草稿里用行 ID 引用模型：保存时解析成当前模型名称，
-// 模型改名后引用仍有效；清理引用发生在删行 / 改默认模型时。
-func TestRoutingSelectorsUseRowIDsAndSaveNames(t *testing.T) {
+// 保存模型时原样保留仍可用的默认子代理模型（在子代理页配置）。
+func TestSaveModelsPreservesSubagentModel(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg = backend.ConfigInfo{
 		Models: []backend.ModelEntry{
 			{Provider: "openai", Name: "a", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
 			{Provider: "openai", Name: "b", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
-			{Provider: "openai", Name: "c", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
 		},
-		ActiveModel:    "a",
-		UtilityModel:   "b",
-		SubagentModel:  "a",
-		FallbackModels: []string{"b", "c"},
+		ActiveModel:   "a",
+		SubagentModel: "a",
 	}
 	app.initCfgDraft(fake.cfg)
-	ids := map[string]uint64{}
-	for _, r := range app.settings.draft.models {
-		ids[r.name] = r.id
-	}
 	d := &app.settings.draft
-	if d.utilityRow != ids["b"] {
-		t.Fatalf("辅助引用应映射到行 ID: utility=%d ids=%v", d.utilityRow, ids)
-	}
 	if app.model.subagentModel != "a" {
 		t.Fatalf("默认子代理模型应从配置同步: model=%q", app.model.subagentModel)
 	}
-	if len(d.fallbackRows) != 2 || d.fallbackRows[0] != ids["b"] || d.fallbackRows[1] != ids["c"] {
-		t.Fatalf("回退链应保持顺序映射到行 ID: %v", d.fallbackRows)
-	}
-
-	// 改名后保存：路由仍指向同一行，落盘为新名称。
 	d.models[1].name = "b2"
 	app.saveConfig()
 	if !app.settings.statusOK {
 		t.Fatalf("保存失败: %q", app.settings.status)
 	}
-	if fake.modelRoutingSet[0] != "b2" || fake.modelRoutingSet[1] != "a" {
-		t.Errorf("路由保存名称不对（默认子代理模型应原样保留）: %+v", fake.modelRoutingSet)
-	}
-	fb, _ := fake.modelRoutingSet[2].([]string)
-	if len(fb) != 2 || fb[0] != "b2" || fb[1] != "c" {
-		t.Errorf("回退链保存名称不对: %+v", fb)
+	if fake.savedSubagent != "a" {
+		t.Errorf("默认子代理模型应原样保留: got %q", fake.savedSubagent)
 	}
 }
 
-// 删行与改默认模型会清理引用：被删的模型从路由与回退链移除，默认模型不能同时是回退项。
-func TestRoutingReferencesCleanup(t *testing.T) {
-	app, _ := newTestApp("settings")
-	app.initModelDraft(backend.ConfigInfo{
-		Models: []backend.ModelEntry{
-			{Provider: "openai", Name: "a", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
-			{Provider: "openai", Name: "b", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
-			{Provider: "openai", Name: "c", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
-		},
-		ActiveModel:    "a",
-		UtilityModel:   "b",
-		SubagentModel:  "c",
-		FallbackModels: []string{"b", "c"},
-	})
-	idx := map[string]int{}
-	ids := map[string]uint64{}
-	for i, r := range app.settings.draft.models {
-		idx[r.name] = i
-		ids[r.name] = r.id
-	}
-	// 设 b 为默认模型：b 应从回退链移出，辅助引用保留。
-	app.setCurrentRow(idx["b"])
-	if len(app.settings.draft.fallbackRows) != 1 || app.settings.draft.fallbackRows[0] != ids["c"] {
-		t.Fatalf("默认模型应从回退链移出: %v", app.settings.draft.fallbackRows)
-	}
-	// 默认模型不能加入回退链；重复添加无效。
-	app.addFallbackRow(ids["b"])
-	if len(app.settings.draft.fallbackRows) != 1 {
-		t.Fatalf("默认模型不应能加入回退链: %v", app.settings.draft.fallbackRows)
-	}
-	// 删除 c：回退链移除 c。
-	app.removeModelRow(idx["c"])
-	if len(app.settings.draft.fallbackRows) != 0 {
-		t.Fatalf("删除模型应清理回退链引用: fallbacks=%v", app.settings.draft.fallbackRows)
-	}
-	// 删除 b（当前默认 + 辅助引用）：默认标记落到剩余首行，辅助引用清空。
-	app.removeModelRow(idx["b"])
-	if app.settings.draft.utilityRow != 0 || app.settings.draft.models[0].name != "a" || !app.settings.draft.models[0].current {
-		t.Fatalf("删除默认模型后状态不对: %+v", app.settings.draft)
-	}
-}
-
-// 设置页模型行用「默认模型」单选表达默认；无停用开关；
-// 「高级路由」默认收起，展开后用下拉/列表管理辅助模型与回退链；
-// 默认子代理模型已迁到子代理页，不再出现在高级路由里。
-func TestSettingsRendersDefaultModelAndAdvancedRouting(t *testing.T) {
+// 设置页模型行用「默认模型」单选表达默认；高级路由能力已移除。
+func TestSettingsOmitsAdvancedRouting(t *testing.T) {
 	app, fake := newTestApp("settings")
 	fake.cfg.Models = []backend.ModelEntry{
 		{Provider: "openai", Name: "a", ModelID: "a-id", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
 		{Provider: "openai", Name: "b", ModelID: "b-id", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
 	}
 	fake.cfg.ActiveModel = "a"
-	fake.cfg.UtilityModel = "b"
 	app.openSettings()
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "● 默认模型", true)
 	expectLabel(t, tt, "设为默认", true)
 	expectLabel(t, tt, "停用", false)
-	expectLabel(t, tt, "高级路由（可选）：辅助 b · 回退 未设置", true)
+	expectLabel(t, tt, "高级路由", false)
 	expectLabel(t, tt, "辅助模型", false)
-
-	// 展开高级路由（滚动区内的按钮在测试窗口外，直接置位后重建视图验证展开内容）。
-	app.settings.routingOpen = true
-	tt = ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "辅助模型", true)
-	expectLabel(t, tt, "子代理模型", false)
-	expectLabel(t, tt, "回退链", true)
-	expectLabel(t, tt, "未设置回退模型", true)
-	expectLabel(t, tt, "+ 添加回退", true)
-	expectLabel(t, tt, "收起高级路由", true)
-
-	// 唯一候选是可选的 b（a 是默认模型）；加入后摘要同步显示。
-	if app.settings.fallbackPick == 0 {
-		t.Fatal("回退候选下拉应默认选中可添加的模型")
-	}
-	app.addFallbackRow(app.settings.fallbackPick)
-	if got := app.fallbackRowNames(); len(got) != 1 || got[0] != "b" {
-		t.Fatalf("添加回退失败: %v", got)
-	}
-	tt = ui.NewTester(app.view, 900, 700)
-	expectLabel(t, tt, "1. b", true)
+	expectLabel(t, tt, "回退链", false)
 }
 
 // 当前会话单独切过模型时，输入区标出「本会话：xxx」；与默认模型一致时显示「模型：xxx」。
@@ -345,14 +260,14 @@ func TestComposerMarksSessionOverride(t *testing.T) {
 	app, fake := newTestApp("chat")
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2"}}
 	fake.cfg.ActiveModel = "m1"
-	fake.cfg.SessionModel = "m2"
+	fake.sessionModels = map[string]string{"s-test": "m2"}
 	app.syncConfigNow()
 	tt := ui.NewTester(app.view, 900, 640)
 	expectLabel(t, tt, "本会话：m2", true)
 	expectLabel(t, tt, "模型：m1", false)
 
 	// 去掉会话覆盖：回到显示默认模型。
-	fake.cfg.SessionModel = ""
+	delete(fake.sessionModels, app.session.sessionID)
 	app.syncConfigNow()
 	tt = ui.NewTester(app.view, 900, 640)
 	expectLabel(t, tt, "模型：m1", true)
@@ -380,5 +295,74 @@ func TestEmptyConfigShowsNoCustomProviderUntilAdded(t *testing.T) {
 	}
 	if len(app.settings.draft.models) != 1 || !app.settings.draft.models[0].current {
 		t.Fatalf("首个模型行应自动成为默认模型: %+v", app.settings.draft.models)
+	}
+}
+
+// TestModelPanelCancelDiscardsChanges 验证模型面板取消按钮：
+// 丢弃未保存的 Provider/模型草稿，恢复最近已保存配置，不关闭设置弹窗。
+func TestModelPanelCancelDiscardsChanges(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models: []backend.ModelEntry{
+			{Provider: "openai", Name: "a", ModelID: "a-id", BaseURL: "https://api.openai.com/v1", APIKey: "k1"},
+		},
+		ActiveModel: "a",
+	}
+	app.openSettings()
+	_ = renderChatView(app, 1000, 760)
+	app.settings.draft.models[0].name = "changed"
+	app.settings.status = "旧回执"
+	tt := ui.NewTester(app.view, 1000, 760)
+	expectLabel(t, tt, "取消", true)
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("点击取消: %v", err)
+	}
+	if app.modelsDraftDirty() {
+		t.Error("取消后模型草稿应恢复为已保存配置")
+	}
+	if !app.settings.open || app.settings.status != "" {
+		t.Fatalf("取消应保留设置弹窗并清空回执: open=%v status=%q", app.settings.open, app.settings.status)
+	}
+	if app.settings.draft.models[0].name != "a" {
+		t.Errorf("模型名称应恢复为 a，实际 %q", app.settings.draft.models[0].name)
+	}
+	if len(fake.cfg.Models) != 1 || fake.cfg.Models[0].Name != "a" {
+		t.Errorf("取消不应落盘: %+v", fake.cfg.Models)
+	}
+}
+
+// TestSelectFetchedModelFillsEmptyName 验证点击拉取结果后：
+// 模型 ID 写入当前行；模型名称为空时同步填入同一 ID，已有名称保持不变。
+func TestSelectFetchedModelFillsEmptyName(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:      []backend.ModelEntry{{Provider: "openai", Name: "a", BaseURL: "https://api.openai.com/v1", APIKey: "k1"}},
+		ActiveModel: "a",
+	}
+	app.openSettings()
+	_ = renderChatView(app, 1000, 760)
+	row := &app.settings.draft.models[0]
+	row.name = ""
+	row.modelID = ""
+	app.settings.modelFetch[row.id] = []string{"qwen3.5-9b"}
+	tt := ui.NewTester(app.view, 1000, 760)
+	if err := tt.Click("qwen3.5-9b"); err != nil {
+		t.Fatalf("点击拉取结果: %v", err)
+	}
+	if row.modelID != "qwen3.5-9b" || row.name != "qwen3.5-9b" {
+		t.Fatalf("选择模型后应同时填充 ID 与空名称: name=%q id=%q", row.name, row.modelID)
+	}
+	if _, ok := app.settings.modelFetch[row.id]; ok {
+		t.Error("选择后应收起拉取结果")
+	}
+
+	row.name = "自定义名称"
+	app.settings.modelFetch[row.id] = []string{"other-model"}
+	tt = ui.NewTester(app.view, 1000, 760)
+	if err := tt.Click("other-model"); err != nil {
+		t.Fatalf("再次点击拉取结果: %v", err)
+	}
+	if row.modelID != "other-model" || row.name != "自定义名称" {
+		t.Fatalf("已有名称不应被覆盖: name=%q id=%q", row.name, row.modelID)
 	}
 }

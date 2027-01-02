@@ -146,8 +146,8 @@ func TestQuickAskSubmitsNewTurnAndSwitchesToChat(t *testing.T) {
 	if app.nav != "chat" {
 		t.Errorf("快速提问后应切到对话页，nav=%q", app.nav)
 	}
-	if len(app.entries) != 1 || app.entries[0].turn == nil || len(testUserTexts(app.entries[0].turn)) != 1 || testUserTexts(app.entries[0].turn)[0] != "帮我总结一下" {
-		t.Errorf("应追加 Waiting 回合卡，entries=%+v", app.entries)
+	if len(app.chat.entries) != 1 || app.chat.entries[0].turn == nil || len(testUserTexts(app.chat.entries[0].turn)) != 1 || testUserTexts(app.chat.entries[0].turn)[0] != "帮我总结一下" {
+		t.Errorf("应追加 Waiting 回合卡，entries=%+v", app.chat.entries)
 	}
 }
 

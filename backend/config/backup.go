@@ -120,9 +120,7 @@ func (c *Config) ApplyBackup(data []byte) error {
 	c.scriptHooks = normalizeScriptHooks(b.Hooks, log)
 	c.theme = normalizeTheme(b.Theme)
 	c.language = normalizeLanguage(b.Language)
-	c.utilityModel = strings.TrimSpace(b.UtilityModel)
 	c.subagentModel = strings.TrimSpace(b.SubagentModel)
-	c.fallbackModels = append([]string(nil), b.FallbackModels...)
 	if len(b.SessionModels) > 0 {
 		c.sessionModels = make(map[string]string, len(b.SessionModels))
 		for sid, mname := range b.SessionModels {
@@ -151,7 +149,7 @@ func (c *Config) ApplyBackup(data []byte) error {
 	if mergedMCP != nil {
 		c.mcpServers = mergedMCP
 	}
-	c.cleanupModelRoutingLocked()
+	c.cleanupModelSelectionLocked()
 	return c.saveOrRestore(snap)
 }
 

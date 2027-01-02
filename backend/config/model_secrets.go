@@ -68,26 +68,23 @@ func (c *Config) hydrateSecrets(s SecretStore) {
 //   - 写 SecretStore 失败或写 config.json 失败时，回滚已写密钥并把内存恢复为旧配置；
 //   - 只有 config.json 落盘成功后才清理已移除模型的 SecretStore 条目。
 func (c *Config) setModels(models []ModelConfig, active string) error {
-	return c.setModelsWithRouting(models, active, nil)
+	return c.setModelsWithSubagent(models, active, nil)
 }
 
-// SetModelsAndRouting 原子保存模型列表、当前模型与模型路由：任一部分校验或写盘失败
-// 时模型、路由与密钥存储全部回到保存前状态，只写一次 config.json。
-func (c *Config) SetModelsAndRouting(models []ModelConfig, active, utility, subagent string, fallbacks []string) error {
-	return c.setModelsWithRouting(models, active, &ModelRouting{
-		UtilityModel: utility, SubagentModel: subagent, FallbackModels: fallbacks,
-	})
+// SetModelsAndSubagentModel 原子保存模型列表、当前模型与默认子代理模型：任一部分校验或写盘失败
+// 时模型、默认子代理模型与密钥存储全部回到保存前状态，只写一次 config.json。
+func (c *Config) SetModelsAndSubagentModel(models []ModelConfig, active, subagent string) error {
+	return c.setModelsWithSubagent(models, active, &subagent)
 }
 
-func (c *Config) setModelsWithRouting(models []ModelConfig, active string, routing *ModelRouting) error {
+func (c *Config) setModelsWithSubagent(models []ModelConfig, active string, subagent *string) error {
 	clean, wantActive, err := normalizeModels(models, active)
 	if err != nil {
 		return err
 	}
-	var routeU, routeS string
-	var routeF []string
-	if routing != nil {
-		routeU, routeS, routeF, err = validateModelRouting(clean, wantActive, routing.UtilityModel, routing.SubagentModel, routing.FallbackModels)
+	var routeS string
+	if subagent != nil {
+		routeS, err = validateSubagentModel(clean, *subagent)
 		if err != nil {
 			return err
 		}
@@ -167,11 +164,10 @@ func (c *Config) setModelsWithRouting(models []ModelConfig, active string, routi
 	snap := c.snapshotLocked()
 	c.models = clean
 	c.active = wantActive
-	if routing != nil {
-		c.utilityModel, c.subagentModel, c.fallbackModels = routeU, routeS, routeF
-	} else {
-		c.cleanupModelRoutingLocked()
+	if subagent != nil {
+		c.subagentModel = routeS
 	}
+	c.cleanupModelSelectionLocked()
 	saveErr := c.save()
 	if saveErr != nil {
 		c.restoreLocked(snap)

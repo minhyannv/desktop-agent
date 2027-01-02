@@ -36,29 +36,48 @@ import (
 
 // System 是后端的组装结果。
 type System struct {
-	log     *slog.Logger // 未注入时回退进程默认日志器
-	cfg     *config.Config
-	ctx     context.Context
-	cancel  context.CancelFunc // ctx 的取消函数（Shutdown 时中止运行中的回合）
-	ws      *workspace.Root    // 当前工作区（可切换；持久化当前目录与最近目录）
-	dataDir string             // 用户级数据根（日志导出等应用数据写入）
+	log          *slog.Logger // 未注入时回退进程默认日志器
+	cfg          *config.Config
+	ctx          context.Context
+	cancel       context.CancelFunc  // ctx 的取消函数（Shutdown 时中止运行中的回合）
+	registry     *workspace.Registry // 多个注册工作区
+	worktreeRoot string              // 任务级 worktree 存放根目录
+	dataDir      string              // 用户级数据根（日志导出等应用数据写入）
 
-	tools       *tools.ToolRegistry
-	agent       *agent.Agent
-	hooks       *hooks.HookSystem
-	cron        *cron.CronScheduler
-	mcp         *mcp.MCPManager
-	plugins     *plugin.Manager
-	todos       *plan.Store
-	skills      *skill.SkillCatalog
-	memory      *memory.MemorySystem
-	artifacts   *artifact.Service // 版本化产物存储（按会话隔离，随会话删除清理）
-	soul        *soul.Store       // 用户级人格设定（SOUL.md）
-	engine      *TurnEngine
-	cronR       *cron.Runner               // cron 执行器（面板运行史/手动触发经此访问）
-	sw          *sensitiveword.Service     // 敏感词检测服务（始终非 nil；开关在 Service 内）
-	secrets     keychain.Store             // 模型 API Key 钥匙串
-	modelHealth *config.ModelHealthTracker // 模型运行时冷却健康状态（主代理、cron 与门面共享）
+	tools         *tools.ToolRegistry
+	cron          *cron.CronScheduler
+	mcp           *mcp.MCPManager
+	plugins       *plugin.Manager
+	skills        *skill.SkillCatalog
+	memory        *memory.MemorySystem
+	artifacts     *artifact.Service // 版本化产物存储（按会话隔离，随会话删除清理）
+	soul          *soul.Store       // 用户级人格设定（SOUL.md）
+	sessions      *session.Store
+	cronSessions  *session.Store
+	userSubagents *userSubagentCatalog
+	cronR         *cron.Runner               // cron 执行器（面板运行史/手动触发经此访问）
+	sw            *sensitiveword.Service     // 敏感词检测服务（始终非 nil；开关在 Service 内）
+	secrets       keychain.Store             // 模型 API Key 钥匙串
+	modelHealth   *config.ModelHealthTracker // 模型运行时冷却健康状态（主代理、cron 与门面共享）
+
+	runtimesMu   sync.Mutex
+	runtimes     map[string]*sessionRuntime
+	runtimeInits map[string]*runtimeInit
+	deleting     map[string]bool
+
+	approvalsMu sync.Mutex
+	approvals   map[string]*hooks.ApprovalStore
+
+	askerMu         sync.RWMutex
+	permissionAsker PermissionAsker
+	userAsker       UserAsker
+
+	eventMu   sync.RWMutex
+	eventSink func(AgentEvent)
+
+	pendingMu        sync.Mutex
+	pendingAttention map[string]int
+	template         *agent.Agent
 
 	// stateVersion 是后端可观察状态的单调递增版本号：写操作门面返回前与每条
 	// 发往 UI 的事件发射时自增。前端以它比较快照新旧与乐观态基准，不再猜本地请求序号。
@@ -95,13 +114,18 @@ func (s *System) mcpOpCurrent(serverID string, seq uint64) bool {
 }
 
 // connectMCPAsync 在后台连接 MCP 服务器；若期间发生更新的连接/断开操作则跳过。
+// 连接结束且仍是最新操作时发出状态变化事件，前端据此按需刷新 MCP 状态。
 func (s *System) connectMCPAsync(task, serverID string, seq uint64, logMsg string) {
 	safego.Go(task, func() {
 		if !s.mcpOpCurrent(serverID, seq) {
 			return
 		}
-		if msg := s.mcp.Connect(serverID); msg != "" && s.mcpOpCurrent(serverID, seq) {
+		msg := s.mcp.Connect(serverID)
+		if msg != "" && s.mcpOpCurrent(serverID, seq) {
 			s.logger().Warn(logMsg, "server", serverID, "msg", msg)
+		}
+		if s.mcpOpCurrent(serverID, seq) {
+			s.emitEvent(agent.AgentEvent{Kind: agent.EventMCPChanged, Tool: serverID})
 		}
 	})
 }
@@ -118,12 +142,11 @@ func (s *System) Shutdown() {
 	s.shutdownOnce.Do(func() {
 		s.logger().Info("shutdown started")
 		// 先关门再取消/等待：否则新回合可能在 Wait 归零与 inflight.Add 之间复活。
-		s.engine.BeginShutdown()
+		s.forEachRuntime(func(rt *sessionRuntime) { rt.engine.BeginShutdown() })
 		s.cancel()
 		// 三路并行收尾，总耗时取最慢一路：cron.Stop 停调度循环并阻止新触发，
 		// 已在执行的任务由上层 ctx 取消，迟到触发拿到已取消的 ctx 立即返回。
-		// 主回合与 cron 在飞任务等 Agent.Run / Runner.Execute 返回再收尾，
-		// 硬杀会截断正在写文件或发请求的工具。
+		// 各会话运行时的回合并行等待，硬杀会截断正在写文件或发请求的工具。
 		var wg sync.WaitGroup
 		wg.Add(3)
 		safego.Go("shutdown.cron", func() {
@@ -132,7 +155,15 @@ func (s *System) Shutdown() {
 		})
 		safego.Go("shutdown.turn", func() {
 			defer wg.Done()
-			s.engine.Wait(10 * time.Second)
+			var turnWG sync.WaitGroup
+			s.forEachRuntime(func(rt *sessionRuntime) {
+				turnWG.Add(1)
+				safego.Go("shutdown.session", func() {
+					defer turnWG.Done()
+					rt.engine.Wait(10 * time.Second)
+				})
+			})
+			turnWG.Wait()
 		})
 		safego.Go("shutdown.cronRun", func() {
 			defer wg.Done()
@@ -143,9 +174,11 @@ func (s *System) Shutdown() {
 		wg.Wait()
 
 		// 在飞回合已结束、日志尚未关闭时触发 SessionEnd，脚本可记录/清理会话。
-		if s.agent != nil {
-			s.agent.EndSession("prompt_input_exit")
-		}
+		s.forEachRuntime(func(rt *sessionRuntime) {
+			if rt.agent != nil {
+				rt.agent.EndSession("prompt_input_exit")
+			}
+		})
 		s.mcp.CloseAll()
 		// 在飞回合已结束（或超时放弃等待），此时关闭记忆库；
 		// 迟到的读写落到「记忆库不可用」的降级路径，不会访问已关闭的句柄。
@@ -175,20 +208,15 @@ func (s *System) StateVersion() uint64 {
 }
 
 func Setup(rootCtx context.Context) *System {
-	startupDir := workspace.Cwd() // 启动时工作目录（持久化无效时的回退）
+	startupDir := workspace.Cwd() // 启动时工作目录：无工作区记录时作为首个默认工作区
 	// 用户级数据根固定为 ~/.desktop-agent（home 不可用时才回退系统临时目录），
 	// 不随启动 cwd 漂移：否则从 home 启动会切到全新临时配置，旧配置和明文回退密钥还会留在工作区内。
-	// 工作区若包含数据根由 workspace.LoadRoot 拒绝并改用隔离的临时工作区。
 	dataDir := userDataDir()
 	// 日志最先初始化：后续装配的组件都以它为注入日志器，启动期告警也能落盘。
 	logPath := logkit.Init(dataDir)
 	log := slog.Default()
-	ws := workspace.LoadRoot(startupDir, workspace.Options{
-		StatePath: filepath.Join(dataDir, "workspace.json"),
-		DataDir:   dataDir,
-		Logger:    log,
-	})
-	workDir := ws.Current()
+	registry := workspace.LoadRegistry(startupDir, filepath.Join(dataDir, "workspaces.json"), dataDir, log)
+	wtRoot := defaultWorktreeRoot(dataDir)
 	// 配置必须挂在隔离后的 dataDir 下：数据根被移出工作区时，
 	// 留在 home 里的 config.json 仍能被文件工具按相对路径读到 API Key。
 	cfg := config.LoadConfigFrom(config.ConfigPath(dataDir), log)
@@ -197,9 +225,9 @@ func Setup(rootCtx context.Context) *System {
 	// 清扫崩溃/退出残留的临时写入文件（数据文件权限由 fileutil 在创建时固定）。
 	fileutil.CleanTempFiles(dataDir)
 	// 根 ctx 再包一层可取消 ctx：Shutdown 时由 System 主动取消，
-	// 传播到 TurnEngine 回合 / cron runner 派生 ctx，中止运行中工作。
+	// 传播到各会话回合 / cron runner 派生 ctx，中止运行中工作。
 	ctx, cancel := context.WithCancel(rootCtx)
-	log.Info("startup", "version", Version, "workDir", workDir, "dataDir", dataDir, "logFile", logPath)
+	log.Info("startup", "version", Version, "workspaces", len(registry.List()), "dataDir", dataDir, "logFile", logPath)
 
 	catalog := setupSkills(dataDir, cfg, log)
 	// 插件管理器先于依赖它的子系统装配：启动时加载已安装技能插件并挂载其技能。
@@ -213,29 +241,58 @@ func Setup(rootCtx context.Context) *System {
 	soulStore := soul.NewStore(dataDir, log)
 	// 产物文件只存放在配置目录（config.json 所在的 dataDir）下的 artifacts/。
 	artifactStore := artifact.NewService(filepath.Join(dataDir, "artifacts"), log)
-	todoStore := plan.NewStore() // todo_write 的外部可读存储（计划面板轮询）
+	todoStore := plan.NewStore() // 共享基础表中的 todo_write 占位（每个运行时 Agent 会覆盖为自己的存储）
 	userCommands := usercommand.NewCatalog(filepath.Join(dataDir, "commands"), log)
-	toolReg := setupTools(ws, todoStore, catalog, configToolPorts{cfg: cfg}, log)
+	toolReg := setupTools(todoStore, catalog, configToolPorts{cfg: cfg}, log)
 	cronScheduler := setupCron(dataDir, toolReg, log)
 	mcpManager := mcp.NewMCPManager(cfg, rootCtx, log)
 	mcpManager.SetSecretStore(secrets) // OAuth 令牌与模型 API Key 共用本机密钥存储
 	swSvc := setupSensitiveWord(dataDir, cfg, log)
-	hookSys := setupHooks(cfg, swSvc, ws, log)
 	// 主会话与 cron 会话分库：cron 触发不应改写主会话索引，
 	// 否则重启时「最近会话」会变成定时任务，历史列表也会被 cron 会话塞满。
 	sessions := session.NewStore(filepath.Join(dataDir, ".sessions"), log)
 	cronSessions := session.NewStore(filepath.Join(dataDir, ".cron-sessions"), log)
 
-	// 创建 Agent（依赖经 Params 显式注入；会话恢复与 SessionStart 在 Start 中完成）。
 	modelHealth := config.NewModelHealthTracker()
-	mainAgent := agent.NewAgent(agent.Params{
+	sys := &System{
+		log:           log,
+		cfg:           cfg,
+		ctx:           ctx,
+		cancel:        cancel,
+		registry:      registry,
+		worktreeRoot:  wtRoot,
+		dataDir:       dataDir,
+		tools:         toolReg,
+		cron:          cronScheduler,
+		mcp:           mcpManager,
+		plugins:       pluginMgr,
+		skills:        catalog,
+		memory:        memSys,
+		artifacts:     artifactStore,
+		soul:          soulStore,
+		sessions:      sessions,
+		cronSessions:  cronSessions,
+		userSubagents: userSubagents,
+		sw:            swSvc,
+		secrets:       secrets,
+		modelHealth:   modelHealth,
+		commands:      userCommands,
+		runtimes:      make(map[string]*sessionRuntime),
+		runtimeInits:  make(map[string]*runtimeInit),
+		deleting:      make(map[string]bool),
+		approvals:     make(map[string]*hooks.ApprovalStore),
+	}
+
+	// 模板 Agent 不启动任何会话，仅用于提供全部主会话工具定义快照（设置页工具/子代理权限列表）。
+	templateHooks := buildHooks(cfg, swSvc, workspace.Static(""), log)
+	templateAgent := agent.NewAgent(agent.Params{
 		Cfg:       cfg,
 		Tools:     toolReg,
-		Hooks:     hookSys,
+		Hooks:     templateHooks,
 		Catalog:   catalog,
 		Memory:    memSys,
 		Soul:      soulStore,
-		Workspace: ws,
+		Workspace: workspace.Static(""),
 		DataDir:   dataDir,
 		Artifacts: artifactStore,
 		MCP:       mcpManager,
@@ -245,103 +302,64 @@ func Setup(rootCtx context.Context) *System {
 		Health:    modelHealth,
 		Log:       log,
 	})
+	attachMainOnlyTools(templateAgent, memSys, func(context.Context, string, []string) (string, bool, bool) {
+		return "", false, false
+	})
+	sys.template = templateAgent
 
-	// ask_user 只挂主 Agent：cron / 子代理没有 UI 通道，问了也只会降级。
-	registerMainOnlyTools(toolReg, mainAgent, memSys, askUserAdapter(hookSys))
-
-	// 装配完成后再走启动生命周期：恢复/新建会话、初始化系统提示上下文并触发
-	// SessionStart(startup)；此时候选的专属工具已挂好。
-	mainAgent.Start()
-
-	// 会话级审批记忆归属当前会话：启动时对齐主代理恢复的会话，此后由门面的
-	// 会话新建/切换/删除入口同步（见 facade.go）。
-	hookSys.SetSession(mainAgent.SessionID())
-
-	// cron 执行域：执行器端口由 agent 适配器实现（per-job 专属会话执行），
-	// 事件端口经 Options 注入；调度器与执行器在组装根会合，两个领域包
-	// 互不依赖。任务存在性经函数端口注入，Runner 不反向依赖调度器类型。
+	// cron 执行域：执行器由 System 适配，每次触发按任务绑定的工作区构造独立 Agent；
+	// 事件经 System 统一事件出口播报（SessionID 为空，前端作为全局 cron 事件处理）。
 	cronRunner := cron.NewRunner(
-		newAgentCronExecutor(agent.Params{
-			Cfg:       cfg,
-			Tools:     toolReg,
-			Catalog:   catalog,
-			Memory:    memSys,
-			Soul:      soulStore,
-			Workspace: ws,
-			DataDir:   dataDir,
-			Artifacts: artifactStore,
-			MCP:       mcpManager,
-			Sessions:  cronSessions,
-			Subagents: userSubagents,
-			Health:    modelHealth,
-			Log:       log,
-		}, swSvc),
+		newAgentCronExecutor(sys),
 		ctx, filepath.Join(dataDir, "cron-runs"),
 		cron.WithLogger(log),
-		cron.WithEventSink(cronEventSink{reporter: mainAgent}),
+		cron.WithEventSink(cronEventSink{emit: sys.emitEvent}),
 		cron.WithJobAlive(func(id string) bool {
 			_, ok := cronScheduler.GetJob(id)
 			return ok
 		}),
 	)
+	sys.cronR = cronRunner
 	// 任务删除通知执行器：取消正在运行的执行（RemoveJob，运行态一并摘除）。
 	// 尚未开始的迟到触发由 fire 拿锁后复查任务存在性自行丢弃；
 	// 两层合起来保证已删任务不再执行、不产生幽灵结果事件。
 	cronScheduler.Start(cronRunner.Fire, cronRunner.RemoveJob)
 
-	startMCPReconnect(mcpManager, log)
-
-	sys := &System{
-		log:         log,
-		cfg:         cfg,
-		ctx:         ctx,
-		cancel:      cancel,
-		ws:          ws,
-		dataDir:     dataDir,
-		tools:       toolReg,
-		agent:       mainAgent,
-		hooks:       hookSys,
-		cron:        cronScheduler,
-		mcp:         mcpManager,
-		plugins:     pluginMgr,
-		todos:       todoStore,
-		skills:      catalog,
-		memory:      memSys,
-		artifacts:   artifactStore,
-		soul:        soulStore,
-		cronR:       cronRunner,
-		sw:          swSvc,
-		secrets:     secrets,
-		modelHealth: modelHealth,
-		commands:    userCommands,
-	}
-	sys.engine = NewTurnEngine(TurnDeps{Ctx: ctx, Agent: mainAgent, Todos: todoStore})
+	startMCPReconnect(mcpManager, log, func(serverID string) {
+		sys.emitEvent(agent.AgentEvent{Kind: agent.EventMCPChanged, Tool: serverID})
+	})
 	return sys
 }
 
-// registerMainOnlyTools 注册只有主 Agent 可用的工具。
-// spawn_subagent 须在 mainAgent 创建之后、cron Agent 从共享表克隆之前注册，
-// 否则 cron 拿不到它。memory_write / memory_read 只挂主 Agent，不进共享 toolReg：
-// 记忆写入收口在 memory_write 单一显式通道，cron 与子代理都不写记忆；
-// 记忆只读面（memory_read）由 cron 在构造专属 Agent 时自行补挂，子代理不读记忆。
-// ask_user 同理只挂主 Agent，只有它有 UI 通道。
-func registerMainOnlyTools(toolReg *tools.ToolRegistry, mainAgent *agent.Agent, memSys *memory.MemorySystem, askUser tools.AskUserFunc) {
-	subagentTool := tools.NewSpawnSubagentTool(mainAgent)
-	toolReg.Register(subagentTool)
-	mainAgent.RegisterTool(subagentTool)
-	mainAgent.RegisterTool(tools.NewMemoryWriteTool(memSys))
-	mainAgent.RegisterTool(tools.NewMemoryReadTool(memSys))
-	mainAgent.RegisterTool(tools.NewAskUserTool(askUser))
+// defaultWorktreeRoot 返回任务级 worktree 的存放根目录：优先系统用户缓存目录，
+// 且保证不与数据目录重叠（重叠时回退临时目录）。
+func defaultWorktreeRoot(dataDir string) string {
+	cache, err := os.UserCacheDir()
+	if err != nil || cache == "" {
+		cache = os.TempDir()
+	}
+	root := filepath.Join(cache, "desktop-agent", "worktrees")
+	dataCanon := workspace.CanonicalOrClean(dataDir)
+	rootCanon := workspace.CanonicalOrClean(root)
+	if _, inside := workspace.WorkspaceRel(dataCanon, rootCanon); inside {
+		root = filepath.Join(os.TempDir(), "desktop-agent-worktrees")
+	} else if _, contains := workspace.WorkspaceRel(rootCanon, dataCanon); contains {
+		root = filepath.Join(os.TempDir(), "desktop-agent-worktrees")
+	}
+	return root
 }
 
 // startMCPReconnect 按持久化的启用状态恢复 MCP 连接：stdio 子进程随进程退出
-// 关闭，重启后逐个串行重连；失败只记 warn，不阻断启动。
-func startMCPReconnect(m *mcp.MCPManager, log *slog.Logger) {
+// 关闭，重启后逐个串行重连；失败只记 warn，不阻断启动；每个服务器重连完成后回调通知 UI。
+func startMCPReconnect(m *mcp.MCPManager, log *slog.Logger, onChanged func(string)) {
 	safego.Go("mcp.reconnect", func() {
 		for _, st := range m.ServerStatuses() {
 			if st.Enabled && !st.Connected {
 				if msg := m.Connect(st.Name); msg != "" {
 					log.Warn("mcp: auto-reconnect failed", "server", st.Name, "msg", msg)
+				}
+				if onChanged != nil {
+					onChanged(st.Name)
 				}
 			}
 		}
@@ -402,10 +420,10 @@ func (p configToolPorts) Send(to, subject, body string) error {
 	return mailer.New(p.cfg.SMTPInfo()).Send(to, subject, body)
 }
 
-// setupTools 初始化内置工具注册表（工作区/文件类/todo/技能/compact/time/web/邮件）。
-func setupTools(workDir workspace.Provider, todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
+// setupTools 初始化共享基础工具注册表（非工作区依赖类：todo/技能/compact/time/web/邮件/cron）。
+// 工作区文件/bash 工具由每个会话的 Agent 按自己的执行目录注册，保证多会话并行互不串目录。
+func setupTools(todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolConfigPorts, loggers ...*slog.Logger) *tools.ToolRegistry {
 	toolReg := tools.NewToolRegistry()
-	tools.RegisterWorkspaceTools(toolReg, workDir)
 	toolReg.Register(tools.NewTodoWriteToolWithStore(todoStore, loggers...))
 	toolReg.Register(tools.NewLoadSkillTool(catalog))
 	toolReg.Register(tools.NewListSkillsTool(catalog))
@@ -427,21 +445,20 @@ func setupCron(dataDir string, toolReg *tools.ToolRegistry, loggers ...*slog.Log
 	return cronScheduler
 }
 
-// setupHooks 创建主 Hook 系统并注册全部 hook：
-// 内置安全 hook + 敏感词拦截 + 上下文注入 + 用户脚本 hook。
-// sw 非 nil 时注册敏感词拦截 hook（开关在 Service 内，即时生效）。
-func setupHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
-	hookSys := buildHooks(cfg, sw, ws, loggers...)
-	hookSys.RegisterUserPromptSubmit(hooks.NewContextInjectHook(ws, logkit.Or(loggers...)))
-	return hookSys
+// buildHooks 装配 cron 子代理使用的 hook 链（独立审批存储、无 UI asker）。
+func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
+	return buildHooksWith(cfg, sw, ws, nil, nil, loggers...)
 }
 
-// buildHooks 装配主代理与 cron 子代理共用的 hook 链：
-// 工具审批（同一实例兼作脚本 hook 的 validator）、调用日志、大输出观察、
-// 敏感词拦截与用户脚本 hooks。
-func buildHooks(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, loggers ...*slog.Logger) *hooks.HookSystem {
+// buildHooksWith 装配会话运行时使用的 hook 链：
+// 可选的 worktree 主仓库保护 hook 最先执行，其后是工具审批（同一实例兼作
+// 脚本 hook 的 validator）、调用日志、大输出观察、敏感词拦截与用户脚本 hooks。
+func buildHooksWith(cfg *config.Config, sw *sensitiveword.Service, ws workspace.Provider, approvals *hooks.ApprovalStore, guard hooks.PreToolUseHook, loggers ...*slog.Logger) *hooks.HookSystem {
 	log := logkit.Or(loggers...)
-	hookSys := hooks.NewHookSystem(log)
+	hookSys := hooks.NewHookSystemWithApprovals(approvals, log)
+	if guard != nil {
+		hookSys.RegisterPreToolUse(guard)
+	}
 	permissionHook := hooks.NewPermissionHook(hookSys.Approvals(), permissionPolicy{cfg: cfg}, log)
 	hookSys.RegisterPreToolUse(permissionHook)
 	hookSys.RegisterPreToolUse(hooks.NewLogHook(log))

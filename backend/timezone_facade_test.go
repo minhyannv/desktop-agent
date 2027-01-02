@@ -5,30 +5,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"desktop-agent/backend/agent"
 	"desktop-agent/backend/config"
-	"desktop-agent/backend/hooks"
-	"desktop-agent/backend/session"
-	"desktop-agent/backend/skill"
-	"desktop-agent/backend/tools"
-	"desktop-agent/backend/workspace"
 )
 
-func newFacadeConfigTestSystem(t *testing.T, dataDir, workDir string) *System {
+func newFacadeConfigTestSystem(t *testing.T, dataDir, _ string) *System {
 	t.Helper()
 	cfg := config.LoadConfigFrom(filepath.Join(dataDir, "config.json"))
-	ws := workspace.NewRoot(workDir, workspace.Options{})
-	ag := agent.NewAgent(agent.Params{
-		Cfg:       cfg,
-		Tools:     tools.NewToolRegistry(),
-		Hooks:     hooks.NewHookSystem(),
-		Catalog:   skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
-		Workspace: ws,
-		DataDir:   dataDir,
-		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
-	})
-	ag.Start()
-	return &System{cfg: cfg, ws: ws, dataDir: dataDir, agent: ag}
+	return &System{cfg: cfg, dataDir: dataDir}
 }
 
 func TestSystemConfigExposesTimezone(t *testing.T) {

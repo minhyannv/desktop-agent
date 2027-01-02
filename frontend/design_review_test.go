@@ -13,8 +13,10 @@ import (
 func TestBlockingDialogStaysAboveSettings(t *testing.T) {
 	app, _ := newTestApp("settings")
 	app.openSettings()
-	app.perm.pending = &backend.PermissionRequest{Tool: "bash", Reason: "run command"}
-	app.perm.result = make(chan backend.PermissionDecision, 1)
+	app.permPending[app.session.sessionID] = &pendingPermission{
+		req:    backend.PermissionRequest{Tool: "bash", Reason: "run command"},
+		result: make(chan backend.PermissionDecision, 1),
+	}
 	app.perm.open = true
 
 	tt := ui.NewTester(app.view, 1000, 700)
@@ -23,7 +25,7 @@ func TestBlockingDialogStaysAboveSettings(t *testing.T) {
 	if err := tt.Click("拒绝"); err != nil {
 		t.Fatalf("阻断式弹窗必须可点击结算: %v", err)
 	}
-	if app.perm.pending != nil {
+	if app.permPending[app.session.sessionID] != nil {
 		t.Fatal("点击拒绝应结算权限请求")
 	}
 	if !app.settings.open {

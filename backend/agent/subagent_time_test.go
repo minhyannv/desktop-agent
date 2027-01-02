@@ -24,7 +24,7 @@ func newSubagentTimeTestAgent(t *testing.T) (*Agent, *config.Config) {
 		Tools:     tools.NewToolRegistry(),
 		Hooks:     hooks.NewHookSystem(),
 		Catalog:   skill.NewSkillCatalog(filepath.Join(dataDir, "skills")),
-		Workspace: workspace.NewRoot(dataDir, workspace.Options{}),
+		Workspace: workspace.Static(dataDir),
 		DataDir:   dataDir,
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),
@@ -37,13 +37,13 @@ func TestSubagentTimeToolWithoutPromptSection(t *testing.T) {
 	if ag.subTools == nil || ag.subTools.Get("get_current_time") == nil {
 		t.Fatal("子代理应注册 get_current_time")
 	}
-	if prompt := ag.subagentSystemPrompt(); strings.Contains(prompt, "get_current_time") {
+	if prompt := ag.subagentSystemPromptFor(ag.defaultSubagentDef()); strings.Contains(prompt, "get_current_time") {
 		t.Errorf("子代理系统提示不应重复时间工具使用说明:\n%s", prompt)
 	}
 
 	// 子代理工具定义应包含时间工具，且仍不含递归/计划工具。
 	names := map[string]bool{}
-	for _, def := range ag.subToolDefinitions() {
+	for _, def := range subToolDefinitionsForTest(ag) {
 		if def.OfFunction != nil {
 			names[def.OfFunction.Function.Name] = true
 		}
@@ -59,7 +59,7 @@ func TestSubagentTimeToolWithoutPromptSection(t *testing.T) {
 	if err := cfg.SetToolEnabled("get_current_time", false); err != nil {
 		t.Fatal(err)
 	}
-	for _, def := range ag.subToolDefinitions() {
+	for _, def := range subToolDefinitionsForTest(ag) {
 		if def.OfFunction != nil && def.OfFunction.Function.Name == "get_current_time" {
 			t.Error("禁用后子代理工具定义不应包含 get_current_time")
 		}

@@ -22,31 +22,17 @@ func TestModelIDAndRoutingConfig(t *testing.T) {
 	if info.Models[1].RequestModel() != "backup" {
 		t.Errorf("ModelID default should fall back to Name: %q", info.Models[1].RequestModel())
 	}
-	if err := c.SetModelRouting("backup", "primary", []string{"backup", "backup", "primary", ""}); err != nil {
+	if err := c.SetSubagentModel("primary"); err != nil {
 		t.Fatal(err)
 	}
-	routing := c.ModelRoutingInfo()
-	if routing.UtilityModel != "backup" || routing.SubagentModel != "primary" ||
-		len(routing.FallbackModels) != 1 || routing.FallbackModels[0] != "backup" {
-		t.Errorf("routing = %+v", routing)
-	}
-	if err := c.SetModelRouting("missing", "", nil); err == nil {
-		t.Error("unknown utility model should fail")
-	}
-	// 仅更新默认子代理模型：保留辅助模型与回退链，未知模型拒绝。
-	if err := c.SetSubagentModel("backup"); err != nil {
-		t.Fatal(err)
-	}
-	routing = c.ModelRoutingInfo()
-	if routing.SubagentModel != "backup" || routing.UtilityModel != "backup" ||
-		len(routing.FallbackModels) != 1 || routing.FallbackModels[0] != "backup" {
-		t.Errorf("SetSubagentModel should preserve other routing: %+v", routing)
+	if got := c.DefaultSubagentModel(); got != "primary" {
+		t.Errorf("subagent model = %q", got)
 	}
 	if err := c.SetSubagentModel("missing"); err == nil {
 		t.Error("unknown subagent model should fail")
 	}
-	if err := c.SetSubagentModel(""); err != nil || c.ModelRoutingInfo().SubagentModel != "" {
-		t.Errorf("clearing subagent model failed: err=%v routing=%+v", err, c.ModelRoutingInfo())
+	if err := c.SetSubagentModel(""); err != nil || c.DefaultSubagentModel() != "" {
+		t.Errorf("clearing subagent model failed: err=%v model=%q", err, c.DefaultSubagentModel())
 	}
 	if err := c.SetSubagentModel("primary"); err != nil {
 		t.Fatal(err)
@@ -63,8 +49,11 @@ func TestModelIDAndRoutingConfig(t *testing.T) {
 	if c.SessionModel("s1") != "primary" {
 		t.Errorf("setting active should clear override")
 	}
-	// 删除模型后路由/会话覆盖自动清理。
+	// 删除模型后默认子代理模型与会话覆盖自动清理。
 	if err := c.SetSessionModel("s1", "backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetSubagentModel("backup"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetModels([]ModelConfig{
@@ -72,8 +61,26 @@ func TestModelIDAndRoutingConfig(t *testing.T) {
 	}, "primary"); err != nil {
 		t.Fatal(err)
 	}
-	if c.ModelRoutingInfo().UtilityModel != "" || c.SessionModel("s1") != "primary" {
-		t.Errorf("routing not cleaned after model removal: %+v", c.ModelRoutingInfo())
+	if c.DefaultSubagentModel() != "" || c.SessionModel("s1") != "primary" {
+		t.Errorf("model selection not cleaned after model removal: subagent=%q session=%q", c.DefaultSubagentModel(), c.SessionModel("s1"))
+	}
+	// SetModelsAndSubagentModel 带默认子代理模型时同样要清理失效的会话覆盖。
+	if err := c.SetModels([]ModelConfig{
+		{Name: "primary", BaseURL: "https://a/v1", APIKey: "k1"},
+		{Name: "backup", BaseURL: "https://b/v1", APIKey: "k2"},
+	}, "primary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetSessionModel("s1", "backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetModelsAndSubagentModel([]ModelConfig{
+		{Name: "primary", BaseURL: "https://a/v1", APIKey: "k1"},
+	}, "primary", "primary"); err != nil {
+		t.Fatal(err)
+	}
+	if c.DefaultSubagentModel() != "primary" || c.SessionModel("s1") != "primary" {
+		t.Errorf("SetModelsAndSubagentModel 未清理会话覆盖: subagent=%q session=%q", c.DefaultSubagentModel(), c.SessionModel("s1"))
 	}
 }
 
@@ -164,7 +171,7 @@ func TestRecordModelFailureTruncatesRunes(t *testing.T) {
 	}
 }
 
-func TestRoutingAndSessionPersistAcrossReload(t *testing.T) {
+func TestModelSelectionPersistsAcrossReload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	c := LoadConfigFrom(path)
 	if err := c.SetModels([]ModelConfig{
@@ -173,17 +180,15 @@ func TestRoutingAndSessionPersistAcrossReload(t *testing.T) {
 	}, "primary"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetModelRouting("backup", "primary", []string{"backup"}); err != nil {
+	if err := c.SetSubagentModel("primary"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetSessionModel("s1", "backup"); err != nil {
 		t.Fatal(err)
 	}
 	reloaded := LoadConfigFrom(path)
-	routing := reloaded.ModelRoutingInfo()
-	if routing.UtilityModel != "backup" || routing.SubagentModel != "primary" ||
-		len(routing.FallbackModels) != 1 || routing.FallbackModels[0] != "backup" {
-		t.Fatalf("routing lost after reload: %+v", routing)
+	if got := reloaded.DefaultSubagentModel(); got != "primary" {
+		t.Fatalf("subagent model lost after reload: %q", got)
 	}
 	if got := reloaded.SessionModel("s1"); got != "backup" {
 		t.Fatalf("session model lost after reload: %q", got)

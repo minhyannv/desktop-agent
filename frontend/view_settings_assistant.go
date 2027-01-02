@@ -24,7 +24,7 @@ func (a *chatApp) timezonePanel(c *ui.Context, cfg backend.ConfigInfo) {
 				a.saveTimezone()
 			}
 		})
-		statusLine(c, a.settings.tzStatus, a.settings.tzStatusOK, false)
+		statusLine(c, a.settings.tzStatus, a.settings.tzStatusOK)
 	})
 }
 

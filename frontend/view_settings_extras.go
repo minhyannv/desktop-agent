@@ -54,7 +54,7 @@ func (a *chatApp) uiPreferencesPanel(c *ui.Context) {
 				a.applyLanguageChange()
 			}
 		})
-		statusLine(c, a.settings.uiStatus, a.settings.uiStatusOK, false)
+		statusLine(c, a.settings.uiStatus, a.settings.uiStatusOK)
 	})
 }
 
@@ -132,7 +132,7 @@ func (a *chatApp) updatePanel(c *ui.Context) {
 					a.finishUpdateCheck(info, checkErr)
 				})
 			}
-			statusLine(c, a.settings.updateStatus, a.settings.updateStatusOK, false)
+			statusLine(c, a.settings.updateStatus, a.settings.updateStatusOK)
 		})
 		if info := a.settings.updateInfo; info != nil {
 			switch {
@@ -206,7 +206,7 @@ func (a *chatApp) backupPanel(c *ui.Context) {
 			if btn := components.Button(c, trText("导入备份"), components.ButtonOutline).Disabled(a.settings.backupBusy); btn.Clicked() {
 				a.importBackup()
 			}
-			statusLine(c, a.settings.backupStatus, a.settings.backupStatusOK, false)
+			statusLine(c, a.settings.backupStatus, a.settings.backupStatusOK)
 		})
 	})
 }

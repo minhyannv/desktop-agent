@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -14,26 +13,65 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"desktop-agent/backend"
+	"desktop-agent/backend/errcode"
 )
 
+// formatContextWindowTokens 把上下文窗口 token 数格式化为紧凑展示（65536 → 64k）。
+func formatContextWindowTokens(window int) string {
+	if window >= 1024*1024 && window%(1024*1024) == 0 {
+		return fmt.Sprintf("%dM", window/(1024*1024))
+	}
+	if window > 0 && window%1024 == 0 {
+		return fmt.Sprintf("%dk", window/1024)
+	}
+	return fmt.Sprintf("%dk", (window+500)/1000)
+}
+
+// activeContextWindowTokens 返回前端可推导的当前模型上下文窗口：
+// 优先使用后端快照里的生效窗口；尚未创建运行时（新会话）时回落到当前模型配置。
+func (a *chatApp) activeContextWindowTokens() int {
+	if w := a.chat.ctxUsage.ContextWindow; w > 0 {
+		return w
+	}
+	for _, m := range a.model.models {
+		if m.Name == a.model.activeModel && !m.Disabled {
+			if m.ContextWindow > 0 {
+				return m.ContextWindow
+			}
+			return defaultModelContextWindow
+		}
+	}
+	if a.model.activeModel == "" {
+		return 0
+	}
+	return defaultModelContextWindow
+}
+
 // contextMeter 渲染 Composer 尾部、发送按钮左侧的紧凑上下文占用环。
-// 悬浮/点击可看精确估算 token 与百分比，不再占用输入框下方的整行高度。
+// 悬浮/点击可看精确估算 token、上下文窗口大小与百分比，不再占用输入框下方的整行高度。
+// 新会话尚未产生占用时也展示 0 占用与窗口大小，不依赖是否输入过内容。
 func (a *chatApp) contextMeter(c *ui.Context) {
-	u := a.ctxUsage
-	if u.Tokens <= 0 {
+	u := a.chat.ctxUsage
+	window := a.activeContextWindowTokens()
+	if window <= 0 {
 		return
 	}
 	tokens := fmt.Sprintf("%d", u.Tokens)
 	if u.Tokens >= 1000 {
 		tokens = fmt.Sprintf("%.1fk", float64(u.Tokens)/1000)
 	}
-	value := trTextf("~%s tokens（%d%%）", tokens, u.Percent)
-	tooltip := trTextf("上下文 ~%s tokens（%d%%）", tokens, u.Percent)
-	if u.Compacting || a.compactingNow {
-		// 压缩事件即时置位：短压缩可能整个发生在两次 2 秒轮询之间。
+	used := tokens
+	if u.Tokens > 0 {
+		used = "~" + used
+	}
+	windowLabel := formatContextWindowTokens(window)
+	value := trTextf("%s / %s tokens（%d%%）", used, windowLabel, u.Percent)
+	tooltip := trTextf("上下文 %s / %s tokens（%d%%）", used, windowLabel, u.Percent)
+	if u.Compacting || a.chat.compactingNow {
+		// 压缩事件即时置位，短压缩也能让上下文占用环显示压缩中。
 		tooltip = trText("正在压缩上下文… ") + tooltip
 	}
-	chat.ContextMeter(c.Key("context-meter"), &a.ctxMeter, chat.ContextMeterOptions{
+	chat.ContextMeter(c.Key("context-meter"), &a.chat.ctxMeter, chat.ContextMeterOptions{
 		Label:    tooltip,
 		Tooltip:  tooltip,
 		Title:    trText("上下文占用"),
@@ -42,15 +80,32 @@ func (a *chatApp) contextMeter(c *ui.Context) {
 	})
 }
 
+// modelSupportsVision 报告当前会话生效模型是否声明支持图片输入（支持视觉）。
+func (a *chatApp) modelSupportsVision() bool {
+	for _, m := range a.model.models {
+		if m.Name == a.model.activeModel {
+			return !m.Disabled && m.Vision
+		}
+	}
+	return false
+}
+
 // composerAccessory 渲染输入框底部左侧的图片按钮与模型选择器。
+// 当前模型不支持图片输入时直接禁用图片按钮，避免用户添加后又被拒绝或静默丢弃。
 func (a *chatApp) composerAccessory(c *ui.Context) {
 	disabled := a.runningNow()
+	vision := a.modelSupportsVision()
 	ui.Row(c).AlignItems(ui.Center).Gap(space2).MinWidth(0).Children(func() {
-		if btn := components.IconButton(c, lucide.ImagePlus(), trText("添加图片"), components.IconButtonCompact).
-			Disabled(disabled); btn.Clicked() {
+		imgBtn := components.IconButton(c, lucide.ImagePlus(), trText("添加图片"), components.IconButtonCompact).
+			Disabled(disabled || !vision)
+		if !vision {
+			imgBtn = imgBtn.Tooltip(trText("当前模型不支持图片输入，请切换支持视觉的模型"))
+		}
+		if imgBtn.Clicked() {
 			a.pickImages()
 		}
 		a.modelPickerView(c)
+		a.workspaceLocation(c)
 	})
 }
 
@@ -87,6 +142,10 @@ func (a *chatApp) pickImages() {
 
 const maxPendingFiles = 8
 
+// defaultModelContextWindow 与后端 config.DefaultModelContextWindow 保持一致，
+// 用于后端快照未携带上下文窗口时的展示兜底。
+const defaultModelContextWindow = 65536
+
 // isImageAttachmentExt 判断路径是否属于支持的图片扩展名。
 func isImageAttachmentExt(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
@@ -114,7 +173,18 @@ func (a *chatApp) pickFiles(task, title string, filters []mygo.FileFilter) {
 
 // addPendingFiles 把系统文件框选择的路径加入待发送图片列表（非图片直接忽略），
 // 返回需要提示用户的问题（数量超限或模型不支持视觉等）。
+// 当前模型不支持视觉时不接收任何图片，直接说明原因。
 func (a *chatApp) addPendingFiles(paths []string) []string {
+	hasImage := false
+	for _, p := range paths {
+		if p != "" && isImageAttachmentExt(p) {
+			hasImage = true
+			break
+		}
+	}
+	if hasImage && !a.modelSupportsVision() {
+		return []string{trText("当前模型未启用视觉输入，无法添加图片附件")}
+	}
 	overflow := false
 	for _, p := range paths {
 		if p == "" || !isImageAttachmentExt(p) {
@@ -143,22 +213,12 @@ func (a *chatApp) addPendingFiles(paths []string) []string {
 	return parts
 }
 
-// attachmentCapabilityWarnings 返回当前模型不支持已选图片能力的提示列表。
+// attachmentCapabilityWarnings 返回当前模型不支持已选图片能力时的阻断提示。
 func (a *chatApp) attachmentCapabilityWarnings() []string {
-	if len(a.pendingFiles) == 0 {
+	if len(a.pendingFiles) == 0 || a.modelSupportsVision() {
 		return nil
 	}
-	vision := false
-	for _, m := range a.model.models {
-		if m.Name == a.model.activeModel {
-			vision = m.Vision
-			break
-		}
-	}
-	if vision {
-		return nil
-	}
-	return []string{trText("当前模型未启用视觉输入，图片附件将不会被发送")}
+	return []string{trText("当前模型未启用视觉输入，请移除图片或切换支持视觉的模型后再发送")}
 }
 
 // warnAttachmentSupport 在添加图片或切换模型后提示当前模型不支持的视觉能力。
@@ -199,24 +259,9 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 		if m.ModelID != "" && m.ModelID != m.Name {
 			label += " (" + m.ModelID + ")"
 		}
-		group := "OpenAI"
-		if m.BaseURL != "" {
-			if u, err := url.Parse(m.BaseURL); err == nil && u.Host != "" {
-				group = u.Host
-			}
-		}
-		if m.APIKind != "" && m.APIKind != "chat" {
-			group += " · " + m.APIKind
-		}
 		detail := ""
-		if m.ContextWindow > 0 {
-			detail = fmt.Sprintf("%dk", m.ContextWindow/1000)
-		}
 		if m.Vision {
-			if detail != "" {
-				detail += " · "
-			}
-			detail += trText("视觉")
+			detail = trText("视觉")
 		}
 		if m.Name == a.model.defaultModel {
 			label += trText(" · 默认")
@@ -224,7 +269,7 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 		if h, ok := health[m.Name]; ok && h.Unavailable {
 			label += trText(" · 暂不可用")
 		}
-		opts = append(opts, chat.Option{ID: m.Name, Label: label, Group: group, Detail: detail})
+		opts = append(opts, chat.Option{ID: m.Name, Label: label, Detail: detail})
 	}
 	res := chat.Picker(c, &a.model.modelPicker, chat.PickerOptions{
 		Label:       label,
@@ -241,7 +286,12 @@ func (a *chatApp) modelPickerView(c *ui.Context) {
 
 // selectModel 切换当前模型：失败给出明确原因，成功即时同步 UI 并回读确认。
 func (a *chatApp) selectModel(name string) {
-	if err := a.backend.SetSessionModel(name); err != nil {
+	sessionID := a.session.sessionID
+	if sessionID == "" {
+		a.showNotice(trText("请先新建任务"), false)
+		return
+	}
+	if err := a.backend.SetSessionModel(sessionID, name); err != nil {
 		a.showNotice(trText("切换模型失败：")+trErr(err), false)
 		return
 	}
@@ -268,9 +318,7 @@ func (a *chatApp) composer(c *ui.Context) {
 		StopLabel:   trText("停止"),
 		Running:     a.runningNow(),
 		Accessory:   a.composerAccessory,
-	}
-	if a.ctxUsage.Tokens > 0 {
-		opts.Trailing = a.contextMeter
+		Trailing:    a.contextMeter,
 	}
 	if len(a.pendingFiles) > 0 {
 		opts.Attachments = a.composerAttachments
@@ -284,7 +332,7 @@ func (a *chatApp) composer(c *ui.Context) {
 		a.send()
 	}
 	if res.Stop {
-		a.backend.Cancel()
+		a.backend.Cancel(a.session.sessionID)
 	}
 }
 
@@ -302,11 +350,11 @@ func (a *chatApp) sendQueuedTextNow(text string) {
 		a.showNotice(trText("正在处理上一条带附件的消息，请稍候再发送"), false)
 		return
 	}
-	if a.handoffTurn != nil {
+	if a.chat.handoffTurn != nil {
 		a.showNotice(trText("正在中断当前回合并等待发送，请稍候…"), false)
 		return
 	}
-	taken, err := a.backend.SendQueuedNow([]string{text})
+	taken, err := a.backend.SendQueuedNow(a.session.sessionID, []string{text})
 	if err != nil {
 		a.showNotice(trText("立即发送失败：")+trErr(err), false)
 		return
@@ -325,7 +373,7 @@ func (a *chatApp) sendQueuedTextNow(text string) {
 // 展示与落盘保留用户原始输入；提交成功先进入排队态，等后端 EventTurnInput 在生效位置
 // 落成普通用户气泡；失败返回原因，由调用方保留草稿并提示。
 func (a *chatApp) steerTurn(text string) error {
-	if err := a.backend.Steer(text); err != nil {
+	if err := a.backend.Steer(a.session.sessionID, text); err != nil {
 		return err
 	}
 	if tr := a.liveTurn(); tr != nil {
@@ -347,27 +395,32 @@ func (tr *turnRecord) dequeueInput(text string) {
 // submitTextOnly 只提交文本（不携带待发送附件），用于快速提问等无附件入口。
 // 成功时追加本地 Waiting 回合卡；失败返回可直接展示的原因（如引擎忙）。
 func (a *chatApp) submitTextOnly(text string) error {
-	if !a.backend.Submit(text) {
+	if !a.hasSession(a.session.sessionID) {
+		return errcode.New(errcode.ErrNoActiveSession)
+	}
+	sessionID := a.session.sessionID
+	if !a.backend.Submit(sessionID, text) {
 		return backend.ErrTurnBusy
 	}
-	a.session.historyExpanded = false
+	a.session.running[sessionID] = true
+	delete(a.session.unread, sessionID)
 	a.appendTurn(text, chat.Waiting)
 	return nil
 }
 
-// rollbackTurn 撤销刚追加、尚未提交成功的 Waiting 回合卡（提交失败时主线程调用）。
+// rollbackTurn 撤销刚追加、尚未提交成功的 Waiting 回合卡（主线程调用）。
 func (a *chatApp) rollbackTurn(tr *turnRecord) {
 	if tr == nil {
 		return
 	}
-	for i := len(a.entries) - 1; i >= 0; i-- {
-		if a.entries[i].turn == tr {
-			a.entries = append(a.entries[:i], a.entries[i+1:]...)
+	for i := len(a.chat.entries) - 1; i >= 0; i-- {
+		if a.chat.entries[i].turn == tr {
+			a.chat.entries = append(a.chat.entries[:i], a.chat.entries[i+1:]...)
 			break
 		}
 	}
-	if a.currentTurn == tr {
-		a.currentTurn = nil
+	if a.chat.currentTurn == tr {
+		a.chat.currentTurn = nil
 	}
 }
 
@@ -429,6 +482,15 @@ func (a *chatApp) send() {
 	if text == "" && !hasFiles {
 		return
 	}
+	if hasFiles && !a.modelSupportsVision() {
+		a.showNotice(trText("当前模型未启用视觉输入，请移除图片或切换支持视觉的模型后再发送"), false)
+		return
+	}
+	if !a.hasSession(a.session.sessionID) {
+		a.showNotice(trText("请先选择或新建任务"), false)
+		return
+	}
+	sessionID := a.session.sessionID
 	// 带附件的后台提交尚未返回时，回合卡已先放进去（runningNow 为 true），
 	// 必须在 steer 分支之前拦住，否则会误走「插入当前回合」并收到后端报错。
 	if a.submitting {
@@ -453,13 +515,12 @@ func (a *chatApp) send() {
 	// 回合卡必须已存在才能被 handleEvent 正确归属；提交失败时回滚这张卡。
 	tr := a.appendTurn(text, chat.Waiting)
 	tr.files = append([]string(nil), files...)
-	a.session.historyExpanded = false
 
 	submit := func() error {
 		if len(files) > 0 {
-			return a.backend.SubmitWithFiles(text, files)
+			return a.backend.SubmitWithFiles(sessionID, text, files)
 		}
-		if !a.backend.Submit(text) {
+		if !a.backend.Submit(sessionID, text) {
 			return backend.ErrTurnBusy
 		}
 		return nil
@@ -470,17 +531,18 @@ func (a *chatApp) send() {
 			a.showNotice(trText("提交失败：")+trErr(err), false)
 			return
 		}
+		a.session.running[sessionID] = true
+		delete(a.session.unread, sessionID)
 		a.draft = ""
 		return
 	}
 
 	a.submitting = true
-	originSession := a.session.sessionID
 	var submitErr error
 	runAsync(a, "ui.submitTurn", func() {
 		submitErr = submit()
 	}, func() {
-		a.finishAttachmentSubmit(originSession, draftBefore, files, tr, submitErr)
+		a.finishAttachmentSubmit(sessionID, draftBefore, files, tr, submitErr)
 	})
 }
 
@@ -490,17 +552,26 @@ func (a *chatApp) send() {
 // 本次已成功提交内容的暂存草稿，避免切回旧会话时已发送内容又变回未发送草稿。
 func (a *chatApp) finishAttachmentSubmit(originSession, draftBefore string, files []string, tr *turnRecord, submitErr error) {
 	a.submitting = false
+	if submitErr != nil {
+		// 回滚目标是发起提交的会话视图（后台读图期间用户可能已切到别的会话）。
+		v := a.viewFor(originSession)
+		prev := a.chat
+		a.chat = v
+		a.rollbackTurn(tr)
+		a.chat = prev
+		if a.session.sessionID == originSession {
+			a.showNotice(trText("提交失败：")+trErr(submitErr), false)
+		}
+		return
+	}
+	a.session.running[originSession] = true
+	delete(a.session.unread, originSession)
 	if a.session.sessionID != originSession {
 		if submitErr == nil && a.session.drafts != nil {
 			if d, ok := a.session.drafts[originSession]; ok && d.text == draftBefore && samePaths(d.files, files) {
 				delete(a.session.drafts, originSession)
 			}
 		}
-		return
-	}
-	if submitErr != nil {
-		a.rollbackTurn(tr)
-		a.showNotice(trText("提交失败：")+trErr(submitErr), false)
 		return
 	}
 	// 后台读图期间用户可能继续编辑草稿或增删附件：仅在未被改动时清空，避免吞掉新输入。

@@ -32,15 +32,15 @@ func (a *chatApp) webSearchPanel(c *ui.Context) {
 		// 只渲染当前后端需要的 Key；切回其它后端时草稿里的旧 Key 仍保留。
 		switch draft.Provider {
 		case "brave":
-			settingsField(c, "Brave Key", &draft.BraveAPIKey,
+			settingsField(c, "Brave Key", false, &draft.BraveAPIKey,
 				trText("当前：")+maskKey(draft.BraveAPIKey), true,
 				trText("Brave Search 的 X-Subscription-Token"))
 		case "tavily":
-			settingsField(c, "Tavily Key", &draft.TavilyAPIKey,
+			settingsField(c, "Tavily Key", false, &draft.TavilyAPIKey,
 				trText("当前：")+maskKey(draft.TavilyAPIKey), true,
 				trText("Tavily 的 API Key"))
 		}
-		settingsField(c, trText("结果数"), &a.settings.webSearchResultsDraft,
+		settingsField(c, trText("结果数"), false, &a.settings.webSearchResultsDraft,
 			fmt.Sprintf(trText("默认 %d，范围 1-%d"), backend.DefaultWebSearchResults, backend.MaxWebSearchResults), false, "")
 		settingsActionRow(c, a.settings.wsStatus, a.settings.wsStatusOK, func() {
 			if btn := components.Button(c, trText("保存"), components.ButtonPrimary); btn.Clicked() {

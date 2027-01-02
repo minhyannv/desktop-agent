@@ -140,7 +140,7 @@ func newSubagentAccessFixture(t *testing.T, access SubagentAccess) (*Agent, *fak
 		Tools:     tools.NewToolRegistry(),
 		Hooks:     hooks.NewHookSystem(),
 		Catalog:   catalog,
-		Workspace: workspace.NewRoot(dataDir, workspace.Options{}),
+		Workspace: workspace.Static(dataDir),
 		DataDir:   dataDir,
 		Todos:     plan.NewStore(),
 		Sessions:  session.NewStore(filepath.Join(dataDir, "sessions")),

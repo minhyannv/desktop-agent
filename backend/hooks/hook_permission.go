@@ -18,6 +18,7 @@ import (
 type PermissionMode string
 
 const (
+	ModeDeny    PermissionMode = "deny"    // 拒绝：始终拒绝，不弹窗也不受本会话许可影响
 	ModeAsk     PermissionMode = "ask"     // 每次审批：默认每次调用都确认（弹窗中仍可选「本会话允许」临时记住）
 	ModeSession PermissionMode = "session" // 本会话审批：当前会话内确认一次
 	ModeAllow   PermissionMode = "allow"   // 无需审批：直接放行
@@ -69,6 +70,13 @@ func NewPermissionHook(approvals *ApprovalStore, policy PermissionPolicy, logger
 			})
 		}
 
+		// 明确拒绝优先于询问与本会话许可：任一闸门设为拒绝即直接短路，不弹窗。
+		for _, g := range gates {
+			if g.mode == ModeDeny {
+				log.Warn("permission denied by policy", "tool", tc.Name, "scope", g.scope, "reason", g.reason)
+				return policyDeniedMessage(g.reason)
+			}
+		}
 		pending := pendingGates(approvals, gates)
 		if len(pending) > 0 {
 			// 无人值守（cron 及其子代理）：绝不调用 UI 询问通道。
@@ -179,6 +187,11 @@ func toolReason(tool string) string {
 		return "调用 MCP 工具 " + tool
 	}
 	return "调用工具 " + tool
+}
+
+// policyDeniedMessage 返回审批策略设为「拒绝」时回填给模型的原因。
+func policyDeniedMessage(reason string) string {
+	return "Permission denied by approval policy: " + reason
 }
 
 // deniedMessage 返回回填给模型的拒绝原因。无人值守执行没有确认通道，

@@ -134,9 +134,7 @@ func (a *fakeOAuthServer) handleRegister(w http.ResponseWriter, r *http.Request)
 	a.seq++
 	clientID := fmt.Sprintf("client-%d", a.seq)
 	secret := fmt.Sprintf("secret-%d", a.seq)
-	for _, uri := range meta.RedirectURIs {
-		a.redirectURIs = append(a.redirectURIs, uri)
-	}
+	a.redirectURIs = append(a.redirectURIs, meta.RedirectURIs...)
 	a.clients[clientID] = secret
 	a.registerCount++
 	a.mu.Unlock()

@@ -18,7 +18,7 @@ func (f fixedSessionID) SessionID() string { return string(f) }
 func TestArtifactToolsLifecycle(t *testing.T) {
 	svc := artifact.NewService(t.TempDir())
 	reg := NewToolRegistry()
-	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workspace.NewRoot(t.TempDir(), workspace.Options{}))
+	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workspace.Static(t.TempDir()))
 	for _, name := range []string{"save_artifact", "load_artifact", "list_artifacts", "list_artifact_versions", "delete_artifact"} {
 		if reg.Get(name) == nil {
 			t.Fatalf("缺少产物工具 %q", name)
@@ -65,7 +65,7 @@ func TestArtifactToolsLifecycle(t *testing.T) {
 func TestArtifactToolsReportErrors(t *testing.T) {
 	svc := artifact.NewService(t.TempDir())
 	reg := NewToolRegistry()
-	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workspace.NewRoot(t.TempDir(), workspace.Options{}))
+	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workspace.Static(t.TempDir()))
 	load := reg.Get("load_artifact")
 	listVersions := reg.Get("list_artifact_versions")
 	save := reg.Get("save_artifact")
@@ -120,7 +120,7 @@ func TestLoadArtifactShowsBinarySummary(t *testing.T) {
 // save_artifact 支持从工作区文件写入产物（含二进制文件）并自动保留版本。
 func TestSaveArtifactFromWorkspaceFile(t *testing.T) {
 	wsDir := t.TempDir()
-	workDir := workspace.NewRoot(wsDir, workspace.Options{})
+	workDir := workspace.Static(wsDir)
 	svc := artifact.NewService(t.TempDir())
 	reg := NewToolRegistry()
 	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workDir)
@@ -195,7 +195,7 @@ func strconvQuote(s string) string {
 func TestDeleteArtifactTool(t *testing.T) {
 	svc := artifact.NewService(t.TempDir())
 	reg := NewToolRegistry()
-	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workspace.NewRoot(t.TempDir(), workspace.Options{}))
+	RegisterArtifactTools(reg, svc, fixedSessionID("s-1"), workspace.Static(t.TempDir()))
 	del := reg.Get("delete_artifact")
 	save := reg.Get("save_artifact")
 	load := reg.Get("load_artifact")
@@ -241,7 +241,7 @@ func TestArtifactToolsCannotCrossSession(t *testing.T) {
 	s2 := &switchableSession{id: "s-2"}
 	reg1 := NewToolRegistry()
 	reg2 := NewToolRegistry()
-	workDir := workspace.NewRoot(t.TempDir(), workspace.Options{})
+	workDir := workspace.Static(t.TempDir())
 	RegisterArtifactTools(reg1, svc, s1, workDir)
 	RegisterArtifactTools(reg2, svc, s2, workDir)
 

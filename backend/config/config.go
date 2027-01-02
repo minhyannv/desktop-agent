@@ -37,18 +37,16 @@ type fileConfig struct {
 	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`         // 用户脚本 hook 列表（内置安全 hook 不在此列）
 	// Subagents 用户自定义具名子代理定义（按名称唯一）。
 	Subagents []SubagentDef `json:"subagents,omitempty"`
-	// DefaultSubagent 内置默认子代理的可编辑配置（模型仍在 subagentModel 路由字段）。
+	// DefaultSubagent 内置默认子代理的可编辑配置（模型单独存放在 subagentModel 字段）。
 	DefaultSubagent *DefaultSubagentConfig `json:"defaultSubagent,omitempty"`
 	// Theme / Language 界面偏好。
 	Theme    string `json:"theme,omitempty"`
 	Language string `json:"language,omitempty"`
 	// MemoryEnabled 记忆功能总开关（默认开启；关闭后记忆读写与自动注入全部停用）。
 	MemoryEnabled bool `json:"memoryEnabled"`
-	// 模型路由。
-	UtilityModel   string            `json:"utilityModel,omitempty"`   // 辅助/压缩模型（空=当前模型）
-	SubagentModel  string            `json:"subagentModel,omitempty"`  // 默认子代理模型（空=当前模型）
-	FallbackModels []string          `json:"fallbackModels,omitempty"` // 失败回退模型链
-	SessionModels  map[string]string `json:"sessionModels,omitempty"`  // 会话级模型覆盖
+	// 模型与角色设置。
+	SubagentModel string            `json:"subagentModel,omitempty"` // 默认子代理模型（空=当前模型）
+	SessionModels map[string]string `json:"sessionModels,omitempty"` // 会话级模型覆盖
 }
 
 // Config 封装 agent.Agent 运行所需的全部配置，并提供运行时修改与持久化。
@@ -86,9 +84,7 @@ type Config struct {
 	theme           string                      // 界面主题：system/light/dark
 	language        string                      // 界面语言：zh/en
 	memoryEnabled   bool                        // 记忆功能总开关（默认开启）
-	utilityModel    string                      // 辅助/压缩模型
 	subagentModel   string                      // 默认子代理模型
-	fallbackModels  []string                    // 失败回退模型链
 	sessionModels   map[string]string           // 会话级模型覆盖
 }
 
@@ -249,10 +245,8 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 		theme:           normalizeTheme(f.Theme),
 		language:        normalizeLanguage(f.Language),
 		memoryEnabled:   f.MemoryEnabled,
-		utilityModel:    strings.TrimSpace(f.UtilityModel),
 		subagentModel:   strings.TrimSpace(f.SubagentModel),
 		defaultSubagent: normalizeLoadedDefaultSubagent(f.DefaultSubagent),
-		fallbackModels:  append([]string(nil), f.FallbackModels...),
 		sessionModels:   make(map[string]string),
 	}
 	for sid, mname := range f.SessionModels {
@@ -260,8 +254,8 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 			cfg.sessionModels[sid] = strings.TrimSpace(mname)
 		}
 	}
-	// 清理失效的模型路由引用，保证路由与当前模型列表一致。
-	cfg.cleanupModelRoutingLocked()
+	// 清理失效的模型选择引用，保证与当前模型列表一致。
+	cfg.cleanupModelSelectionLocked()
 	for name, sc := range normalizeLoadedMCPServers(f.MCPServers, log) {
 		cfg.mcpServers[name] = sc
 	}
@@ -350,7 +344,6 @@ func (c *Config) save() error {
 	f.Theme = c.theme
 	f.Language = c.language
 	f.MemoryEnabled = c.memoryEnabled
-	f.UtilityModel = c.utilityModel
 	f.SubagentModel = c.subagentModel
 	if c.defaultSubagent.Description != "" || c.defaultSubagent.Prompt != "" ||
 		len(c.defaultSubagent.Tools) > 0 || c.defaultSubagent.MaxTurns > 0 ||
@@ -358,7 +351,6 @@ func (c *Config) save() error {
 		d := cloneDefaultSubagentConfig(c.defaultSubagent)
 		f.DefaultSubagent = &d
 	}
-	f.FallbackModels = append([]string(nil), c.fallbackModels...)
 	if len(c.sessionModels) > 0 {
 		f.SessionModels = make(map[string]string, len(c.sessionModels))
 		for sid, mname := range c.sessionModels {

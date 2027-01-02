@@ -211,8 +211,8 @@ func TestDefaultSubagentConfigPersistenceAndValidation(t *testing.T) {
 		len(cleared.Tools) != 0 || len(cleared.MCPServers) != 0 || cleared.Skills == nil || len(cleared.Skills) != 0 {
 		t.Errorf("清空后应回到内置默认: %+v", cleared)
 	}
-	if c.ModelRoutingInfo().SubagentModel != "" {
-		t.Errorf("清空模型应同步清空路由 SubagentModel: %+v", c.ModelRoutingInfo())
+	if c.DefaultSubagentModel() != "" {
+		t.Errorf("清空模型应同步清空默认子代理模型: %q", c.DefaultSubagentModel())
 	}
 }
 

@@ -21,10 +21,11 @@ func TestSnapshotIsAuthoritative(t *testing.T) {
 	turns := []TurnSummary{{
 		Items: []TurnItem{
 			{Kind: TurnItemKindUser, Text: "问题"},
+			{Kind: TurnItemKindThinking, Text: "先分析再回答"},
 			{Kind: TurnItemKindTool, Step: &TurnStep{Action: "read_file", Status: "completed"}},
 			{Kind: TurnItemKindUser, Text: "补充"},
 		},
-		Final: "答案", Result: "done", Thinking: "先分析再回答",
+		Final: "答案", Result: "done",
 		Todos: []plan.Todo{{Content: "待办", Status: "completed"}},
 	}}
 	if err := s.Save(id, msgs, turns); err != nil {
@@ -82,14 +83,14 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	in := TurnSummary{
 		Items: []TurnItem{
 			{Kind: TurnItemKindUser, Text: "问题"},
+			{Kind: TurnItemKindThinking, Text: "先分析再回答"},
 			{Kind: TurnItemKindNotice, Text: "上下文已压缩"},
 			{Kind: TurnItemKindTool, Step: &TurnStep{Action: "read_file", Detail: "main.go", Output: "ok", Status: "completed"}},
 			{Kind: TurnItemKindUser, Text: "运行中补充"},
 		},
-		Final:    "答案",
-		Result:   "done",
-		Thinking: "先分析再回答",
-		Todos:    []plan.Todo{{Content: "整理代码", Status: "completed"}},
+		Final:  "答案",
+		Result: "done",
+		Todos:  []plan.Todo{{Content: "整理代码", Status: "completed"}},
 	}
 	data, err := json.Marshal(in)
 	if err != nil {
@@ -109,11 +110,11 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 	if got := out.UserTexts(); len(got) != 2 || got[0] != "问题" || got[1] != "运行中补充" {
 		t.Errorf("提示词 = %q", got)
 	}
-	if len(out.Items) != 4 || out.Items[1].Kind != TurnItemKindNotice || out.Items[2].Step == nil {
+	if len(out.Items) != 5 || out.Items[1].Kind != TurnItemKindThinking || out.Items[2].Kind != TurnItemKindNotice || out.Items[3].Step == nil {
 		t.Errorf("时间线顺序未完整往返: %+v", out.Items)
 	}
-	if out.Thinking != "先分析再回答" {
-		t.Errorf("思考内容 = %q", out.Thinking)
+	if out.Items[1].Text != "先分析再回答" {
+		t.Errorf("思考内容 = %q", out.Items[1].Text)
 	}
 	if len(out.Todos) != 1 || out.Todos[0].Status != "completed" {
 		t.Errorf("计划快照 = %+v", out.Todos)
@@ -122,7 +123,7 @@ func TestTurnSummaryRoundTrip(t *testing.T) {
 
 func TestLoadIndexReturnsCopy(t *testing.T) {
 	s := NewStore(t.TempDir())
-	s.UpdateIndex("s-1", "标题")
+	s.UpdateIndex("s-1", "标题", 0)
 
 	got := s.LoadIndex()
 	got[0].Title = "被调用方改掉"
@@ -135,7 +136,7 @@ func TestLoadIndexReturnsCopy(t *testing.T) {
 // TestDeleteIndexReportsFoundForLastSession 断言删除最后一个会话仍报告 found=true，found 表示 id 是否存在。
 func TestDeleteIndexReportsFoundForLastSession(t *testing.T) {
 	s := NewStore(t.TempDir())
-	s.UpdateIndex("s-1", "唯一会话")
+	s.UpdateIndex("s-1", "唯一会话", 0)
 
 	if !s.DeleteIndex("s-1") {
 		t.Fatal("删除已存在的会话应报告 found=true")
@@ -148,7 +149,7 @@ func TestDeleteIndexReportsFoundForLastSession(t *testing.T) {
 // TestDeleteIndexReportsMissingID 断言删除不存在的 id 报告 found=false 且不改写索引。
 func TestDeleteIndexReportsMissingID(t *testing.T) {
 	s := NewStore(t.TempDir())
-	s.UpdateIndex("s-2", "保留会话")
+	s.UpdateIndex("s-2", "保留会话", 0)
 
 	if s.DeleteIndex("missing") {
 		t.Fatal("删除不存在的会话不应报告 found=true")
@@ -173,7 +174,7 @@ func TestTurnSummaryEmptyTodosPersists(t *testing.T) {
 func TestSetTitleRenamesPersistedSession(t *testing.T) {
 	s := NewStore(t.TempDir())
 	id := NewSessionID()
-	s.UpdateIndex(id, "首回合标题")
+	s.UpdateIndex(id, "首回合标题", 0)
 	if !s.SetTitle(id, "  手动改名  ") {
 		t.Fatal("已存在的会话应允许重命名")
 	}
@@ -204,15 +205,15 @@ func TestSetTitleRenamesPersistedSession(t *testing.T) {
 func TestUpdateIndexRefreshesAutoTitleButKeepsManualTitle(t *testing.T) {
 	s := NewStore(t.TempDir())
 	id := NewSessionID()
-	s.UpdateIndex(id, "原首回合标题")
-	s.UpdateIndex(id, "新首回合标题")
+	s.UpdateIndex(id, "原首回合标题", 0)
+	s.UpdateIndex(id, "新首回合标题", 0)
 	if got := s.LoadIndex()[0].Title; got != "新首回合标题" {
 		t.Fatalf("自动标题应随更新变化，got %q", got)
 	}
 	if !s.SetTitle(id, "手动标题") {
 		t.Fatal("重命名应成功")
 	}
-	s.UpdateIndex(id, "再次更新的标题")
+	s.UpdateIndex(id, "再次更新的标题", 0)
 	if got := s.LoadIndex()[0].Title; got != "手动标题" {
 		t.Errorf("手动标题不应被自动标题覆盖，got %q", got)
 	}
@@ -224,7 +225,7 @@ func TestUpdateIndexRefreshesAutoTitleButKeepsManualTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := NewStore(legacyDir)
-	legacy.UpdateIndex("old-1", "新自动标题")
+	legacy.UpdateIndex("old-1", "新自动标题", 0)
 	if got := legacy.LoadIndex()[0].Title; got != "新自动标题" {
 		t.Errorf("缺 titleManual 的旧索引应按自动标题覆盖，got %q", got)
 	}

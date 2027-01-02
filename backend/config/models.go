@@ -11,6 +11,10 @@ import (
 // DefaultModelTimeoutSeconds 是模型单次请求未配置超时（0）时的默认上限，避免端点挂起长期占用回合。
 const DefaultModelTimeoutSeconds = 300
 
+// DefaultModelContextWindow 是模型未填写上下文窗口（0）时采用的默认窗口（64k tokens）。
+// 按此默认窗口计算上下文占用、自动压缩阈值与子代理裁剪，不再使用独立的 50000 字节兜底阈值。
+const DefaultModelContextWindow = 65536
+
 // ModelConfig 描述列表里的一个可切换模型。Name 既是显示名，也是发给 API 的
 // model 参数。BaseURL / APIKey 必填：每个模型独占自己的连接参数，
 // 同一个列表可以混用不同供应商的模型，互不共享。
@@ -31,7 +35,7 @@ type ModelConfig struct {
 	ProxyURL       string            `json:"proxyUrl,omitempty"`       // HTTP/SOCKS5 代理
 	Stream         *bool             `json:"stream,omitempty"`         // 是否使用流式（nil=true）
 	MaxConcurrency int               `json:"maxConcurrency,omitempty"` // 每模型并发上限（0=不限）
-	Disabled       bool              `json:"disabled,omitempty"`       // 从模型选择器/回退链中停用
+	Disabled       bool              `json:"disabled,omitempty"`       // 从模型选择器中停用
 
 	Temperature      *float64 `json:"temperature,omitempty"`      // 0-2，采样温度
 	TopP             *float64 `json:"topP,omitempty"`             // 0-1，核采样
@@ -42,7 +46,7 @@ type ModelConfig struct {
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`  // 思考强度：留空不传，none/minimal/low/medium/high/xhigh/max
 
 	// 能力声明：上下文窗口、工具调用与视觉输入。
-	ContextWindow int   `json:"contextWindow,omitempty"` // 0 = 使用内置默认值
+	ContextWindow int   `json:"contextWindow,omitempty"` // 0 = 未填写，运行时使用默认窗口 65536
 	Vision        bool  `json:"vision,omitempty"`        // 是否支持图片输入
 	SupportsTools *bool `json:"supportsTools,omitempty"` // nil = 支持工具调用
 	Keychain      bool  `json:"keychain,omitempty"`      // APIKey 存入系统钥匙串，config.json 不落明文
@@ -338,24 +342,6 @@ func normalizeModels(models []ModelConfig, active string) ([]ModelConfig, string
 	return out, active, nil
 }
 
-// hydrateModelKeysFrom 用外部密钥存储回填运行时 API Key：
-// Keychain=true 且内存中 Key 为空时调用 get("model:"+name) 取值。
-// 取不到时保留空串，不阻断启动（调用时会在请求前报错）。调用方须已持锁。
-func (c *Config) hydrateModelKeysFrom(get func(account string) (string, error)) {
-	if get == nil {
-		return
-	}
-	for i := range c.models {
-		m := &c.models[i]
-		if !m.Keychain || m.APIKey != "" {
-			continue
-		}
-		if key, err := get("model:" + m.Name); err == nil && key != "" {
-			m.APIKey = key
-		}
-	}
-}
-
 // SetActiveModel 切换当前模型；name 必须在列表中。
 // 只改选中项，不动列表与密钥，供输入框左下角的模型选择器即时调用。
 func (c *Config) SetActiveModel(name string) error {
@@ -378,13 +364,6 @@ func (c *Config) SetActiveModel(name string) error {
 	}
 	c.active = name
 	return c.saveOrRestore(snap)
-}
-
-// ValidateModels 校验并规范化一份模型列表（不修改配置），供调用方在
-// 写入钥匙串等副作用前提前发现非法配置。
-func ValidateModels(models []ModelConfig, active string) error {
-	_, _, err := normalizeModels(models, active)
-	return err
 }
 
 // SetModels 整体替换模型列表并指定当前模型并持久化。

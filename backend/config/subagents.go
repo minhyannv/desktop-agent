@@ -33,7 +33,7 @@ const (
 	MaxSubagentMaxTurns     = 100
 )
 
-// DefaultSubagentConfig 是内置默认子代理的可编辑配置（模型单独存放在 SubagentModel 路由字段）。
+// DefaultSubagentConfig 是内置默认子代理的可编辑配置（模型单独存放在 SubagentModel 字段）。
 // 零值表示全部沿用内置默认：空描述回退默认描述、空提示使用内置提示、0 轮次上限=DefaultSubagentMaxTurns；
 // 权限项一律默认不勾选（零工具、零 MCP、零技能），需要用户显式配置。
 type DefaultSubagentConfig struct {

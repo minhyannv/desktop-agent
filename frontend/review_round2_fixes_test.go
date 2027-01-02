@@ -37,12 +37,12 @@ func TestEventTextCommitKeepsFinalConsistentWithPersisted(t *testing.T) {
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnStart, Text: "q"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, StreamID: "s1", Text: "中间讲解：先查一下"})
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTextCommit, StreamID: "s2", Text: "最终答复"})
-	if app.currentTurn == nil || app.currentTurn.final != "最终答复" {
-		t.Fatalf("tr.final 应为最新定稿文本而非多段累加，got %+v", app.currentTurn)
+	if app.chat.currentTurn == nil || app.chat.currentTurn.final != "最终答复" {
+		t.Fatalf("tr.final 应为最新定稿文本而非多段累加，got %+v", app.chat.currentTurn)
 	}
 	app.handleEvent(backend.AgentEvent{Kind: backend.EventTurnEnd})
 	// 收尾后 TurnEnd 不得把最终答复丢掉或重复追加。
-	if app.entries[0].turn == nil || app.entries[0].turn.final != "最终答复" {
-		t.Fatalf("收尾后 final 应仍为最终答复，got %+v", app.entries[0])
+	if app.chat.entries[0].turn == nil || app.chat.entries[0].turn.final != "最终答复" {
+		t.Fatalf("收尾后 final 应仍为最终答复，got %+v", app.chat.entries[0])
 	}
 }

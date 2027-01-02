@@ -483,3 +483,26 @@ func TestSetPermission(t *testing.T) {
 		}
 	}
 }
+
+// deny 是合法审批模式：默认、越界与按工具覆盖均可持久化，不被规范化回退。
+func TestPermissionDenyPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c := LoadConfigFrom(path)
+	if err := c.SetPermission(PermissionTargetDefault, PermissionDeny); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPermission(PermissionTargetOutsideWorkspace, PermissionDeny); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPermission("bash", PermissionDeny); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadConfigFrom(path)
+	p := reloaded.Permissions()
+	if p.Default != PermissionDeny || p.OutsideWorkspace != PermissionDeny {
+		t.Fatalf("deny 模式未持久化: %+v", p)
+	}
+	if got := reloaded.ToolPermission("bash"); got != PermissionDeny {
+		t.Fatalf("bash 工具覆盖应为 deny，got %q", got)
+	}
+}

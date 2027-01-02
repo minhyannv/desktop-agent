@@ -27,7 +27,7 @@ func (a *chatApp) commandsView(c *ui.Context) {
 			return
 		}
 		a.lists.commandList.Key = func(i int) any { return cmds[i].Name }
-		components.List(c, &a.lists.commandList, len(cmds), func(i int) {
+		scrollList(c, &a.lists.commandList, len(cmds), func(i int) {
 			cmd := cmds[i]
 			desc := cmd.Description
 			if cmd.ArgumentHint != "" {
@@ -153,6 +153,7 @@ func (a *chatApp) commandDialog(c *ui.Context) {
 		title:           title,
 		body:            &a.commandEdit.body,
 		bodyLabel:       trText("指令文件（Markdown + frontmatter）"),
+		bodyRequired:    true,
 		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.commandEdit.err,
 		saving:          a.commandEdit.saving,

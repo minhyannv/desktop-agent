@@ -118,7 +118,7 @@ func TestSpawnSubagentToolFailureStatus(t *testing.T) {
 		subTools: tools.NewToolRegistry(),
 	}
 	// 注册一个真实内置工具，让 write_file 走真实执行失败路径
-	ag.subTools.Register(tools.NewWriteFileTool(workspace.NewRoot(t.TempDir(), workspace.Options{})))
+	ag.subTools.Register(tools.NewWriteFileTool(workspace.Static(t.TempDir())))
 
 	var failed int
 	ag.SetOnEvent(func(ev AgentEvent) {
@@ -305,7 +305,7 @@ func TestSubagentLimiterWaitCancelledReportsCancelled(t *testing.T) {
 		hooks:     hooks.NewHookSystem(),
 		subTools:  tools.NewToolRegistry(),
 		limiter:   newModelLimiter(),
-		workspace: workspace.NewRoot(t.TempDir(), workspace.Options{}),
+		workspace: workspace.Static(t.TempDir()),
 	}
 	hold, err := ag.limiter.acquire(context.Background(), "main-model", 1)
 	if err != nil {

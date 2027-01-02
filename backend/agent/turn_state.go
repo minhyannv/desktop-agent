@@ -24,7 +24,6 @@ type turnState struct {
 	client            openai.Client      // 本回合绑定的客户端
 	steps             []session.TurnStep // 本回合的工具步骤
 	notices           []string           // 本回合产生的系统提示行
-	thinking          []string           // 本回合各轮 LLM 的思考内容（落档回合摘要）
 	reactiveRetries   int                // prompt 超长应急压缩已重试次数（上限 maxReactiveRetries）
 	cancelReported    bool               // EventTurnCancel 是否已上报（取消检查点多个，事件只发一次）
 	pendingTool       string             // 已发 ToolStart 但尚未发 ToolEnd 的工具名
@@ -105,6 +104,19 @@ func (st *turnState) appendUser(text string) {
 	st.flushAssistant()
 	st.timeline = append(st.timeline, session.TurnItem{
 		Kind: session.TurnItemKindUser,
+		Text: text,
+	})
+}
+
+// appendThinking 按发生顺序把一次已定稿的模型思考内容写入展示时间线。
+// 同一轮后续的助手正文、工具步骤都会排在其后，前端按时间线原样交错渲染。
+func (st *turnState) appendThinking(text string) {
+	if text == "" {
+		return
+	}
+	st.flushAssistant()
+	st.timeline = append(st.timeline, session.TurnItem{
+		Kind: session.TurnItemKindThinking,
 		Text: text,
 	})
 }

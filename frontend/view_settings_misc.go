@@ -33,7 +33,7 @@ func (a *chatApp) sensitiveWordPanel(c *ui.Context, dictPath string) {
 		settingsRow(c, trText("自定义词库"), dictPath)
 		components.Text(c, trText("自定义词库一行一词，# 开头为注释；命中即拦截。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		statusLine(c, a.settings.swStatus, a.settings.swStatusOK, false)
+		statusLine(c, a.settings.swStatus, a.settings.swStatusOK)
 	})
 }
 
@@ -65,7 +65,7 @@ func (a *chatApp) memoryPanel(c *ui.Context) {
 		})
 		components.Text(c, trText("关闭后停用记忆注入与读写，已有记忆保留。")).
 			FontSize(fontCaption).TextColor(t.TextMuted)
-		statusLine(c, a.settings.memStatus, a.settings.memStatusOK, false)
+		statusLine(c, a.settings.memStatus, a.settings.memStatusOK)
 	})
 }
 
@@ -89,7 +89,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 	settingsCard(c, func() {
 		components.Text(c, trText("环境信息")).FontSize(fontBody).Bold()
 		settingsRow(c, trText("当前模型"), cfg.ActiveModel)
-		settingsRow(c, trText("工作区"), cfg.WorkDir)
+		settingsRow(c, trText("工作区"), fmt.Sprintf(trText("%d 个"), len(a.workspace.list)))
 		settingsRow(c, trText("配置文件"), cfg.ConfigPath)
 		settingsRow(c, trText("版本"), cfg.Version)
 		settingsRow(c, trText("Go 版本"), cfg.GoVersion)
@@ -121,7 +121,7 @@ func (a *chatApp) envPanel(c *ui.Context, cfg backend.ConfigInfo) {
 func (a *chatApp) shortcutsPanel(c *ui.Context) {
 	settingsCard(c, func() {
 		components.Text(c, trText("快捷键")).FontSize(fontBody).Bold()
-		settingsRow(c, trText("新建对话"), acceleratorLabel("CmdOrCtrl+N"))
+		settingsRow(c, trText("新建任务"), acceleratorLabel("CmdOrCtrl+N"))
 		settingsRow(c, trText("打开设置"), acceleratorLabel("CmdOrCtrl+,"))
 		if a.desktop.shortcut != "" {
 			settingsRow(c, trText("快速提问（全局）"), acceleratorLabel(a.desktop.shortcut))

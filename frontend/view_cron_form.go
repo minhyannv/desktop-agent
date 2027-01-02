@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/oneo-me/onevra/source/components"
-	"github.com/oneo-me/onevra/source/icons/lucide"
 )
 
 // cronExprPreview 渲染表达式/时刻输入框旁的实时预览（新建与编辑共用）：
@@ -48,9 +47,9 @@ func cronExprPreview(c *ui.Context, expr string, once bool) {
 	components.Text(c, trText("→ 无法识别，将按原表达式调度")).FontSize(fontCaption).TextColor(t.Warning)
 }
 
-// cronFieldLabel 渲染表单字段上方的小标题（弱化色，统一字号）。
-func cronFieldLabel(c *ui.Context, label string) {
-	components.Text(c, label).FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+// cronFieldLabel 渲染表单字段上方的小标题：必填项在标签前加红色星号。
+func cronFieldLabel(c *ui.Context, label string, required bool) {
+	formFieldLabel(c, label, required, fontCaption, 0)
 }
 
 // cronTypeSelect 渲染类型下拉（新建与编辑共用）：
@@ -63,84 +62,178 @@ func (a *chatApp) cronTypeSelect(c *ui.Context, d *cronKindDraft) {
 	sel.Trigger.Label(trText("任务类型"))
 }
 
-// cronSpecFields 渲染新建/编辑表单的共用字段段：类型与调度同一行、
-// 任务内容多行输入、可选模型；每个字段带小标题，主次与设置页表单一致。
-// 占位文案由调用方传入：新建面板带示例引导，编辑面板保持简洁。
+// cronSpecFields 渲染新建/编辑弹窗的共用字段段：
+// 类型与工作区同一行（工作区下方直接展示所选目录），调度、任务内容与可选模型依次向下；
+// 工作区是必选项，决定定时任务执行时的目录与文件工具边界。
 func (a *chatApp) cronSpecFields(c *ui.Context, d *cronKindDraft, expr, prompt *string, exprPH, promptPH string) {
+	t := c.Theme()
 	once := d.kind == backend.CronKindOnce
-	ui.Row(c).FillWidth().Wrap().Gap(space16).AlignItems(ui.Start).Children(func() {
-		ui.Column(c).Gap(space4).Children(func() {
-			cronFieldLabel(c, trText("类型"))
+	ui.Row(c).FillWidth().Gap(space12).AlignItems(ui.Start).Children(func() {
+		ui.Column(c).Gap(space4).Grow(1).MinWidth(150).Children(func() {
+			cronFieldLabel(c, trText("类型"), true)
 			a.cronTypeSelect(c, d)
 		})
-		ui.Column(c).Gap(space4).Grow(1).MinWidth(260).Children(func() {
-			cronFieldLabel(c, trText("调度"))
-			ph := exprPH
-			if once {
-				ph = trText("执行时刻，如 2026-11-25 22:00")
+		ui.Column(c).Gap(space4).Grow(1).MinWidth(200).Children(func() {
+			cronFieldLabel(c, trText("工作区"), true)
+			sel := components.NativeSelect(c, &d.workspace, cronWorkspaceOptions(a.workspace.list, d.workspace))
+			sel.Trigger.Label(trText("任务工作区"))
+			if ws := a.workspaceByID(d.workspace); ws != nil && strings.TrimSpace(ws.Path) != "" {
+				components.Text(c, ws.Path).FontSize(fontCaption).TextColor(t.TextMuted).
+					SingleLine().Ellipsis("…").Tooltip(ws.Path)
+			} else if strings.TrimSpace(d.workspace) == "" {
+				components.Text(c, trText("请选择任务运行的工作区")).FontSize(fontCaption).TextColor(t.Warning)
 			}
-			ui.Row(c).FillWidth().Wrap().Gap(space8).AlignItems(ui.Center).Children(func() {
-				components.TextBox(c, expr, components.TextBoxOptions{}).
-					Placeholder(ph).Width(300)
-				cronExprPreview(c, *expr, once)
-			})
 		})
 	})
 	ui.Column(c).Gap(space4).Children(func() {
-		cronFieldLabel(c, trText("任务内容"))
-		components.TextBox(c, prompt, components.TextBoxOptions{Multiline: true}).
-			Placeholder(promptPH).FillWidth().Height(64)
+		cronFieldLabel(c, trText("调度"), true)
+		ph := exprPH
+		if once {
+			ph = trText("执行时刻，如 2026-11-25 22:00")
+		}
+		components.TextBox(c, expr, components.TextBoxOptions{}).Placeholder(ph).FillWidth()
+		cronExprPreview(c, *expr, once)
 	})
 	ui.Column(c).Gap(space4).Children(func() {
-		cronFieldLabel(c, trText("模型（可选）"))
-		sel := components.NativeSelect(c, &d.model, cronModelOptions(a.model.models, d.model))
+		cronFieldLabel(c, trText("任务内容"), true)
+		components.TextBox(c, prompt, components.TextBoxOptions{Multiline: true}).
+			Placeholder(promptPH).FillWidth().Height(88)
+	})
+	ui.Column(c).Gap(space4).Children(func() {
+		cronFieldLabel(c, trText("模型"), true)
+		sel := components.NativeSelect(c, &d.model, cronModelOptions(a.model.models, d.model, a.model.defaultModel))
 		sel.Trigger.Label(trText("任务模型"))
+		a.modelConfigHint(c)
 	})
 }
 
-// cronModelOptions 返回定时任务可选模型：空值 = 跟随默认模型，其后是设置页已配置的模型名。
-// 当前草稿里的模型若不在已配置列表（被删除或由 Agent 指定），仍保留为一项并标注，
-// 避免打开编辑表单时下拉显示错位，或保存时把原值悄悄清空。
-func cronModelOptions(models []backend.ModelEntry, current string) []components.NativeSelectOption[string] {
-	return modelSelectOptions(models, current, trText("跟随默认模型"))
+// cronWorkspaceOptions 返回定时任务可选工作区（每个工作区显式绑定一个任务执行目录）。
+func cronWorkspaceOptions(list []backend.Workspace, current string) []components.NativeSelectOption[string] {
+	opts := make([]components.NativeSelectOption[string], 0, len(list)+1)
+	seen := map[string]bool{}
+	for _, ws := range list {
+		if ws.ID == "" || seen[ws.ID] {
+			continue
+		}
+		seen[ws.ID] = true
+		name := ws.Name
+		if name == "" {
+			name = workspaceBase(ws.Path)
+		}
+		opts = append(opts, components.NativeSelectOption[string]{Value: ws.ID, Label: name})
+	}
+	if cur := strings.TrimSpace(current); cur != "" && !seen[cur] {
+		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: cur + trText("（未找到）")})
+	}
+	return opts
 }
 
-// modelConfigured 报告模型名是否仍在当前配置的模型列表中；
+// cronModelOptions 返回定时任务可选模型：只列真实可用的已配置模型；
+// 全局默认模型后标注「· 默认」；草稿里的失效模型保留并标注「未配置/已停用」。
+func cronModelOptions(models []backend.ModelEntry, current, defaultModel string) []components.NativeSelectOption[string] {
+	return modelSelectOptions(models, current, defaultModel)
+}
+
+// modelConfigured 报告模型名是否仍在当前配置的模型列表中（含已停用条目）；
 // 用于卡片/选择器提示「未配置」，避免模型被删后只剩一个看不出问题的名字。
 func modelConfigured(models []backend.ModelEntry, name string) bool {
+	_, ok := modelEntry(models, name)
+	return ok
+}
+
+// modelEntry 按名称查找模型配置条目（含已停用），用于区分「未配置」与「已停用」。
+func modelEntry(models []backend.ModelEntry, name string) (backend.ModelEntry, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return false
+		return backend.ModelEntry{}, false
 	}
 	for _, m := range models {
 		if strings.TrimSpace(m.Name) == name {
+			return m, true
+		}
+	}
+	return backend.ModelEntry{}, false
+}
+
+// modelUnavailableSuffix 返回模型不可用时的提示后缀：未配置或已停用；可用时返回空串。
+func modelUnavailableSuffix(models []backend.ModelEntry, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	m, ok := modelEntry(models, name)
+	if !ok {
+		return trText("（未配置）")
+	}
+	if m.Disabled {
+		return trText("（已停用）")
+	}
+	return ""
+}
+
+// hasUsableModel 报告当前是否存在可选的已配置且未停用模型。
+func hasUsableModel(models []backend.ModelEntry) bool {
+	for _, m := range models {
+		if strings.TrimSpace(m.Name) != "" && !m.Disabled {
 			return true
 		}
 	}
 	return false
 }
 
-// modelSelectOptions 返回「空值默认项 + 设置页已配置模型名」的通用下拉选项。
-// 当前值不在已配置列表（被删除或由 Agent 指定）时仍保留并标注「未配置」，
-// 避免打开编辑表单时下拉显示错位，或保存时把原值悄悄清空。
-func modelSelectOptions(models []backend.ModelEntry, current, emptyLabel string) []components.NativeSelectOption[string] {
-	opts := []components.NativeSelectOption[string]{{Value: "", Label: emptyLabel}}
-	seen := map[string]bool{"": true}
+// modelOptionLabel 为全局默认模型追加「· 默认」标记；格式与输入区模型选择器一致。
+func modelOptionLabel(name, defaultModel string) string {
+	if name != "" && strings.TrimSpace(defaultModel) == name {
+		return name + trText(" · 默认")
+	}
+	return name
+}
+
+// modelSelectOptions 返回通用模型下拉选项：只列未停用的已配置模型，
+// 全局默认模型带「· 默认」标记；当前值失效时保留并标注「未配置/已停用」。
+func modelSelectOptions(models []backend.ModelEntry, current, defaultModel string) []components.NativeSelectOption[string] {
+	opts := make([]components.NativeSelectOption[string], 0, len(models)+1)
+	seen := map[string]bool{}
+	defaultModel = strings.TrimSpace(defaultModel)
 	for _, m := range models {
 		name := strings.TrimSpace(m.Name)
-		if name == "" || seen[name] {
+		if name == "" || m.Disabled || seen[name] {
 			continue
 		}
 		seen[name] = true
-		opts = append(opts, components.NativeSelectOption[string]{Value: name, Label: name})
+		opts = append(opts, components.NativeSelectOption[string]{
+			Value: name,
+			Label: modelOptionLabel(name, defaultModel),
+		})
 	}
 	if cur := strings.TrimSpace(current); cur != "" && !seen[cur] {
-		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: cur + trText("（未配置）")})
+		label := cur
+		if suffix := modelUnavailableSuffix(models, cur); suffix != "" {
+			label += suffix
+		}
+		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: label})
 	}
 	return opts
 }
 
-// modelUsable 报告模型中是否存在同名且未停用的条目（保存路由引用前校验用）。
+// defaultSelectableModel 返回可直接预选的全局默认模型；未配置或已停用时返回空串。
+func (a *chatApp) defaultSelectableModel() string {
+	name := strings.TrimSpace(a.model.defaultModel)
+	if modelUsable(a.model.models, name) {
+		return name
+	}
+	return ""
+}
+
+// modelConfigHint 在没有可用模型时给出配置提示，避免只显示一个空下拉框。
+func (a *chatApp) modelConfigHint(c *ui.Context) {
+	if hasUsableModel(a.model.models) {
+		return
+	}
+	components.Text(c, trText("请先在设置中配置模型")).FontSize(fontCaption).TextColor(c.Theme().Warning)
+}
+
+// modelUsable 报告模型中是否存在同名且未停用的条目（保存模型引用前校验用）。
 func modelUsable(models []backend.ModelEntry, name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -154,48 +247,51 @@ func modelUsable(models []backend.ModelEntry, name string) bool {
 	return false
 }
 
-// cronCreatePanel 渲染新建面板（仅展开时占地方）：
-// 字段带小标题、底部细分隔线隔开操作区，主按钮「创建任务」靠右，
-// 取消/关闭走弱化按钮，报错就地展示在操作区左侧。
-func (a *chatApp) cronCreatePanel(c *ui.Context) {
-	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(cardPadY, cardPadX).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Gap(space12).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			components.Text(c, trText("新建任务")).FontSize(fontBody).Bold().Grow(1)
-			if btn := components.IconButton(c, lucide.X(), trText("关闭新建面板"), components.IconButtonPlain); btn.Clicked() {
-				a.cron.createOpen = false
-				a.cron.err = ""
-			}
-		})
-
-		a.cronSpecFields(c, &a.cron.draftOpts, &a.cron.draftExpr, &a.cron.draftPrompt,
-			trText("cron 表达式，如 0 9 * * *"), trText("触发时执行的内容，如 总结昨天的任务进展"))
-
-		ui.Box(c).FillWidth().Height(1).Background(t.Border)
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if a.cron.err != "" {
-				components.Text(c, trText("创建失败：")+a.cron.err).
-					FontSize(fontCaption).TextColor(t.Danger).Selectable().Grow(1).MinWidth(120)
-			} else {
-				ui.Box(c).Grow(1)
-			}
-			if btn := components.Button(c, trText("取消"), components.ButtonGhost); btn.Clicked() {
-				a.cron.createOpen = false
-				a.cron.err = ""
-			}
-			if btn := components.Button(c, trText("创建任务"), components.ButtonPrimary); btn.Clicked() {
-				a.createCronJob()
-			}
+// cronCreateDialog 渲染新建定时任务弹窗：与其他新建/编辑弹窗一致，
+// 标题栏 + 可滚动表单正文 + 右下角取消/创建操作区，报错就地展示。
+func (a *chatApp) cronCreateDialog(c *ui.Context) {
+	st := &a.cron
+	if !st.createOpen {
+		return
+	}
+	closeDialog := func() {
+		st.createOpen = false
+		st.err = ""
+	}
+	dlg := frameDialog(c, &st.createOpen, dialogLG, func() {
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, trText("新建定时任务"), closeDialog)
+			scrollView(c).
+				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
+				a.cronSpecFields(c, &st.draftOpts, &st.draftExpr, &st.draftPrompt,
+					trText("cron 表达式，如 0 9 * * *"), trText("触发时执行的内容，如 总结昨天的任务进展"))
+				if st.err != "" {
+					components.Text(c, trText("创建失败：")+st.err).
+						FontSize(fontCaption).TextColor(c.Theme().Danger).Selectable()
+				}
+			})
+			dialogActions(c,
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, onClick: closeDialog},
+				dialogAction{label: trText("保存"), variant: components.ButtonPrimary, onClick: a.createCronJob},
+			)
 		})
 	})
+	// Esc / 遮罩关闭只清错误，保留草稿便于重新填写；程序化关闭不重复处理。
+	if dlg.Dismissed() {
+		st.err = ""
+	}
 }
 
 // createCronJob 校验并创建定时任务：空字段与非法时刻就地报错并阻止提交；
-// 成功后清空草稿、收起面板并经快照通道刷新列表。
+// 成功后清空草稿、关闭弹窗并经快照通道刷新列表。
 func (a *chatApp) createCronJob() {
 	spec, err := a.cron.draftOpts.toJobSpec(a.cron.draftExpr, a.cron.draftPrompt)
 	if err != nil {
 		a.cron.err = trErr(err)
+		return
+	}
+	if !modelUsable(a.model.models, spec.Model) {
+		a.cron.err = trText("所选模型不存在或已停用，请重新选择")
 		return
 	}
 	if _, err := a.backend.CreateCronJob(spec); err != nil {
@@ -211,59 +307,116 @@ func (a *chatApp) createCronJob() {
 	a.showNotice(trText("定时任务已创建"), true)
 }
 
-// cronEditForm 渲染行内编辑表单：类型、表达式/时刻与内容可改，
-// 保存走 Reschedule（保任务 ID 与运行状态）。
-// 草稿先本地校验：非法值就地报错并阻止提交，不落盘。
-func (a *chatApp) cronEditForm(c *ui.Context, j backend.CronJob) {
-	d := a.cron.editDraft[j.ID]
-	if d == nil {
-		d = newCronEditDraft(j)
-		a.cron.editDraft[j.ID] = d
+// openCronCreateDialog 打开新建弹窗；未选择工作区时默认当前会话所属工作区（否则第一个工作区）。
+func (a *chatApp) openCronCreateDialog() {
+	if a.rejectOtherOrdinaryDialog(dialogCronCreate) {
+		return
 	}
-	t := c.Theme()
-	ui.Box(c).FillWidth().Padding(space12, space14).Radius(radiusMD).
-		Background(t.Background.Mix(t.Text, .04)).Gap(space10).Children(func() {
-		components.Text(c, trText("编辑任务")).FontSize(fontCaption).Bold().TextColor(t.TextMuted)
-
-		a.cronSpecFields(c, &d.opts, &d.expr, &d.prompt, trText("cron 表达式"), trText("触发时执行的内容"))
-
-		ui.Row(c).FillWidth().Wrap().Gap(controlGap).AlignItems(ui.Center).Children(func() {
-			if msg := a.cron.editErr[j.ID]; msg != "" {
-				components.Text(c, msg).FontSize(fontCaption).TextColor(t.Danger).Selectable().Grow(1).MinWidth(120)
-			} else {
-				ui.Box(c).Grow(1)
-			}
-			if btn := components.Button(c, trText("取消"), components.ButtonGhost); btn.Clicked() {
-				delete(a.cron.editDraft, j.ID)
-				delete(a.cron.editErr, j.ID)
-			}
-			if btn := components.Button(c, trText("保存"), components.ButtonPrimary); btn.Clicked() {
-				a.saveCronEdit(j)
-			}
-		})
-	})
+	if a.cron.draftOpts.workspace == "" || a.workspaceByID(a.cron.draftOpts.workspace) == nil {
+		a.cron.draftOpts.workspace = a.defaultWorkspaceID()
+	}
+	if strings.TrimSpace(a.cron.draftOpts.model) == "" {
+		a.cron.draftOpts.model = a.defaultSelectableModel()
+	}
+	a.cron.err = ""
+	a.cron.createOpen = true
 }
 
-// saveCronEdit 校验并提交编辑：空字段/非法时刻就地报错；
-// 成功后乐观更新本地快照行并补拉。
+// cronJobByID 返回当前任务快照中的指定任务（找不到返回 nil）。
+func (a *chatApp) cronJobByID(id string) *backend.CronJob {
+	for i := range a.cron.jobs {
+		if a.cron.jobs[i].ID == id {
+			return &a.cron.jobs[i]
+		}
+	}
+	return nil
+}
+
+// openCronEditDialog 打开编辑弹窗并初始化该任务的完整草稿（含当前绑定工作区）。
+func (a *chatApp) openCronEditDialog(j backend.CronJob) {
+	if a.rejectOtherOrdinaryDialog(dialogCronEdit) {
+		return
+	}
+	a.cron.editID = j.ID
+	a.cron.editDraft = newCronEditDraft(j)
+	if strings.TrimSpace(a.cron.editDraft.opts.model) == "" {
+		a.cron.editDraft.opts.model = a.defaultSelectableModel()
+	}
+	a.cron.editErr = ""
+	a.cron.editOpen = true
+}
+
+// cancelCronEdit 关闭编辑弹窗并丢弃草稿与错误。
+func (a *chatApp) cancelCronEdit() {
+	a.cron.editOpen = false
+	a.cron.editID = ""
+	a.cron.editDraft = nil
+	a.cron.editErr = ""
+}
+
+// cronEditDialog 渲染编辑定时任务弹窗：字段与新建一致（含工作区选择），
+// 保存走 Reschedule（保任务 ID 与运行状态），失败保留弹窗与草稿并就地展示原因。
+func (a *chatApp) cronEditDialog(c *ui.Context) {
+	st := &a.cron
+	if !st.editOpen || st.editDraft == nil {
+		return
+	}
+	job := a.cronJobByID(st.editID)
+	title := trText("编辑定时任务")
+	if job != nil && strings.TrimSpace(job.Prompt) != "" {
+		title += " · " + clipText(job.Prompt, 20)
+	}
+	dlg := frameDialog(c, &st.editOpen, dialogLG, func() {
+		ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
+			dialogHeader(c, title, a.cancelCronEdit)
+			scrollView(c).
+				MaxHeight(dialogBodyMaxHeight(c)).Gap(space12).Children(func() {
+				a.cronSpecFields(c, &st.editDraft.opts, &st.editDraft.expr, &st.editDraft.prompt,
+					trText("cron 表达式"), trText("触发时执行的内容"))
+				if st.editErr != "" {
+					components.Text(c, trText("保存失败：")+st.editErr).
+						FontSize(fontCaption).TextColor(c.Theme().Danger).Selectable()
+				}
+			})
+			dialogActions(c,
+				dialogAction{label: trText("取消"), variant: components.ButtonOutline, onClick: a.cancelCronEdit},
+				dialogAction{label: trText("保存"), variant: components.ButtonPrimary, onClick: func() {
+					if job != nil {
+						a.saveCronEdit(*job)
+					}
+				}},
+			)
+		})
+	})
+	// Esc / 遮罩只把 editOpen 置 false；这里补清理编辑态与草稿，避免残留。
+	if dlg.Dismissed() {
+		a.cancelCronEdit()
+	}
+}
+
+// saveCronEdit 校验并提交编辑：空字段/非法时刻就地报错并保留弹窗；
+// 成功后关闭弹窗、乐观更新本地快照行并补拉。
 func (a *chatApp) saveCronEdit(j backend.CronJob) {
-	d := a.cron.editDraft[j.ID]
+	d := a.cron.editDraft
 	if d == nil {
 		return
 	}
 	spec, err := d.opts.toJobSpec(d.expr, d.prompt)
 	if err != nil {
-		a.cron.editErr[j.ID] = trErr(err)
+		a.cron.editErr = trErr(err)
+		return
+	}
+	if !modelUsable(a.model.models, spec.Model) {
+		a.cron.editErr = trText("所选模型不存在或已停用，请重新选择")
 		return
 	}
 	if err := a.backend.UpdateCronJob(j.ID, spec); err != nil {
-		a.cron.editErr[j.ID] = trErr(err)
+		a.cron.editErr = trErr(err)
 		return
 	}
-	delete(a.cron.editErr, j.ID)
-	delete(a.cron.editDraft, j.ID)
+	a.cancelCronEdit()
 	a.updateJobLocal(j.ID, func(u *backend.CronJob) {
-		u.Kind, u.Cron, u.OnceAt, u.Prompt, u.Model = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt, spec.Model
+		u.Kind, u.Cron, u.OnceAt, u.Prompt, u.Model, u.WorkspaceID = spec.Kind, spec.Cron, spec.OnceAt, spec.Prompt, spec.Model, spec.WorkspaceID
 	})
 	a.pollSnapshotsAsync()
 	a.showNotice(trText("定时任务已更新"), true)
@@ -284,17 +437,18 @@ func newCronEditDraft(j backend.CronJob) *cronEditDraft {
 
 // cronKindDraft 是定时任务类型的 UI 草稿（新建与编辑共用）。
 type cronKindDraft struct {
-	kind  string // "recurring" | "once"
-	model string // 可选：任务指定模型（空=跟随当前模型）
+	kind      string // "recurring" | "once"
+	model     string // 任务指定模型（保存实际模型名）
+	workspace string // 绑定的工作区 ID（必选）
 }
 
-// newCronKindDraft 按当前任务类型构造编辑草稿。
+// newCronKindDraft 按当前任务类型构造编辑草稿（保留任务绑定工作区）。
 func newCronKindDraft(j backend.CronJob) *cronKindDraft {
 	kind := j.Kind
 	if kind != backend.CronKindOnce {
 		kind = backend.CronKindRecurring
 	}
-	return &cronKindDraft{kind: kind, model: strings.TrimSpace(j.Model)}
+	return &cronKindDraft{kind: kind, model: strings.TrimSpace(j.Model), workspace: strings.TrimSpace(j.WorkspaceID)}
 }
 
 // toJobSpec 把类型草稿与输入转换为后端 JobSpec：
@@ -302,20 +456,28 @@ func newCronKindDraft(j backend.CronJob) *cronKindDraft {
 func (d cronKindDraft) toJobSpec(expr, prompt string) (backend.JobSpec, error) {
 	expr = strings.TrimSpace(expr)
 	prompt = strings.TrimSpace(prompt)
+	workspace := strings.TrimSpace(d.workspace)
+	model := strings.TrimSpace(d.model)
+	if workspace == "" {
+		return backend.JobSpec{}, fmt.Errorf("%s", trText("请选择工作区"))
+	}
 	if expr == "" {
 		return backend.JobSpec{}, fmt.Errorf("%s", trText("表达式或时刻不能为空"))
 	}
 	if prompt == "" {
 		return backend.JobSpec{}, fmt.Errorf("%s", trText("内容不能为空"))
 	}
+	if model == "" {
+		return backend.JobSpec{}, fmt.Errorf("%s", trText("请选择模型"))
+	}
 	if d.kind == backend.CronKindOnce {
 		at, ok := parseOnceTime(expr)
 		if !ok {
 			return backend.JobSpec{}, fmt.Errorf(trText("无法解析时刻 %q，请用 2026-11-25 22:00 格式"), expr)
 		}
-		return backend.JobSpec{Kind: backend.CronKindOnce, OnceAt: at, Prompt: prompt, Model: strings.TrimSpace(d.model)}, nil
+		return backend.JobSpec{Kind: backend.CronKindOnce, OnceAt: at, Prompt: prompt, Model: model, WorkspaceID: workspace}, nil
 	}
-	return backend.JobSpec{Kind: backend.CronKindRecurring, Cron: expr, Prompt: prompt, Model: strings.TrimSpace(d.model)}, nil
+	return backend.JobSpec{Kind: backend.CronKindRecurring, Cron: expr, Prompt: prompt, Model: model, WorkspaceID: workspace}, nil
 }
 
 // defaultCronKindDraft 是新建表单的默认类型。

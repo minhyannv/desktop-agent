@@ -35,8 +35,21 @@ func pageLayoutWidth(c *ui.Context, width float32, body func()) {
 // 预留悬浮滚动条的 gutter（主题 ScrollbarWidth=8 + 6 间隙），避免全宽输入框、
 // 卡片、勾选列表的右边缘被覆盖式滚动条压住。所有内部滚动区域都应通过它创建，
 // 而不是直接调用 components.ScrollView（见 TestScrollViewsUseStandardGutter）。
-func scrollView(c *ui.Context, options components.ScrollViewOptions) ui.Element {
-	return components.ScrollView(c, options).Padding(0, scrollViewGutter, 0, 0)
+func scrollView(c *ui.Context) ui.Element {
+	return components.ScrollView(c, components.ScrollViewOptions{}).Padding(0, scrollViewGutter, 0, 0)
+}
+
+// scrollList 是应用标准的虚拟列表：与 scrollView 保持同一套右侧 gutter，
+// 让滚动条滑块和卡片右边缘的相对位置在所有页面一致，不压住卡片内容。
+// 业务代码应通过它创建 List，而不是直接调用 components.List。
+func scrollList(c *ui.Context, state *components.ListState, count int, row func(int)) ui.Element {
+	return components.List(c, state, count, row).Padding(0, scrollViewGutter, 0, 0)
+}
+
+// scrollFollowList 是直接使用 MyGo ListState 的标准列表包装（用于需要 FollowEnd/AtEnd 的流式区域）：
+// 与 scrollList 共用同一套右侧 gutter，避免滚动条覆盖内容。
+func scrollFollowList(c *ui.Context, state *ui.ListState, count int, row func(int)) ui.Element {
+	return ui.List(c, state, count, row).Padding(0, scrollViewGutter, 0, 0)
 }
 
 // pageHeader 渲染页头：标题 + 可选副标题，右侧放页面级操作。
@@ -68,6 +81,6 @@ func listSearchOnChange(c *ui.Context, value *string, placeholder string, onChan
 	box := components.TextBox(c, value, components.TextBoxOptions{}).
 		Placeholder(placeholder).Width(searchBoxWidth)
 	if onChange != nil {
-		box = box.OnChange(onChange)
+		box.OnChange(onChange)
 	}
 }

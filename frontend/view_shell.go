@@ -16,7 +16,7 @@ import (
 func (a *chatApp) view(c *ui.Context) {
 	// 全局快捷键：Ctrl/Cmd+N 新建对话（自动切回对话页）、Ctrl/Cmd+, 打开设置。
 	c.OnShortcut(ui.Cmd, ui.KeyN, func() {
-		a.newSessionAction(true)
+		a.newSessionAction()
 	})
 	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { a.openSettings() })
 
@@ -58,7 +58,8 @@ func (a *chatApp) view(c *ui.Context) {
 // blockingModalOpen 报告是否存在必须立即处理的阻断式弹窗（权限确认、
 // 模型提问、危险操作确认）。这类弹窗独占最上层，拦截全局新建/打开设置等动作。
 func (a *chatApp) blockingModalOpen() bool {
-	return a.perm.pending != nil || a.askUser.pending != nil || a.confirm.pending != nil
+	id := a.session.sessionID
+	return a.permPending[id] != nil || a.askPending[id] != nil || a.confirm.pending != nil
 }
 
 // noticeToast 以悬浮 Toast 展示限时提示（成功/失败反馈）。外层容器穿透点击，
@@ -90,46 +91,34 @@ func (a *chatApp) noticeToast(c *ui.Context) {
 	})
 }
 
-// leftNav 渲染左侧导航：上部按职责分三组——协作（对话 / 定时任务）、
-// 能力（工具 / 技能 / 插件 / 子代理）、助手（人格 / 记忆 / 指令）；
-// 这些是页面菜单项，选中项强调色加粗，仅带快捷键的入口悬停显示提示。
-// 设置是打开弹窗的工具动作、不对应导航页，因此独立放在分隔线下的底部
-// 工具条里（纯图标按钮），不参与菜单选中态，避免和页面入口混淆。
-// 徽标只展示有意义的数字：定时任务数、已启用的工具数/技能数；记忆无启用态不占徽标。
+// leftNav 是单列侧边栏：工作区/任务列表放在最上方（最常用），下方分隔线后用全局功能入口
+// （定时任务、工具、技能、插件、子代理、人格、记忆、指令）。任务即会话，不再有独立的「对话」菜单。
+// 中间内容区整体可滚动，工作区或任务很多时出现滚动条；设置固定在底部，不参与页面选中态。
+// 徽标只展示有意义的数字：运行中的定时任务数；配置项不展示数量。
 func (a *chatApp) leftNav(c *ui.Context) {
 	t := c.Theme()
-	// build 构建单个导航项元素；调用方负责 Tooltip 与 OnClick。
+	// build 构建单个导航项：图标 + 文字（自然宽度，避免被压缩成省略号），仅在有动态数字时挂右侧角标。
 	build := func(label string, selected bool, icon *ui.SVG, count int) ui.Element {
-		return components.SidebarItemWithContent(c, label, selected,
-			func(c *ui.Context, size float32) {
-				// 图标随选中态变色：当前页强调色、其余弱化。
-				color := t.TextMuted
-				if selected {
-					color = t.Accent
-				}
-				components.Icon(c, icon).Size(size, size).TextColor(color)
-			},
-			func(c *ui.Context) ui.Element {
-				// 文字随选中态变色加粗，与图标一起标识当前页。
-				text := components.Text(c, label).SingleLine()
-				if selected {
-					text.TextColor(t.Accent).Bold()
-				}
-				return text
-			},
-			func(c *ui.Context, size float32) {
-				if count > 0 {
-					components.Badge(c, fmt.Sprint(count), components.BadgeOptions{})
-				}
-			})
-	}
-	// item 构建并绑定导航项：点击切换到对应导航页。
-	item := func(id, label, tip string, icon *ui.SVG, count int) {
-		el := build(trText(label), a.nav == id, icon, count)
-		if tip != "" {
-			el = el.Tooltip(tip)
+		leading := func(c *ui.Context, size float32) {
+			color := t.TextMuted
+			if selected {
+				color = t.Accent
+			}
+			components.Icon(c, icon).Size(size, size).TextColor(color)
 		}
-		el.OnClick(func() { a.setNav(id) })
+		if count <= 0 {
+			el := components.SidebarItemWithLeading(c, label, selected, leading)
+			if selected {
+				el.TextColor(t.Accent).Bold()
+			}
+			return el
+		}
+		return components.SidebarItemWithSlots(c, label, selected, leading, func(c *ui.Context, _ float32) {
+			components.Badge(c, fmt.Sprint(count), components.BadgeOptions{})
+		})
+	}
+	item := func(id, label string, icon *ui.SVG, count int) {
+		build(trText(label), a.nav == id, icon, count).OnClick(func() { a.setNav(id) })
 	}
 	runningCron := 0
 	for _, on := range a.cron.running {
@@ -137,60 +126,37 @@ func (a *chatApp) leftNav(c *ui.Context) {
 			runningCron++
 		}
 	}
-	mcpFailed := 0
-	for _, s := range a.snapshots.mcps {
-		if s.LastError != "" {
-			mcpFailed++
-		}
-	}
+	// 侧栏徽标只保留运行中的定时任务数；工具等配置项不展示数量或失败数。
 	ui.Column(c).Fill().Padding(shell.HeaderHeight(c), 0, 0, 0).
-		// 浅灰侧栏（5% 对比度）：与右侧暖白内容区拉开层次（3% 在 #fcfbf9 底色上过淡，左右像连成一片）。
+		// 浅灰侧栏（5% 对比度）：与右侧暖白内容区拉开层次。
 		Background(t.Background.Mix(t.Text, .05)).
 		Children(func() {
-			// 上部导航菜单占满剩余高度，把设置工具条固定在侧栏底部。
-			ui.Column(c).FillWidth().Grow(1).Children(func() {
-				// 当前工作区入口：点击打开切换弹窗（仅改变工作区，会话/记忆共享）。
-				a.workspaceSwitcher(c)
+			// 中间内容区：工作区/任务 + 全局功能入口整体滚动，避免任务多时内容被截断。
+			scrollView(c).FillWidth().Grow(1).Children(func() {
+				// 工作区/任务列表：最高频入口放最上方，带明确的「工作区」标题。
+				a.taskSidebar(c)
+				// 分隔线：工作区/任务与全局功能入口是并列区块，不是包含关系。
+				ui.Box(c).FillWidth().Height(1).Background(t.Border).
+					Margin(t.Space(2), t.Space(3), 0, t.Space(3))
+				// 全局功能入口：图标 + 文字。
 				components.Sidebar(c).Children(func() {
-					a.navSection(c, trText("协作"), func() {
-						item("chat", trText("对话"), acceleratorLabel("CmdOrCtrl+N")+trText(" 新建对话"), lucide.MessageCircle(), 0)
-						item("cron", trText("定时任务"), "", lucide.AlarmClock(), runningCron)
-					})
-					a.navSection(c, trText("能力"), func() {
-						item("tools", trText("工具"), "", lucide.Wrench(), mcpFailed)
-						item("skills", trText("技能"), "", lucide.BookOpen(), 0)
-						item("plugins", trText("插件"), "", lucide.Plug(), 0)
-						item("subagents", trText("子代理"), "", lucide.Bot(), 0)
-					})
-					a.navSection(c, trText("助手"), func() {
-						item("soul", trText("人格"), "", lucide.Sparkles(), 0)
-						item("memory", trText("记忆"), "", lucide.Brain(), 0)
-						item("commands", trText("指令"), "", lucide.Command(), 0)
-					})
+					item("cron", trText("定时任务"), lucide.AlarmClock(), runningCron)
+					item("tools", trText("工具"), lucide.Wrench(), 0)
+					item("skills", trText("技能"), lucide.BookOpen(), 0)
+					item("plugins", trText("插件"), lucide.Plug(), 0)
+					item("subagents", trText("子代理"), lucide.Bot(), 0)
+					item("soul", trText("人格"), lucide.Sparkles(), 0)
+					item("memory", trText("记忆"), lucide.Brain(), 0)
+					item("commands", trText("指令"), lucide.Command(), 0)
 				})
 			})
-			// 底部工具条：设置是弹窗动作而不是导航页，用分隔线 + 纯图标按钮
-			// 与上方整行菜单项拉开层级；打开设置不改变当前页面选中态。
+			// 底部设置：打开弹窗的工具动作，与上方滚动内容用分隔线隔开，不进入选中态。
 			ui.Box(c).FillWidth().Height(1).Background(t.Border).
-				Margin(t.Space(2), t.Space(3), 0, t.Space(3))
-			ui.Row(c).FillWidth().AlignItems(ui.Center).
-				Padding(t.Space(2), t.Space(3), t.Space(1), t.Space(3)).Children(func() {
-				label := trText("设置") + " (" + acceleratorLabel("CmdOrCtrl+,") + ")"
-				if components.IconButton(c, lucide.Settings(), label, components.IconButtonPlain).Clicked() {
-					a.openSettings()
-				}
+				Margin(0, t.Space(3), 0, t.Space(3))
+			components.Sidebar(c).Children(func() {
+				el := build(trText("设置"), false, lucide.Settings(), 0)
+				el.Tooltip(trText("设置") + " (" + acceleratorLabel("CmdOrCtrl+,") + ")")
+				el.OnClick(a.openSettings)
 			})
 		})
-}
-
-// navSection 渲染导航分组：小号弱化标签 + 组内条目。
-// 不复用组件库 SidebarSection：分组标签字号更小一档（0.75rem），
-// 与可点条目拉开视觉层级。
-func (a *chatApp) navSection(c *ui.Context, label string, fn func()) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().MinWidth(0).Gap(t.Space(2)).Children(func() {
-		components.Text(c, label).FontSize(t.Rem(.75)).Bold().TextColor(t.TextMuted).
-			Padding(t.Space(1), t.Space(2), t.Space(1), t.Space(2))
-		fn()
-	})
 }

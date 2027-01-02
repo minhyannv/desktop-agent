@@ -722,34 +722,3 @@ func readRedirectWord(s string, start int) (string, int) {
 	}
 	return b.String(), i
 }
-
-// redirectTarget 解析输出重定向 token（>、>>、2>、1>、&>、>&、>|），返回目标路径。
-// 目标为空（如 `echo x > out` 的 `>`）时由调用方取下一个 token。
-// 含 > 但不是重定向的普通词（如 `a>b`、引号内文本）返回 ok=false。
-func redirectTarget(f string) (string, bool) {
-	idx := strings.IndexByte(f, '>')
-	if idx < 0 {
-		return "", false
-	}
-	prefix := f[:idx]
-	if prefix != "" && prefix != "&" && !allDigits(prefix) {
-		return "", false
-	}
-	target := f[idx+1:]
-	target = strings.TrimLeft(target, ">")   // >> 追加
-	target = strings.TrimPrefix(target, "|") // >| 覆盖
-	return target, true
-}
-
-// allDigits 报告 s 非空且全为 ASCII 数字（重定向前的 fd 编号，如 2>、1>）。
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}

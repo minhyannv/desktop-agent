@@ -22,9 +22,7 @@ type configSnapshot struct {
 	theme           string
 	language        string
 	memoryEnabled   bool
-	utilityModel    string
 	subagentModel   string
-	fallbackModels  []string
 	sessionModels   map[string]string
 }
 
@@ -63,9 +61,7 @@ func (c *Config) snapshotLocked() configSnapshot {
 		theme:           c.theme,
 		language:        c.language,
 		memoryEnabled:   c.memoryEnabled,
-		utilityModel:    c.utilityModel,
 		subagentModel:   c.subagentModel,
-		fallbackModels:  append([]string(nil), c.fallbackModels...),
 		sessionModels:   copyStringMap(c.sessionModels),
 	}
 }
@@ -88,9 +84,7 @@ func (c *Config) restoreLocked(s configSnapshot) {
 	c.theme = s.theme
 	c.language = s.language
 	c.memoryEnabled = s.memoryEnabled
-	c.utilityModel = s.utilityModel
 	c.subagentModel = s.subagentModel
-	c.fallbackModels = s.fallbackModels
 	c.sessionModels = s.sessionModels
 }
 

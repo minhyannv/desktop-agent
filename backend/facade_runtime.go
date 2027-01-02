@@ -117,7 +117,7 @@ func (s *System) SetToolEnabled(name string, enabled bool) error {
 	if err := s.cfg.SetToolEnabled(name, enabled); err != nil {
 		return err
 	}
-	s.agent.RefreshContext()
+	s.refreshRuntimesContext()
 	s.logConfigUpdated("setToolEnabled", "tool", name, "enabled", enabled)
 	return nil
 }
@@ -186,7 +186,7 @@ func (s *System) SetSkillEnabled(name string, enabled bool) error {
 	if err := s.cfg.SetSkillEnabled(name, enabled); err != nil {
 		return err
 	}
-	s.agent.RefreshContext()
+	s.refreshRuntimesContext()
 	s.logConfigUpdated("setSkillEnabled", "skill", name, "enabled", enabled)
 	return nil
 }
@@ -217,7 +217,7 @@ func (s *System) WriteSkill(srcName, content string) error {
 	if err := s.skills.WriteSkill(srcName, content); err != nil {
 		return err
 	}
-	s.agent.RefreshContext()
+	s.refreshRuntimesContext()
 	s.logger().Info("skill written", "src", srcName)
 	return nil
 }
@@ -232,7 +232,7 @@ func (s *System) ImportSkillZip(zipPath string) (string, error) {
 		return "", err
 	}
 	s.logger().Info("skill imported", "name", name, "zip", zipPath)
-	s.agent.RefreshContext()
+	s.refreshRuntimesContext()
 	return name, nil
 }
 
@@ -244,7 +244,7 @@ func (s *System) DeleteSkill(name string) error {
 	if err := s.skills.DeleteSkill(name); err != nil {
 		return err
 	}
-	s.agent.RefreshContext()
+	s.refreshRuntimesContext()
 	s.logger().Info("skill deleted", "name", name)
 	return nil
 }
@@ -258,7 +258,7 @@ func (s *System) SetMCPServerEnabled(name string, enabled bool) error {
 		return err
 	}
 	if enabled {
-		// 连接是网络/进程 IO（最长 30s）：放后台，前端经状态轮询看到结果。
+		// 连接是网络/进程 IO（最长 30s）：放后台，完成后经 MCP 状态变化事件通知前端。
 		seq := s.beginMCPOp(name)
 		s.connectMCPAsync("mcp.enable", name, seq, "mcp: connect on enable failed")
 	} else {

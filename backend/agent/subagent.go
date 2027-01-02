@@ -74,11 +74,6 @@ func (a *Agent) SpawnNamedSubagent(ctx context.Context, agentType, description s
 	return a.spawnSubagentWithDef(ctx, &def, description)
 }
 
-// subagentSystemPrompt 组装默认子代理系统提示（基础身份 + 工作目录 + 技能说明）。
-func (a *Agent) subagentSystemPrompt() string {
-	return a.subagentSystemPromptFor(a.defaultSubagentDef())
-}
-
 // resolveSubagentLLM 返回一轮子代理调用的 LLM 客户端、模型名与模型配置：
 //   - def.Model 非空：按名称在配置的模型列表中查找，使用该模型独立的 BaseURL/APIKey
 //     （未配置该名称时报错，而不是把名字硬塞给当前端点的 client）；
@@ -100,7 +95,7 @@ func (a *Agent) resolveSubagentLLM(def *SubagentDef) (openai.Client, string, *co
 		target = strings.TrimSpace(def.Model)
 	}
 	if target == "" && isDefault {
-		target = strings.TrimSpace(a.cfg.ModelRoutingInfo().SubagentModel)
+		target = strings.TrimSpace(a.cfg.DefaultSubagentModel())
 	}
 	if target != "" {
 		info := a.cfg.LLMInfo()
@@ -541,14 +536,15 @@ func subagentRequestModel(name string, cfg *config.ModelConfig) string {
 	return name
 }
 
-// trimSubagentMessages 在子代理上下文超过模型窗口 60% 时裁剪旧消息：
+// trimSubagentMessages 在子代理上下文超过模型窗口 90% 时裁剪旧消息：
 // 保留 system 与首条 user 消息，丢弃中间旧对话，只保留最近若干条，
 // 裁剪起点落在非 tool 消息上，避免产生孤儿 tool result。
 func trimSubagentMessages(msgs []openai.ChatCompletionMessageParamUnion, cfg config.ModelConfig) []openai.ChatCompletionMessageParamUnion {
-	if cfg.ContextWindow <= 0 {
-		return msgs
+	w := cfg.ContextWindow
+	if w <= 0 {
+		w = config.DefaultModelContextWindow
 	}
-	limit := int(int64(cfg.ContextWindow) * 4 * 60 / 100)
+	limit := int(int64(w) * 4 * contextWindowCompactPercent / 100)
 	if compact.EstimateSize(msgs) <= limit {
 		return msgs
 	}

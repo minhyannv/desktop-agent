@@ -2,22 +2,21 @@ package backend
 
 import (
 	"runtime"
+	"strings"
 
 	"desktop-agent/backend/config"
-	"desktop-agent/backend/session"
+	"desktop-agent/backend/errcode"
 )
 
 func (s *System) Config() ConfigInfo {
 	info := s.cfg.LLMInfo()
 	degraded, degradeReason := s.cfg.LoadDegraded()
 	uiPrefs := s.cfg.UIPreferencesInfo()
-	routing := s.cfg.ModelRoutingInfo()
 	return ConfigInfo{
 		Models:               info.Models,
 		ActiveModel:          info.Model,
 		Version:              Version,
 		GoVersion:            runtime.Version(),
-		WorkDir:              s.currentWorkspace(),
 		ConfigPath:           s.cfg.Path(),
 		SensitiveWordPath:    sensitiveWordsPath(s.dataDir),
 		SMTP:                 s.cfg.SMTPInfo(),
@@ -31,10 +30,7 @@ func (s *System) Config() ConfigInfo {
 		Theme:                uiPrefs.Theme,
 		Language:             uiPrefs.Language,
 		KeychainKind:         s.keychainKind(),
-		UtilityModel:         routing.UtilityModel,
-		SubagentModel:        routing.SubagentModel,
-		FallbackModels:       routing.FallbackModels,
-		SessionModel:         s.cfg.SessionModel(s.agent.SessionID()),
+		SubagentModel:        s.cfg.DefaultSubagentModel(),
 	}
 }
 
@@ -46,45 +42,15 @@ func (s *System) logConfigUpdated(op string, fields ...any) {
 	s.logger().Info("config updated", append([]any{"op", op}, fields...)...)
 }
 
-// SetActiveModel 切换当前模型（输入框左下角选择器）；返回写盘错误。
-func (s *System) SetActiveModel(name string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.cfg.SetActiveModel(name); err != nil {
-		return err
-	}
-	// 配置变更下一回合生效：进行中的回合在开头已绑定模型与客户端，不受影响。
-	s.agent.ApplyConfig()
-	s.logConfigUpdated("setActiveModel", "model", name)
-	return nil
-}
-
-// SaveModelsAndRouting 原子保存模型列表、当前模型与模型路由（单次 config.json 落盘），
+// SaveModelsAndSubagentModel 原子保存模型列表、当前模型与默认子代理模型（单次 config.json 落盘），
 // 任一步校验或写盘失败时全部保持原值。
-func (s *System) SaveModelsAndRouting(models []ModelEntry, active, utility, subagent string, fallbacks []string) error {
+func (s *System) SaveModelsAndSubagentModel(models []ModelEntry, active, subagent string) error {
 	defer s.bumpStateVersion()
-	if err := s.cfg.SetModelsAndRouting(models, active, utility, subagent, fallbacks); err != nil {
+	if err := s.cfg.SetModelsAndSubagentModel(models, active, subagent); err != nil {
 		return err
 	}
-	if s.agent != nil {
-		s.agent.ApplyConfig()
-	}
-	s.logConfigUpdated("saveModelsAndRouting", "count", len(models))
-	return nil
-}
-
-// SaveModels 整体替换模型列表并指定当前模型；返回校验或写盘错误。
-// 密钥写 SecretStore 与配置落盘的一致性由 config.Config.SetModels 统一收口。
-func (s *System) SaveModels(models []ModelEntry, active string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.cfg.SetModels(models, active); err != nil {
-		return err
-	}
-	if s.agent != nil {
-		s.agent.ApplyConfig()
-	}
-	s.logConfigUpdated("saveModels", "count", len(models), "active", active)
+	s.applyConfigToRuntimes()
+	s.logConfigUpdated("saveModels", "count", len(models), "active", active, "subagent", subagent)
 	return nil
 }
 
@@ -96,31 +62,43 @@ func (s *System) keychainKind() string {
 	return s.secrets.Kind()
 }
 
-// SearchSessions 在全部会话中做全文搜索。
-func (s *System) SearchSessions(query string) []session.SearchHit {
-	if s.agent == nil {
-		return []session.SearchHit{}
-	}
-	return s.agent.SearchSessions(query)
-}
-
 // SubmitWithFiles 读取用户选择的图片附件并提交回合（图片转 data URL），仅支持图片。
 // 返回 nil 表示回合已受理；否则返回可直接展示给用户的原因：
 // 附件校验失败（格式/大小/读取）、或引擎未受理（ErrTurnBusy）。
 // 附件读取与 base64 编码是阻塞 IO（最多 20MB），调用方应放在后台线程执行。
-func (s *System) SubmitWithFiles(input string, paths []string) error {
+func (s *System) SubmitWithFiles(sessionID, input string, paths []string) error {
 	defer s.bumpStateVersion()
 
+	hasPath := false
+	for _, p := range paths {
+		if strings.TrimSpace(p) != "" {
+			hasPath = true
+			break
+		}
+	}
+	if hasPath {
+		if s.cfg == nil {
+			return errcode.New(errcode.ErrModelDoesNotSupportImages)
+		}
+		model, ok := s.cfg.SessionModelConfig(sessionID)
+		if !ok || !model.Vision {
+			return errcode.New(errcode.ErrModelDoesNotSupportImages)
+		}
+	}
 	atts, err := loadAttachments(paths)
 	if err != nil {
 		s.logger().Warn("attachments: load failed", "error", err)
 		return err
 	}
+	rt, err := s.runtimeFor(sessionID)
+	if err != nil {
+		return err
+	}
 	var accepted bool
 	if len(atts) == 0 {
-		accepted = s.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
+		accepted = rt.engine.SubmitTurn(s.expandSlashInput(input), input, nil)
 	} else {
-		accepted = s.engine.SubmitTurn(s.expandSlashInput(input), input, atts)
+		accepted = rt.engine.SubmitTurn(s.expandSlashInput(input), input, atts)
 	}
 	if !accepted {
 		return ErrTurnBusy

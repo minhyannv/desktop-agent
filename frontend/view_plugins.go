@@ -85,7 +85,7 @@ func (a *chatApp) installedPluginsPanel(c *ui.Context) {
 	}
 
 	a.lists.pluginList.Key = func(i int) any { return plugins[i].Name }
-	components.List(c, &a.lists.pluginList, len(plugins), func(i int) {
+	scrollList(c, &a.lists.pluginList, len(plugins), func(i int) {
 		a.pluginCard(c, plugins[i])
 	}).Grow(1).Gap(space8)
 }

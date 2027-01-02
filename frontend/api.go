@@ -7,35 +7,30 @@ import "desktop-agent/backend"
 // SettingsAPI 运行时配置。backend.System 实现全部角色；测试可整体替换，
 // 新页面也可只依赖所需角色接口。
 type ChatAPI interface {
-	StateVersion() uint64     // 后端单调状态版本（纯内存读，用于快照一致性核对）
-	Submit(input string) bool // 提交用户输入开始回合；忙时返回 false
-	// SendQueuedNow 把当前回合排队中的插话立即作为下一回合发送。
-	SendQueuedNow(displays []string) ([]string, error)
-	// 带本地图片附件提交回合（阻塞读图/编码，调用方应放在后台线程）。
+	StateVersion() uint64                // 后端单调状态版本（纯内存读，用于快照一致性核对）
+	Submit(sessionID, input string) bool // 提交用户输入开始回合；会话忙时返回 false
+	// SendQueuedNow 把指定会话当前回合排队中的插话立即作为下一回合发送。
+	SendQueuedNow(sessionID string, displays []string) ([]string, error)
+	// 带本地图片附件提交指定会话回合（阻塞读图/编码，调用方应放在后台线程）。
 	// nil=已受理；error=可直接展示的失败原因（附件校验失败或 backend.ErrTurnBusy）。
-	SubmitWithFiles(input string, paths []string) error
-	Steer(input string) error                      // 向进行中的回合插入引导消息；不可插入时返回原因
-	Cancel()                                       // 请求中断当前进行中的回合（幂等）
-	ContextUsage() backend.ContextUsage            // 上下文占用快照（token 估算 + 压缩状态）
-	ModelHealth() []backend.ModelHealthInfo        // 模型运行时健康状态
-	HistoryTurns() []backend.TurnSummary           // 跨重启持久化的回合摘要（恢复对话展示）
-	SetOnEvent(fn func(backend.AgentEvent))        // 注册事件回调（唯一事件通道）
-	SetPermissionAsker(fn backend.PermissionAsker) // 注册权限确认通道（未注册时后端安全拒绝）
-	SetUserAsker(fn backend.UserAsker)             // 注册用户提问通道（未注册时 ask_user 自动降级）
+	SubmitWithFiles(sessionID, input string, paths []string) error
+	Steer(sessionID, input string) error                 // 向指定会话进行中的回合插入引导消息；不可插入时返回原因
+	Cancel(sessionID string)                             // 请求中断指定会话当前进行中的回合（幂等）
+	ContextUsage(sessionID string) backend.ContextUsage  // 指定会话上下文占用快照（token 估算 + 压缩状态）
+	ModelHealth() []backend.ModelHealthInfo              // 模型运行时健康状态
+	HistoryTurns(sessionID string) []backend.TurnSummary // 跨重启持久化的回合摘要（恢复对话展示）
+	SetOnEvent(fn func(backend.AgentEvent))              // 注册事件回调（唯一事件通道）
+	SetPermissionAsker(fn backend.PermissionAsker)       // 注册权限确认通道（未注册时后端安全拒绝）
+	SetUserAsker(fn backend.UserAsker)                   // 注册用户提问通道（未注册时 ask_user 自动降级）
 }
 
 type SessionAPI interface {
-	ListSessions() []backend.SessionMeta                    // 会话列表（按更新时间倒序）
-	SessionID() string                                      // 后端当前会话 ID（会话同步的权威来源）
-	NewSession() string                                     // 新建会话并切换（返回新会话 ID）
-	SwitchSession(id string) bool                           // 切换会话（重置并加载目标会话历史）
-	RenameSession(id, title string) bool                    // 重命名会话标题（空标题/不存在返回 false）
-	ExportSession(id, path string) error                    // 把指定会话导出为 Markdown 到用户选定路径
-	DeleteSession(id string) bool                           // 删除会话
-	SearchSessions(query string) []backend.SessionSearchHit // 会话全文搜索
-	SessionModel() string                                   // 当前会话生效模型
-	SetSessionModel(name string) error                      // 设置当前会话模型覆盖
-	ListTodos() []backend.Todo                              // agent 计划快照（todo_write 写入，按会话隔离）
+	ListSessions() []backend.SessionMeta                                      // 全部会话列表（按更新时间倒序）
+	NewSession(workspaceID string, isolate bool) (backend.SessionMeta, error) // 在工作区新建会话；isolate 时创建 git worktree
+	DeleteSession(id string, force bool) error                                // 删除会话（运行中拒绝；worktree 有未提交改动时需 force）
+	SessionModel(sessionID string) string                                     // 指定会话生效模型
+	SetSessionModel(sessionID, name string) error                             // 设置指定会话模型覆盖
+	ListTodos(sessionID string) []backend.Todo                                // 指定会话 agent 计划快照
 }
 
 type CronAPI interface {
@@ -78,15 +73,18 @@ type CapabilityAPI interface {
 }
 
 type SettingsAPI interface {
-	Config() backend.ConfigInfo // 配置快照（含当前工作目录）
-	// SwitchWorkspace 切换当前工作目录（校验存在、排除数据目录、回合/任务运行中拒绝）
-	SwitchWorkspace(dir string) error
-	// RecentWorkspaces 返回最近使用过的工作目录（最近在前，不含当前目录）
-	RecentWorkspaces() []string
+	Config() backend.ConfigInfo // 配置快照
+	// 工作区注册表（全局工作区列表、添加/移除；重名/重叠由后端校验）。
+	Workspaces() []backend.Workspace
+	CreateWorkspace(dir string) (backend.Workspace, error)
+	WorkspaceIsGit(id string) bool // 实时检测工作区当前是否为 Git 仓库
+	RemoveWorkspace(id string) error
+	// Git worktree 任务：查看隔离目录相对基准的差异、合并前状态、合并回工作区仓库。
+	WorktreeDiff(sessionID string) (string, error)
+	WorktreeStatus(sessionID string) (backend.WorktreeStatus, error)
+	MergeWorktree(sessionID string) error
 	ExportLogs(path string) error                                                                                            // 把日志文件夹打包为 zip 写入用户选定路径
-	SetActiveModel(name string) error                                                                                        // 切换当前模型
-	SaveModels(models []backend.ModelEntry, active string) error                                                             // 整体替换模型列表
-	SaveModelsAndRouting(models []backend.ModelEntry, active, utility, subagent string, fallbacks []string) error            // 原子保存模型与路由
+	SaveModelsAndSubagentModel(models []backend.ModelEntry, active, subagent string) error                                   // 原子保存模型与默认子代理模型
 	SetSMTP(cfg backend.SMTPConfig) error                                                                                    // 更新 send_email 工具使用的 SMTP 配置
 	ScriptHooks() []backend.ScriptHookConfig                                                                                 // 用户脚本 hook 配置快照（按配置顺序）
 	SetScriptHooks(list []backend.ScriptHookConfig) error                                                                    // 整体替换用户脚本 hook 列表（下一次事件触发生效）
@@ -111,7 +109,6 @@ type SettingsAPI interface {
 	InstallUpdate() error
 	ExportBackup(path string) error
 	ImportBackup(path string) (*backend.BackupImportSummary, error)
-	SetModelRouting(utility, subagent string, fallbacks []string) error
 	TestModel(entry backend.ModelEntry) error
 	FetchModelList(entry backend.ModelEntry) ([]string, error)
 }

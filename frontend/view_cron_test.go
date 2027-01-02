@@ -90,8 +90,8 @@ func TestCronJobStatusDerivation(t *testing.T) {
 	}
 }
 
-// TestCronJobActionsDerivation 覆盖操作条推导：运行中可取消、
-// 空闲活跃可立即运行、停用任务可立即运行并启用、终态任务无启停操作。
+// TestCronJobActionsDerivation 覆盖操作条推导：运行中可取消、空闲任务均可立即运行
+// （含已停用与一次性终态任务，手动运行不改变调度）。
 func TestCronJobActionsDerivation(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -99,17 +99,68 @@ func TestCronJobActionsDerivation(t *testing.T) {
 		running bool
 		want    cronJobActionsSet
 	}{
-		{"空闲活跃", backend.CronJob{State: backend.CronStateActive}, false, cronJobActionsSet{runNow: true, pause: true}},
-		{"运行中活跃", backend.CronJob{State: backend.CronStateActive}, true, cronJobActionsSet{cancelRun: true, pause: true}},
-		{"运行中已停用", backend.CronJob{State: backend.CronStatePaused}, true, cronJobActionsSet{cancelRun: true, enable: true}},
-		{"已停用", backend.CronJob{State: backend.CronStatePaused}, false, cronJobActionsSet{runNow: true, enable: true}},
-		{"一次性已完成", backend.CronJob{State: backend.CronStateCompleted}, false, cronJobActionsSet{}},
-		{"一次性已错过", backend.CronJob{State: backend.CronStateMissed}, false, cronJobActionsSet{}},
+		{"空闲活跃", backend.CronJob{State: backend.CronStateActive}, false, cronJobActionsSet{runNow: true}},
+		{"运行中活跃", backend.CronJob{State: backend.CronStateActive}, true, cronJobActionsSet{cancelRun: true}},
+		{"运行中已停用", backend.CronJob{State: backend.CronStatePaused}, true, cronJobActionsSet{cancelRun: true}},
+		{"已停用", backend.CronJob{State: backend.CronStatePaused}, false, cronJobActionsSet{runNow: true}},
+		{"一次性已完成仍可补跑", backend.CronJob{State: backend.CronStateCompleted}, false, cronJobActionsSet{runNow: true}},
+		{"一次性已错过仍可补跑", backend.CronJob{State: backend.CronStateMissed}, false, cronJobActionsSet{runNow: true}},
 	}
 	for _, tc := range cases {
 		if got := cronJobActions(tc.job, tc.running); got != tc.want {
 			t.Errorf("%s: cronJobActions = %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+	for _, tc := range []struct {
+		name string
+		job  backend.CronJob
+		want bool
+	}{
+		{"活跃可切换", backend.CronJob{State: backend.CronStateActive}, true},
+		{"停用可切换", backend.CronJob{State: backend.CronStatePaused}, true},
+		{"已完成不可切换", backend.CronJob{State: backend.CronStateCompleted}, false},
+		{"已错过不可切换", backend.CronJob{State: backend.CronStateMissed}, false},
+	} {
+		if got := cronJobCanToggle(tc.job); got != tc.want {
+			t.Errorf("%s: cronJobCanToggle = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestCronToggleSwitchPersists 启停使用开关：拨动后立即落盘并切换本地状态，
+// 不再渲染独立「启用/停用」文字按钮。
+func TestCronToggleSwitchPersists(t *testing.T) {
+	app, fake := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{{
+		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
+		Prompt: "总结昨天的进展", State: backend.CronStateActive, WorkspaceID: "ws-1",
+	}}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "启用 总结昨天的进展", true)
+	if _, ok := tt.Find("启用"); ok {
+		t.Fatal("启停应使用开关，不应再出现独立「启用」按钮")
+	}
+	if _, ok := tt.Find("停用"); ok {
+		t.Fatal("启停应使用开关，不应再出现独立「停用」按钮")
+	}
+	if err := tt.Click("启用 总结昨天的进展"); err != nil {
+		t.Fatalf("点击停用开关: %v", err)
+	}
+	if paused, ok := fake.pausedJobs["j1"]; !ok || !paused {
+		t.Fatalf("拨动开关应调用停用: %v", fake.pausedJobs)
+	}
+	if app.cron.jobs[0].State != backend.CronStatePaused {
+		t.Fatalf("停用后本地状态应立即更新: %+v", app.cron.jobs[0].State)
+	}
+	tt = ui.NewTester(app.view, 900, 700)
+	if err := tt.Click("启用 总结昨天的进展"); err != nil {
+		t.Fatalf("点击启用开关: %v", err)
+	}
+	if paused, ok := fake.pausedJobs["j1"]; !ok || paused {
+		t.Fatalf("再次拨动开关应启用: %v", fake.pausedJobs)
+	}
+	if app.cron.jobs[0].State != backend.CronStateActive {
+		t.Fatalf("启用后本地状态应立即更新: %+v", app.cron.jobs[0].State)
 	}
 }
 
@@ -215,11 +266,13 @@ func TestUpdateJobLocal(t *testing.T) {
 // 成功后收起表单并乐观更新本地快照行。
 func TestSaveCronEdit(t *testing.T) {
 	app, fake := newTestApp("cron")
-	app.cron.jobs = []backend.CronJob{{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "旧内容", State: backend.CronStateActive}}
-	app.cron.editDraft["j1"] = &cronEditDraft{
+	app.cron.jobs = []backend.CronJob{{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "旧内容", WorkspaceID: "ws-1", State: backend.CronStateActive}}
+	app.cron.editOpen = true
+	app.cron.editID = "j1"
+	app.cron.editDraft = &cronEditDraft{
 		expr:   "2026-11-25 22:00",
 		prompt: "新内容",
-		opts:   cronKindDraft{kind: backend.CronKindOnce},
+		opts:   cronKindDraft{kind: backend.CronKindOnce, workspace: "ws-1", model: "m1"},
 	}
 
 	app.saveCronEdit(app.cron.jobs[0])
@@ -227,21 +280,23 @@ func TestSaveCronEdit(t *testing.T) {
 	if fake.updatedSpec.Kind != backend.CronKindOnce || fake.updatedSpec.OnceAt.IsZero() {
 		t.Errorf("一次性时刻应保留为绝对时刻: %+v", fake.updatedSpec)
 	}
-	if fake.updatedSpec.Prompt != "新内容" || fake.updatedJob.ID != "j1" {
+	if fake.updatedSpec.Prompt != "新内容" || fake.updatedJob.ID != "j1" || fake.updatedSpec.WorkspaceID != "ws-1" {
 		t.Errorf("更新快照 = %+v", fake.updatedJob)
 	}
-	if app.cron.editDraft["j1"] != nil {
-		t.Error("保存后应收起编辑表单")
+	if app.cron.editOpen || app.cron.editDraft != nil {
+		t.Error("保存后应关闭编辑弹窗并清理草稿")
 	}
 	if app.cron.jobs[0].Kind != backend.CronKindOnce || app.cron.jobs[0].OnceAt.IsZero() || app.cron.jobs[0].Prompt != "新内容" {
 		t.Errorf("本地乐观更新 = %+v", app.cron.jobs[0])
 	}
 
 	// 空内容就地报错，不落盘。
-	app.cron.editDraft["j2"] = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: defaultCronKindDraft()}
+	app.cron.editOpen = true
+	app.cron.editID = "j2"
+	app.cron.editDraft = &cronEditDraft{expr: "0 9 * * *", prompt: " ", opts: cronKindDraft{kind: backend.CronKindRecurring, workspace: "ws-1", model: "m1"}}
 	app.cron.jobs = append(app.cron.jobs, backend.CronJob{ID: "j2"})
 	app.saveCronEdit(app.cron.jobs[1])
-	if app.cron.editErr["j2"] == "" {
+	if app.cron.editErr == "" {
 		t.Error("空内容应就地报错")
 	}
 	if fake.updatedJob.ID != "j1" {
@@ -291,10 +346,12 @@ func TestCronOnceExpiredPreviewAndShortFormatRollover(t *testing.T) {
 
 	app, _ := newTestApp("cron")
 	app.cron.jobs = []backend.CronJob{{ID: "j1", State: backend.CronStateActive}}
-	app.cron.editDraft["j1"] = &cronEditDraft{
+	app.cron.editOpen = true
+	app.cron.editID = "j1"
+	app.cron.editDraft = &cronEditDraft{
 		expr:   full,
 		prompt: "提醒",
-		opts:   cronKindDraft{kind: backend.CronKindOnce},
+		opts:   cronKindDraft{kind: backend.CronKindOnce, workspace: "ws-1"},
 	}
 	if tt := ui.NewTester(app.view, 1000, 700); !tt.HasText("→ 已过期，请选择晚于当前时间的时刻") {
 		t.Errorf("过期预览文案不符; texts=%v", tt.Texts())
@@ -303,20 +360,28 @@ func TestCronOnceExpiredPreviewAndShortFormatRollover(t *testing.T) {
 
 // cron 类型草稿转换为后端 JobSpec：周期性保留表达式，一次性解析绝对时刻。
 func TestCronKindDraftConversion(t *testing.T) {
-	d := cronKindDraft{kind: backend.CronKindOnce}
+	d := cronKindDraft{kind: backend.CronKindOnce, workspace: "ws-1", model: "m1"}
 	spec, err := d.toJobSpec("2026-11-25 22:00", "提醒")
 	if err != nil {
 		t.Fatalf("合法草稿不应报错: %v", err)
 	}
-	if spec.Kind != backend.CronKindOnce || spec.OnceAt.IsZero() || spec.Prompt != "提醒" {
+	if spec.Kind != backend.CronKindOnce || spec.OnceAt.IsZero() || spec.Prompt != "提醒" || spec.WorkspaceID != "ws-1" {
 		t.Errorf("一次性 JobSpec = %+v", spec)
 	}
 	def := defaultCronKindDraft()
+	if _, err := def.toJobSpec("0 9 * * *", "早上好"); err == nil {
+		t.Error("未选择工作区应报错")
+	}
+	def.workspace = "ws-1"
+	if _, err := def.toJobSpec("0 9 * * *", "早上好"); err == nil || !strings.Contains(err.Error(), "模型") {
+		t.Error("未选择模型应报错")
+	}
+	def.model = "m1"
 	spec, err = def.toJobSpec("0 9 * * *", "早上好")
 	if err != nil {
 		t.Fatalf("默认草稿不应报错: %v", err)
 	}
-	if spec.Kind != backend.CronKindRecurring || spec.Cron != "0 9 * * *" {
+	if spec.Kind != backend.CronKindRecurring || spec.Cron != "0 9 * * *" || spec.Model != "m1" {
 		t.Errorf("周期性 JobSpec = %+v", spec)
 	}
 	if _, err := def.toJobSpec("0 9 * * *", " "); err == nil {
@@ -327,17 +392,25 @@ func TestCronKindDraftConversion(t *testing.T) {
 	}
 }
 
-// 模型下拉：空值=跟随默认模型，其后是已配置模型；草稿里的模型不在列表时保留并标注。
+// 模型下拉只列真实可用模型并标记全局默认模型；失效/停用的当前值保留并标注原因。
 func TestCronModelOptions(t *testing.T) {
-	models := []backend.ModelEntry{{Name: "gpt-5"}, {Name: "claude"}, {Name: "gpt-5"}, {Name: ""}}
-	opts := cronModelOptions(models, "")
-	if len(opts) != 3 || opts[0].Value != "" || opts[1].Value != "gpt-5" || opts[2].Value != "claude" {
+	models := []backend.ModelEntry{
+		{Name: "gpt-5"}, {Name: "claude"}, {Name: "gpt-5"}, {Name: ""}, {Name: "disabled", Disabled: true},
+	}
+	opts := cronModelOptions(models, "", "claude")
+	if len(opts) != 2 || opts[0].Value != "gpt-5" || opts[0].Label != "gpt-5" ||
+		opts[1].Value != "claude" || opts[1].Label != "claude · 默认" {
 		t.Fatalf("模型选项 = %+v", opts)
 	}
-	opts = cronModelOptions(models, "legacy-model")
+	opts = cronModelOptions(models, "legacy-model", "claude")
 	last := opts[len(opts)-1]
 	if last.Value != "legacy-model" || !strings.Contains(last.Label, "未配置") {
 		t.Fatalf("未在配置里的模型应保留并标注: %+v", last)
+	}
+	opts = cronModelOptions(models, "disabled", "claude")
+	last = opts[len(opts)-1]
+	if last.Value != "disabled" || !strings.Contains(last.Label, "已停用") {
+		t.Fatalf("已停用模型应保留并标注: %+v", last)
 	}
 }
 
@@ -362,17 +435,23 @@ func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "收起历史", true)
-	expectLabel(t, tt, "最近 1 次执行", true)
-	expectLabel(t, tt, "点击查看输出", true)
+	expectLabel(t, tt, "最近 1 次执行", false)
+	expectLabel(t, tt, "点击查看输出", false)
 	expectLabel(t, tt, "这是一次历史输出", false)
 
-	rowLabel := "完成 · " + started.Format("01-02 15:04:05") + " · 2s"
+	rowLabel := "完成 · " + started.Format("2006-01-02 15:04:05") + " · 2s"
 	if err := tt.Click(rowLabel); err != nil {
 		t.Fatalf("点击运行记录 %q: %v", rowLabel, err)
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "执行记录", true)
 	expectLabel(t, tt, "这是一次历史输出", true)
+	expectLabel(t, tt, "复制结果", true)
+	if err := tt.Click("复制结果"); err != nil {
+		t.Fatalf("点击复制结果: %v", err)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "已复制执行结果", true)
 
 	if err := tt.Click("关闭"); err != nil {
 		t.Fatalf("关闭执行记录弹窗: %v", err)
@@ -380,7 +459,7 @@ func TestCronRunHistoryCollapsedUntilClicked(t *testing.T) {
 	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "执行记录", false)
 	expectLabel(t, tt, "这是一次历史输出", false)
-	expectLabel(t, tt, "最近 1 次执行", true)
+	expectLabel(t, tt, "最近 1 次执行", false)
 
 	if err := tt.Click("收起历史"); err != nil {
 		t.Fatalf("点击收起历史: %v", err)
@@ -409,7 +488,7 @@ func TestCronRunHistoryDialogShowsClickedRunOnly(t *testing.T) {
 	expectLabel(t, tt, "第二次输出", false)
 	expectLabel(t, tt, "模型调用超时", false)
 
-	secondRow := "完成 · " + first.Add(time.Minute).Format("01-02 15:04:05") + " · 3s"
+	secondRow := "完成 · " + first.Add(time.Minute).Format("2006-01-02 15:04:05") + " · 3s"
 	if err := tt.Click(secondRow); err != nil {
 		t.Fatalf("点击第二条运行记录: %v", err)
 	}
@@ -422,7 +501,7 @@ func TestCronRunHistoryDialogShowsClickedRunOnly(t *testing.T) {
 	}
 
 	tt = ui.NewTester(app.view, 1000, 700)
-	firstRow := "失败 · " + first.Format("01-02 15:04:05") + " · 1s"
+	firstRow := "失败 · " + first.Format("2006-01-02 15:04:05") + " · 1s"
 	if err := tt.Click(firstRow); err != nil {
 		t.Fatalf("点击失败记录: %v", err)
 	}
@@ -431,12 +510,27 @@ func TestCronRunHistoryDialogShowsClickedRunOnly(t *testing.T) {
 	expectLabel(t, tt, "第二次输出", false)
 }
 
+// TestCronCompletedOnceCanRunNow 一次性已完成任务仍可手动补跑；调度终态不提供启停开关。
+func TestCronCompletedOnceCanRunNow(t *testing.T) {
+	app, _ := newTestApp("cron")
+	at := time.Now().Add(-time.Hour)
+	app.cron.jobs = []backend.CronJob{{
+		ID: "j1", Kind: backend.CronKindOnce, OnceAt: at, Prompt: "一次性提醒",
+		State: backend.CronStateCompleted, WorkspaceID: "ws-1",
+	}}
+	tt := ui.NewTester(app.view, 900, 700)
+	expectLabel(t, tt, "立即运行", true)
+	expectLabel(t, tt, "已完成", true)
+	expectLabel(t, tt, "启用 一次性提醒", false)
+}
+
 // 定时任务卡片压缩为两行：标题与操作按钮同一行，调度/模型等元信息在下一行；
 // 无法翻译的 cron 表达式只在调度位置显示一次，不再重复成小标签。
 func TestCronCardCompactTwoLineLayout(t *testing.T) {
 	app, _ := newTestApp("cron")
+	lastRun := time.Date(2027, 1, 2, 10, 30, 0, 0, time.Local)
 	app.cron.jobs = []backend.CronJob{
-		{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "总结昨天进展", State: backend.CronStateActive, RunCount: 2},
+		{ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "总结昨天进展", State: backend.CronStateActive, RunCount: 2, LastRun: lastRun},
 		{ID: "j2", Kind: backend.CronKindRecurring, Cron: "0 9 L * *", Prompt: "月度汇总", State: backend.CronStateActive},
 	}
 	tt := ui.NewTester(app.view, 1000, 700)
@@ -462,6 +556,8 @@ func TestCronCardCompactTwoLineLayout(t *testing.T) {
 	if meta.Y-prompt.Y > 32 {
 		t.Errorf("标题与元信息行距过大，卡片不够紧凑: prompt=%+v meta=%+v", prompt, meta)
 	}
+	expectLabel(t, tt, "· 最近运行 2027-01-02 10:30", true)
+	expectLabel(t, tt, "· 已运行 2 次", false)
 
 	// 原始表达式只作为调度文字出现一次。
 	count := 0
@@ -486,4 +582,91 @@ func TestCronCardMarksMissingModel(t *testing.T) {
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "模型 gone（未配置）", true)
 	expectLabel(t, tt, "模型 m1", true)
+
+	app.cron.jobs = []backend.CronJob{
+		{ID: "j3", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "任务三", State: backend.CronStateActive, Model: ""},
+	}
+	empty := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, empty, "模型 未配置", true)
+
+	app.model.models = append(app.model.models, backend.ModelEntry{Name: "off", Disabled: true})
+	app.cron.jobs = []backend.CronJob{
+		{ID: "j4", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "任务四", State: backend.CronStateActive, Model: "off"},
+	}
+	disabled := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, disabled, "模型 off（已停用）", true)
+}
+
+// 没有可用模型时定时任务表单提示去设置配置，且空模型保存被拦截。
+func TestCronFormPromptsToConfigureModel(t *testing.T) {
+	app, fake := newTestApp("cron")
+	app.model.models = nil
+	app.model.defaultModel = ""
+	app.openCronCreateDialog()
+	tt := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "请先在设置中配置模型", true)
+	expectLabel(t, tt, "跟随默认模型", false)
+
+	app.cron.draftExpr = "0 9 * * *"
+	app.cron.draftPrompt = "日报"
+	app.createCronJob()
+	if app.cron.createOpen == false || !strings.Contains(app.cron.err, "请选择模型") {
+		t.Fatalf("空模型应拦截创建: open=%v err=%q", app.cron.createOpen, app.cron.err)
+	}
+	if fake.createdSpec.WorkspaceID != "" || fake.createdSpec.Prompt != "" {
+		t.Errorf("空模型不应提交创建: %+v", fake.createdSpec)
+	}
+}
+
+// TestCronCreateAndEditDialogs 覆盖定时任务新建/编辑弹窗：
+// 默认工作区取当前会话所属工作区，弹窗展示工作区路径且可提交创建；
+// 编辑弹窗回填任务当前绑定的工作区。
+func TestCronCreateAndEditDialogs(t *testing.T) {
+	app, fake := newTestApp("cron")
+	app.cron.jobs = []backend.CronJob{{
+		ID: "j1", Kind: backend.CronKindRecurring, Cron: "0 9 * * *",
+		Prompt: "总结昨天的进展", State: backend.CronStateActive, WorkspaceID: "ws-1",
+	}}
+
+	app.openCronCreateDialog()
+	if !app.cron.createOpen || app.cron.draftOpts.workspace != "ws-1" || app.cron.draftOpts.model != "m1" {
+		t.Fatalf("新建弹窗应默认当前会话工作区与默认模型: open=%v ws=%q model=%q",
+			app.cron.createOpen, app.cron.draftOpts.workspace, app.cron.draftOpts.model)
+	}
+	tt := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "新建定时任务", true)
+	expectLabel(t, tt, "任务工作区", true)
+	expectLabel(t, tt, "保存", true)
+	expectLabel(t, tt, "m1 · 默认", true)
+	expectLabel(t, tt, "跟随默认模型", false)
+	if !tt.HasText("/work/default") {
+		t.Errorf("新建弹窗应展示所选工作区路径; texts=%v", tt.Texts())
+	}
+
+	app.cron.draftExpr = "0 9 * * *"
+	app.cron.draftPrompt = "每日总结"
+	app.createCronJob()
+	if app.cron.createOpen {
+		t.Error("创建成功后应关闭弹窗")
+	}
+	if fake.createdSpec.WorkspaceID != "ws-1" || fake.createdSpec.Prompt != "每日总结" || fake.createdSpec.Model != "m1" {
+		t.Errorf("创建参数不符: %+v", fake.createdSpec)
+	}
+
+	app.openCronEditDialog(app.cron.jobs[0])
+	if !app.cron.editOpen || app.cron.editDraft == nil || app.cron.editDraft.opts.workspace != "ws-1" ||
+		app.cron.editDraft.opts.model != "m1" {
+		t.Fatalf("编辑弹窗应回填工作区与默认模型: %+v", app.cron.editDraft)
+	}
+	tt = ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, tt, "编辑定时任务 · 总结昨天的进展", true)
+	expectLabel(t, tt, "保存", true)
+	if !tt.HasText("/work/default") {
+		t.Errorf("编辑弹窗应展示绑定工作区路径; texts=%v", tt.Texts())
+	}
+	app.cancelCronEdit()
+	tt = ui.NewTester(app.view, 1000, 700)
+	if !tt.HasText("工作区 默认工作区") {
+		t.Errorf("任务卡片应展示绑定工作区; texts=%v", tt.Texts())
+	}
 }

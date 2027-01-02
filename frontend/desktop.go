@@ -196,6 +196,8 @@ func (a *chatApp) showMainWindow() {
 	if mygo.App.IsHidden() {
 		mygo.App.Show()
 	}
+	// 从托盘/最小化/通知回到主窗口时补拉一次当前页，弥补窗口不在前台期间错过的状态变化。
+	a.pollSnapshotsAsync()
 	if a.win.IsMinimized() {
 		a.win.Restore()
 	}
@@ -303,25 +305,54 @@ func (a *chatApp) notifyTurnFinished(tr *turnRecord) {
 	}
 }
 
-// notifyPermissionRequest 在权限确认弹窗出现且主窗口不在前台时提醒用户。
+// notifyPermissionRequest 在权限确认弹窗出现时提醒用户：
+// 当前会话且窗口在前台时弹窗已在眼前，不重复通知；后台会话无论窗口状态都发系统通知，
+// 点击通知切到对应会话后再确认。
 func (a *chatApp) notifyPermissionRequest(req backend.PermissionRequest) {
-	if !a.mainWindowAway() {
+	background := req.SessionID != "" && req.SessionID != a.session.sessionID
+	if !background && !a.mainWindowAway() {
 		return
 	}
 	body := clipText(trText("工具 ")+req.Tool+trText("：")+trBackendText(req.Reason), 180)
-	a.desktopNotify(trText("需要确认权限"), body, "desktop-agent-permission", a.showMainWindow)
+	title := trText("需要确认权限")
+	if background {
+		title = trText("后台任务需要确认权限")
+	}
+	target := req.SessionID
+	a.desktopNotify(title, body, "desktop-agent-permission-"+target, func() {
+		a.openSessionFromNotification(target)
+	})
 }
 
-// notifyUserQuestion 在模型提问弹窗出现且主窗口不在前台时提醒用户。
+// notifyUserQuestion 在模型提问弹窗出现时提醒用户；后台会话点击通知可直达提问。
 func (a *chatApp) notifyUserQuestion(q backend.UserQuestion) {
-	if !a.mainWindowAway() {
+	background := q.SessionID != "" && q.SessionID != a.session.sessionID
+	if !background && !a.mainWindowAway() {
 		return
 	}
 	body := clipText(strings.TrimSpace(q.Question), 180)
 	if body == "" {
 		body = trText("助手需要你的回答")
 	}
-	a.desktopNotify(trText("需要你的回答"), body, "desktop-agent-question", a.showMainWindow)
+	title := trText("需要你的回答")
+	if background {
+		title = trText("后台任务需要你的回答")
+	}
+	target := q.SessionID
+	a.desktopNotify(title, body, "desktop-agent-question-"+target, func() {
+		a.openSessionFromNotification(target)
+	})
+}
+
+// openSessionFromNotification 点击通知后打开主窗口并切到发起请求的会话（弹窗随即显示）。
+func (a *chatApp) openSessionFromNotification(sessionID string) {
+	a.showMainWindow()
+	a.runOnUI(func() {
+		a.setNav("chat")
+		if sessionID != "" {
+			a.openSessionByID(sessionID)
+		}
+	})
 }
 
 // 托盘图标候选像素尺寸：常规 DPI 16，常见高分屏 32，超高 DPI 48。

@@ -425,7 +425,7 @@ func TestShortcutsPanelListsQuickAskShortcut(t *testing.T) {
 	app, _ := newTestApp("settings")
 	app.desktop.shortcut = "CmdOrCtrl+Shift+Space"
 	tt := ui.NewTester(app.shortcutsPanel, 600, 300)
-	expectLabel(t, tt, "新建对话", true)
+	expectLabel(t, tt, "新建任务", true)
 	expectLabel(t, tt, "快速提问（全局）", true)
 	expectLabel(t, tt, acceleratorLabel("CmdOrCtrl+Shift+Space"), true)
 }
@@ -474,17 +474,13 @@ func TestModelAsyncResultRejectsStaleAndRemovedRow(t *testing.T) {
 
 	seq1 := app.beginModelAction(id)
 	seq2 := app.beginModelAction(id)
-	if app.applyModelTestResult(id, seq1, "旧结果") {
-		t.Error("同一行旧序号的结果应被丢弃")
-	}
+	app.applyModelTestResult(id, seq1, "旧结果")
 	if app.settings.modelTest[id] != "" {
 		t.Errorf("过期结果不应写入状态: %v", app.settings.modelTest)
 	}
-	if !app.applyModelTestResult(id, seq2, "新结果") {
-		t.Fatal("最新结果应生效")
-	}
+	app.applyModelTestResult(id, seq2, "新结果")
 	if app.settings.modelTest[id] != "新结果" {
-		t.Errorf("状态 = %q", app.settings.modelTest[id])
+		t.Fatalf("最新结果应生效: %v", app.settings.modelTest)
 	}
 
 	seq3 := app.beginModelAction(id)
@@ -514,7 +510,8 @@ func TestModelAsyncResultRejectsStaleAndRemovedRow(t *testing.T) {
 	// 删除行后，即使序号相同也不得再写入。
 	seq5 := app.beginModelAction(id)
 	app.removeModelRow(0) // 删除 a 行
-	if app.applyModelTestResult(id, seq5, "不应写入") {
+	app.applyModelTestResult(id, seq5, "不应写入")
+	if _, ok := app.settings.modelTest[id]; ok {
 		t.Error("已删除行的异步回包应被丢弃")
 	}
 }
@@ -631,4 +628,33 @@ func TestUpdatePanelStates(t *testing.T) {
 	expectLabel(t, tt, "更新说明", true)
 	expectLabel(t, tt, "立即更新并重启", true)
 	expectLabel(t, tt, "下载更新包", false)
+}
+
+// TestModelConnectionAndFetchDoNotRequireName 验证测试连接与拉取模型列表
+// 只依赖 Provider 连接参数，不要求先填写模型名称或模型 ID。
+func TestModelConnectionAndFetchDoNotRequireName(t *testing.T) {
+	app, fake := newTestApp("settings")
+	fake.cfg = backend.ConfigInfo{
+		Models:      []backend.ModelEntry{{Provider: "openai", Name: "a", BaseURL: "https://api.openai.com/v1", APIKey: "k1"}},
+		ActiveModel: "a",
+	}
+	fake.fetchedModels = []string{"gpt-4o", "gpt-4o-mini"}
+	app.initCfgDraft(fake.cfg)
+	row := &app.settings.draft.models[0]
+	row.name = ""
+	row.modelID = ""
+	id := row.id
+
+	app.fetchModelsRow(0)
+	if got := app.settings.modelTest[id]; got != "已拉取 2 个模型" {
+		t.Fatalf("无模型名称时也应能拉取模型列表: %q", got)
+	}
+	if len(app.settings.modelFetch[id]) != 2 {
+		t.Errorf("拉取结果 = %v", app.settings.modelFetch[id])
+	}
+
+	app.testModelRow(0)
+	if got := app.settings.modelTest[id]; got != "连接正常" {
+		t.Fatalf("无模型名称时也应能测试连接: %q", got)
+	}
 }

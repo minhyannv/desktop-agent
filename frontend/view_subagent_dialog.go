@@ -36,6 +36,7 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		open:       true,
 		isNew:      isNew,
 		gen:        oldGen,
+		model:      a.defaultSelectableModel(),
 		choiceSig:  subagentChoiceSig(toolsC, mcpsC, skillsC, toolOn, mcpOn, skillOn),
 		tools:      buildSubagentChoices(toolsC, toolOn, nil),
 		mcpServers: buildSubagentChoices(mcpsC, mcpOn, nil),
@@ -52,7 +53,10 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		st.originalName = d.Name
 		st.name = d.Name
 		st.description = d.Description
-		st.model = d.Model
+		st.model = strings.TrimSpace(d.Model)
+		if st.model == "" {
+			st.model = a.defaultSelectableModel()
+		}
 		if d.MaxTurns > 0 {
 			st.maxTurns = strconv.Itoa(d.MaxTurns)
 		}
@@ -152,15 +156,15 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 				close = func() { st.open = false }
 			}
 			dialogHeader(c, title, close)
-			scrollView(c, components.ScrollViewOptions{}).
+			scrollView(c).
 				Height(settingsScrollHeight(c)).Gap(space12).Children(func() {
-				formDialogCard(c, trText("基本信息"), "", func() {
+				formDialogCard(c, trText("基本信息"), false, "", func() {
 					ui.Row(c).FillWidth().Wrap().Gap(space12).AlignItems(ui.Start).Children(func() {
 						nameHint := ""
 						if !st.isDefault {
 							nameHint = trText("创建后不可修改")
 						}
-						formFieldColumn(c, trText("名称"), nameHint, func() {
+						formFieldColumn(c, trText("名称"), st.isNew, nameHint, func() {
 							if st.isNew {
 								components.TextBox(c, &st.name, components.TextBoxOptions{}).
 									Placeholder(trText("小写字母、数字与连字符，如 reviewer")).FillWidth()
@@ -171,16 +175,16 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 								components.Text(c, st.originalName).Selectable()
 							})
 						})
-						formFieldColumn(c, trText("描述"), "", func() {
+						formFieldColumn(c, trText("描述"), false, "", func() {
 							components.TextBox(c, &st.description, components.TextBoxOptions{}).
 								Placeholder(trText("一句话说明该子代理的职责")).FillWidth()
 						})
 					})
 				})
 
-				formDialogCard(c, trText("执行"), "", func() {
+				formDialogCard(c, trText("执行"), false, "", func() {
 					ui.Row(c).FillWidth().Wrap().Gap(space12).AlignItems(ui.Start).Children(func() {
-						formFieldColumn(c, trText("轮次上限"), "", func() {
+						formFieldColumn(c, trText("轮次上限"), false, "", func() {
 							components.TextBox(c, &st.maxTurns, components.TextBoxOptions{}).
 								Placeholder(fmt.Sprintf(trText("留空默认 %d，范围 1-%d"),
 									backend.DefaultSubagentMaxTurns, backend.MaxSubagentMaxTurns)).
@@ -190,61 +194,61 @@ func (a *chatApp) subagentDialog(c *ui.Context) {
 						if st.isDefault {
 							modelLabel = trText("默认子代理模型")
 						}
-						formFieldColumn(c, trText("模型"), "", func() {
+						formFieldColumn(c, trText("模型"), true, "", func() {
 							sel := components.NativeSelect(c, &st.model,
-								modelSelectOptions(a.model.models, st.model, trText("跟随默认模型")))
+								modelSelectOptions(a.model.models, st.model, a.model.defaultModel))
 							sel.Trigger.Label(modelLabel).Width(260)
+							a.modelConfigHint(c)
 						})
 					})
 				})
 
-				formDialogCard(c, trText("权限"),
-					trText("默认不选；仍受全局开关限制。"), func() {
-						ui.Column(c).FillWidth().Gap(space6).Children(func() {
-							subagentPermissionHeader(c, trText("可用工具"), subagentSelectSummary(st.tools), nil, "")
-							subagentChoiceChips(c, st.tools)
-							if subagentChoicesHaveStale(st.tools) {
-								components.Text(c, trText("标有「未配置」的工具已失效，取消勾选即可移除。")).
-									FontSize(fontCaption).TextColor(c.Theme().Warning)
-							}
-						})
-						formDialogDivider(c)
-
-						ui.Column(c).FillWidth().Gap(space6).Children(func() {
-							subagentPermissionHeader(c, trText("可用技能"), subagentSelectSummary(st.skills), nil, "")
-							if len(st.skills) == 0 {
-								components.Text(c, trText("当前没有可用技能，请先在「技能」页创建。")).
-									FontSize(fontCaption).TextColor(c.Theme().TextMuted)
-								return
-							}
-							subagentChoiceChips(c, st.skills)
-							if subagentChoicesHaveStale(st.skills) {
-								components.Text(c, trText("标有「未配置」的技能已失效，取消勾选即可移除。")).
-									FontSize(fontCaption).TextColor(c.Theme().Warning)
-							}
-						})
-						formDialogDivider(c)
-
-						ui.Column(c).FillWidth().Gap(space6).Children(func() {
-							subagentPermissionHeader(c, trText("可用 MCP 服务器"), subagentSelectSummary(st.mcpServers), nil, "")
-							if len(st.mcpServers) == 0 {
-								components.Text(c, trText("当前没有配置 MCP 服务器，请先在「工具」页添加。")).
-									FontSize(fontCaption).TextColor(c.Theme().TextMuted)
-								return
-							}
-							subagentChoiceChips(c, st.mcpServers)
-							if subagentChoicesHaveStale(st.mcpServers) {
-								components.Text(c, trText("标有「未配置」的 MCP 服务器已失效，取消勾选即可移除。")).
-									FontSize(fontCaption).TextColor(c.Theme().Warning)
-							}
-						})
+				formDialogCard(c, trText("权限"), false, trText("默认不选；仍受全局开关限制。"), func() {
+					ui.Column(c).FillWidth().Gap(space6).Children(func() {
+						subagentPermissionHeader(c, trText("可用工具"), subagentSelectSummary(st.tools), nil, "")
+						subagentChoiceChips(c, st.tools)
+						if subagentChoicesHaveStale(st.tools) {
+							components.Text(c, trText("标有「未配置」的工具已失效，取消勾选即可移除。")).
+								FontSize(fontCaption).TextColor(c.Theme().Warning)
+						}
 					})
+					formDialogDivider(c)
+
+					ui.Column(c).FillWidth().Gap(space6).Children(func() {
+						subagentPermissionHeader(c, trText("可用技能"), subagentSelectSummary(st.skills), nil, "")
+						if len(st.skills) == 0 {
+							components.Text(c, trText("当前没有可用技能，请先在「技能」页创建。")).
+								FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+							return
+						}
+						subagentChoiceChips(c, st.skills)
+						if subagentChoicesHaveStale(st.skills) {
+							components.Text(c, trText("标有「未配置」的技能已失效，取消勾选即可移除。")).
+								FontSize(fontCaption).TextColor(c.Theme().Warning)
+						}
+					})
+					formDialogDivider(c)
+
+					ui.Column(c).FillWidth().Gap(space6).Children(func() {
+						subagentPermissionHeader(c, trText("可用 MCP 服务器"), subagentSelectSummary(st.mcpServers), nil, "")
+						if len(st.mcpServers) == 0 {
+							components.Text(c, trText("当前没有配置 MCP 服务器，请先在「工具」页添加。")).
+								FontSize(fontCaption).TextColor(c.Theme().TextMuted)
+							return
+						}
+						subagentChoiceChips(c, st.mcpServers)
+						if subagentChoicesHaveStale(st.mcpServers) {
+							components.Text(c, trText("标有「未配置」的 MCP 服务器已失效，取消勾选即可移除。")).
+								FontSize(fontCaption).TextColor(c.Theme().Warning)
+						}
+					})
+				})
 
 				promptCaption := ""
 				if st.isDefault {
 					promptCaption = trText("清空保存将恢复内置提示。")
 				}
-				formDialogCard(c, trText("系统提示"), promptCaption, func() {
+				formDialogCard(c, trText("系统提示"), !st.isDefault, promptCaption, func() {
 					components.TextBox(c, &st.prompt, components.TextBoxOptions{Multiline: true}).
 						Placeholder(trText("子代理的系统提示与行为指令")).
 						Height(160).Grow(1)
@@ -303,11 +307,15 @@ func (a *chatApp) saveSubagent() {
 	}
 	model := strings.TrimSpace(st.model)
 	prompt := strings.TrimSpace(st.prompt)
-	if model != "" && !modelUsable(a.model.models, model) {
+	if model == "" {
+		st.err = trText("请选择模型")
+		return
+	}
+	if !modelUsable(a.model.models, model) {
 		if isDefault {
 			st.err = trText("默认子代理模型不存在或已停用，请重新选择")
 		} else {
-			st.err = trText("子代理模型不存在或已停用，请重新选择，或改为跟随默认模型")
+			st.err = trText("子代理模型不存在或已停用，请重新选择")
 		}
 		return
 	}

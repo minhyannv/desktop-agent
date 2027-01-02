@@ -46,7 +46,7 @@ func (a *chatApp) skillsView(c *ui.Context) {
 			return
 		}
 
-		components.List(c, &a.lists.skillList, len(skills), func(i int) {
+		scrollList(c, &a.lists.skillList, len(skills), func(i int) {
 			s := skills[i]
 			capabilityCard(c, s.Name, s.Description, !s.Enabled, func(c *ui.Context) {
 				appSwitch(c, a.toggles.skillOn.ptr(s.Name, s.Enabled), trText("启用 ")+s.Name, a.toggles.skillOn.isPending(s.Name), func(on bool) {
@@ -242,6 +242,7 @@ func (a *chatApp) skillDialog(c *ui.Context) {
 		title:           title,
 		body:            &a.skillEdit.body,
 		bodyLabel:       "SKILL.md",
+		bodyRequired:    true,
 		bodyPlaceholder: bodyPlaceholder,
 		errMsg:          a.skillEdit.err,
 		saving:          a.skillEdit.saving,

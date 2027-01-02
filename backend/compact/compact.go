@@ -22,8 +22,6 @@ import (
 
 // 压缩流水线常量。
 const (
-	// ContextLimit 是触发 L4 完整摘要的消息字节数阈值。
-	ContextLimit = 50000
 	// KeepRecent 是 L2 保留不压缩的最近工具结果数量。
 	KeepRecent = 3
 	// PersistThreshold 是 L3 工具结果落盘的字节数阈值。
@@ -84,13 +82,8 @@ func alignTailToBatchStart(messages []openai.ChatCompletionMessageParamUnion, id
 	return idx
 }
 
-// Snip L1: 裁剪中间消息，保留 head 3 + tail，不切断 tool_use→tool_result 对。
-func Snip(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int) []openai.ChatCompletionMessageParamUnion {
-	return SnipWithArchive(messages, maxMsgs, "", nil)
-}
-
-// SnipWithArchive 与 Snip 相同，但在实际裁剪前把原文写入 transcriptDir，
-// 并在占位提示中带上归档路径，保证被裁掉的中间历史可追溯。
+// SnipWithArchive L1: 裁剪中间消息，保留 head 3 + tail，不切断 tool_use→tool_result 对；
+// 实际裁剪前把原文写入 transcriptDir，并在占位提示中带上归档路径，保证被裁掉的中间历史可追溯。
 func SnipWithArchive(messages []openai.ChatCompletionMessageParamUnion, maxMsgs int, transcriptDir string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	if len(messages) <= maxMsgs {
 		return messages
@@ -142,14 +135,8 @@ func SnipWithArchive(messages []openai.ChatCompletionMessageParamUnion, maxMsgs 
 	return out
 }
 
-// Micro L2: 旧工具结果替换为占位符，保留最近 KeepRecent 个。
-// 不修改调用方传入的切片：有变化时在副本上改写。
-func Micro(messages []openai.ChatCompletionMessageParamUnion) []openai.ChatCompletionMessageParamUnion {
-	return MicroWithArchive(messages, "", nil)
-}
-
-// MicroWithArchive 与 Micro 相同，但在实际替换前把原文写入 transcriptDir，
-// 让占位提示可指向完整历史。
+// MicroWithArchive L2: 旧工具结果替换为占位符，保留最近 KeepRecent 个；
+// 不修改调用方传入的切片（有变化时在副本上改写），替换前把原文写入 transcriptDir 供占位提示引用。
 func MicroWithArchive(messages []openai.ChatCompletionMessageParamUnion, transcriptDir string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	var indices []int
 	for i, m := range messages {
@@ -453,15 +440,9 @@ func ReactiveCompact(ctx context.Context, log *slog.Logger, call ChatCompletionF
 	return append(out, messages[tailStart:]...), false
 }
 
-// ReactiveTailTrim 应急尾部裁剪 —— 保留最后 reactiveTailKeep 条消息，
-// 前置一条说明。ReactiveCompact 仍不够时的最后手段，每回合至多执行
-// 一次（由调用方的回合级恢复状态门控）。
-func ReactiveTailTrim(messages []openai.ChatCompletionMessageParamUnion, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
-	return ReactiveTailTrimWithArchive(messages, "", loggers...)
-}
-
-// ReactiveTailTrimWithArchive 与 ReactiveTailTrim 相同，但在实际裁剪前把
-// 原文写入 transcriptDir，占位提示带归档路径。
+// ReactiveTailTrimWithArchive 应急尾部裁剪 —— 保留最后 reactiveTailKeep 条消息，
+// 前置一条说明。ReactiveCompact 仍不够时的最后手段，每回合至多执行一次
+// （由调用方的回合级恢复状态门控）；实际裁剪前把原文写入 transcriptDir，占位提示带归档路径。
 func ReactiveTailTrimWithArchive(messages []openai.ChatCompletionMessageParamUnion, transcriptDir string, loggers ...*slog.Logger) []openai.ChatCompletionMessageParamUnion {
 	start := alignTailToBatchStart(messages, max(0, len(messages)-reactiveTailKeep))
 	if start == 0 {

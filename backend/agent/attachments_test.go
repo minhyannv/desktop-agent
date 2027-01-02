@@ -11,7 +11,10 @@ func TestBuildUserMessageImageOnly(t *testing.T) {
 	atts := []Attachment{
 		{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA"},
 	}
-	msg, display := buildUserMessage("explain this", atts, true)
+	msg, display, err := buildUserMessage("explain this", atts, true)
+	if err != nil {
+		t.Fatalf("vision model buildUserMessage: %v", err)
+	}
 	if !strings.Contains(display, "pic.png") {
 		t.Errorf("display missing attachment name: %q", display)
 	}
@@ -30,17 +33,17 @@ func TestBuildUserMessageImageOnly(t *testing.T) {
 		t.Errorf("image part missing data URL")
 	}
 
-	// 非视觉模型：退化为纯文本并提示未发送图片。
-	plain, _ := buildUserMessage("explain this", atts, false)
-	if plain.OfUser == nil || !plain.OfUser.Content.OfString.Valid() {
-		t.Fatal("non-vision model should receive a plain string message")
-	}
-	if !strings.Contains(plain.OfUser.Content.OfString.Value, "未启用视觉") {
-		t.Errorf("non-vision message should explain omitted image: %q", plain.OfUser.Content.OfString.Value)
+	// 非视觉模型：明确拒绝携带图片，不静默退化为纯文本。
+	if _, _, err := buildUserMessage("explain this", atts, false); err == nil ||
+		!strings.Contains(err.Error(), "不支持图片输入") {
+		t.Fatalf("non-vision model should reject images, got %v", err)
 	}
 
 	// 仅带图片不填文字也可发送。
-	empty, display := buildUserMessage("", atts, true)
+	empty, display, err := buildUserMessage("", atts, true)
+	if err != nil {
+		t.Fatalf("image-only buildUserMessage: %v", err)
+	}
 	if display != "[附件: pic.png]" {
 		t.Fatalf("image-only display = %q", display)
 	}
@@ -52,9 +55,12 @@ func TestBuildUserMessageImageOnly(t *testing.T) {
 // 带图片附件的回合，记忆与 hook 附加上下文必须注入到最后一条多模态 user 消息，
 // 而不是向前回退到更早的纯文本 user 消息；原消息的 parts 不被就地改写。
 func TestBuildRequestMessagesWithContextInjectsIntoMultimodalUser(t *testing.T) {
-	multimodal, _ := buildUserMessage("看看这张图", []Attachment{
+	multimodal, _, err := buildUserMessage("看看这张图", []Attachment{
 		{Name: "pic.png", ImageDataURL: "data:image/png;base64,AAAA"},
 	}, true)
+	if err != nil {
+		t.Fatalf("buildUserMessage: %v", err)
+	}
 	msgs := []openai.ChatCompletionMessageParamUnion{
 		openai.UserMessage("更早的纯文本问题"),
 		openai.AssistantMessage("更早的回答"),

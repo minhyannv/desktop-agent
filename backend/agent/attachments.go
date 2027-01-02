@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/openai/openai-go/v3"
+
+	"desktop-agent/backend/errcode"
 )
 
 // Attachment 是用户随消息提交的一份图片附件：以 data URL 形式交给支持视觉的模型。
@@ -46,7 +48,8 @@ func attachmentDisplay(input string, atts []Attachment) string {
 
 // buildUserMessage 把用户输入与图片附件组装成 LLM user 消息。
 // 返回消息与带附件标记的文本前缀（供 LLM 文本部分使用）；落档展示文本取纯用户输入。
-func buildUserMessage(input string, atts []Attachment, vision bool) (openai.ChatCompletionMessageParamUnion, string) {
+// 非视觉模型携带图片时明确报错，绝不静默丢弃附件。
+func buildUserMessage(input string, atts []Attachment, vision bool) (openai.ChatCompletionMessageParamUnion, string, error) {
 	display := attachmentDisplay(input, atts)
 	images := make([]Attachment, 0, len(atts))
 	for _, a := range atts {
@@ -54,13 +57,12 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 			images = append(images, a)
 		}
 	}
-	text := display
 	if len(images) > 0 && !vision {
-		text += "\n\n[图片附件未发送：当前模型未启用视觉输入，可在设置页模型高级参数中开启]"
-		images = nil
+		return openai.ChatCompletionMessageParamUnion{}, display, errcode.New(errcode.ErrModelDoesNotSupportImages)
 	}
+	text := display
 	if len(images) == 0 {
-		return openai.UserMessage(text), display
+		return openai.UserMessage(text), display, nil
 	}
 	parts := []openai.ChatCompletionContentPartUnionParam{
 		openai.TextContentPart(text),
@@ -70,5 +72,5 @@ func buildUserMessage(input string, atts []Attachment, vision bool) (openai.Chat
 			URL: a.ImageDataURL,
 		}))
 	}
-	return openai.UserMessage(parts), display
+	return openai.UserMessage(parts), display, nil
 }

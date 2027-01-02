@@ -27,9 +27,7 @@ func (s *System) RemovePlugin(name string) error {
 		return err
 	}
 	s.syncPluginSkills()
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	return nil
 }
 
@@ -98,9 +96,7 @@ func (s *System) UpdateMarketplacePlugin(market, pluginName string) (string, err
 		return "", err
 	}
 	s.syncPluginSkills()
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logger().Info("plugin updated from marketplace", "plugin", name, "marketplace", market)
 	return name, nil
 }
@@ -160,9 +156,7 @@ func (s *System) InstallMarketplacePlugin(market, pluginName string) (string, er
 		return "", err
 	}
 	s.syncPluginSkills()
-	if s.agent != nil {
-		s.agent.RefreshContext()
-	}
+	s.refreshRuntimesContext()
 	s.logger().Info("plugin installed from marketplace", "plugin", name, "marketplace", market)
 	return name, nil
 }

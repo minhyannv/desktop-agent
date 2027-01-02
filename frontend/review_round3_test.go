@@ -16,29 +16,6 @@ func renderChatView(app *chatApp, w, h int) *ui.Tester {
 	}, w, h)
 }
 
-// 会话搜索在异步结果到达前必须显示「搜索中…」，不得显示上一次查询的旧命中或误报无匹配。
-func TestSessionSearchShowsPendingState(t *testing.T) {
-	app, fake := newTestApp("chat")
-	fake.sessions = []backend.SessionMeta{{ID: "s1", Title: "当前会话"}}
-	app.session.sessions = fake.sessions
-	app.session.sessionID = "s1"
-	app.session.historyExpanded = true
-	app.session.search = "关键词"
-	app.session.query = "关键词"
-	app.session.done = false
-	app.session.hits = []backend.SessionSearchHit{{SessionID: "s1", Title: "上次命中的旧标题", Field: "message", TurnIndex: -1}}
-
-	tt := renderChatView(app, 900, 700)
-	expectLabel(t, tt, "搜索中…", true)
-	expectLabel(t, tt, "上次命中的旧标题", false)
-
-	app.session.done = true
-	app.session.hits = []backend.SessionSearchHit{{SessionID: "s1", Title: "本次命中的新标题", Field: "message", TurnIndex: 0, Snippet: "片段"}}
-	tt = renderChatView(app, 900, 700)
-	expectLabel(t, tt, "本次命中的新标题", true)
-	expectLabel(t, tt, "搜索中…", false)
-}
-
 // 输入框里有未发送附件时，点击重试不得把附件并入旧回合或静默覆盖。
 func TestRetryDoesNotClobberPendingAttachments(t *testing.T) {
 	app, fake := newTestApp("chat")
@@ -74,8 +51,8 @@ func TestQuickAskPreservesPendingAttachments(t *testing.T) {
 	if len(app.pendingFiles) != 1 || app.pendingFiles[0] != "/tmp/main-window.png" {
 		t.Errorf("主窗口待发送附件不应被快速提问消费: %v", app.pendingFiles)
 	}
-	if len(testUserTexts(app.entries[0].turn)) != 1 || testUserTexts(app.entries[0].turn)[0] != "快速问题" {
-		t.Errorf("回合气泡 = %q, want 快速问题", testUserTexts(app.entries[0].turn))
+	if len(testUserTexts(app.chat.entries[0].turn)) != 1 || testUserTexts(app.chat.entries[0].turn)[0] != "快速问题" {
+		t.Errorf("回合气泡 = %q, want 快速问题", testUserTexts(app.chat.entries[0].turn))
 	}
 }
 

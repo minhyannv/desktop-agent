@@ -40,7 +40,7 @@ Key design decisions:
 - **Types live in their domain** — view types are reused as aliases when their shape matches the domain type; the SMTP config type `config.SMTPConfig` lives in the config domain and the mailer only consumes it; shared text helpers live in textutil instead of crossing domains.
 - **Admission before trigger, no bookkeeping on rejection** — the timer callback first requests admission from the executor; only when admitted are LastRun/RunCount updated, a one-shot schedule unregistered and persisted. When shutdown or re-entrancy causes rejection, the task stays as-is and retries at the next due time, so nothing is silently lost.
 - **One-shot task definitions are kept** — after firing, a one-shot task is only unregistered from the scheduler; its definition stays visible and is marked completed/missed in the list.
-- **Per-Agent instance isolation and hot switching** — every Agent assembles its own system prompt and tool table; the start of a turn binds a model/client/workspace snapshot, saved config applies from the next turn, while helper LLM calls immediately take the latest snapshot. Turn execution ownership (`tryBeginTurn`) and session-switch reservation (`tryBeginSessionSwitch`) are mutually exclusive and hold no lock across IO or scripts.
+- **Per-Agent instance isolation and concurrent sessions** — every session has its own Agent runtime, bound to its workspace directory and tool table; the start of a turn binds a model/client snapshot, saved config applies from the next turn, while helper LLM calls immediately take the latest snapshot. Turn execution ownership (`tryBeginTurn`) is per session, runtime initialization is single-flight without holding the global lock, and multiple sessions in the same workspace as well as multiple workspaces run in parallel.
 - **State sync follows server monotonic versions** — the backend `StateVersion` increases monotonically when write facades commit and events are emitted (pure reads do not bump it), and `AgentEvent.Version` carries the event version; the frontend compares `StateVersion` before and after fetching snapshots (seqlock-consistent snapshot) and accepts each domain by an optimistic watermark `version >= minVersion`, replacing local request-sequence guessing; cron clears running state before emitting the finish event, guaranteeing that snapshots after the finish event's version no longer contain running state for ended tasks.
 - **Strongly typed Anthropic / Responses protocol construction** — `model_raw.go` builds Anthropic / Responses request messages and tool blocks with strongly typed structs; before sending, history tool-call `arguments` are validated (empty args become `{}`, invalid JSON or non-object JSON is an error instead of faking `_raw`); unknown message part types that aren't adapted become explicit explanatory text blocks instead of being silently dropped; private thinking replay fields never leak into requests.
 
@@ -50,7 +50,7 @@ Key design decisions:
 |-----------|----------------|
 | `main.go` | Entry point: single-instance lock + signal handling + `backend.Setup()` + `frontend.Run` |
 | `mygo.json` | MyGo app metadata: app name, identifier, version and output directory |
-| `backend/` | Composition root: Setup, TurnEngine, System facade, workspace switching, log and session export, cron port adapters, view types |
+| `backend/` | Composition root: Setup, TurnEngine, System facade, multi-workspace and worktree isolation, log and session export, cron port adapters, view types |
 | `backend/agent/` | Agent core loop, system prompt, tool dispatch, subagents, sessions and compaction recovery, events |
 | `backend/cron/` | Scheduled-task domain: scheduler (persisted definitions + active schedules) + executor (admission at due time / overlap / timeout / run history) |
 | `backend/tools/` | All built-in tools (one file per tool): Tool interface + ToolRegistry + 27 built-in tools; `web_http.go` is the shared constrained HTTP client |
@@ -73,9 +73,10 @@ Key design decisions:
 | `backend/fileutil/` | Unified application data writes: 0700 directory / 0600 file / atomic replace / stale temp-file sweep |
 | `backend/safeenv/` | Subprocess env filtering: credential-like keys and proxy configs carrying credentials are not inherited |
 | `backend/safego/` | Unified background goroutine launcher: panic capture + task name/stack logging so a single task crash never takes down the process |
-| `backend/workspace/` | Workspace path validation: lexical + physical double checks, symlink/junction rejection, switchable workspace root and runtime switch lock |
+| `backend/workspace/` | Multi-workspace registry and path validation: lexical + physical double checks, symlink/junction rejection, data-directory overlap rejection |
+| `backend/worktree/` | Git worktree task isolation: create/diff/status precheck/auto-commit merge/safe removal (registered repository paths only) |
 | `backend/textutil/` | Shared text helpers (slug/truncate/scrub/encoding), zero domain dependencies |
-| `frontend/` | Native UI: sidebar navigation, conversation stream, session drawer, scheduled tasks, tools/MCP, skills, subagents, plugins/marketplace, persona, memory, settings, workspace switching, desktop integration |
+| `frontend/` | Native UI: multi-workspace sidebar, conversation stream, scheduled tasks, tools/MCP, skills, subagents, plugins/marketplace, persona, memory, settings, desktop integration |
 | `docs/` | Topic docs (`hooks.md`: script hook config and I/O protocol; `plugins.md`: skill plugins/marketplace/named subagents); Chinese is canonical, `docs/en/` holds the English translations |
 | `resources/` | Embedded resources: app icon `icon.png` and built-in skills `skills/` (currently `skill-creator` from anthropics/skills, Apache-2.0, see `LICENSE.txt`) |
 | `.agents/skills/` | MyGo maintenance and native module skill docs (for AI coding agents) |
