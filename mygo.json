@@ -1,7 +1,7 @@
 {
   "name": "desktop-agent",
   "identifier": "io.github.minhyannv.desktop-agent",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "out": "build",
   "updates": {
     "publicKey": "HRZIunjliNvQdr/deXXwR23MYhx4kZQvAU8+KBRAds0=",

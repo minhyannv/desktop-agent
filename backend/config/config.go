@@ -33,7 +33,6 @@ type fileConfig struct {
 	SMTP           SMTPConfig                 `json:"smtp"`                    // send_email 工具使用的 SMTP 配置（含明文密码，文件 0600）
 	SensitiveWord  SensitiveWordConfig        `json:"sensitiveWord,omitempty"` // 敏感词检测配置
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`     // 联网搜索配置
-	Timezone       string                     `json:"timezone,omitempty"`      // 用户配置时区（空 = 跟随系统）
 	Hooks          []hooks.ScriptHookConfig   `json:"hooks,omitempty"`         // 用户脚本 hook 列表（内置安全 hook 不在此列）
 	// Subagents 用户自定义具名子代理定义（按名称唯一）。
 	Subagents []SubagentDef `json:"subagents,omitempty"`
@@ -77,7 +76,6 @@ type Config struct {
 	smtp            SMTPConfig                  // SMTP 邮件发送配置（含明文密码，读写走锁）
 	sensitiveWord   SensitiveWordConfig         // 敏感词检测配置（读写走锁）
 	webSearch       WebSearchConfig             // 联网搜索配置（读写走锁）
-	timezone        string                      // 时区配置（空 = 跟随系统；读写走锁）
 	scriptHooks     []hooks.ScriptHookConfig    // 用户脚本 hook 列表（读写走锁）
 	subagents       map[string]SubagentDef      // 用户自定义具名子代理（名称 → 定义）
 	defaultSubagent DefaultSubagentConfig       // 内置默认子代理的可编辑配置
@@ -278,11 +276,7 @@ func LoadConfigFrom(path string, loggers ...*slog.Logger) *Config {
 	cfg.smtp.Port = normalizeSMTPPort(cfg.smtp.Port) // 默认隐式 TLS 端口 465
 	cfg.sensitiveWord = f.SensitiveWord
 	cfg.webSearch = normalizeWebSearch(f.WebSearch)
-	cfg.timezone = normalizeTimezone(f.Timezone)
 	cfg.scriptHooks = normalizeScriptHooks(f.Hooks, log)
-	if raw := strings.TrimSpace(f.Timezone); raw != "" && cfg.timezone == "" {
-		log.Warn("config: invalid timezone, fallback to system local", "timezone", raw)
-	}
 	if fixedActive && !degraded {
 		if err := cfg.save(); err != nil {
 			log.Warn("config: fixed active model persist failed", "error", err)
@@ -339,7 +333,6 @@ func (c *Config) save() error {
 	f.SMTP = c.smtp
 	f.SensitiveWord = c.sensitiveWord
 	f.WebSearch = c.webSearch
-	f.Timezone = c.timezone
 	f.Hooks = copyScriptHooks(c.scriptHooks)
 	f.Theme = c.theme
 	f.Language = c.language

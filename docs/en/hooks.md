@@ -2,7 +2,7 @@
 
 > [简体中文](../hooks.md) | **English** · Back to [README](../../README.en.md)
 
-This document explains how to extend desktop-agent's event handling through the `hooks` list in `config.json` (or in settings under "Tools & services → Script Hooks"): run external commands at fixed lifecycle points to block, rewrite arguments, replace tool output, inject additional context and record sessions.
+This document explains how to extend desktop-agent's event handling through the `hooks` list in `config.json` (or in settings under "Automation → Script Hooks"): run external commands at fixed lifecycle points to block, rewrite arguments, replace tool output, inject additional context and record sessions.
 
 > Built-in safety/observation hooks (permission hard-deny and approval, sensitive-word blocking, invocation logging, large-output warnings) are always registered and always run before user scripts; user scripts cannot bypass them.
 
@@ -68,7 +68,7 @@ The script can also be executed directly via its absolute path `/path/hooks/pre_
 }
 ```
 
-Add/edit/delete in settings ("Tools & services → Script Hooks"; saved immediately, no restart needed). After editing `config.json` by hand, restart the app to apply; saving through `System.SetScriptHooks` takes effect on the next event trigger.
+Add/edit/delete in settings ("Automation → Script Hooks"; saved immediately, no restart needed). After editing `config.json` by hand, restart the app to apply; saving through `System.SetScriptHooks` takes effect on the next event trigger.
 
 ---
 
@@ -146,7 +146,7 @@ Here `|`, `>`, `&&`, `$HOME` and wildcards are not interpreted by a shell. Set `
 ### Config loading and validation
 
 - When loading `config.json`: invalid entries (unknown event, empty command, illegal matcher, unknown `onFailure`, negative timeout, etc.) are skipped with a warning and do not affect app startup.
-- When saving in settings ("Tools & services → Script Hooks") or calling `System.SetScriptHooks`: invalid entries return an error immediately without changing the current config or writing to disk.
+- When saving in settings ("Automation → Script Hooks") or calling `System.SetScriptHooks`: invalid entries return an error immediately without changing the current config or writing to disk.
 - Saving an empty list removes the `hooks` field from config.
 - The config snapshot is read live on each event trigger, so saving requires no rebuild of HookSystem.
 

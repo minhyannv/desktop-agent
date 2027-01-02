@@ -36,10 +36,6 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	if err := sys.WriteSkill("", skillMD); err != nil {
 		t.Fatalf("WriteSkill: %v", err)
 	}
-	if err := sys.SetTimezone("Asia/Shanghai"); err != nil {
-		t.Fatal(err)
-	}
-
 	backupPath := filepath.Join(t.TempDir(), "backup.zip")
 	if err := sys.ExportBackup(backupPath); err != nil {
 		t.Fatalf("ExportBackup: %v", err)
@@ -62,14 +58,11 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	if strings.Contains(cfgRaw, "sk-super-secret") {
 		t.Error("backup config leaked API key")
 	}
-	if !strings.Contains(cfgRaw, `"theme"`) && !strings.Contains(cfgRaw, `"timezone"`) {
+	if !strings.Contains(cfgRaw, `"theme"`) {
 		t.Errorf("backup config missing settings: %s", cfgRaw)
 	}
 
 	// 修改现状后导入备份：配置恢复且本机密钥保留，记忆/命令/技能恢复。
-	if err := sys.SetTimezone("UTC"); err != nil {
-		t.Fatal(err)
-	}
 	if err := sys.WriteMemory("本机临时记忆"); err != nil {
 		t.Fatal(err)
 	}
@@ -84,9 +77,6 @@ func TestBackupExportRedactsSecretsAndImportRestoresData(t *testing.T) {
 	}
 	if _, err := sys.ImportBackup(backupPath); err != nil {
 		t.Fatalf("ImportBackup: %v", err)
-	}
-	if sys.cfg.TimezoneInfo() != "Asia/Shanghai" {
-		t.Errorf("timezone not restored: %q", sys.cfg.TimezoneInfo())
 	}
 	if sys.cfg.LLMInfo().APIKey != "sk-super-secret" {
 		t.Errorf("API key not preserved: %q", sys.cfg.LLMInfo().APIKey)

@@ -13,7 +13,7 @@
 | Collaboration & context | `todo_write` | Maintain the current turn's plan (whole-table replacement); mirrored in the plan panel |
 | | `spawn_subagent` | Start a subagent for a subtask and return its final summary; subagents default to at most 30 turns (configurable 1–100 for both `default` and named subagents) and cannot recurse |
 | | `compact` | Actively compact history into a summary to free context |
-| | `ask_user` / `get_current_time` | Ask the user a question (0–4 quick options + free input) / query current date and time |
+| | `ask_user` / `get_current_time` | Ask the user a question (0–4 quick options + free input) / query the current date and time (system local timezone by default; pass an IANA timezone name to query another timezone) |
 | Network | `web_fetch` / `web_search` / `send_email` | Fetch public web pages / search the web / send email via the configured SMTP account |
 | Scheduled tasks | `create_schedule_task` / `list_schedule_tasks` / `delete_schedule_task` | Create, list and delete recurring or one-shot scheduled tasks |
 

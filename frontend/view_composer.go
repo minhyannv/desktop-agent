@@ -234,7 +234,7 @@ func (a *chatApp) warnAttachmentSupport() bool {
 // modelPickerView 渲染输入框卡片左下角的模型选择器（Composer.Accessory）。
 // 选中即写盘并热切换；回合进行中也能切，但当前回合仍使用回合开头绑定的模型。
 func (a *chatApp) modelPickerView(c *ui.Context) {
-	label := trText("模型：") + a.model.activeModel
+	label := trText("模型：") + modelOptionLabel(a.model.activeModel, a.model.defaultModel)
 	if a.model.activeModel == "" {
 		label = trText("选择模型")
 	} else if a.model.defaultModel != "" && a.model.activeModel != a.model.defaultModel {

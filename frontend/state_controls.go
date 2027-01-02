@@ -160,7 +160,7 @@ func (a *chatApp) saveBoolToggle(set *toggleSet, key string, next bool, domain *
 	})
 }
 
-// saveInstantPref 执行一次「即时生效」偏好落盘（主题/时区/敏感词/记忆开关）：
+// saveInstantPref 执行一次「即时生效」偏好落盘（主题/敏感词/记忆开关）：
 // 后台写盘、进行中防重入，状态回执在主线程完成回调中写入；成功后调用 onOK 同步基线。
 func (a *chatApp) saveInstantPref(key string, apply func() error, rollback func(), status *string, okFlag *bool, okMsg string, onOK func()) {
 	if a.settings.instantSaving == nil {

@@ -205,8 +205,8 @@ func (a *chatApp) cronJobCard(c *ui.Context, j backend.CronJob) {
 				wsText.Tooltip(wsPath)
 			}
 			components.Text(c, trText("·")).FontSize(fontCaption).TextColor(t.TextMuted)
-			model := strings.TrimSpace(j.Model)
-			modelLabel := trText("模型 ") + model
+			model := a.resolvedDisplayModel(j.Model)
+			modelLabel := trText("模型 ") + modelOptionLabel(model, a.model.defaultModel)
 			modelColor := t.TextMuted
 			if model == "" {
 				modelLabel = trText("模型 ") + trText("未配置")
@@ -240,7 +240,7 @@ func (a *chatApp) cronWorkspaceMeta(id string) (label, path string, missing bool
 }
 
 // cronJobActionButtons 渲染标题行右侧的高频操作：
-// 运行中显示「停止」，空闲显示「立即运行」，另有启停开关与「执行历史」；
+// 运行中显示「停止」，空闲显示「立即运行」，另有启停开关与固定占位的「执行历史」；
 // 统一用紧凑文字按钮保证可读性，低频的编辑/删除收在「⋯」菜单里。
 func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cronJobActionsSet) {
 	if acts.cancelRun {
@@ -266,14 +266,19 @@ func (a *chatApp) cronJobActionButtons(c *ui.Context, j backend.CronJob, acts cr
 			}
 		}
 	}
-	if len(a.cron.runs[j.ID]) > 0 {
-		label := trText("执行历史")
-		if a.cron.expanded[j.ID] {
-			label = trText("收起历史")
-		}
-		if btn := components.Button(c, label, components.ButtonGhost); btn.Clicked() {
+	// 「执行历史」固定占位：没有历史时禁用而不是隐藏，保证各卡片操作按钮右对齐。
+	hasRuns := len(a.cron.runs[j.ID]) > 0
+	label := trText("执行历史")
+	if hasRuns && a.cron.expanded[j.ID] {
+		label = trText("收起历史")
+	}
+	btn := components.Button(c, label, components.ButtonGhost).Disabled(!hasRuns)
+	if hasRuns {
+		if btn.Clicked() {
 			a.cron.expanded[j.ID] = !a.cron.expanded[j.ID]
 		}
+	} else {
+		components.Tooltip(c, btn, trText("暂无执行记录"))
 	}
 }
 

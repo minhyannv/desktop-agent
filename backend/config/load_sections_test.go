@@ -24,8 +24,7 @@ func TestNonSecretSectionTypeErrorDoesNotBlockSaves(t *testing.T) {
 		"smtp": {"password":"smtp-secret"},
 		"hooks": {"PreToolUse": []},
 		"disabledTools": "not-a-list",
-		"permissions": "bad-permissions",
-		"timezone": 123
+		"permissions": "bad-permissions"
 	}`)
 	cfg := LoadConfigFrom(path)
 	if ok, reason := cfg.LoadDegraded(); ok {
@@ -148,9 +147,9 @@ func TestApplyBackupMCPServerValidationAndAtomicMemory(t *testing.T) {
 	}
 	before := c.LLMInfo()
 
-	// 备份模型列表自身非法（重名）时，ApplyBackup 返回错误且不得改动内存配置或时区等字段。
+	// 备份模型列表自身非法（重名）时，ApplyBackup 返回错误且不得改动内存配置或主题等字段。
 	badModelBackup := map[string]any{
-		"timezone": "Asia/Tokyo",
+		"theme": "dark",
 		"model": map[string]any{
 			"active": "m1",
 			"models": []map[string]any{{"name": "m1"}, {"name": "m1"}},
@@ -161,8 +160,8 @@ func TestApplyBackupMCPServerValidationAndAtomicMemory(t *testing.T) {
 		t.Fatal("重名模型的备份应返回错误")
 	}
 	after := c.LLMInfo()
-	if after.APIKey != before.APIKey || len(after.Models) != 1 || c.timezone == "Asia/Tokyo" {
-		t.Fatalf("失败的导入不应半改内存配置: before=%+v after=%+v tz=%q", before, after, c.timezone)
+	if after.APIKey != before.APIKey || len(after.Models) != 1 || c.theme == "dark" {
+		t.Fatalf("失败的导入不应半改内存配置: before=%+v after=%+v theme=%q", before, after, c.theme)
 	}
 
 	mcpBackup := map[string]any{

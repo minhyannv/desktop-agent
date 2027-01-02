@@ -223,7 +223,6 @@ const (
 	ErrInvalidSubdirectory                                                                                            Code = "invalid_subdirectory"
 	ErrInvalidSubdirectoryInPlugin                                                                                    Code = "invalid_subdirectory_in_plugin"
 	ErrInvalidSubdirectoryPath                                                                                        Code = "invalid_subdirectory_path"
-	ErrInvalidTimezoneUseAnIanaNameSuchAsAsiaShanghai                                                                 Code = "invalid_timezone_use_an_iana_name_such_as_asia_shanghai"
 	ErrInvalidUpdateUrl                                                                                               Code = "invalid_update_url"
 	ErrKeepAtLeastOneModel                                                                                            Code = "keep_at_least_one_model"
 	ErrKeychainFileIsCorruptedAndBackupFailed                                                                         Code = "keychain_file_is_corrupted_and_backup_failed"
@@ -331,6 +330,8 @@ const (
 	ErrRelativePathSourceIsMissingPath                                                                                Code = "relative_path_source_is_missing_path"
 	ErrResolvesToANonPublicAddressRejected                                                                            Code = "resolves_to_a_non_public_address_rejected"
 	ErrRestoringPluginDirectoryFailedBackupKeptAt                                                                     Code = "restoring_plugin_directory_failed_backup_kept_at"
+	ErrScheduledTaskHasNoModel                                                                                        Code = "scheduled_task_has_no_model"
+	ErrScheduledTaskModelDoesNotExistOrIsDisabled                                                                     Code = "scheduled_task_model_does_not_exist_or_is_disabled"
 	ErrSenderIsEmpty                                                                                                  Code = "sender_is_empty"
 	ErrServerNameIsRequired                                                                                           Code = "server_name_is_required"
 	ErrSessionDoesNotExist                                                                                            Code = "session_does_not_exist"
@@ -1304,10 +1305,6 @@ var catalog = map[Code]message{
 		zh: "子目录路径非法：%q",
 		en: "Invalid subdirectory path: %q",
 	},
-	ErrInvalidTimezoneUseAnIanaNameSuchAsAsiaShanghai: {
-		zh: "无效的时区 %q：请使用 IANA 时区名称（如 Asia/Shanghai）",
-		en: "Invalid timezone %q: use an IANA name such as Asia/Shanghai",
-	},
 	ErrInvalidUpdateUrl: {
 		zh: "更新地址非法: %w",
 		en: "Invalid update URL: %w",
@@ -1735,6 +1732,14 @@ var catalog = map[Code]message{
 	ErrRestoringPluginDirectoryFailedBackupKeptAt: {
 		zh: "%w；恢复插件目录失败（备份保留在 %s）: %v",
 		en: "%w; restoring plugin directory failed (backup kept at %s): %v",
+	},
+	ErrScheduledTaskHasNoModel: {
+		zh: "尚未配置默认模型，请先在设置中添加模型",
+		en: "No default model is configured; add a model in settings first",
+	},
+	ErrScheduledTaskModelDoesNotExistOrIsDisabled: {
+		zh: "定时任务绑定的模型 %q 不存在或已停用，请编辑任务重新选择",
+		en: "Scheduled task model %q does not exist or is disabled; edit the task to select another",
 	},
 	ErrSenderIsEmpty: {
 		zh: "发件人为空",
@@ -2316,7 +2321,6 @@ var catalogCodes = []Code{
 	ErrInvalidSubdirectory,
 	ErrInvalidSubdirectoryInPlugin,
 	ErrInvalidSubdirectoryPath,
-	ErrInvalidTimezoneUseAnIanaNameSuchAsAsiaShanghai,
 	ErrInvalidUpdateUrl,
 	ErrKeepAtLeastOneModel,
 	ErrKeychainFileIsCorruptedAndBackupFailed,
@@ -2424,6 +2428,8 @@ var catalogCodes = []Code{
 	ErrRelativePathSourceIsMissingPath,
 	ErrResolvesToANonPublicAddressRejected,
 	ErrRestoringPluginDirectoryFailedBackupKeptAt,
+	ErrScheduledTaskHasNoModel,
+	ErrScheduledTaskModelDoesNotExistOrIsDisabled,
 	ErrSenderIsEmpty,
 	ErrServerNameIsRequired,
 	ErrSessionDoesNotExist,

@@ -51,7 +51,7 @@ func TestImportBackupRejectsCorruptCronWithoutDamagingExistingJobs(t *testing.T)
 		t.Fatal(err)
 	}
 	badZip := writeTestBackupZip(t, map[string][]byte{
-		"config.json":          []byte(`{"timezone":"Asia/Shanghai"}`),
+		"config.json":          []byte(`{"theme":"dark"}`),
 		"scheduled_tasks.json": []byte(`{not-valid-json`),
 	})
 
@@ -66,7 +66,7 @@ func TestImportBackupRejectsCorruptCronWithoutDamagingExistingJobs(t *testing.T)
 	if degraded, _ := sys.cron.LoadDegraded(); degraded {
 		t.Fatal("导入失败不得让 cron 进入降级状态")
 	}
-	if sys.cfg.TimezoneInfo() == "Asia/Shanghai" {
+	if sys.cfg.UIPreferencesInfo().Theme == "dark" {
 		t.Fatal("cron 预校验失败时 config.json 也不应已被导入")
 	}
 }

@@ -264,13 +264,13 @@ func TestComposerMarksSessionOverride(t *testing.T) {
 	app.syncConfigNow()
 	tt := ui.NewTester(app.view, 900, 640)
 	expectLabel(t, tt, "本会话：m2", true)
-	expectLabel(t, tt, "模型：m1", false)
+	expectLabel(t, tt, "模型：m1 · 默认", false)
 
 	// 去掉会话覆盖：回到显示默认模型。
 	delete(fake.sessionModels, app.session.sessionID)
 	app.syncConfigNow()
 	tt = ui.NewTester(app.view, 900, 640)
-	expectLabel(t, tt, "模型：m1", true)
+	expectLabel(t, tt, "模型：m1 · 默认", true)
 	expectLabel(t, tt, "本会话：m2", false)
 }
 

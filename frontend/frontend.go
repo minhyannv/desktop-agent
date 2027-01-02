@@ -195,6 +195,9 @@ type toolsPanelState struct {
 	editOpen  bool                   // 编辑 MCP 服务器弹窗是否打开（与 editing 同步置位/清理）
 	editDraft mcpServerDraft         // 编辑弹窗草稿
 	editErr   string                 // 编辑弹窗校验/保存失败原因（成功后清空）
+	// 内置工具配置弹窗（如 send_email 的 SMTP、web_search 的搜索后端）。
+	configOpen bool   // 工具配置弹窗是否打开
+	configTool string // 当前配置的工具名；空 = 未打开
 }
 
 // runtime 返回指定服务器的运行时状态（缺失时创建）。
@@ -233,13 +236,8 @@ func (p *toolsPanelState) mcpSnapshotAllows(name string, version uint64) bool {
 type settingsBaseline struct {
 	recorded      map[string]bool
 	models        cfgDraft
-	smtp          backend.SMTPConfig
-	smtpPort      string
 	sensitiveWord bool
 	memory        bool
-	webSearch     backend.WebSearchConfig
-	webSearchMax  string
-	timezone      string
 	theme         string
 	language      string
 	hooks         []backend.ScriptHookConfig
@@ -247,11 +245,11 @@ type settingsBaseline struct {
 	hookEdit      hookDraft
 }
 
-// settingsState：设置页草稿与回执状态（模型/连接与 SMTP 各一档）。
+// settingsState：设置页与工具配置弹窗共用的草稿与回执状态（模型 / SMTP / 联网搜索等）。
 type settingsState struct {
 	// 普通弹窗状态：含未保存修改时关闭需二次确认，避免静默丢草稿。
 	baseline              settingsBaseline     // 各设置面板已保存/已初始化草稿快照
-	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 工具与服务 / 2 安全与隐私 / 3 界面与偏好 / 4 系统与维护
+	tab                   int                  // 设置弹窗当前分组：0 模型 / 1 自动化 / 2 安全与隐私 / 3 界面与偏好 / 4 系统与维护
 	permSaving            bool                 // 审批模式下拉后台保存进行中
 	modelSaving           bool                 // 模型配置后台保存进行中
 	instantSaving         map[string]bool      // 即时偏好后台保存进行中（按 key 防重入）
@@ -294,9 +292,6 @@ type settingsState struct {
 	webSearchResultsDraft string                  // 结果数输入框绑定值（保存时校验并转 int）
 	wsStatus              string                  // 联网搜索保存回执
 	wsStatusOK            bool
-	timezoneDraft         string // 时区草稿（空 = 跟随系统）
-	tzStatus              string // 时区保存回执
-	tzStatusOK            bool
 	hooksDraft            []backend.ScriptHookConfig // 脚本 hook 列表草稿（与后端快照同步）
 	hooksStatus           string                     // hook 保存/删除回执
 	hooksStatusOK         bool

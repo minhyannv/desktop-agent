@@ -72,7 +72,6 @@ func decodeFileConfigSections(data []byte, defaults fileConfig) (fileConfig, []l
 	record(decodeSection(raw, "disabledTools", false, &f.DisabledTools))
 	record(decodeSection(raw, "disabledSkills", false, &f.DisabledSkills))
 	record(decodeSection(raw, "sensitiveWord", false, &f.SensitiveWord))
-	record(decodeSection(raw, "timezone", false, &f.Timezone))
 	record(decodeSection(raw, "hooks", false, &f.Hooks))
 	record(decodeSection(raw, "subagents", false, &f.Subagents))
 	record(decodeSection(raw, "defaultSubagent", false, &f.DefaultSubagent))

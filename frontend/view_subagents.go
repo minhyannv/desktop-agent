@@ -72,10 +72,11 @@ func (a *chatApp) subagentsView(c *ui.Context) {
 	})
 }
 
-// subagentModelBadge 渲染卡片上的模型徽标：未配置或停用时使用警告色并标注原因。
+// subagentModelBadge 渲染卡片上的模型徽标：空值解析为当前默认模型并标注「· 默认」；
+// 未配置或停用时使用警告色并标注原因。
 func (a *chatApp) subagentModelBadge(c *ui.Context, model string) {
-	model = strings.TrimSpace(model)
-	label := trText("模型：") + model
+	model = a.resolvedDisplayModel(model)
+	label := trText("模型：") + modelOptionLabel(model, a.model.defaultModel)
 	tone := components.BadgeNeutral
 	if model == "" {
 		label = trText("模型：") + trText("未配置")
@@ -164,7 +165,7 @@ func (a *chatApp) openDefaultSubagentEdit() {
 		originalName: backend.DefaultSubagentName,
 		name:         backend.DefaultSubagentName,
 		description:  d.Description,
-		model:        d.Model,
+		model:        a.normalizeModelDraft(d.Model),
 		prompt:       d.Prompt,
 		gen:          oldGen,
 		choiceSig:    subagentChoiceSig(toolsC, mcpsC, skillsC, toolOn, mcpOn, skillOn),
@@ -258,11 +259,7 @@ func (a *chatApp) subagentCard(c *ui.Context, d backend.SubagentDef) {
 			components.Icon(c, lucide.Bot()).Size(14, 14).TextColor(t.TextMuted)
 			components.Text(c, d.Name).FontSize(fontSmall).Bold().MinWidth(0)
 			components.Badge(c, trText("自定义"), components.BadgeOptions{Tone: components.BadgeNeutral})
-			if d.Model != "" {
-				a.subagentModelBadge(c, d.Model)
-			} else {
-				a.subagentModelBadge(c, "")
-			}
+			a.subagentModelBadge(c, d.Model)
 			ui.Box(c).Grow(1)
 			if btn := components.Button(c, trText("编辑"), components.ButtonGhost).Disabled(a.subagentBusy); btn.Clicked() {
 				a.openSubagentEdit(false, d.Name)

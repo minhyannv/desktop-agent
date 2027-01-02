@@ -55,6 +55,12 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) (*agent.Agent, error) {
 		s.logger().Warn("cron: workspace not found", "job", job.ID, "workspace", job.WorkspaceID)
 		return nil, errcode.New(errcode.ErrWorkspaceNotFound)
 	}
+	// 任务未指定模型时跟随当前全局默认模型；显式模型被删除/停用时直接失败。
+	resolvedModel, err := s.resolveCronModel(job.Model)
+	if err != nil {
+		s.logger().Warn("cron: model unavailable", "job", job.ID, "model", job.Model, "error", err)
+		return nil, err
+	}
 	ws := workspace.Static(wsItem.Path)
 	p := agent.Params{
 		Cfg:           s.cfg,
@@ -74,7 +80,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) (*agent.Agent, error) {
 		SessionTitle:  "cron: " + textutil.TruncateStr(job.Prompt, 40),
 		Todos:         plan.NewStore(),
 		Unattended:    true,
-		ModelOverride: strings.TrimSpace(job.Model),
+		ModelOverride: resolvedModel,
 		// 独立 Hook 系统：保留审批/日志/大输出防护，但不注册 UI asker ——
 		// 无人值守场景下需要确认的操作一律安全拒绝（绝不弹窗阻塞）：
 		// 只有审批模式配置为「无需审批」的工具能在这里执行。
@@ -87,7 +93,7 @@ func (e *agentCronExecutor) newAgent(job cron.CronJob) (*agent.Agent, error) {
 		ag.RegisterTool(tools.NewMemoryReadTool(s.memory))
 	}
 	if s.cron != nil {
-		// 定时任务创建工具绑定任务所属工作区。
+		// 定时任务创建工具绑定任务所属工作区；未指定模型时跟随默认模型。
 		ag.RegisterTool(tools.NewCreateScheduleTaskTool(s.cron).WithWorkspace(wsItem.ID))
 	}
 	ag.Start()

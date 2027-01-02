@@ -24,7 +24,7 @@ Domain packages             ┌ agent   Agent core loop, system prompt, subagent
    │                        ├ compact Context compaction pure functions
    │                        ├ recovery Error recovery (retry, max_tokens, PromptTooLong)
    │                        ├ hooks   Hook system (built-in security/observation hooks + user script hooks)
-   │                        ├ config  Config domain (models/MCP/SMTP/permissions/timezone/switches)
+   │                        ├ config  Config domain (models/MCP/SMTP/permissions/switches)
    │                        ├ sensitiveword Sensitive-word service
    │                        ├ logger  Log rotation and global secret scrubbing
    │                        └ mailer  SMTP sending (stdlib net/smtp)
@@ -54,7 +54,7 @@ Key design decisions:
 | `backend/agent/` | Agent core loop, system prompt, tool dispatch, subagents, sessions and compaction recovery, events |
 | `backend/cron/` | Scheduled-task domain: scheduler (persisted definitions + active schedules) + executor (admission at due time / overlap / timeout / run history) |
 | `backend/tools/` | All built-in tools (one file per tool): Tool interface + ToolRegistry + 27 built-in tools; `web_http.go` is the shared constrained HTTP client |
-| `backend/config/` | Config domain: models / MCP / SMTP / permissions / web search / timezone / script hooks / switches and load protection |
+| `backend/config/` | Config domain: models / MCP / SMTP / permissions / web search / script hooks / switches and load protection |
 | `backend/mcp/` | MCP plugin system (stdio / sse / http, official SDK, tool pool and reconnects) |
 | `backend/plugin/` | Skill plugin domain: manifest/skill validation, `installed.json` registry, marketplace cache distribution and install/update/uninstall |
 | `backend/netguard/` | Constrained public HTTP client: dial-time IP checks (reject loopback/private/cloud metadata/reserved ranges), 80/443 port restriction, per-hop redirect validation (shared by web_fetch / web_search / plugin marketplace) |

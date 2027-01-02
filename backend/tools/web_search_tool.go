@@ -20,7 +20,7 @@ import (
 )
 
 // webSearchToolDescription 是工具的人类可读描述，Definition 与 Description 共用。
-// 只描述能力与使用时机：搜索后端（DuckDuckGo/Brave/Tavily）由用户在设置里选择，
+// 只描述能力与使用时机：搜索后端（DuckDuckGo/Brave/Tavily）由用户在工具配置中选择，
 // 属于实现细节，对模型的调用决策没有帮助，不写进描述。
 // 描述只讲本工具能力与结果形态：结果里的 URL 可自行取用，不点名其他工具，
 // 避免用户未启用相应工具时给出无法执行的指引。
@@ -73,7 +73,7 @@ type WebSearchOptionsFunc func() WebSearchOptions
 func (f WebSearchOptionsFunc) WebSearchOptions() WebSearchOptions { return f() }
 
 // WebSearchTool 执行联网搜索。client 与各后端端点单独持有，便于测试替换。
-// optsProvider 非 nil 时每次取定义或执行都读取最新配置（设置保存后免重启生效）。
+// optsProvider 非 nil 时每次取定义或执行都读取最新配置（配置保存后免重启生效）。
 type WebSearchTool struct {
 	opts           WebSearchOptions
 	optsProvider   WebSearchOptionsProvider
@@ -173,7 +173,7 @@ func (t *WebSearchTool) ExecuteWithContext(ctx context.Context, args string) (st
 	if query == "" {
 		return toolError(errcode.New(errcode.ErrWebSearchQueryIsRequired))
 	}
-	// 一次执行内固定使用同一份配置快照，避免中途改设置造成前后不一致。
+	// 一次执行内固定使用同一份配置快照，避免中途改配置造成前后不一致。
 	opts := t.options()
 	// 描述声明 max_results「默认 5、上限 10」：漏传走配置默认值，
 	// 显式传 0/负数不在声明语义内，报错而非静默回退默认值。

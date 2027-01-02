@@ -1,6 +1,10 @@
 package backend
 
-import "desktop-agent/backend/errcode"
+import (
+	"strings"
+
+	"desktop-agent/backend/errcode"
+)
 
 func (s *System) ListCronJobs() []CronJob { return toCronJobs(s.cron.Jobs()) }
 
@@ -18,11 +22,42 @@ func (s *System) validateCronWorkspace(workspaceID string) error {
 	return nil
 }
 
+// resolveCronModel 解析定时任务本次执行使用的模型：
+// 未指定时取当前全局默认模型（默认模型变化后自动跟随）；显式指定时校验已配置且未停用。
+func (s *System) resolveCronModel(model string) (string, error) {
+	if s.cfg == nil {
+		return "", errcode.New(errcode.ErrConfigurationIsNotInitialized)
+	}
+	info := s.cfg.LLMInfo()
+	name := strings.TrimSpace(model)
+	if name == "" {
+		name = strings.TrimSpace(info.Model)
+		if name == "" {
+			return "", errcode.New(errcode.ErrScheduledTaskHasNoModel)
+		}
+	}
+	for _, m := range info.Models {
+		if strings.TrimSpace(m.Name) == name && !m.Disabled {
+			return name, nil
+		}
+	}
+	return "", errcode.Errorf(errcode.ErrScheduledTaskModelDoesNotExistOrIsDisabled, name)
+}
+
+// validateCronModel 校验定时任务模型引用：允许留空跟随默认模型，否则必须是可用模型。
+func (s *System) validateCronModel(model string) error {
+	_, err := s.resolveCronModel(model)
+	return err
+}
+
 // CreateCronJob 手动创建一个定时任务（调度定义非法时返回错误）。
 // 面板与 LLM 工具共用同一套语义；任务必须显式绑定一个工作区。
 func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
 	defer s.bumpStateVersion()
 	if err := s.validateCronWorkspace(spec.WorkspaceID); err != nil {
+		return CronJob{}, err
+	}
+	if err := s.validateCronModel(spec.Model); err != nil {
 		return CronJob{}, err
 	}
 
@@ -41,6 +76,9 @@ func (s *System) CreateCronJob(spec JobSpec) (CronJob, error) {
 func (s *System) UpdateCronJob(id string, spec JobSpec) error {
 	defer s.bumpStateVersion()
 	if err := s.validateCronWorkspace(spec.WorkspaceID); err != nil {
+		return err
+	}
+	if err := s.validateCronModel(spec.Model); err != nil {
 		return err
 	}
 

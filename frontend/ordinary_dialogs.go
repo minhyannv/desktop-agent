@@ -12,6 +12,7 @@ const (
 	dialogSubagent     ordinaryDialogID = "subagent"
 	dialogMCPAdd       ordinaryDialogID = "mcpAdd"
 	dialogMCPEdit      ordinaryDialogID = "mcpEdit"
+	dialogToolConfig   ordinaryDialogID = "toolConfig"
 	dialogMarketAdd    ordinaryDialogID = "marketAdd"
 	dialogWorkspace    ordinaryDialogID = "workspace"
 	dialogNewTask      ordinaryDialogID = "newTask"
@@ -40,6 +41,7 @@ func (a *chatApp) ordinaryDialogs() []ordinaryDialogEntry {
 		{dialogSubagent, &a.subagentEdit.open, (*chatApp).subagentDialog},
 		{dialogMCPAdd, &a.toolPanel.addOpen, (*chatApp).mcpAddDialog},
 		{dialogMCPEdit, &a.toolPanel.editOpen, (*chatApp).mcpEditDialog},
+		{dialogToolConfig, &a.toolPanel.configOpen, (*chatApp).toolConfigDialog},
 		{dialogMarketAdd, &a.marketAdd.open, (*chatApp).marketAddDialog},
 		{dialogNewTask, &a.workspace.taskOpen, (*chatApp).newTaskDialog},
 		{dialogWorktreeDiff, &a.workspace.diffOpen, (*chatApp).worktreeDiffDialog},

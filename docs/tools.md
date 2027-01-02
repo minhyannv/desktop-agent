@@ -13,7 +13,7 @@
 | 协作与上下文 | `todo_write` | 维护当前回合计划（整表替换），计划面板同步展示 |
 | | `spawn_subagent` | 启动子代理处理子任务，返回最终摘要；子代理默认最多 30 轮（默认或具名子代理均可配置 1-100 轮）且不可递归 |
 | | `compact` | 主动压缩历史摘要以释放上下文 |
-| | `ask_user` / `get_current_time` | 向用户提问（0~4 个快捷选项 + 自由输入）/ 查询当前日期时间 |
+| | `ask_user` / `get_current_time` | 向用户提问（0~4 个快捷选项 + 自由输入）/ 查询当前日期时间（默认系统本地时区，可按 IANA 时区名查询其他时区） |
 | 网络 | `web_fetch` / `web_search` / `send_email` | 抓取公开网页 / 联网搜索 / 经已配置 SMTP 发信 |
 | 定时任务 | `create_schedule_task` / `list_schedule_tasks` / `delete_schedule_task` | 创建、列出、删除周期或一次性定时任务 |
 

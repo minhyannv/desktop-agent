@@ -144,6 +144,11 @@ func (a *chatApp) builtinToolsPanel(c *ui.Context) {
 		}
 		tool := row.tool
 		capabilityCard(c, tool.Name, tool.Description, !tool.Enabled, func(c *ui.Context) {
+			if toolHasConfig(tool.Name) {
+				if btn := components.IconButton(c, lucide.Settings(), trText("配置")+" "+tool.Name, components.IconButtonCompact); btn.Clicked() {
+					a.openToolConfig(tool.Name)
+				}
+			}
 			appSwitch(c, a.toggles.toolOn.ptr(tool.Name, tool.Enabled), trText("启用 ")+tool.Name, a.toggles.toolOn.isPending(tool.Name), func(on bool) {
 				a.saveBoolToggle(&a.toggles.toolOn, tool.Name, on, &a.domains.tools, func() error {
 					return a.backend.SetToolEnabled(tool.Name, on)

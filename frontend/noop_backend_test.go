@@ -87,7 +87,6 @@ func (noopBackend) TestSMTP(backend.SMTPConfig, string) error       { return nil
 func (noopBackend) SetWebSearch(backend.WebSearchConfig) error      { return nil }
 func (noopBackend) MemoryEnabled() bool                             { return false }
 func (noopBackend) SetMemoryEnabled(bool) error                     { return nil }
-func (noopBackend) SetTimezone(string) error                        { return nil }
 func (noopBackend) SetToolEnabled(string, bool) error               { return nil }
 func (noopBackend) Permissions() backend.PermissionSettings         { return backend.PermissionSettings{} }
 func (noopBackend) SetPermissionMode(string, string) error          { return nil }

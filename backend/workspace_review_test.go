@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/errcode"
 )
 
@@ -54,8 +55,11 @@ func TestNewSessionRejectsUnknownWorkspace(t *testing.T) {
 // 绑定定时任务的工作区不允许直接移除；删除任务后才可移除。
 func TestRemoveWorkspaceRejectsBoundCronJobs(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
+	if err := sys.cfg.SetModels([]config.ModelConfig{{Name: "m1", BaseURL: "https://example.com/v1", APIKey: "k"}}, "m1"); err != nil {
+		t.Fatal(err)
+	}
 	ws := sys.Workspaces()[0]
-	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 9 * * *", Prompt: "检查", WorkspaceID: ws.ID})
+	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 9 * * *", Prompt: "检查", Model: "m1", WorkspaceID: ws.ID})
 	if err != nil {
 		t.Fatalf("CreateCronJob: %v", err)
 	}

@@ -11,18 +11,6 @@ import (
 	"desktop-agent/backend"
 )
 
-// maskKey 将 API Key 脱敏为 "前4位 •••• 后4位"。
-func maskKey(key string) string {
-	if key == "" {
-		return trText("未配置")
-	}
-	r := []rune(key)
-	if len(r) <= 10 {
-		return "••••••"
-	}
-	return string(r[:4]) + " •••••• " + string(r[len(r)-4:])
-}
-
 // settingsCard 渲染设置页一张配置卡片的外壳：各面板复用同一
 // 内边距 / 圆角 / 背景与行距，保证弹窗内所有卡片视觉一致。
 func settingsCard(c *ui.Context, children func()) {
@@ -116,7 +104,7 @@ func settingsScrollHeight(c *ui.Context) float32 {
 }
 
 // settingsDialog 渲染设置弹窗（全局模态浮层）：按「配置作用对象」分为 5 组
-// （模型 / 工具与服务 / 安全与隐私 / 界面与偏好 / 系统与维护），一次只展示当前分组。
+// （模型 / 自动化 / 安全与隐私 / 界面与偏好 / 系统与维护），一次只展示当前分组。
 // 各面板独立成函数，此处只负责装配。
 func (a *chatApp) settingsDialog(c *ui.Context) {
 	if !a.settings.open {
@@ -163,21 +151,18 @@ func (a *chatApp) settingsDialog(c *ui.Context) {
 				components.Text(c, trText("回合进行中：保存的配置下一回合生效")).
 					FontSize(fontCaption).TextColor(t.Warning)
 			}
-			// 分组按「配置作用对象」划分：模型 / 工具与服务 / 安全与隐私 / 界面与偏好 / 系统与维护。
+			// 分组按「配置作用对象」划分：模型 / 自动化 / 安全与隐私 / 界面与偏好 / 系统与维护。
 			a.settings.tab = max(0, min(a.settings.tab, 4))
 			components.Tabs(c, &a.settings.tab, components.TabsSegmented,
-				trText("模型"), trText("工具与服务"), trText("安全与隐私"), trText("界面与偏好"), trText("系统与维护"))
+				trText("模型"), trText("自动化"), trText("安全与隐私"), trText("界面与偏好"), trText("系统与维护"))
 			// 当前分组的配置项放在可滚动容器里（每项一张卡片）。
 			scrollView(c).
 				Height(settingsScrollHeight(c)).Gap(space16).Children(func() {
 				switch a.settings.tab {
 				case 0: // 模型
 					a.modelsPanel(c)
-				case 1: // 工具与服务：各内置工具与自动化的后端/行为参数
+				case 1: // 自动化：脚本 Hooks
 					a.hooksPanel(c)
-					a.webSearchPanel(c)
-					a.smtpPanel(c)
-					a.timezonePanel(c, cfg)
 				case 2: // 安全与隐私
 					a.permissionsPanel(c)
 					a.sensitiveWordPanel(c, cfg.SensitiveWordPath)
@@ -254,11 +239,6 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 		b.models = cloneCfgDraft(a.settings.draft)
 		b.recorded["models"] = true
 	}
-	if touch("smtp") {
-		b.smtp = a.settings.smtpDraft
-		b.smtpPort = a.settings.smtpPortDraft
-		b.recorded["smtp"] = true
-	}
 	if touch("sensitiveWord") {
 		b.sensitiveWord = a.settings.swDraft
 		b.recorded["sensitiveWord"] = true
@@ -266,15 +246,6 @@ func (a *chatApp) setSettingsBaseline(panels ...string) {
 	if touch("memory") {
 		b.memory = a.settings.memEnabledDraft
 		b.recorded["memory"] = true
-	}
-	if touch("webSearch") {
-		b.webSearch = a.settings.webSearchDraft
-		b.webSearchMax = a.settings.webSearchResultsDraft
-		b.recorded["webSearch"] = true
-	}
-	if touch("timezone") {
-		b.timezone = a.settings.timezoneDraft
-		b.recorded["timezone"] = true
 	}
 	if touch("uiPrefs") {
 		b.theme = a.settings.themeDraft
@@ -295,7 +266,7 @@ func (a *chatApp) modelsDraftDirty() bool {
 	return b.recorded["models"] && !reflect.DeepEqual(a.settings.draft, b.models)
 }
 
-// settingsDirty 报告是否存在尚未显式保存的表单草稿（主题/时区/开关/审批下拉已即时落盘，不参与脏拦截）。
+// settingsDirty 报告是否存在尚未显式保存的表单草稿（主题/开关/审批下拉等即时落盘，不参与脏拦截）。
 func (a *chatApp) settingsDirty() bool {
 	b := &a.settings.baseline
 	if len(b.recorded) == 0 {
@@ -303,12 +274,6 @@ func (a *chatApp) settingsDirty() bool {
 	}
 	changed := func(panel string, diff bool) bool { return b.recorded[panel] && diff }
 	if a.modelsDraftDirty() {
-		return true
-	}
-	if changed("smtp", a.settings.smtpDraft != b.smtp || a.settings.smtpPortDraft != b.smtpPort) {
-		return true
-	}
-	if changed("webSearch", a.settings.webSearchDraft != b.webSearch || a.settings.webSearchResultsDraft != b.webSearchMax) {
 		return true
 	}
 	if changed("hooks", !reflect.DeepEqual(a.settings.hooksDraft, b.hooks) ||
@@ -328,7 +293,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 		a.settings.smtpStatus = ""
 		a.settings.swStatus = ""
 		a.settings.wsStatus = ""
-		a.settings.tzStatus = ""
 		a.settings.memStatus = ""
 		a.settings.permStatus = ""
 		a.settings.uiStatus = ""
@@ -363,9 +327,6 @@ func (a *chatApp) initCfgDraft(cfg backend.ConfigInfo, panels ...string) {
 	if want("webSearch") {
 		a.settings.webSearchDraft = cfg.WebSearch
 		a.settings.webSearchResultsDraft = fmt.Sprint(cfg.WebSearch.MaxResults)
-	}
-	if want("timezone") {
-		a.settings.timezoneDraft = cfg.Timezone
 	}
 	if want("uiPrefs") {
 		a.settings.themeDraft = cfg.Theme

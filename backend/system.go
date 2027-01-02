@@ -394,17 +394,14 @@ func installBuiltinSkills(builtinDir string) error {
 }
 
 // toolConfigPorts 是内置工具所需的动态配置端口集合：
-// 时区、联网搜索、发信均每次调用读取最新配置，设置保存后免重启生效。
+// 联网搜索与发信均每次调用读取最新配置，设置保存后免重启生效。
 type toolConfigPorts interface {
-	tools.TimezoneProvider
 	tools.WebSearchOptionsProvider
 	tools.EmailSender
 }
 
-// configToolPorts 把配置中心适配为内置工具依赖的三个小接口。
+// configToolPorts 把配置中心适配为内置工具依赖的小接口。
 type configToolPorts struct{ cfg *config.Config }
-
-func (p configToolPorts) TimezoneInfo() string { return p.cfg.TimezoneInfo() }
 
 func (p configToolPorts) WebSearchOptions() tools.WebSearchOptions {
 	webSearch := p.cfg.WebSearchInfo()
@@ -430,7 +427,7 @@ func setupTools(todoStore *plan.Store, catalog *skill.SkillCatalog, ports toolCo
 	toolReg.Register(tools.NewLoadSkillResourceTool(catalog))
 	toolReg.Register(tools.NewCompactTool())
 	toolReg.Register(tools.NewWebFetchTool())
-	toolReg.Register(tools.NewGetCurrentTimeToolWithProvider(ports))
+	toolReg.Register(tools.NewGetCurrentTimeTool())
 	toolReg.Register(tools.NewWebSearchToolWithProvider(ports))
 	toolReg.Register(tools.NewSendEmailTool(ports))
 	return toolReg

@@ -51,7 +51,6 @@ type fakeBackend struct {
 	smtpTestErr       error                        // TestSMTP 返回值（模拟发送失败）
 	smtpTestCalls     int                          // TestSMTP 调用次数
 	webSearchSet      []backend.WebSearchConfig    // SetWebSearch 调用记录
-	timezoneSet       []string                     // SetTimezone 调用记录
 	languageSet       []string                     // SetLanguage 调用记录
 	hooks             []backend.ScriptHookConfig   // ScriptHooks 当前快照
 	hookSet           [][]backend.ScriptHookConfig // SetScriptHooks 调用记录
@@ -471,15 +470,6 @@ func (f *fakeBackend) SetWebSearch(cfg backend.WebSearchConfig) error {
 	}
 	f.webSearchSet = append(f.webSearchSet, cfg)
 	f.cfg.WebSearch = cfg
-	return nil
-}
-
-func (f *fakeBackend) SetTimezone(name string) error {
-	if f.cfgReadOnly {
-		return errors.New("写盘失败：配置文件只读")
-	}
-	f.timezoneSet = append(f.timezoneSet, name)
-	f.cfg.Timezone = name
 	return nil
 }
 

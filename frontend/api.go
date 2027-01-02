@@ -92,7 +92,6 @@ type SettingsAPI interface {
 	SetWebSearch(cfg backend.WebSearchConfig) error                                                                          // 更新联网搜索配置（web_search 工具后端/Key/结果数）
 	MemoryEnabled() bool                                                                                                     // 记忆功能总开关当前状态
 	SetMemoryEnabled(enabled bool) error                                                                                     // 更新记忆功能总开关并落盘
-	SetTimezone(name string) error                                                                                           // 更新时区配置（空 = 跟随系统；get_current_time 使用）
 	SetToolEnabled(name string, enabled bool) error                                                                          // 内置工具开关
 	Permissions() backend.PermissionSettings                                                                                 // 工具审批配置快照（默认/越过工作区/按工具）
 	SetPermissionMode(target, mode string) error                                                                             // 更新审批模式（target=default/outside_workspace/工具名；工具名传空 mode = 跟随默认）

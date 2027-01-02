@@ -357,7 +357,7 @@ func TestCompactImmediate(t *testing.T) {
 func TestComposerRendersModelPicker(t *testing.T) {
 	app, _ := newTestApp("chat")
 	tt := ui.NewTester(app.view, 900, 640)
-	if !tt.HasText("模型：m1") {
+	if !tt.HasText("模型：m1 · 默认") {
 		t.Errorf("输入区左下角应有模型选择器，texts=%v", tt.Texts())
 	}
 }
@@ -368,7 +368,7 @@ func TestModelPickerClickSwitches(t *testing.T) {
 	fake.cfg.Models = []backend.ModelEntry{{Name: "m1"}, {Name: "m2"}}
 	app.syncConfigNow()
 	tt := ui.NewTester(app.view, 900, 640)
-	if err := tt.Click("模型：m1"); err != nil {
+	if err := tt.Click("模型：m1 · 默认"); err != nil {
 		t.Fatalf("点击模型选择器: %v, texts=%v", err, tt.Texts())
 	}
 	if !app.model.modelPicker.Open {
@@ -561,7 +561,7 @@ func TestSendWhileRunningSteersCurrentTurn(t *testing.T) {
 func TestComposerAttachmentIconsAndAttachmentOnlySend(t *testing.T) {
 	app, fake := newTestApp("chat")
 	tt := ui.NewTester(app.view, 900, 640)
-	for _, label := range []string{"添加图片", "模型：m1"} {
+	for _, label := range []string{"添加图片", "模型：m1 · 默认"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("composer accessory missing %q: %v", label, tt.Texts())
 		}

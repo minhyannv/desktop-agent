@@ -16,7 +16,6 @@ type countingPrefsBackend struct {
 	Backend
 	themeCalls int
 	swCalls    int
-	tzCalls    int
 	toolCalls  int
 	swErr      error
 	toolErr    error
@@ -33,11 +32,6 @@ func (b *countingPrefsBackend) SetSensitiveWordEnabled(on bool) error {
 		return b.swErr
 	}
 	return b.Backend.SetSensitiveWordEnabled(on)
-}
-
-func (b *countingPrefsBackend) SetTimezone(name string) error {
-	b.tzCalls++
-	return b.Backend.SetTimezone(name)
 }
 
 func (b *countingPrefsBackend) SetToolEnabled(name string, on bool) error {
@@ -169,8 +163,8 @@ func TestInstantControlsSaveOnUserActionOnly(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		_ = renderChatView(app, 1000, 760)
 	}
-	if cb.swCalls != 0 || cb.tzCalls != 0 || cb.themeCalls != 0 {
-		t.Fatalf("渲染期间不应写偏好设置: sw=%d tz=%d theme=%d", cb.swCalls, cb.tzCalls, cb.themeCalls)
+	if cb.swCalls != 0 || cb.themeCalls != 0 {
+		t.Fatalf("渲染期间不应写偏好设置: sw=%d theme=%d", cb.swCalls, cb.themeCalls)
 	}
 	expectLabel(t, ui.NewTester(app.view, 1000, 760), "保存", false)
 

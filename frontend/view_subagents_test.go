@@ -37,9 +37,9 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	for _, want := range []string{
 		"1 个内置 · 1 个自定义",
 		// 默认内置子代理以固定名称 default 展示，配置明细收进「编辑配置」弹窗。
-		"default", "内置", "编辑配置", "模型：gpt-4.1",
+		"default", "内置", "编辑配置", "模型：gpt-4.1 · 默认",
 		"通用子任务子代理；spawn_subagent 未指定 subagent_type（或传 default）时使用。",
-		"reviewer", "代码审查", "模型：gpt-4.1", "20 轮",
+		"reviewer", "代码审查", "模型：gpt-4.1 · 默认", "20 轮",
 		"工具 1", "技能 3", "MCP 1",
 	} {
 		if !tt.HasText(want) {
@@ -145,7 +145,7 @@ func TestSubagentsViewRendersFiltersAndDialogs(t *testing.T) {
 	app.openSubagentEdit(false, "reviewer")
 	st := app.subagentEdit
 	if !st.open || st.isNew || st.originalName != "reviewer" ||
-		st.model != "gpt-4.1" || st.maxTurns != "20" ||
+		st.model != "" || st.maxTurns != "20" ||
 		strings.Join(subagentChoiceValues(st.tools), ",") != "read_file" ||
 		strings.Join(subagentChoiceValues(st.mcpServers), ",") != "demo__fetch" ||
 		strings.Join(subagentChoiceValues(st.skills), ",") != "hello,mine,skill-creator" ||
@@ -178,18 +178,12 @@ func TestSubagentSaveEditDeleteFlows(t *testing.T) {
 		t.Fatalf("保留名称应本地拦截: saves=%v err=%q", fake.subagentSaves, app.subagentEdit.err)
 	}
 
-	// 新建子代理默认预选全局默认模型；空模型必须本地拦截，系统提示仍必须明确填写。
+	// 新建子代理默认不指定模型（跟随全局默认模型）；系统提示仍必须明确填写。
 	app.openSubagentEdit(true, "")
-	if app.subagentEdit.model != "m1" {
-		t.Fatalf("新建子代理应预选默认模型: %q", app.subagentEdit.model)
+	if app.subagentEdit.model != "" {
+		t.Fatalf("新建子代理应留空模型跟随默认: %q", app.subagentEdit.model)
 	}
 	app.subagentEdit.name = "explicit-fields"
-	app.subagentEdit.model = ""
-	app.saveSubagent()
-	if len(fake.subagentSaves) != 0 || !strings.Contains(app.subagentEdit.err, "请选择模型") {
-		t.Fatalf("空模型应本地拦截: saves=%v err=%q", fake.subagentSaves, app.subagentEdit.err)
-	}
-	app.subagentEdit.model = "m1"
 	app.saveSubagent()
 	if len(fake.subagentSaves) != 0 || !strings.Contains(app.subagentEdit.err, "请填写系统提示") {
 		t.Fatalf("未填系统提示应本地拦截: saves=%v err=%q", fake.subagentSaves, app.subagentEdit.err)
@@ -489,7 +483,7 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 		}
 	}
 
-	// 取消勾选失效项并改选有效模型后保存，配置里不再保留失效引用，有效项保留。
+	// 取消勾选失效项并改选默认模型（保存为空模型跟随默认）后保存，配置里不再保留失效引用，有效项保留。
 	st.model = "m1"
 	for i := range st.tools {
 		if !st.tools[i].Configured {
@@ -513,7 +507,7 @@ func TestSubagentMissingRefsMarkedUnconfigured(t *testing.T) {
 	saved := fake.subagentSaves[0]
 	if strings.Join(saved.Tools, ",") != "read_file" ||
 		strings.Join(saved.MCPServers, ",") != "demo__fetch" ||
-		strings.Join(saved.Skills, ",") != "mine" || saved.Model != "m1" {
+		strings.Join(saved.Skills, ",") != "mine" || saved.Model != "" {
 		t.Errorf("取消勾选失效项后保存结果不符: %+v", saved)
 	}
 }
@@ -528,7 +522,7 @@ func TestDefaultSubagentModelSelectOptions(t *testing.T) {
 		t.Fatalf("选项数 = %d, opts=%+v", len(opts), opts)
 	}
 	if opts[0].Value != "alpha" || opts[0].Label != "alpha" ||
-		opts[1].Value != "beta" || opts[1].Label != "beta · 默认" {
+		opts[1].Value != "" || opts[1].Label != "beta · 默认" {
 		t.Errorf("已配置模型 = %+v", opts[:2])
 	}
 	if opts[2].Value != "legacy" || !strings.Contains(opts[2].Label, "未配置") {
@@ -567,7 +561,7 @@ func TestSubagentModelOptions(t *testing.T) {
 	if len(opts) != 2 {
 		t.Fatalf("选项数 = %d, opts=%+v", len(opts), opts)
 	}
-	if opts[0].Value != "alpha" || opts[1].Value != "beta" || opts[1].Label != "beta · 默认" {
+	if opts[0].Value != "alpha" || opts[1].Value != "" || opts[1].Label != "beta · 默认" {
 		t.Errorf("可用模型项 = %+v", opts)
 	}
 
@@ -593,8 +587,8 @@ func TestSubagentCardMarksMissingModel(t *testing.T) {
 	}
 	tt := ui.NewTester(app.view, 1000, 800)
 	expectLabel(t, tt, "模型：gone（未配置）", true)
-	expectLabel(t, tt, "模型：m1", true)
-	expectLabel(t, tt, "模型：未配置", true)
+	expectLabel(t, tt, "模型：m1 · 默认", true)
+	expectLabel(t, tt, "模型：未配置", false)
 	expectLabel(t, tt, "模型：off（已停用）", true)
 	expectLabel(t, tt, "模型：跟随默认模型", false)
 }
@@ -607,7 +601,7 @@ func TestDefaultSubagentCardModelStates(t *testing.T) {
 	app.model.subagentModel = "m1"
 	configured := ui.NewTester(app.view, 1000, 800)
 	if !configured.HasText("default") || !configured.HasText("内置") || !configured.HasText("编辑配置") ||
-		!configured.HasText("模型：m1") || configured.HasText("（未配置）") {
+		!configured.HasText("模型：m1 · 默认") || configured.HasText("（未配置）") {
 		t.Errorf("已配置默认子代理模型展示不符; texts=%v", configured.Texts())
 	}
 
@@ -620,7 +614,7 @@ func TestDefaultSubagentCardModelStates(t *testing.T) {
 	app.model.subagentModel = ""
 	app.model.defaultModel = "m1"
 	follow := ui.NewTester(app.view, 1000, 800)
-	if !follow.HasText("模型：m1") || follow.HasText("（未配置）") || follow.HasText("跟随默认模型") {
+	if !follow.HasText("模型：m1 · 默认") || follow.HasText("（未配置）") || follow.HasText("跟随默认模型") {
 		t.Errorf("默认模型存在时应直接展示实际默认模型; texts=%v", follow.Texts())
 	}
 
@@ -661,7 +655,7 @@ func TestDefaultSubagentDialogShowsEditableConfigAndTools(t *testing.T) {
 	}
 	st := app.subagentEdit
 	if st.originalName != backend.DefaultSubagentName || st.name != backend.DefaultSubagentName ||
-		st.description != "内置描述" || st.model != "m1" || st.maxTurns != "12" || st.prompt != "默认提示词" {
+		st.description != "内置描述" || st.model != "" || st.maxTurns != "12" || st.prompt != "默认提示词" {
 		t.Errorf("默认子代理弹窗回填不符: %+v", st)
 	}
 	// 工具候选含内置工具与 MCP 通配项，勾选项与快照一致。
@@ -772,33 +766,34 @@ func TestDefaultSubagentSaveFlow(t *testing.T) {
 		t.Errorf("保存成功应展示回执: %+v", app.notice)
 	}
 
-	// 空模型必须本地拦截；系统提示留空仍允许保存。
+	// 空模型表示跟随默认模型，应允许保存；系统提示留空仍允许保存。
 	app.openDefaultSubagentEdit()
 	app.subagentEdit.model = ""
-	app.saveSubagent()
-	if len(fake.defaultSubagentSaves) != 1 || !app.subagentEdit.open ||
-		!strings.Contains(app.subagentEdit.err, "请选择模型") {
-		t.Fatalf("空模型应本地拦截: saves=%v err=%q", len(fake.defaultSubagentSaves), app.subagentEdit.err)
-	}
-	app.subagentEdit.model = "m1"
 	app.subagentEdit.prompt = ""
 	app.subagentEdit.maxTurns = ""
 	app.saveSubagent()
 	if len(fake.defaultSubagentSaves) != 2 {
-		t.Fatalf("空提示应允许保存: %v", fake.defaultSubagentSaves)
+		t.Fatalf("空模型应允许保存并跟随默认: %v", fake.defaultSubagentSaves)
 	}
-	if saved := fake.defaultSubagentSaves[1]; saved.Model != "m1" || saved.Prompt != "" || saved.MaxTurns != 0 {
+	if saved := fake.defaultSubagentSaves[1]; saved.Model != "" || saved.Prompt != "" || saved.MaxTurns != 0 {
 		t.Errorf("保存内容不符: %+v", saved)
 	}
-	if app.model.subagentModel != "m1" {
-		t.Errorf("保存后默认模型状态应更新: %q", app.model.subagentModel)
+	if app.model.subagentModel != "" {
+		t.Errorf("保存后默认子代理模型应保持跟随默认（空）: %q", app.model.subagentModel)
+	}
+	// 选择与当前默认同名的模型也归一化为跟随默认。
+	app.openDefaultSubagentEdit()
+	app.subagentEdit.model = "m1"
+	app.saveSubagent()
+	if len(fake.defaultSubagentSaves) != 3 || fake.defaultSubagentSaves[2].Model != "" {
+		t.Fatalf("默认模型同名选择应保存为空模型: %v", fake.defaultSubagentSaves)
 	}
 
 	// 失效模型本地拦截。
 	app.openDefaultSubagentEdit()
 	app.subagentEdit.model = "gone"
 	app.saveSubagent()
-	if len(fake.defaultSubagentSaves) != 2 || !app.subagentEdit.open ||
+	if len(fake.defaultSubagentSaves) != 3 || !app.subagentEdit.open ||
 		!strings.Contains(app.subagentEdit.err, "默认子代理模型不存在或已停用") {
 		t.Errorf("失效模型应本地拦截: saves=%d state=%+v", len(fake.defaultSubagentSaves), app.subagentEdit)
 	}
@@ -807,7 +802,7 @@ func TestDefaultSubagentSaveFlow(t *testing.T) {
 	app.subagentEdit.model = "m1"
 	app.subagentEdit.maxTurns = "0"
 	app.saveSubagent()
-	if len(fake.defaultSubagentSaves) != 2 || !app.subagentEdit.open ||
+	if len(fake.defaultSubagentSaves) != 3 || !app.subagentEdit.open ||
 		!strings.Contains(app.subagentEdit.err, "轮次上限") {
 		t.Errorf("非法轮次应本地拦截: saves=%d err=%q", len(fake.defaultSubagentSaves), app.subagentEdit.err)
 	}

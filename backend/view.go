@@ -278,8 +278,6 @@ type ConfigInfo struct {
 	SensitiveWordEnabled bool            // 敏感词检测开关（用户输入命中即拦截）
 	MemoryEnabled        bool            // 记忆功能总开关（关闭后读写与自动注入全部停用）
 	WebSearch            WebSearchConfig // 联网搜索配置（web_search 工具后端/Key/结果数）
-	Timezone             string          // 时区配置（空 = 跟随系统本地时区）
-	TimezoneOptions      []string        // 常用 IANA 时区选项（不含「跟随系统」）
 	// LoadDegraded 表示启动加载配置时读取/解析失败：当前展示的是默认配置，
 	// 所有保存被阻止。UI 顶部提示用户修复原文件后重启，避免误以为设置已生效。
 	LoadDegraded   bool

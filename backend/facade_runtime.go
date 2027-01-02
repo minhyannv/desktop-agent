@@ -91,19 +91,6 @@ func (s *System) SetWebSearch(cfg WebSearchConfig) error {
 	return nil
 }
 
-// SetTimezone 更新时区配置并落盘（空串 = 跟随系统本地时区）。
-// get_current_time 每次执行时实时读取配置，保存后下一次查询立即生效；
-// 非法 IANA 名称返回错误且不改动配置。
-func (s *System) SetTimezone(name string) error {
-	defer s.bumpStateVersion()
-
-	if err := s.cfg.SetTimezone(name); err != nil {
-		return err
-	}
-	s.logConfigUpdated("setTimezone", "timezone", name)
-	return nil
-}
-
 // TestSMTP 用给定的（可能尚未保存的）配置发送一封测试邮件，供设置页验证 send_email 连通性。
 func (s *System) TestSMTP(cfg SMTPConfig, to string) error {
 	return mailer.New(cfg).Send(to, "desktop-agent 邮件测试", "这是一封来自 desktop-agent 的测试邮件。\n如果你收到它，说明 SMTP 配置可用于 send_email 工具。")

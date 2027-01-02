@@ -24,7 +24,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
    │                        ├ compact 上下文压缩纯函数
    │                        ├ recovery 错误恢复（重试、max_tokens、PromptTooLong）
    │                        ├ hooks   Hook 系统（内置安全/观察 hook + 用户脚本 hook）
-   │                        ├ config  配置域（模型/MCP/SMTP/权限/时区/开关）
+   │                        ├ config  配置域（模型/MCP/SMTP/权限/开关）
    │                        ├ sensitiveword 敏感词服务
    │                        ├ logger  日志滚动与全局脱敏
    │                        └ mailer  SMTP 发信（标准库 net/smtp）
@@ -54,7 +54,7 @@ frontend                    原生 UI，经 Backend 端口（接口）驱动后�
 | `backend/agent/` | Agent 核心循环、系统提示词、工具分发、子代理、会话与压缩恢复、事件 |
 | `backend/cron/` | 定时任务领域：调度器（定义持久化 + 活跃调度）+ 执行器（到点准入 / 重叠 / 超时 / 运行历史） |
 | `backend/tools/` | 全部内置工具（一个工具一个文件）：Tool 接口 + ToolRegistry + 27 个内置工具；`web_http.go` 统一受约束 HTTP 客户端 |
-| `backend/config/` | 配置域：模型 / MCP / SMTP / 权限 / 联网搜索 / 时区 / 脚本 hooks / 开关与加载保护 |
+| `backend/config/` | 配置域：模型 / MCP / SMTP / 权限 / 联网搜索 / 脚本 hooks / 开关与加载保护 |
 | `backend/mcp/` | MCP 插件系统（stdio / sse / http，官方 SDK，工具池与重连） |
 | `backend/plugin/` | 技能插件领域：manifest/技能校验、`installed.json` 注册表、市场缓存分发与安装/更新/卸载 |
 | `backend/netguard/` | 受约束公网 HTTP 客户端：拨号层 IP 校验（拒绝回环/私网/云元数据/保留网段）、80/443 端口限制、逐跳重定向校验（web_fetch / web_search / 插件市场共用） |

@@ -373,8 +373,8 @@ func TestCronKindDraftConversion(t *testing.T) {
 		t.Error("未选择工作区应报错")
 	}
 	def.workspace = "ws-1"
-	if _, err := def.toJobSpec("0 9 * * *", "早上好"); err == nil || !strings.Contains(err.Error(), "模型") {
-		t.Error("未选择模型应报错")
+	if spec, err := def.toJobSpec("0 9 * * *", "早上好"); err != nil || spec.Model != "" {
+		t.Errorf("未选择模型应保留空模型跟随默认: spec=%+v err=%v", spec, err)
 	}
 	def.model = "m1"
 	spec, err = def.toJobSpec("0 9 * * *", "早上好")
@@ -399,7 +399,7 @@ func TestCronModelOptions(t *testing.T) {
 	}
 	opts := cronModelOptions(models, "", "claude")
 	if len(opts) != 2 || opts[0].Value != "gpt-5" || opts[0].Label != "gpt-5" ||
-		opts[1].Value != "claude" || opts[1].Label != "claude · 默认" {
+		opts[1].Value != "" || opts[1].Label != "claude · 默认" {
 		t.Fatalf("模型选项 = %+v", opts)
 	}
 	opts = cronModelOptions(models, "legacy-model", "claude")
@@ -558,6 +558,16 @@ func TestCronCardCompactTwoLineLayout(t *testing.T) {
 	}
 	expectLabel(t, tt, "· 最近运行 2027-01-02 10:30", true)
 	expectLabel(t, tt, "· 已运行 2 次", false)
+	// 无论是否有历史记录，执行历史按钮都固定占位，避免卡片操作按钮错位。
+	historyCount := 0
+	for _, text := range tt.Texts() {
+		if text == "执行历史" {
+			historyCount++
+		}
+	}
+	if historyCount != 4 {
+		t.Errorf("无历史任务也应保留执行历史按钮占位，实际出现 %d 次；texts=%v", historyCount, tt.Texts())
+	}
 
 	// 原始表达式只作为调度文字出现一次。
 	count := 0
@@ -581,13 +591,18 @@ func TestCronCardMarksMissingModel(t *testing.T) {
 	}
 	tt := ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "模型 gone（未配置）", true)
-	expectLabel(t, tt, "模型 m1", true)
+	expectLabel(t, tt, "模型 m1 · 默认", true)
 
 	app.cron.jobs = []backend.CronJob{
 		{ID: "j3", Kind: backend.CronKindRecurring, Cron: "0 9 * * *", Prompt: "任务三", State: backend.CronStateActive, Model: ""},
 	}
 	empty := ui.NewTester(app.view, 1000, 700)
-	expectLabel(t, empty, "模型 未配置", true)
+	expectLabel(t, empty, "模型 m1 · 默认", true)
+
+	app.model.defaultModel = ""
+	unconfigured := ui.NewTester(app.view, 1000, 700)
+	expectLabel(t, unconfigured, "模型 未配置", true)
+	app.model.defaultModel = "m1"
 
 	app.model.models = append(app.model.models, backend.ModelEntry{Name: "off", Disabled: true})
 	app.cron.jobs = []backend.CronJob{
@@ -629,8 +644,8 @@ func TestCronCreateAndEditDialogs(t *testing.T) {
 	}}
 
 	app.openCronCreateDialog()
-	if !app.cron.createOpen || app.cron.draftOpts.workspace != "ws-1" || app.cron.draftOpts.model != "m1" {
-		t.Fatalf("新建弹窗应默认当前会话工作区与默认模型: open=%v ws=%q model=%q",
+	if !app.cron.createOpen || app.cron.draftOpts.workspace != "ws-1" || app.cron.draftOpts.model != "" {
+		t.Fatalf("新建弹窗应默认当前会话工作区并跟随默认模型: open=%v ws=%q model=%q",
 			app.cron.createOpen, app.cron.draftOpts.workspace, app.cron.draftOpts.model)
 	}
 	tt := ui.NewTester(app.view, 1000, 700)
@@ -649,14 +664,14 @@ func TestCronCreateAndEditDialogs(t *testing.T) {
 	if app.cron.createOpen {
 		t.Error("创建成功后应关闭弹窗")
 	}
-	if fake.createdSpec.WorkspaceID != "ws-1" || fake.createdSpec.Prompt != "每日总结" || fake.createdSpec.Model != "m1" {
-		t.Errorf("创建参数不符: %+v", fake.createdSpec)
+	if fake.createdSpec.WorkspaceID != "ws-1" || fake.createdSpec.Prompt != "每日总结" || fake.createdSpec.Model != "" {
+		t.Errorf("未指定模型应按空模型提交（跟随默认）: %+v", fake.createdSpec)
 	}
 
 	app.openCronEditDialog(app.cron.jobs[0])
 	if !app.cron.editOpen || app.cron.editDraft == nil || app.cron.editDraft.opts.workspace != "ws-1" ||
-		app.cron.editDraft.opts.model != "m1" {
-		t.Fatalf("编辑弹窗应回填工作区与默认模型: %+v", app.cron.editDraft)
+		app.cron.editDraft.opts.model != "" {
+		t.Fatalf("编辑弹窗应回填工作区并保持默认模型语义: %+v", app.cron.editDraft)
 	}
 	tt = ui.NewTester(app.view, 1000, 700)
 	expectLabel(t, tt, "编辑定时任务 · 总结昨天的进展", true)

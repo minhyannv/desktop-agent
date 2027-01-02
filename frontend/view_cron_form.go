@@ -189,18 +189,27 @@ func modelOptionLabel(name, defaultModel string) string {
 	return name
 }
 
-// modelSelectOptions 返回通用模型下拉选项：只列未停用的已配置模型，
-// 全局默认模型带「· 默认」标记；当前值失效时保留并标注「未配置/已停用」。
+// modelSelectOptions 返回通用模型下拉选项：只列未停用的已配置模型；
+// 全局默认模型作为空值选项（表示跟随默认模型）并带「· 默认」标记，
+// 其余模型保存具体名称；当前值失效时保留并标注「未配置/已停用」。
 func modelSelectOptions(models []backend.ModelEntry, current, defaultModel string) []components.NativeSelectOption[string] {
 	opts := make([]components.NativeSelectOption[string], 0, len(models)+1)
 	seen := map[string]bool{}
 	defaultModel = strings.TrimSpace(defaultModel)
+	defaultUsable := modelUsable(models, defaultModel)
 	for _, m := range models {
 		name := strings.TrimSpace(m.Name)
 		if name == "" || m.Disabled || seen[name] {
 			continue
 		}
 		seen[name] = true
+		if defaultUsable && name == defaultModel {
+			opts = append(opts, components.NativeSelectOption[string]{
+				Value: "",
+				Label: modelOptionLabel(name, defaultModel),
+			})
+			continue
+		}
 		opts = append(opts, components.NativeSelectOption[string]{
 			Value: name,
 			Label: modelOptionLabel(name, defaultModel),
@@ -214,6 +223,25 @@ func modelSelectOptions(models []backend.ModelEntry, current, defaultModel strin
 		opts = append(opts, components.NativeSelectOption[string]{Value: cur, Label: label})
 	}
 	return opts
+}
+
+// normalizeModelDraft 把表单模型草稿归一化为「空 = 跟随默认模型」：
+// 显式值等于当前全局默认模型时也视为默认项，避免默认模型切换后仍固化旧名称。
+func (a *chatApp) normalizeModelDraft(name string) string {
+	name = strings.TrimSpace(name)
+	if name != "" && name == a.defaultSelectableModel() {
+		return ""
+	}
+	return name
+}
+
+// resolvedDisplayModel 返回用于展示的模型名：任务/子代理未指定时解析为当前默认模型。
+func (a *chatApp) resolvedDisplayModel(model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return a.defaultSelectableModel()
+	}
+	return model
 }
 
 // defaultSelectableModel 返回可直接预选的全局默认模型；未配置或已停用时返回空串。
@@ -290,8 +318,13 @@ func (a *chatApp) createCronJob() {
 		a.cron.err = trErr(err)
 		return
 	}
-	if !modelUsable(a.model.models, spec.Model) {
-		a.cron.err = trText("所选模型不存在或已停用，请重新选择")
+	if model := strings.TrimSpace(spec.Model); model != "" {
+		if !modelUsable(a.model.models, model) {
+			a.cron.err = trText("所选模型不存在或已停用，请重新选择")
+			return
+		}
+	} else if a.defaultSelectableModel() == "" {
+		a.cron.err = trText("请选择模型")
 		return
 	}
 	if _, err := a.backend.CreateCronJob(spec); err != nil {
@@ -315,9 +348,7 @@ func (a *chatApp) openCronCreateDialog() {
 	if a.cron.draftOpts.workspace == "" || a.workspaceByID(a.cron.draftOpts.workspace) == nil {
 		a.cron.draftOpts.workspace = a.defaultWorkspaceID()
 	}
-	if strings.TrimSpace(a.cron.draftOpts.model) == "" {
-		a.cron.draftOpts.model = a.defaultSelectableModel()
-	}
+	a.cron.draftOpts.model = a.normalizeModelDraft(a.cron.draftOpts.model)
 	a.cron.err = ""
 	a.cron.createOpen = true
 }
@@ -339,9 +370,7 @@ func (a *chatApp) openCronEditDialog(j backend.CronJob) {
 	}
 	a.cron.editID = j.ID
 	a.cron.editDraft = newCronEditDraft(j)
-	if strings.TrimSpace(a.cron.editDraft.opts.model) == "" {
-		a.cron.editDraft.opts.model = a.defaultSelectableModel()
-	}
+	a.cron.editDraft.opts.model = a.normalizeModelDraft(a.cron.editDraft.opts.model)
 	a.cron.editErr = ""
 	a.cron.editOpen = true
 }
@@ -406,8 +435,13 @@ func (a *chatApp) saveCronEdit(j backend.CronJob) {
 		a.cron.editErr = trErr(err)
 		return
 	}
-	if !modelUsable(a.model.models, spec.Model) {
-		a.cron.editErr = trText("所选模型不存在或已停用，请重新选择")
+	if model := strings.TrimSpace(spec.Model); model != "" {
+		if !modelUsable(a.model.models, model) {
+			a.cron.editErr = trText("所选模型不存在或已停用，请重新选择")
+			return
+		}
+	} else if a.defaultSelectableModel() == "" {
+		a.cron.editErr = trText("请选择模型")
 		return
 	}
 	if err := a.backend.UpdateCronJob(j.ID, spec); err != nil {
@@ -438,7 +472,7 @@ func newCronEditDraft(j backend.CronJob) *cronEditDraft {
 // cronKindDraft 是定时任务类型的 UI 草稿（新建与编辑共用）。
 type cronKindDraft struct {
 	kind      string // "recurring" | "once"
-	model     string // 任务指定模型（保存实际模型名）
+	model     string // 空 = 跟随默认模型；非空 = 任务指定的具体模型名
 	workspace string // 绑定的工作区 ID（必选）
 }
 
@@ -466,9 +500,6 @@ func (d cronKindDraft) toJobSpec(expr, prompt string) (backend.JobSpec, error) {
 	}
 	if prompt == "" {
 		return backend.JobSpec{}, fmt.Errorf("%s", trText("内容不能为空"))
-	}
-	if model == "" {
-		return backend.JobSpec{}, fmt.Errorf("%s", trText("请选择模型"))
 	}
 	if d.kind == backend.CronKindOnce {
 		at, ok := parseOnceTime(expr)

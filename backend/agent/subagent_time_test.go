@@ -66,25 +66,18 @@ func TestSubagentTimeToolWithoutPromptSection(t *testing.T) {
 	}
 }
 
-func TestSubagentTimeToolReadsLatestTimezone(t *testing.T) {
-	ag, cfg := newSubagentTimeTestAgent(t)
+func TestSubagentTimeToolAcceptsTimezoneParameter(t *testing.T) {
+	ag, _ := newSubagentTimeTestAgent(t)
 	tool := ag.subTools.Get("get_current_time")
 	if tool == nil {
 		t.Fatal("子代理工具表缺少 get_current_time")
 	}
-	if err := cfg.SetTimezone("Asia/Shanghai"); err != nil {
-		t.Fatal(err)
-	}
-	out, status := tool.Execute("{}")
+	out, status := tool.Execute(`{"timezone":"Asia/Shanghai"}`)
 	if status != tools.ToolStatusSuccess || !strings.Contains(out, "Timezone: Asia/Shanghai") {
-		t.Fatalf("子代理时间工具未使用配置时区: status=%v\n%s", status, out)
+		t.Fatalf("子代理时间工具未按时区参数返回: status=%v\n%s", status, out)
 	}
-	// 时区配置热更新：下一次执行立即生效。
-	if err := cfg.SetTimezone("UTC"); err != nil {
-		t.Fatal(err)
-	}
-	out, _ = tool.Execute("{}")
-	if !strings.Contains(out, "Timezone: UTC") {
-		t.Errorf("子代理时间工具未热更新时区:\n%s", out)
+	out, status = tool.Execute(`{"timezone":"Not/AZone"}`)
+	if status != tools.ToolStatusError || !strings.Contains(out, "invalid timezone") {
+		t.Errorf("子代理时间工具非法时区应报错: status=%v\n%s", status, out)
 	}
 }

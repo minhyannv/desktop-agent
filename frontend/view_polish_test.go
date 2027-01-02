@@ -192,7 +192,7 @@ func TestModelPickerDoesNotShowContextWindow(t *testing.T) {
 	app.model.defaultModel = "m1"
 	app.model.activeModel = "m1"
 	tt := ui.NewTester(app.view, 900, 700)
-	if err := tt.Click("模型：m1"); err != nil {
+	if err := tt.Click("模型：m1 · 默认"); err != nil {
 		t.Fatalf("点击模型选择器: %v", err)
 	}
 	tt = ui.NewTester(app.view, 900, 700)
@@ -422,7 +422,7 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 
 	tt := ui.NewTester(app.view, 900, 700)
 	expectLabel(t, tt, "模型（2）", true)
-	expectLabel(t, tt, "工具与服务", true)
+	expectLabel(t, tt, "自动化", true)
 	expectLabel(t, tt, "安全与隐私", true)
 	expectLabel(t, tt, "界面与偏好", true)
 	expectLabel(t, tt, "系统与维护", true)
@@ -432,15 +432,15 @@ func TestSettingsTabsAndUniformClose(t *testing.T) {
 		t.Fatalf("默认应打开模型分组，tab = %d", app.settings.tab)
 	}
 
-	if err := tt.Click("工具与服务"); err != nil {
-		t.Fatalf("点击工具与服务分组: %v", err)
+	if err := tt.Click("自动化"); err != nil {
+		t.Fatalf("点击自动化分组: %v", err)
 	}
 	if app.settings.tab != 1 {
-		t.Fatalf("点击工具与服务分组后 tab = %d, want 1", app.settings.tab)
+		t.Fatalf("点击自动化分组后 tab = %d, want 1", app.settings.tab)
 	}
-	expectLabel(t, tt, "联网搜索", true)
-	expectLabel(t, tt, "邮件发送", true)
-	expectLabel(t, tt, "时区", true)
+	expectLabel(t, tt, "联网搜索", false)
+	expectLabel(t, tt, "邮件发送", false)
+	expectLabel(t, tt, "时区", false)
 	expectLabel(t, tt, "脚本 Hooks", true)
 	expectLabel(t, tt, "外观", false)
 

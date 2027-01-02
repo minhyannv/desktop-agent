@@ -36,7 +36,6 @@ func TestConfigSaveFailureRollsBackAllInstantSettings(t *testing.T) {
 	c := testConfig(t)
 	c.permissions = PermissionsConfig{Default: PermissionAsk, OutsideWorkspace: PermissionAsk, Tools: map[string]string{}}
 	c.theme = "system"
-	c.timezone = "UTC"
 
 	// 让 config.json 路径指向一个已存在目录，使原子 rename 必定失败。
 	badTarget := filepath.Join(t.TempDir(), "config-dir")
@@ -64,13 +63,6 @@ func TestConfigSaveFailureRollsBackAllInstantSettings(t *testing.T) {
 	}
 	if c.UIPreferencesInfo().Theme != "system" {
 		t.Fatal("主题写盘失败后内存应保持 system")
-	}
-
-	if err := c.SetTimezone("Asia/Shanghai"); err == nil {
-		t.Fatal("时区写盘失败应返回 error")
-	}
-	if c.TimezoneInfo() != "UTC" {
-		t.Fatalf("时区写盘失败后内存应回滚为 UTC，got %q", c.TimezoneInfo())
 	}
 
 	if err := c.SetToolEnabled("bash", false); err == nil {

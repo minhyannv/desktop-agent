@@ -13,13 +13,12 @@ import (
 )
 
 // createScheduleTaskParams 是 create_schedule_task 的参数。
-// 模型只决定「何时 + 跑什么」；超时等执行策略属于全局配置。
+// 模型不在此列：任务不指定模型，执行时动态跟随全局默认模型，界面可在任务列表中修改。
 type createScheduleTaskParams struct {
 	Kind   string `json:"kind"`
 	At     string `json:"at"`
 	Cron   string `json:"cron"`
 	Prompt string `json:"prompt"`
-	Model  string `json:"model,omitempty"`
 }
 
 // CreateScheduleTaskTool 实现 create_schedule_task 工具。
@@ -44,7 +43,7 @@ func (t *CreateScheduleTaskTool) WithWorkspace(workspaceID string) *CreateSchedu
 func (t *CreateScheduleTaskTool) Name() string { return "create_schedule_task" }
 
 // createScheduleTaskDescription 是 create_schedule_task 工具的人类可读描述。
-const createScheduleTaskDescription = "Schedule a task to run a prompt in the future. Use kind 'once' with an absolute 'at' time for a single reminder, or kind 'recurring' with a 5-field cron expression for repeated runs. Recurring tasks keep firing until cancelled."
+const createScheduleTaskDescription = "Schedule a task to run a prompt in the future. Use kind 'once' with an absolute 'at' time for a single reminder, or kind 'recurring' with a 5-field cron expression for repeated runs. Recurring tasks keep firing until cancelled. The task follows the default model unless the user picks another model on the scheduled tasks page."
 
 // Description 返回工具的人类可读描述。
 func (t *CreateScheduleTaskTool) Description() string {
@@ -60,7 +59,6 @@ func (t *CreateScheduleTaskTool) Definition() openai.ChatCompletionToolUnionPara
 			"at":     map[string]string{"type": "string", "description": "Required when kind is 'once': absolute local time, e.g. 2026-11-25 22:00."},
 			"cron":   map[string]string{"type": "string", "description": "Required when kind is 'recurring': 5-field cron expression (minute hour day month weekday)."},
 			"prompt": map[string]string{"type": "string", "description": "Prompt to inject when the task fires."},
-			"model":  map[string]string{"type": "string", "description": "Optional configured model name to run this task with; omit to use the current model."},
 		},
 		"required": []string{"kind", "prompt"},
 	})
@@ -93,8 +91,8 @@ func (t *CreateScheduleTaskTool) Execute(args string) (string, ToolStatus) {
 	if strings.TrimSpace(a.Prompt) == "" {
 		return "Error: 'prompt' must be a non-empty prompt to run when the task fires", ToolStatusError
 	}
-
-	spec := cron.JobSpec{Prompt: a.Prompt, Model: strings.TrimSpace(a.Model), WorkspaceID: t.workspaceID}
+	// 不指定模型：执行时动态跟随全局默认模型，页面编辑可改为具体模型。
+	spec := cron.JobSpec{Prompt: a.Prompt, WorkspaceID: t.workspaceID}
 	switch cron.Kind(strings.TrimSpace(a.Kind)) {
 	case cron.KindOnce:
 		at, err := parseAtTime(a.At)

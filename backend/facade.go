@@ -4,7 +4,6 @@ import (
 	"runtime"
 	"strings"
 
-	"desktop-agent/backend/config"
 	"desktop-agent/backend/errcode"
 )
 
@@ -23,8 +22,6 @@ func (s *System) Config() ConfigInfo {
 		SensitiveWordEnabled: s.cfg.SensitiveWordEnabled(),
 		MemoryEnabled:        s.cfg.MemoryEnabled(),
 		WebSearch:            s.cfg.WebSearchInfo(),
-		Timezone:             s.cfg.TimezoneInfo(),
-		TimezoneOptions:      config.TimezoneOptions(),
 		LoadDegraded:         degraded,
 		DegradedReason:       degradeReason,
 		Theme:                uiPrefs.Theme,

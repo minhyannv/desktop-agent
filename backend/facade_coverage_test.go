@@ -175,12 +175,6 @@ func TestFacadeConfigAndPermissions(t *testing.T) {
 	if err := sys.SetWebSearch(WebSearchConfig{Provider: config.WebSearchProviderTavily, TavilyAPIKey: "tv", MaxResults: 7}); err != nil {
 		t.Errorf("SetWebSearch: %v", err)
 	}
-	if err := sys.SetTimezone("Asia/Shanghai"); err != nil {
-		t.Errorf("SetTimezone: %v", err)
-	}
-	if err := sys.SetTimezone("Bad/Zone"); err == nil {
-		t.Error("非法时区应报错")
-	}
 	if err := sys.SetToolEnabled("bash", false); err != nil {
 		t.Errorf("SetToolEnabled: %v", err)
 	}
@@ -302,27 +296,41 @@ func TestFacadeMemorySkillsAndMCP(t *testing.T) {
 
 func TestFacadeCronCRUD(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
+	if err := sys.cfg.SetModels([]config.ModelConfig{{Name: "m1", BaseURL: "https://example.com/v1", APIKey: "k"}}, "m1"); err != nil {
+		t.Fatal(err)
+	}
 	wsID := sys.Workspaces()[0].ID
-	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "每小时一次", WorkspaceID: wsID})
+	job, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "每小时一次", Model: "m1", WorkspaceID: wsID})
 	if err != nil {
 		t.Fatalf("CreateCronJob: %v", err)
 	}
-	if job.ID == "" || job.Cron != "0 * * * *" {
+	if job.ID == "" || job.Cron != "0 * * * *" || job.Model != "m1" {
 		t.Errorf("创建结果 = %+v", job)
 	}
-	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "bad", Prompt: "x", WorkspaceID: wsID}); err == nil {
+	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "bad", Prompt: "x", Model: "m1", WorkspaceID: wsID}); err == nil {
 		t.Error("非法 cron 表达式应报错")
 	}
-	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x"}); err == nil {
+	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x", Model: "m1"}); err == nil {
 		t.Error("未绑定工作区的任务应拒绝创建")
+	}
+	if follow, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "跟随默认", WorkspaceID: wsID}); err != nil {
+		t.Fatalf("未指定模型的任务应跟随默认模型创建: %v", err)
+	} else if follow.Model != "" || !sys.DeleteCronJob(follow.ID) {
+		t.Fatalf("未指定模型的任务应保留空模型并跟随默认: %+v", follow)
+	}
+	if _, err := sys.CreateCronJob(JobSpec{Kind: CronKindRecurring, Cron: "0 * * * *", Prompt: "x", Model: "missing", WorkspaceID: wsID}); err == nil {
+		t.Error("模型不存在的任务应拒绝创建")
 	}
 	if jobs := sys.ListCronJobs(); len(jobs) != 1 || jobs[0].ID != job.ID {
 		t.Errorf("ListCronJobs = %+v", jobs)
 	}
-	if err := sys.UpdateCronJob(job.ID, JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "改过", WorkspaceID: wsID}); err != nil {
+	if err := sys.UpdateCronJob(job.ID, JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "改过", Model: "m1", WorkspaceID: wsID}); err != nil {
 		t.Errorf("UpdateCronJob: %v", err)
 	}
-	if err := sys.UpdateCronJob("missing", JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "x", WorkspaceID: wsID}); err == nil {
+	if err := sys.UpdateCronJob(job.ID, JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "改过", Model: "missing", WorkspaceID: wsID}); err == nil {
+		t.Error("更新到不存在模型应报错")
+	}
+	if err := sys.UpdateCronJob("missing", JobSpec{Kind: CronKindRecurring, Cron: "*/5 * * * *", Prompt: "x", Model: "m1", WorkspaceID: wsID}); err == nil {
 		t.Error("更新不存在任务应报错")
 	}
 	if !sys.PauseCronJob(job.ID, true) {

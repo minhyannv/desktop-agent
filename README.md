@@ -69,7 +69,7 @@ mygo dev
 
 | 文档 | 内容 |
 |------|------|
-| [配置参考](docs/configuration.md) | `config.json` 字段：模型、权限审批、SMTP、联网搜索、时区、敏感词、MCP、子代理与开关 |
+| [配置参考](docs/configuration.md) | `config.json` 字段：模型、权限审批、SMTP、联网搜索、敏感词、MCP、子代理与开关 |
 | [内置工具](docs/tools.md) | 27 个内置工具的分组、用途与可用范围（主 Agent / 定时任务 / 子代理） |
 | [Hooks 指南](docs/hooks.md) | 用户脚本 hook 的配置、8 类事件、stdin/stdout 协议与返回语义 |
 | [插件与子代理](docs/plugins.md) | 技能插件包格式、插件市场来源、具名子代理配置与安全边界 |

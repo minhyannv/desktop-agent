@@ -60,7 +60,7 @@ Production builds (`mygo build`), multi-platform packaging and code signing are 
 
 | Document | Contents |
 |----------|----------|
-| [docs/en/configuration.md](docs/en/configuration.md) | `config.json` reference: models, permissions, SMTP, web search, timezone, sensitive words, MCP, subagents |
+| [docs/en/configuration.md](docs/en/configuration.md) | `config.json` reference: models, permissions, SMTP, web search, sensitive words, MCP, subagents |
 | [docs/en/tools.md](docs/en/tools.md) | The 27 built-in tools and their availability per agent role |
 | [docs/en/hooks.md](docs/en/hooks.md) | Script hook configuration, 8 lifecycle events and stdin/stdout protocol |
 | [docs/en/plugins.md](docs/en/plugins.md) | Skill plugin package format, marketplaces and named subagents |

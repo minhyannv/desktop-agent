@@ -18,7 +18,6 @@ func TestApplyBackupPreservesSecretsAndAppliesSettings(t *testing.T) {
 			"active": "m1",
 			"models": []map[string]any{{"name": "m1", "baseUrl": "https://new.example.com/v1", "apiKey": ""}},
 		},
-		"timezone":      "Asia/Shanghai",
 		"theme":         "dark",
 		"language":      "en",
 		"disabledTools": []string{"bash"},
@@ -34,10 +33,10 @@ func TestApplyBackupPreservesSecretsAndAppliesSettings(t *testing.T) {
 	if info.BaseURL != "https://new.example.com/v1" {
 		t.Errorf("base URL not restored: %q", info.BaseURL)
 	}
-	if c.TimezoneInfo() != "Asia/Shanghai" || c.UIPreferencesInfo().Theme != "dark" ||
+	if c.UIPreferencesInfo().Theme != "dark" ||
 		c.UIPreferencesInfo().Language != "en" || c.IsToolEnabled("bash") {
-		t.Errorf("settings not restored: tz=%q prefs=%+v bashEnabled=%v",
-			c.TimezoneInfo(), c.UIPreferencesInfo(), c.IsToolEnabled("bash"))
+		t.Errorf("settings not restored: prefs=%+v bashEnabled=%v",
+			c.UIPreferencesInfo(), c.IsToolEnabled("bash"))
 	}
 	// 磁盘上仍保留密钥（本机原有配置）。
 	data, _ := os.ReadFile(path)

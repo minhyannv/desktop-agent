@@ -379,44 +379,6 @@ func TestSaveSMTPKeepsOtherPanelDrafts(t *testing.T) {
 	}
 }
 
-// 助手设置：时区保存、回读与写盘失败。
-func TestAssistantSettings(t *testing.T) {
-	app, fake := newTestApp("settings")
-	fake.cfg = backend.ConfigInfo{
-		Models:          []backend.ModelEntry{{Name: "m"}},
-		ActiveModel:     "m",
-		TimezoneOptions: []string{"UTC", "Asia/Shanghai"},
-	}
-	app.initCfgDraft(fake.cfg)
-	if app.settings.timezoneDraft != "" {
-		t.Errorf("草稿未初始化为空: %q", app.settings.timezoneDraft)
-	}
-
-	// 打开设置页「工具与服务」分组应展示时区设置与保存入口。
-	app.settings.open = true
-	app.settings.tab = 1
-	app.settings.loaded = true
-	tt := ui.NewTester(app.view, 1000, 760)
-	expectLabel(t, tt, "时区", true)
-
-	// 时区保存：正常、回读、写盘失败。
-	fake.cfgReadOnly = false
-	app.settings.timezoneDraft = "Asia/Shanghai"
-	app.saveTimezone()
-	if !app.settings.tzStatusOK || len(fake.timezoneSet) != 1 || fake.timezoneSet[0] != "Asia/Shanghai" {
-		t.Errorf("时区保存失败: status=%q set=%+v", app.settings.tzStatus, fake.timezoneSet)
-	}
-	if !strings.Contains(app.settings.tzStatus, "下一次时间查询") {
-		t.Errorf("时区回执文案异常: %q", app.settings.tzStatus)
-	}
-	fake.cfgReadOnly = true
-	app.settings.timezoneDraft = "UTC"
-	app.saveTimezone()
-	if app.settings.tzStatusOK || len(fake.timezoneSet) != 1 {
-		t.Errorf("写盘失败应有失败回执: status=%q set=%+v", app.settings.tzStatus, fake.timezoneSet)
-	}
-}
-
 // 快捷键说明面板应列出全局快速提问热键（已注册时），并把加速键转成平台文案。
 func TestShortcutsPanelListsQuickAskShortcut(t *testing.T) {
 	if got := acceleratorLabel("CmdOrCtrl+Shift+Space"); !strings.HasPrefix(got, "Ctrl+") && !strings.HasPrefix(got, "Cmd+") {

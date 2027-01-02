@@ -15,7 +15,6 @@ type configSnapshot struct {
 	smtp            SMTPConfig
 	sensitiveWord   SensitiveWordConfig
 	webSearch       WebSearchConfig
-	timezone        string
 	scriptHooks     []hooks.ScriptHookConfig
 	subagents       map[string]SubagentDef
 	defaultSubagent DefaultSubagentConfig
@@ -54,7 +53,6 @@ func (c *Config) snapshotLocked() configSnapshot {
 		smtp:            c.smtp,
 		sensitiveWord:   c.sensitiveWord,
 		webSearch:       c.webSearch,
-		timezone:        c.timezone,
 		scriptHooks:     copyScriptHooks(c.scriptHooks),
 		subagents:       subagents,
 		defaultSubagent: cloneDefaultSubagentConfig(c.defaultSubagent),
@@ -77,7 +75,6 @@ func (c *Config) restoreLocked(s configSnapshot) {
 	c.smtp = s.smtp
 	c.sensitiveWord = s.sensitiveWord
 	c.webSearch = s.webSearch
-	c.timezone = s.timezone
 	c.scriptHooks = s.scriptHooks
 	c.subagents = s.subagents
 	c.defaultSubagent = s.defaultSubagent

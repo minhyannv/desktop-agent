@@ -66,8 +66,8 @@ func TestScriptHooksPersistAndNormalize(t *testing.T) {
 	}
 
 	// 保存其他设置时不得丢失 hooks 段。
-	if err := c.SetTimezone("UTC"); err != nil {
-		t.Fatalf("SetTimezone 失败: %v", err)
+	if err := c.SetTheme("dark"); err != nil {
+		t.Fatalf("SetTheme 失败: %v", err)
 	}
 	if got := LoadConfigFrom(c.path).ScriptHooksInfo(); !reflect.DeepEqual(got, want) {
 		t.Errorf("保存其他设置后 hooks 丢失: %+v", got)

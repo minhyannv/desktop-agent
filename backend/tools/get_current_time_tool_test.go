@@ -7,13 +7,37 @@ import (
 	"time"
 )
 
-func TestGetCurrentTimeToolFormatsConfiguredTimezone(t *testing.T) {
-	// 2026-12-18 是星期五；UTC 16:30 = 上海次日 00:30（周六）。
-	fixed := time.Date(2026, 12, 18, 16, 30, 45, 0, time.UTC)
-	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return "Asia/Shanghai" }))
+func TestGetCurrentTimeToolDefaultsToSystemLocal(t *testing.T) {
+	fixed := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	tool := NewGetCurrentTimeTool()
 	tool.now = func() time.Time { return fixed }
 
-	out, status := tool.Execute("{}")
+	local := fixed.In(time.Local)
+	out, status := tool.Execute("")
+	if status != ToolStatusSuccess {
+		t.Fatalf("status = %v, want success", status)
+	}
+	for _, want := range []string{
+		"Local time: " + local.Format("2006-01-02 15:04:05"),
+		"ISO8601: " + local.Format(time.RFC3339),
+		"Weekday: " + local.Weekday().String(),
+		"Timezone: system local (",
+		"UTC: 2026-12-18T12:00:00Z",
+		"Unix: 1797595200",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("输出缺少 %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestGetCurrentTimeToolAcceptsTimezoneParameter(t *testing.T) {
+	// 2026-12-18 是星期五；UTC 16:30 = 上海次日 00:30（周六）。
+	fixed := time.Date(2026, 12, 18, 16, 30, 45, 0, time.UTC)
+	tool := NewGetCurrentTimeTool()
+	tool.now = func() time.Time { return fixed }
+
+	out, status := tool.Execute(`{"timezone":"Asia/Shanghai"}`)
 	if status != ToolStatusSuccess {
 		t.Fatalf("status = %v, want success", status)
 	}
@@ -31,52 +55,28 @@ func TestGetCurrentTimeToolFormatsConfiguredTimezone(t *testing.T) {
 	}
 }
 
-func TestGetCurrentTimeToolFollowsSystemWhenProviderEmpty(t *testing.T) {
-	fixed := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return "" }))
-	tool.now = func() time.Time { return fixed }
-
-	out, _ := tool.Execute("")
-	if !strings.Contains(out, "Timezone: system local (") {
-		t.Errorf("未配置时区应标注 system local:\n%s", out)
-	}
-	if !strings.Contains(out, "UTC: 2026-12-18T12:00:00Z") {
-		t.Errorf("UTC 输出异常:\n%s", out)
-	}
-}
-
-func TestGetCurrentTimeToolInvalidProviderFallsBackToSystem(t *testing.T) {
+func TestGetCurrentTimeToolRejectsInvalidTimezone(t *testing.T) {
 	fixed := time.Date(2026, 12, 18, 4, 5, 6, 0, time.UTC)
-	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return "Not/AZone" }))
+	tool := NewGetCurrentTimeTool()
 	tool.now = func() time.Time { return fixed }
 
-	out, status := tool.Execute("")
-	if status != ToolStatusSuccess {
-		t.Fatalf("非法时区不应导致工具失败: %v", status)
+	out, status := tool.Execute(`{"timezone":"Not/AZone"}`)
+	if status != ToolStatusError {
+		t.Fatalf("非法时区应返回错误，status = %v", status)
 	}
-	if !strings.Contains(out, "Timezone: system local (") {
-		t.Errorf("非法时区应回退为系统本地时区:\n%s", out)
+	if !strings.Contains(out, "invalid timezone") || !strings.Contains(out, "Not/AZone") {
+		t.Errorf("非法时区错误信息不完整:\n%s", out)
 	}
 }
 
-func TestGetCurrentTimeToolReadsProviderEachCall(t *testing.T) {
-	fixed := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	tz := "UTC"
-	tool := NewGetCurrentTimeToolWithProvider(TimezoneFunc(func() string { return tz }))
-	tool.now = func() time.Time { return fixed }
-
-	out, _ := tool.Execute("")
-	if !strings.Contains(out, "ISO8601: 2026-06-01T00:00:00Z") {
-		t.Fatalf("初始时区输出异常:\n%s", out)
-	}
-	tz = "Asia/Shanghai"
-	out, _ = tool.Execute("")
-	if !strings.Contains(out, "ISO8601: 2026-06-01T08:00:00+08:00") {
-		t.Errorf("provider 变化后应读取新时区（热生效）:\n%s", out)
+func TestGetCurrentTimeToolRejectsMalformedArgs(t *testing.T) {
+	tool := NewGetCurrentTimeTool()
+	if _, status := tool.Execute("{bad"); status != ToolStatusError {
+		t.Fatalf("非法 JSON 参数应返回错误，status = %v", status)
 	}
 }
 
-func TestGetCurrentTimeToolDefinitionHasNoParameters(t *testing.T) {
+func TestGetCurrentTimeToolDefinitionHasOptionalTimezone(t *testing.T) {
 	tool := NewGetCurrentTimeTool()
 	if tool.Name() != "get_current_time" {
 		t.Fatalf("Name = %q", tool.Name())
@@ -91,8 +91,9 @@ func TestGetCurrentTimeToolDefinitionHasNoParameters(t *testing.T) {
 			Name        string `json:"name"`
 			Description string `json:"description"`
 			Parameters  struct {
-				Type       string         `json:"type"`
-				Properties map[string]any `json:"properties"`
+				Type       string                    `json:"type"`
+				Properties map[string]map[string]any `json:"properties"`
+				Required   []string                  `json:"required"`
 			} `json:"parameters"`
 		} `json:"function"`
 	}
@@ -102,7 +103,14 @@ func TestGetCurrentTimeToolDefinitionHasNoParameters(t *testing.T) {
 	if def.Function.Name != "get_current_time" || def.Function.Description != tool.Description() {
 		t.Errorf("Definition 异常: %s", raw)
 	}
-	if def.Function.Parameters.Type != "object" || len(def.Function.Parameters.Properties) != 0 {
-		t.Errorf("get_current_time 不应有参数: %s", raw)
+	if def.Function.Parameters.Type != "object" {
+		t.Errorf("parameters.type = %q, want object", def.Function.Parameters.Type)
+	}
+	tz, ok := def.Function.Parameters.Properties["timezone"]
+	if !ok || tz["type"] != "string" || !strings.Contains(tz["description"].(string), "IANA") {
+		t.Errorf("timezone 应为可选字符串参数: %s", raw)
+	}
+	if len(def.Function.Parameters.Required) != 0 {
+		t.Errorf("timezone 不应为必填参数: %v", def.Function.Parameters.Required)
 	}
 }

@@ -5,7 +5,7 @@
 Everything is configured in the settings page; saving writes `~/.desktop-agent/config.json` and applies hot (models cannot be configured via environment variables). The settings page is organized into five groups:
 
 - **Models**: model list grouped by Provider (Provider connection parameters + model name / model ID / sampling parameters / reasoning effort), with a radio button marking the single **default model** (used by new sessions; other models are used for per-session switching); the default subagent model is configured in the "Edit configuration" dialog of the default subagent on the "Subagents" page.
-- **Tools & services**: script hooks (add/edit/delete event script configs, effective on the next event after saving), web search backend and keys, SMTP mail settings and test sending, timezone used by `get_current_time` (follow system or common IANA timezones).
+- **Automation**: script hooks (add/edit/delete event script configs, effective on the next event after saving); the SMTP configuration for `send_email` and the search backend/key for `web_search` are configured in the gear dialog on each tool's list item; `get_current_time` uses the system local timezone by default and accepts an optional IANA timezone name to query another timezone.
 - **Security & privacy**: permission approval (default / per tool / out-of-workspace), sensitive-word detection switch and the cross-session memory master switch.
 - **Interface & preferences**: appearance theme, UI language (简体中文 / English, switches immediately and saves automatically, no restart needed), shortcut reference.
 - **System & maintenance**: environment info and log export, app updates (MyGo signed updates), config and data backup.
@@ -91,7 +91,7 @@ The `hooks` section is an ordered list (optional, disabled when absent). Full co
 - Return semantics: exit code 0 with empty stdout passes; JSON decisions on stdout support `decision: "block"` + `reason`, `hookSpecificOutput.permissionDecision: "deny"` + `permissionDecisionReason`, `continue: false` (block), while `permissionDecision: "allow"` or `decision: "approve"` passes; `PreToolUse` supports `hookSpecificOutput.updatedInput` to rewrite tool arguments (the Agent re-serializes and executes; the rewritten result re-runs built-in permission/hard-deny checks first and the call is rejected if it fails); plain non-JSON stdout in blocking events is still used as the block reason; exit code 2 blocks (preferring the JSON reason or stderr).
 - Additional context and tool result rewriting: `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, `SubagentStop` may return `additionalContext` / `additional_context` (underscore alias) or its nested `hookSpecificOutput.` form; context is injected as `<system-reminder>` into model requests or tool results, not persisted as a normal UI chat message; nested tags are escaped; total context over 10000 chars is truncated and annotated. `PostToolUse` supports `hookSpecificOutput.updatedToolOutput` / `updatedMCPToolOutput` (or top-level `updatedToolOutput` / `updatedOutput` / `updatedMCPToolOutput`) to replace tool output, while `decision: "block"` + `reason` is attached as feedback next to the result (tool output is not discarded); multiple matching scripts run concurrently, replacement output follows config order with the later one winning, and failures turn into feedback warnings without changing the original result.
 - Lifecycle: `SessionStart` fires after startup/resume/new/switch/compaction, and plain-text stdout or `additionalContext` is injected as session context into subsequent model requests (cannot block); `SessionEnd` fires on switch/app close and is observation-only; `PreCompact` fires before manual or automatic compaction, where `decision: "block"` / exit code 2 prevents this compaction and feeds back the reason, and plain-text stdout or `additionalContext` is appended as instructions to the summary model; `SubagentStop` fires when a subagent ends (normal/error/cancel/turn-limit), and non-empty feedback makes the subagent continue, at most 3 times (`stop_hook_active` is set to true). When `Stop` returns a non-empty reason, the model continues this turn with that feedback (at most 3 times, to prevent loops). Built-in permission, sensitive-word and other security hooks always run before scripts and cannot be bypassed by scripts.
-- Invalid entries (negative `timeoutSeconds`, illegal matcher regex) are skipped with a warning on load; they can be added/edited/deleted in settings ("Tools & services → Script Hooks", saved immediately) or edited in `config.json` and applied after restart; once saved through `SetScriptHooks`, they take effect on the next event trigger.
+- Invalid entries (negative `timeoutSeconds`, illegal matcher regex) are skipped with a warning on load; they can be added/edited/deleted in settings ("Automation → Script Hooks", saved immediately) or edited in `config.json` and applied after restart; once saved through `SetScriptHooks`, they take effect on the next event trigger.
 
 ## SMTP email sending
 
@@ -110,7 +110,7 @@ Provides the sending account for the `send_email` tool; the main Agent, schedule
 }
 ```
 
-Port 465 uses implicit TLS, other ports use STARTTLS (empty/invalid port falls back to 465); an empty `from` falls back to `user`; QQ/163 and similar mailboxes usually need an authorization code instead of the login password. Settings can send a test email with the current draft to verify connectivity.
+Port 465 uses implicit TLS, other ports use STARTTLS (empty/invalid port falls back to 465); an empty `from` falls back to `user`; QQ/163 and similar mailboxes usually need an authorization code instead of the login password. In the gear dialog of "Tools → Built-in tools → send_email", you can send a test email with the current draft to verify connectivity.
 
 ## Web search
 
@@ -127,11 +127,7 @@ Port 465 uses implicit TLS, other ports use STARTTLS (empty/invalid port falls b
 }
 ```
 
-`provider` can be `duckduckgo` (default, zero config), `brave` or `tavily`; illegal values fall back to `duckduckgo`; `maxResults` is clamped to 1–10 (absent or ≤0 means 5). Keys are trimmed of leading/trailing whitespace, and changes apply on the next search after saving.
-
-## Timezone
-
-The `timezone` field (empty string or absent = follow the system local timezone; otherwise must be an IANA timezone name, illegal values fall back to following the system on load); `get_current_time` reads it in real time on each call, so saving takes effect on the next query.
+`provider` can be `duckduckgo` (default, zero config), `brave` or `tavily`; illegal values fall back to `duckduckgo`; `maxResults` is clamped to 1–10 (absent or ≤0 means 5). Keys are trimmed of leading/trailing whitespace; configure them in the gear dialog of "Tools → Built-in tools → web_search", and changes apply on the next search after saving.
 
 ## Sensitive-word detection
 

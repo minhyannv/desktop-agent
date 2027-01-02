@@ -9,6 +9,7 @@ import (
 
 	"github.com/openai/openai-go/v3"
 
+	"desktop-agent/backend/config"
 	"desktop-agent/backend/cron"
 	"desktop-agent/backend/sensitiveword"
 	"desktop-agent/backend/session"
@@ -19,6 +20,9 @@ import (
 // RunJob 必须返回本次的 blocked 与空 FinalText，不得把上一次结果当成完成归档或发邮件。
 func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
+	if err := sys.cfg.SetModels([]config.ModelConfig{{Name: "m1", BaseURL: "https://example.com/v1", APIKey: "k"}}, "m1"); err != nil {
+		t.Fatal(err)
+	}
 	sessions := session.NewStore(filepath.Join(t.TempDir(), "cron-sessions"))
 	sys.cronSessions = sessions
 
@@ -48,7 +52,7 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 
 	e := newAgentCronExecutor(sys)
 
-	res := e.RunJob(context.Background(), cron.CronJob{ID: "job1", Prompt: "请处理内部代号xyz998", WorkspaceID: sys.Workspaces()[0].ID})
+	res := e.RunJob(context.Background(), cron.CronJob{ID: "job1", Prompt: "请处理内部代号xyz998", Model: "m1", WorkspaceID: sys.Workspaces()[0].ID})
 
 	if res.TurnStatus != "blocked" {
 		t.Errorf("TurnStatus = %q, want blocked（旧实现会回读上次的 done）", res.TurnStatus)
@@ -58,5 +62,43 @@ func TestCronRunJobBlockedDoesNotReusePreviousTrigger(t *testing.T) {
 	}
 	if res.FinalText != "" {
 		t.Errorf("FinalText = %q, want 空（旧实现会带上一次的回复）", res.FinalText)
+	}
+}
+
+// 定时任务模型为空时动态跟随全局默认模型；显式模型被删除或已停用时直接报错。
+func TestCronRunJobResolvesModel(t *testing.T) {
+	sys := newFacadeTestSystem(t, nil)
+	if err := sys.cfg.SetModels([]config.ModelConfig{
+		{Name: "m1", BaseURL: "https://example.com/v1", APIKey: "k"},
+		{Name: "m2", BaseURL: "https://example.com/v1", APIKey: "k"},
+		{Name: "off", BaseURL: "https://example.com/v1", APIKey: "k", Disabled: true},
+	}, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	e := newAgentCronExecutor(sys)
+	wsID := sys.Workspaces()[0].ID
+	for _, model := range []string{"gone", "off"} {
+		res := e.RunJob(context.Background(), cron.CronJob{
+			ID: "job-model", Prompt: "检查模型", Model: model, WorkspaceID: wsID,
+		})
+		if res.TurnStatus != "error" || !strings.Contains(res.TurnErr, "模型") {
+			t.Errorf("model=%q 应直接报模型错误，得到 status=%q err=%q", model, res.TurnStatus, res.TurnErr)
+		}
+	}
+	// 未指定模型：动态解析当前全局默认模型，默认模型变化后跟随新值。
+	if name, err := sys.resolveCronModel(""); err != nil || name != "m1" {
+		t.Fatalf("空模型应解析为当前默认 m1: name=%q err=%v", name, err)
+	}
+	if err := sys.cfg.SetModels([]config.ModelConfig{
+		{Name: "m1", BaseURL: "https://example.com/v1", APIKey: "k"},
+		{Name: "m2", BaseURL: "https://example.com/v1", APIKey: "k"},
+	}, "m2"); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := sys.resolveCronModel(""); err != nil || name != "m2" {
+		t.Fatalf("默认模型切换后空模型应跟随 m2: name=%q err=%v", name, err)
+	}
+	if _, err := sys.resolveCronModel("gone"); err == nil {
+		t.Fatal("显式不存在的模型应报错")
 	}
 }

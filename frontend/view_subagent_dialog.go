@@ -36,7 +36,7 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		open:       true,
 		isNew:      isNew,
 		gen:        oldGen,
-		model:      a.defaultSelectableModel(),
+		model:      "",
 		choiceSig:  subagentChoiceSig(toolsC, mcpsC, skillsC, toolOn, mcpOn, skillOn),
 		tools:      buildSubagentChoices(toolsC, toolOn, nil),
 		mcpServers: buildSubagentChoices(mcpsC, mcpOn, nil),
@@ -53,10 +53,7 @@ func (a *chatApp) openSubagentEdit(isNew bool, name string) {
 		st.originalName = d.Name
 		st.name = d.Name
 		st.description = d.Description
-		st.model = strings.TrimSpace(d.Model)
-		if st.model == "" {
-			st.model = a.defaultSelectableModel()
-		}
+		st.model = a.normalizeModelDraft(d.Model)
 		if d.MaxTurns > 0 {
 			st.maxTurns = strconv.Itoa(d.MaxTurns)
 		}
@@ -305,13 +302,14 @@ func (a *chatApp) saveSubagent() {
 			}
 		}
 	}
-	model := strings.TrimSpace(st.model)
+	model := a.normalizeModelDraft(st.model)
 	prompt := strings.TrimSpace(st.prompt)
 	if model == "" {
-		st.err = trText("请选择模型")
-		return
-	}
-	if !modelUsable(a.model.models, model) {
+		if a.defaultSelectableModel() == "" {
+			st.err = trText("请选择模型")
+			return
+		}
+	} else if !modelUsable(a.model.models, model) {
 		if isDefault {
 			st.err = trText("默认子代理模型不存在或已停用，请重新选择")
 		} else {

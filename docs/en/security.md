@@ -6,7 +6,7 @@ Data directory is fixed at `~/.desktop-agent` (it does not drift with the launch
 
 | Path | Contents |
 |------|----------|
-| `config.json` | Settings: model list (model keys mostly keychain references) / MCP servers / tool and skill switches / approval policies / SMTP / web search / sensitive words / timezone / script hooks / custom subagents (0600; still contains private fields such as the SMTP password) |
+| `config.json` | Settings: model list (model keys mostly keychain references) / MCP servers / tool and skill switches / approval policies / SMTP / web search / sensitive words / script hooks / custom subagents (0600; still contains private fields such as the SMTP password) |
 | `workspaces.json` | Multi-workspace registry (path, name, whether it is a Git repo; the startup directory is added automatically; 0600 atomic write); each session's `workDir`/`workspaceId` is stored in the session index |
 | `.sessions/` | Main session incremental log `session.jsonl` and index (one message/turn record per line; turn summaries contain the plain user `prompt`, raw attachment `attachments` paths and an explicit `msgIndex`, with `-1` for turns moved out by compaction; the authoritative source for restore on restart) |
 | `.cron-sessions/` | Scheduled-task session store (separate from main sessions, never mixed) |

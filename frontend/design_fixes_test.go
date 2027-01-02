@@ -39,13 +39,12 @@ func TestSettingsReopenClearsStaleStatuses(t *testing.T) {
 	_ = renderChatView(app, 1000, 760)
 	app.settings.smtpStatus = "已保存邮件配置"
 	app.settings.memStatus = "已保存（即时生效）"
-	app.settings.tzStatus = "已保存时区"
 	app.settings.open = false
 	app.openSettings()
 	_ = renderChatView(app, 1000, 760)
-	if app.settings.smtpStatus != "" || app.settings.memStatus != "" || app.settings.tzStatus != "" {
-		t.Errorf("重开设置应清理旧回执: smtp=%q mem=%q tz=%q",
-			app.settings.smtpStatus, app.settings.memStatus, app.settings.tzStatus)
+	if app.settings.smtpStatus != "" || app.settings.memStatus != "" {
+		t.Errorf("重开设置应清理旧回执: smtp=%q mem=%q",
+			app.settings.smtpStatus, app.settings.memStatus)
 	}
 }
 
@@ -234,11 +233,12 @@ func TestSettingsSaveClearsDirty(t *testing.T) {
 		t.Error("保存成功后不应再报告未保存修改")
 	}
 	// 非模型面板修改仍应被识别为未保存。
-	app.settings.smtpDraft.Host = "smtp.example.com"
+	origHooks := app.settings.hooksDraft
+	app.settings.hooksDraft = append(append([]backend.ScriptHookConfig(nil), origHooks...), backend.ScriptHookConfig{Event: "PreToolUse", Command: "echo"})
 	if !app.settingsDirty() {
-		t.Error("仅修改 SMTP 草稿也应报告未保存")
+		t.Error("仅修改 Hooks 草稿也应报告未保存")
 	}
-	app.settings.smtpDraft.Host = ""
+	app.settings.hooksDraft = origHooks
 	if app.settingsDirty() {
 		t.Error("恢复原值后不应报告未保存")
 	}

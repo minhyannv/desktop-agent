@@ -64,9 +64,12 @@ func TestRegisterMainOnlyToolsKeepsMemoryWritePrivate(t *testing.T) {
 // 但不注册 memory_write：定时任务不能改写长期记忆。
 func TestCronAgentGetsOnlyMemoryReadTools(t *testing.T) {
 	sys := newFacadeTestSystem(t, nil)
+	if err := sys.cfg.SetModels([]config.ModelConfig{{Name: "m1", BaseURL: "https://example.com/v1", APIKey: "k"}}, "m1"); err != nil {
+		t.Fatal(err)
+	}
 
 	e := newAgentCronExecutor(sys)
-	ag, err := e.newAgent(cron.CronJob{ID: "job-mem", Prompt: "检查一下", WorkspaceID: sys.Workspaces()[0].ID})
+	ag, err := e.newAgent(cron.CronJob{ID: "job-mem", Prompt: "检查一下", Model: "m1", WorkspaceID: sys.Workspaces()[0].ID})
 	if err != nil {
 		t.Fatalf("newAgent: %v", err)
 	}
